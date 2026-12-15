@@ -534,7 +534,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
     tests passes them (`gate.passes_what_it_holds`); one red without failing them again by name
     ends the walk, as a fail followed by a pass does, never a green boundary.
     """
-    from . import history, run
+    from . import gate, history, run
     try:
         commits = run.git(scratch, "rev-list", "--first-parent", "--max-count=64",
                           f"--since=@{int(time.time() - KEEP)} +0000", tip).splitlines()[::-1]
@@ -552,7 +552,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
                 log(f"{sha[:12]} is flaky: nobody is blamed")
                 return
             ok = ok or bool(absent)
-            repeated = any(len(attempts) >= 2 and all(code is not None and code > 0
+            repeated = any(len(attempts) >= 2 and all(code and gate.ran_to_end(code)
                                                      for code in attempts) for attempts in exits)
             if not exits or red.get("short") or not (ok or repeated and red.get("tests")):
                 log(f"{sha[:12]} has no repeated red: nobody is blamed")

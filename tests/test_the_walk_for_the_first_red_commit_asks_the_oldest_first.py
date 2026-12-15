@@ -40,15 +40,14 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         return subprocess.run(["git", *args], check=True, capture_output=True,
                               text=True).stdout.strip()
 
-    def walk(self, first_red):
-        """Walk from the tip with every commit from `first_red` on failing TESTS twice, each
-        earlier one passing them: the commits checked, in order."""
+    def walk(self, first_red, first_exit=1):
+        """From `first_red` on, the runner exits `first_exit`, then fails TESTS by name."""
         red = set(self.commits[first_red:])
 
         def check(directory, state, scratch, cmds, log_path, log, *, exits, **_kw):
             sha = self.git("-C", str(scratch), "rev-parse", "HEAD")
             self.checked.append(sha)
-            exits.append([1, 1] if sha in red else [0])
+            exits.append([first_exit, 1] if sha in red else [0])
             return sha not in red, "", {"tests": TESTS} if sha in red else {}
 
         with (patch.object(land, "_check", side_effect=check),
@@ -71,6 +70,11 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         blame.assert_called_once_with(self.commits[3], "tip", log=self.said.append)
         self.assertEqual(self.said, [f"{self.commits[3][:12]} first turned the target red: "
                                      "acme-run"])
+
+    def test_an_interruption_then_one_named_failure_ends_the_walk_without_blame(self):
+        blame = self.walk(2, first_exit=143)
+        self.assertEqual(self.checked, [self.commits[0], self.commits[2]])
+        blame.assert_not_called()
 
 
 if __name__ == "__main__":
