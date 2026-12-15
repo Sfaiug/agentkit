@@ -95,6 +95,7 @@ class WindowsMachine(unittest.TestCase):
     def test_existing_config_must_enable_systemd_and_only_the_drive_is_replaced(self):
         ready = {"passwd/ak": AK, "etc/sudoers.d/ak": "kept\n", "sbin/init": "", "etc/ak-host-drive": "/mnt/c\n"}
         for conf in ("[boot]\nsystemd=true\n[user]\ndefault=me\n", " [boot] # init\n; comment\n\n systemd = TrUe # yes\n",
+                     *("[boot]\nsystemd=" + value for value in ("true\\\n", '"true"\\\n', "tr\\\nue\\\n", "true\\\n\n")),
                      "[boot]\r\ncommand=echo \\\r\nsystemd=true\r\n", "[boot]\r\nsystemd=tr\\\nue\r\n", "[boot]\rsystemd=true\r",
                      "[boot]\n[]\nsystemd=true\n", "[boot]\n[ user ]\nsystemd=true\n", "[boot]\n[boot-extra]\nsystemd=true\n",
                      '[BOOT]\nSystemd="TRUE"\n', "[boot]\nsystemd=tr\\\nue\n", "[boot]\nsystemd=true\nsystemd=false\n"):
@@ -107,7 +108,7 @@ class WindowsMachine(unittest.TestCase):
                      "[boot]\n[user] ; copied\nsystemd=true\n", "[boot]\n[other_section]\nsystemd=true\n",
                      "[boot] ; init\nsystemd=true", "[boot]\nsystemd=true ; init", "[boot]\nsystemd=false\nsystemd=true",
                      "[boot]\ncommand=echo \\\nsystemd=true", '[boot]\nsystemd="true#no"', '[boot]\nsystemd="true "',
-                     "[boot]\n[user]\nsystemd=true", "[boot]\nsystemd=false", "[boot]\nsystemd=trueish"):
+                     "[boot]\n[user]\nsystemd=true", "[boot]\nsystemd=false", "[boot]\nsystemd=trueish", "[boot]\nsystemd=true\\"):
             files = {"etc/wsl.conf": conf, "etc/valid": "[boot]\nsystemd=true\n"}
             ran, log, after = self.provision(files)
             self.assertEqual((ran.returncode, log, after), (1, "", files), conf)

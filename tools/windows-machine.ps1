@@ -46,9 +46,7 @@ function Test-WslInstallName {
 
 # No header ends in a number; a new host's list fails.
 function Get-WslVersion([string]$Distro) {
-  $ErrorActionPreference = 'Stop'
-  $lines = Get-WslOutput -l -v
-  if ($LASTEXITCODE -ne 0) { return $null }
+  $ErrorActionPreference = 'Stop'; $lines = Get-WslOutput -l -v; if ($LASTEXITCODE -ne 0) { return $null }
   foreach ($line in $lines) {
     $fields = -split ($line -replace '\*', '')
     if ($fields.Count -ge 3 -and $fields[0] -eq $Distro -and $fields[-1] -match '\A\d+\z') { return $fields[-1] }
@@ -110,7 +108,8 @@ conf="/etc/wsl.conf"
 create_conf=false
 if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
   create_conf=true
-elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk -F '\r' '
+elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! { cat "$conf" && printf '\r'; } | awk -F '\r' '
+  # A final CR gives getline an empty line after a terminal LF without letting a bare backslash continue.
   # Comments and invalid lines skip to LF. Only LF can continue a value.
   { for (n = 1; n <= NF; n++) {
     line = $n; sub(/^[ \t]+/, "", line)
@@ -143,7 +142,7 @@ elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk -F '\r' '
     if (quoted || i <= length(line)) next
   } }
   END { exit !enabled }
-' "$conf"; then
+'; then
   printf 'windows-machine: enable systemd in a regular /etc/wsl.conf file with:\n[boot]\nsystemd=true\n' >&2
   exit 1
 fi
