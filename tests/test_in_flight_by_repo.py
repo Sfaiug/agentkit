@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.sandbox import Sandbox
-from agentkit import config, history, orch, plan
+from fixtures.sandbox import Sandbox, parses
+from agentkit import config, gitcall, history, orch, plan, waiter
 from agentkit import record as run_record
 
 TASK = "---\nfiles: {}\n---\n# t\n"
@@ -60,31 +60,77 @@ class InFlightByRepo(Sandbox):
         self.add_run("r1", "design", self.bramble, "landing.py")
         self.assertEqual(orch.in_flight("fix-api", self.acme), [])
 
-    def test_project_shows_its_own_sizing_history(self):
-        for repo, rounds in ((self.acme, 2), (self.bramble, 4)):
-            history.start_run(repo.name, repo=str(repo), kind="task", started_at=100,
-                              task_words=450)
-            history.finish_run(repo.name, final_state="pass", rounds_used=rounds, finished_at=150)
+    def report(self, checkout):
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", str(self.acme)]), 0)
-        text = out.getvalue()
-        self.assertIn("acme: last 20 tasks: median 2 rounds", " ".join(text.split()))
+            self.assertEqual(orch.main(["project", str(checkout)]), 0)
+        self.assertEqual(config.session_record("fix-api")["repo"], str(self.acme))
+        return " ".join(out.getvalue().split())
+
+    def worktree(self, name):
+        gitcall.git(self.acme, "init", "-q")
+        gitcall.git(self.acme, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
+        tree = config.WT / name
+        gitcall.git(self.acme, "worktree", "add", "-q", "--detach", str(tree))
+        return tree
+
+    def finish(self, key, repo, rounds, project=None, **fields):
+        history.start_run(key, repo=str(repo), kind="task", started_at=100, task_words=450)
+        history.finish_run(key, final_state="pass", rounds_used=rounds, finished_at=150, **fields)
+        if project:
+            directory = config.RUNS / key
+            directory.mkdir()
+            run_record.save_state(directory, {"repo": str(repo), "project": str(project),
+                                              "state": "pass"})
+
+    def test_project_shows_its_own_sizing_history(self):
+        tree = self.worktree("bramble")
+        self.finish("main", self.acme, 2)
+        self.finish("other", self.bramble, 4, rules_bytes=500)
+        text = self.report(tree)
+        self.assertIn("acme: last 20 tasks: median 2 rounds", text)
         self.assertNotIn("bramble: last 20 tasks", text)
         self.assertIn("nothing else in flight on acme", text)
+
+        self.finish("linked", tree, 1, project=self.acme)
+        text = self.report(tree)
+        self.assertIn("acme: last 20 tasks: median 2 rounds", text)
+        self.assertIn("bramble: last 20 tasks: median 1 rounds", text)
+        self.assertNotIn("AGENTS.md 500 bytes", text)
+
+    def test_project_finds_a_worktrees_sample_and_keeps_history_across_moves(self):
+        tree = self.worktree("acme-api")
+        self.finish("linked", tree, 2, project=self.acme)
+        for checkout in (tree, self.acme, "acme"):
+            with parses() as reads:
+                self.assertIn("acme-api: last 20 tasks: median 2 rounds", self.report(checkout))
+            self.assertEqual(reads, ["linked"])
+        moved = self.root / "api-moved"
+        gitcall.git(self.acme, "worktree", "move", str(tree), str(moved))
+        tree.symlink_to(moved)
+        self.assertIn("acme-api: last 20 tasks: median 2 rounds", self.report(tree))
+
+        self.finish("main", self.acme, 3)
+        self.acme.symlink_to(self.acme.rename(self.root / "acme-moved"))
+        for checkout in (self.acme, "acme"):
+            self.assertIn("acme: last 20 tasks: median 3 rounds", self.report(checkout))
 
     def test_project_uses_resolved_history_without_losing_in_flight_on_read_error(self):
         target = Path.home() / "backend"
         self.acme.rename(target)
         self.acme.symlink_to(target)
         self.add_run("r1", "design", self.acme, "routes.py")
-        history.start_run("r2", repo=str(target), kind="task", started_at=100)
-        history.finish_run("r2", final_state="pass", rounds_used=2, finished_at=150)
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", "acme"]), 0)
-        self.assertIn("backend: last 20 tasks", " ".join(out.getvalue().split()))
-        with patch.object(history, "size_summary", side_effect=OSError), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", "acme"]), 0)
-        self.assertIn("routes.py", out.getvalue())
+        self.finish("r2", target, 2)
+        writing = waiter.writing
+
+        def without_wait(database, wait=True):
+            self.assertFalse(wait, "a sizing read must not wait for the writer")
+            return writing(database, wait=wait)
+
+        with writing(history.path()), patch.object(waiter, "writing", without_wait):
+            text = self.report("acme")
+        self.assertLess(text.index("changing: routes.py"), text.index("backend: last 20 tasks"))
+        with patch.object(history, "size_summary", side_effect=OSError):
+            self.assertIn("changing: routes.py", self.report("acme"))
 
     def test_a_run_launched_from_no_seat_is_listed_by_its_id(self):
         self.add_run("r1", None, self.acme, "app.py")

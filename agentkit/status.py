@@ -617,12 +617,12 @@ def owed_lines(found, seat, wanted):
     return owed
 
 
-def size_summary_line(repo):
+def size_summary_line(repo, *, include=None):
     """One line per repository for `ak run status --history`: median rounds overall,
     over long tasks and over many-pointed ones, so the orchestrator sizes the next task
     from what this repository's last twenty actually took -- and the AGENTS.md its last
     run's workers were handed, against the most a harness reads of it."""
-    summary = history.size_summary(repo)
+    summary = history.size_summary(repo, include=include)
     if summary is None:
         return None
 
@@ -632,7 +632,7 @@ def size_summary_line(repo):
     overall, words, points = summary
     line = (f"{repo}: last 20 tasks: {med(overall)} · over 400 words: {med(words)} · "
             f"over 3 points: {med(points)}")
-    rules, ceiling = history.rules_size(repo), config.instruction_ceiling()
+    rules, ceiling = history.rules_size(repo, include=include), config.instruction_ceiling()
     if rules:
         line += f" · AGENTS.md {rules:,} bytes" + (f" of {ceiling[0]:,}" if ceiling else "")
     return line

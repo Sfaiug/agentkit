@@ -448,10 +448,10 @@ def _ensure_tokens_recounted():
 
 
 @contextlib.contextmanager
-def _writing():
+def _writing(*, wait=True):
     """One writer of history.db at a time (`waiter.writing`), and one thread of this process."""
     path().parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, waiter.writing(path()):
+    with _LOCK, waiter.writing(path(), wait=wait):
         yield
 
 
@@ -1697,11 +1697,11 @@ def _ensure_migrated():
 
     Reads open read-only, so a database last written before the task-size columns
     existed would stay unreadable to them until some later write migrates it.  A
-    database that cannot be migrated -- read-only, missing -- is left alone, and
-    the read that asked goes on to fail soft as it always has.
+    busy writer can do the migration itself. Readers can still use the last
+    committed rows while it holds the lock.
     """
     try:
-        with _writing():
+        with _writing(wait=False):
             _connect().close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         pass
@@ -1722,7 +1722,23 @@ def finished_repos():
         return []
 
 
-def size_summary(repo, limit=SUMMARY_TASKS):
+def _size_rows(repo, columns, where, limit, include):
+    """Apply a checkout's run filter before taking either sample from a shared folder name."""
+    _ensure_migrated()
+    try:
+        with _LOCK, contextlib.closing(_connect(readonly=True)) as db:
+            if include is not None:
+                db.create_function("included", 1, include)
+                where += " AND included(run_id)"
+            return db.execute(
+                f"SELECT {columns} FROM runs WHERE repo=? AND finished_at IS NOT NULL "
+                f"AND {where} AND {REAL_WORK} ORDER BY finished_at DESC LIMIT ?",
+                (Path(repo).name, limit)).fetchall()
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return []
+
+
+def size_summary(repo, limit=SUMMARY_TASKS, *, include=None):
     """Median rounds for a repository's last finished tasks, overall and for big ones.
 
     Returns (overall, over_words, over_points): the median rounds_used over the runs,
@@ -1730,21 +1746,8 @@ def size_summary(repo, limit=SUMMARY_TASKS):
     and over those with more than SUMMARY_POINTS numbered goal points.  Each is None
     where no finished run qualifies, and the whole answer is None where none finished.
     """
-    _ensure_migrated()
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                rows = connection.execute(
-                    "SELECT rounds_used, task_words, task_points FROM runs "
-                    "WHERE repo=? AND finished_at IS NOT NULL AND rounds_used IS NOT NULL "
-                    "AND (kind='task' OR kind IS NULL) "
-                    f"AND {REAL_WORK} "
-                    "ORDER BY finished_at DESC LIMIT ?", (Path(repo).name, limit)).fetchall()
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return None
+    rows = _size_rows(repo, "rounds_used, task_words, task_points",
+                      "rounds_used IS NOT NULL AND (kind='task' OR kind IS NULL)", limit, include)
     if not rows:
         return None
     over_words = [rounds for rounds, words, _ in rows
@@ -1756,23 +1759,11 @@ def size_summary(repo, limit=SUMMARY_TASKS):
             median(over_points) if over_points else None)
 
 
-def rules_size(repo):
+def rules_size(repo, *, include=None):
     """The bytes of `repo`'s AGENTS.md its last finished run was handed (`gitcall.rules_bytes` at
     its base, 0 where it was handed none), or None where no finished run recorded one."""
-    _ensure_migrated()
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                row = connection.execute(
-                    "SELECT rules_bytes FROM runs WHERE repo=? AND finished_at IS NOT NULL "
-                    f"AND rules_bytes IS NOT NULL AND {REAL_WORK} "
-                    "ORDER BY finished_at DESC LIMIT 1", (Path(repo).name,)).fetchone()
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return None
-    return row[0] if row else None
+    rows = _size_rows(repo, "rules_bytes", "rules_bytes IS NOT NULL", 1, include)
+    return rows[0][0] if rows else None
 
 
 def slot_waits(since, until):

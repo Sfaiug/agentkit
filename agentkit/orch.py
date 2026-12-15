@@ -4515,6 +4515,7 @@ def cmd_rename(argv):
     return 0
 
 
+@look.one_look()
 def cmd_project(argv):
     """File a seat under a project; its runs' votes no longer move it until it is filed again."""
     if len(argv) == 1:
@@ -4572,19 +4573,59 @@ def cmd_project(argv):
                 f"of by time, and a round runs none of the change's tests: {runner}",
                 terminal.layout_width()):
             print(part.replace("~", " "))
-    # History keys tasks by checkout basename. A worktree named here can have its
-    # own sample, separate from the project it files under. Never pool the two.
-    from . import status
     try:
-        for label in dict.fromkeys(path.resolve().name for path in (repo, supplied) if path):
-            if line := status.size_summary_line(label):
-                encoding = sys.stdout.encoding or "utf-8"
-                for part in terminal.wrap(line.encode(encoding, "replace").decode(encoding),
-                                          terminal.layout_width()):
-                    print(part)
+        for line in project_sizes(repo, supplied, found):
+            encoding = sys.stdout.encoding or "utf-8"
+            for part in terminal.wrap(line.encode(encoding, "replace").decode(encoding),
+                                      terminal.layout_width()):
+                print(part)
     except (OSError, TypeError, ValueError, RuntimeError, config.Error):
         pass  # Optional history must not undo a filing or hide work in flight.
     return 0
+
+
+def _project_runs():
+    """The same records for work in flight and for placing history's checkout names."""
+    return look.once("project runs", lambda: [
+        (directory, run_record.saved(directory) or {}) for directory in run_record.run_dirs()])
+
+
+def project_sizes(repo, supplied, found):
+    """Keep the supplied worktree's sample separate. With neither sample, try the project's
+    most recent worktrees from the same look at its runs."""
+    from . import status
+    seen = set()
+
+    def sample(path):
+        if path in seen:
+            return None
+        resolved = path.resolve()
+        seen.update((path, resolved))
+        # A move can leave the old name as a symlink. History kept the name at launch.
+        for label in dict.fromkeys((resolved.name, path.name)):
+            claimed = any(other.name == label and other.resolve() != resolved for other in found)
+
+            def belongs(run_id):
+                state = run_record.saved(config.RUNS / run_id) or {}
+                if checkout := state.get("repo"):
+                    return checkout == str(resolved) or Path(checkout).resolve() == resolved
+                # With only a basename left, never credit a worktree with another project.
+                return not claimed
+
+            if line := status.size_summary_line(label, include=belongs):
+                return line
+
+    main = sample(repo)
+    if main:
+        yield main
+    if supplied and supplied.resolve() != repo.resolve() and (line := sample(supplied)):
+        yield line
+    elif not main:
+        for _, state in reversed(_project_runs()):
+            if state.get("project") == str(repo) and state.get("repo"):
+                if line := sample(Path(state["repo"])):
+                    yield line
+                    break
 
 
 def in_flight(name, repo, stands=None):
@@ -4608,8 +4649,7 @@ def in_flight(name, repo, stands=None):
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
     rows = []
-    for directory in run_record.run_dirs():
-        state = run_record.read_state(directory) or {}
+    for directory, state in _project_runs():
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state) and transitions.going(state)
                 and checkout_of(state.get("repo"), stands) == target):
