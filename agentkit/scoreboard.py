@@ -1,5 +1,5 @@
-"""Compute and render the history scoreboard of delivered work, what broke after its reviews,
-and ak's cost."""
+"""Compute and render the history scoreboard of delivered work, what went red or raised an
+alert after its reviews, and ak's cost."""
 
 import contextlib
 import math
@@ -37,7 +37,7 @@ MEASURES = (
     ("parks", "parks", ("parked",)),
     ("conflicts", "conflicts", ("share", "files")),
     ("sunk", "sunk", ("share", "tokens")),
-    ("broke", "broke", ("merged", "after_merge", "landing", "flakes", "unknown")),
+    ("broke", "alerts", ("merged", "after_merge", "landing", "flakes", "unknown", "sources")),
     ("rewritten", "rewritten", ("live", "rewritten")),
     ("pairs", "review pairs", ("self", "self_landing", "same_provider", "same_provider_landing", "other_landing")),
     ("findings", "findings", ("blocking", "disputed", "conceded", "raised_again", "let_go", "let_go_broke",
@@ -45,13 +45,19 @@ MEASURES = (
     ("size", "ak size", ("code_lines", "readme_words", "agents_words")),
 )
 
+# What raised a post-merge alert, in words, by the source its run's row records: live health
+# (`watch.broke_after_merge`), a check on the target (`land.py`'s blame), or main's checks as
+# earlier installs recorded them.  A mark is evidence of an alert, never of a defect or its
+# cause: any other source is "other", unspecified.
+SOURCES = {"health": "health", "tip": "target check", "checks": "earlier check", "other": "unspecified"}
+
 PULL_REQUEST = re.compile(r".+#\d+")   # a change named by its pull request: `owner/repo#N`
 
 # The measures a week's loss is read from, in the vision's order -- quality, speed, cost,
 # size: the words for it, the board's row, the part of that row's week (a share where two
 # parts make one), whether more is worse, and how it prints (`said`).  The weekly audit's.
 LOSSES = (
-    ("merged changes that broke main or live after merge", "broke", ("after_merge", "merged"), True, "%"),
+    ("merged changes with a post-merge alert", "broke", ("after_merge", "merged"), True, "%"),
     ("merged changes whose tests went red at landing", "broke", ("landing", "merged"), True, "%"),
     ("product runs ended without merging", "products", "unmerged", True, "%"),
     ("product runs merged in round 1", "products", "first_round", False, "%"),
@@ -237,21 +243,24 @@ def compute(now=None):
         return _git(config.REPO, *args, ok=(0, 1) if args[0] == "grep" else (0,))
 
     def breaks(ended):
-        """The merged changes of the week that broke after review passed them: their tests red
-        at landing, or main's checks or live health after their merge, as each run's row records
-        it (`transitions.history_ending`, `watch.broke_after_merge`); a row from before breaks
-        were recorded is unknown until one is recorded on it.  A rewrite later is no break: it
-        may be the next feature.  None with no merged run."""
+        """What the week's merged changes met after review passed them, as each run's row
+        records it: tests red or flaky at landing (`transitions.history_ending`), or a
+        post-merge alert, counted once a row by the source its mark names (`SOURCES`); a row
+        from before these were recorded is unknown until one is recorded on it.  A rewrite
+        later is no alert: it may be the next feature.  None with no merged run."""
         merged = [row for row in ended if history.merged(row)]
         if not merged:
             return None
         known = [row for row in merged
                  if row.get("landing_breaks") is not None or row.get("broke_after_merge") is not None]
+        alerts = [row["broke_after_merge"] if row["broke_after_merge"] in SOURCES else "other"
+                  for row in known if row.get("broke_after_merge")]
         return {"merged": len(known),
-                "after_merge": sum(1 for row in known if row.get("broke_after_merge")),
+                "after_merge": len(alerts),
                 "landing": sum(1 for row in known if row["landing_breaks"]),
                 "flakes": sum(1 for row in known if row.get("landing_flakes")),
-                "unknown": len(merged) - len(known)}
+                "unknown": len(merged) - len(known),
+                "sources": {source: alerts.count(source) for source in SOURCES if source in alerts}}
 
     def pairs(ended):
         """The week's merged changes by their recorded pair; unknown pairs count in none,
@@ -533,10 +542,13 @@ def render(board=None):
     def broke(stats):
         if stats is None:
             return "no merged change"
-        text = (f"{stats['after_merge']} of {stats['merged']} merged changes broke main or live "
-                f"after merge; {stats['landing']} went red at landing; {stats['flakes']} more were flakes")
+        # a board from before sources were counted says the count alone
+        sources = ", ".join(f"{count} {SOURCES[source]}" for source, count in stats.get("sources", {}).items())
+        text = (f"{stats['after_merge']} of {stats['merged']} merged changes had a post-merge alert"
+                + (f" ({sources})" if sources else "")
+                + f"; {stats['landing']} went red at landing; {stats['flakes']} flaked at landing")
         if stats["unknown"]:
-            text += f"; {stats['unknown']} merged before breaks were recorded"
+            text += f"; {stats['unknown']} merged before tracking began"
         return text
 
     def rewrote(stats):
@@ -566,7 +578,7 @@ def render(board=None):
                 f"{stats['conceded']} of {stats['disputed']} conceded; "
                 f"{stats['raised_again']} of {stats['blocking']} raised again; "
                 f"{stats['let_go']} let go; {stats['let_go_broke']} of {stats['let_go']} "
-                "on a change that broke main or live after merge; "
+                "on a change with a post-merge alert; "
                 f"{stats['inside_fix']} of {stats['later']} handed in after round 1 inside the fix")
 
     def size(stats):

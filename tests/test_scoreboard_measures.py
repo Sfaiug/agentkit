@@ -52,7 +52,9 @@ PINNED = (
     # a review miss counts only when it breaks, at landing or after merge, never a rewrite
     # later: the owner's yes, 16 Oct 2026, in place of `escaped`
     # Landing flakes apart from review misses: write-up task 21, 3 Nov 2026.
-    ("broke", "broke", ("merged", "after_merge", "landing", "flakes", "unknown")),
+    # Labelled alerts, with each alert's recorded source beside its count: the orchestrator's
+    # task of 15 Dec 2026, as a mark is evidence of an alert, not of a defect.
+    ("broke", "alerts", ("merged", "after_merge", "landing", "flakes", "unknown", "sources")),
     # rewritten: write-up task 18, the owner's yes to its later waves, 3 Nov 2026.
     ("rewritten", "rewritten", ("live", "rewritten")),
     # pairs: the orchestrator's decision of 3 Nov 2026, changed on review under the Owner rule of 27 Oct 2026.

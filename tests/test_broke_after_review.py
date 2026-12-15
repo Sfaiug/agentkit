@@ -65,21 +65,23 @@ class BrokeAfterReview(unittest.TestCase):
         history.start_run("failed", repo="widget", started_at=NOW - 7200, change="failed")
         history.finish_run("failed", final_state="fail", finished_at=NOW - 3600)
         [this_week, before] = scoreboard.compute(NOW)["broke"]
-        self.assertEqual(this_week, {"merged": 4, "unknown": 0, "landing": 1, "flakes": 1, "after_merge": 1})
-        self.assertEqual(before, {"merged": 2, "unknown": 1, "landing": 1, "flakes": 0, "after_merge": 2})
+        self.assertEqual(this_week, {"merged": 4, "unknown": 0, "landing": 1, "flakes": 1, "after_merge": 1,
+                                     "sources": {"health": 1}})
+        self.assertEqual(before, {"merged": 2, "unknown": 1, "landing": 1, "flakes": 0, "after_merge": 2,
+                                  "sources": {"checks": 2}})
         with patch.object(scoreboard.terminal, "content_width", return_value=400):
             board = "\n".join(scoreboard.render())
-        self.assertIn("broke         1 of 4 merged changes broke main or live after merge; 1 went red "
-                      "at landing; 1 more were flakes", board)
-        self.assertIn("2 of 2 merged changes broke main or live after merge; 1 went red at "
-                      "landing; 0 more were flakes; 1 merged before breaks were recorded", board)
+        self.assertIn("alerts        1 of 4 merged changes had a post-merge alert (1 health); 1 went "
+                      "red at landing; 1 flaked at landing", board)
+        self.assertIn("2 of 2 merged changes had a post-merge alert (2 earlier check); 1 went red at "
+                      "landing; 0 flaked at landing; 1 merged before tracking began", board)
 
     def test_a_week_with_no_merged_change_says_so(self):
         history.start_run("open", repo="widget", started_at=NOW - 3600, change="open")
         history.finish_run("open", final_state="fail", finished_at=NOW - 1800)
         self.assertEqual(scoreboard.compute(NOW)["broke"], [None, None])
         with patch.object(scoreboard.terminal, "content_width", return_value=400):
-            self.assertIn("broke         no merged change", "\n".join(scoreboard.render()))
+            self.assertIn("alerts        no merged change", "\n".join(scoreboard.render()))
 
 
 if __name__ == "__main__":

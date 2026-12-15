@@ -52,7 +52,7 @@ class LetGoBroke(unittest.TestCase):
         return next((this, last) for label, this, last in scoreboard(done.out) if label == "findings")
 
     def test_conceded_dispute_and_followup_count_with_the_changes_break(self):
-        self.assertIn("2 let go; 1 of 2 on a change that broke main or live after merge", self.cells()[0])
+        self.assertIn("2 let go; 1 of 2 on a change with a post-merge alert", self.cells()[0])
 
     def test_other_outcomes_and_unmerged_changes_do_not_count(self):
         for kind, outcome in (("finding", None), ("note", None),
@@ -65,23 +65,23 @@ class LetGoBroke(unittest.TestCase):
         self.run_row("future-api", ago=-DAY, broke="tip")
         self.finding("future-api", "follow-up")
         self.finding("fix-api", "follow-up", ago=-DAY)
-        self.assertIn("2 let go; 1 of 2 on a change that broke", self.cells()[0])
+        self.assertIn("2 let go; 1 of 2 on a change with a", self.cells()[0])
 
     def test_earlier_runs_findings_follow_the_change_across_both_date_windows(self):
         self.run_row("retry-api", change="acme/widgets#1", merged=False, ago=17 * DAY)
         self.finding("retry-api", "dispute", "dropped", ago=16 * DAY)
         this, last = self.cells()
-        self.assertIn("3 let go; 2 of 3 on a change that broke", this)
+        self.assertIn("3 let go; 2 of 3 on a change with a", this)
         self.assertEqual(last, "not recorded")
 
     def test_a_later_health_break_updates_the_previous_merge_week(self):
         self.run_row("last-api", ago=8 * DAY)
         self.finding("last-api", "dispute", "dropped", ago=16 * DAY)
-        self.assertIn("1 let go; 0 of 1 on a change that broke", self.cells()[1])
+        self.assertIn("1 let go; 0 of 1 on a change with a", self.cells()[1])
         self.db.execute("UPDATE runs SET broke_after_merge='health' WHERE run_id='last-api'")
         this, last = self.cells()
-        self.assertIn("1 let go; 1 of 1 on a change that broke main or live after merge", last)
-        self.assertIn("2 let go; 1 of 2 on a change that broke", this)
+        self.assertIn("1 let go; 1 of 1 on a change with a post-merge alert", last)
+        self.assertIn("2 let go; 1 of 2 on a change with a", this)
 
 
 if __name__ == "__main__":
