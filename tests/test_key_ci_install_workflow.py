@@ -61,8 +61,7 @@ class InstallWorkflow(unittest.TestCase):
         return "\n".join(step["run"] for step in self.jobs[job]["steps"] if "run" in step)
 
     def test_triggers_and_permissions(self):
-        self.assertEqual(self.workflow["on"], {"push": {"branches": ["main"]},
-                                              "pull_request": "", "workflow_dispatch": ""})
+        self.assertEqual(self.workflow["on"], {"push": "", "pull_request": "", "workflow_dispatch": ""})
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         self.assertEqual(self.workflow["env"]["EXPECTED"], "would run ssh -t acme ak --client")
 
@@ -106,7 +105,7 @@ class InstallWorkflow(unittest.TestCase):
                         "get.sh --server", "apparmor_parser -R",
                         "/home/akserver/.local/bin/ak --help", "box.check()",
                         "systemctl is-active --quiet cron",
-                        "crontab -l | grep -Fq '# agentkit watch'",
+                        "crontab -l | grep -Eq \"^[^#]*'/home/akserver/agentkit/bin/ak' watch [^#]*# agentkit watch$\"",
                         "test ! -e /home/akserver/.agentkit/state/server"):
             self.assertIn(command, script)
 
