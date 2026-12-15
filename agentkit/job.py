@@ -276,7 +276,7 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
                                "and threads on that basename, so rename one")
         seen[info["name"]] = info["path"]
     for info in infos:
-        refusal = job_refusal(info["meta"], info["cmds"], info["path"], opts)
+        refusal = job_refusal(cfg, info["meta"], info["cmds"], info["path"], opts)
         if refusal:
             raise config.Error(f"{info['path']}: {refusal}")
         gitcall.repo_line(info["meta"], info["path"])
@@ -804,14 +804,14 @@ class RefusedTask(config.Error):
     would lack what it waited for, or one whose file now asks for what a launch refuses."""
 
 
-def job_refusal(meta, cmds, path, opts):
+def job_refusal(cfg, meta, cmds, path, opts):
     """Why a job cannot start this task as written, or None: asked at launch and again at its
     start, of the file as it reads then.  A task of an ordered job is cut from its repository's
     default branch, where the one before it merged, so it names no branch of its own."""
     if opts.get("--in-order") and {"base", "target", "from"} & meta.keys():
         return ("an ordered job cuts each task from its repository's default branch, where the "
                 "one before it merged: drop base:, target: and from:")
-    return run.launch_refusal(meta, cmds, path)
+    return run.launch_refusal(meta, cmds, path, cfg)
 
 
 def job_block_refused(task, exc):
@@ -863,7 +863,7 @@ def job_start_task(cfg, job_dir, task, opts, log):
     task_path = Path(task["task_file"])
     meta, body, title = taskfile.parse_task(task_path)
     # the file as it reads now, which may have changed since the job began
-    refusal = job_refusal(meta, taskfile.done_when(body, task_path), task_path, opts)
+    refusal = job_refusal(cfg, meta, taskfile.done_when(body, task_path), task_path, opts)
     if refusal:
         raise RefusedTask(refusal)
     checkout = run.launch_checkout(task_path)

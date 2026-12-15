@@ -1457,17 +1457,20 @@ def launch_policy(task_path=None, task_file=None, pr=None):
     return numbers
 
 
-def launch_refusal(meta, cmds, task_path):
+def launch_refusal(meta, cmds, task_path, cfg):
     """Why a fresh task cannot start as written, or None, asked before anything is allocated
     for it: the file's own rules under the review budget in force (`taskfile.launch_refusal`),
-    and a `from:` branch whose change spent that budget.  Only recorded verdicts count there
-    (`reserved=False`), as a round under way comes back should its run end without one; the run
-    reads the budget again as it starts.  A branch that is not there is preflight's to refuse
-    (`from_refusal`)."""
-    budget = launch_policy(task_path)["review_rounds"]
+    and a `from:` branch whose change spent that budget, for a run that reviews (`review_off` of
+    the lists it binds, `launch_lists`).  Only recorded verdicts count there (`reserved=False`),
+    as a round under way comes back should its run end without one; the run reads the budget
+    again as it starts.  A branch that is not there is preflight's to refuse (`from_refusal`)."""
+    numbers = launch_policy(task_path)
+    budget = numbers["review_rounds"]
     refusal = taskfile.launch_refusal(meta, cmds, budget)
     branch = (meta.get("from") or "").strip()
-    repo = not refusal and branch and launch_checkout(task_path)
+    repo = (not refusal and branch
+            and not run_record.review_off({**launch_lists(cfg), "policy": numbers})
+            and launch_checkout(task_path))
     if not repo or from_refusal(task_path, branch, repo, False):
         return refusal
     change = change_on(branch, repo)
@@ -3575,7 +3578,7 @@ def main(argv):
         # says to start regardless.  A run's own child launch never runs the
         # already-under-way check.
         cmds = taskfile.done_when(body, task_path)
-        refusal = launch_refusal(meta, cmds, task_path)
+        refusal = launch_refusal(meta, cmds, task_path, cfg)
         if refusal:
             print(f"ak run: {refusal}", file=sys.stderr)
             return 2

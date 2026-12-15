@@ -4,8 +4,9 @@ With every slot taken, a task launched alone or as a job's step `from:` a branch
 recorded verdicts spent the budget hears the sentence its run would have ended on, and nothing
 is made for it: no run waits for a slot, no job is written, and its seat keeps its place in the
 queue.  A branch whose change has a round left queues as before, though a run of that change is
-under way on its last: that round comes back should its run end without a verdict.  Offline,
-on the `fixtures.own_pr` stage.
+under way on its last: that round comes back should its run end without a verdict.  So does a
+launch reviewing nothing, as its seat binds no reviewers: it spends no round.  Offline, on the
+`fixtures.own_pr` stage.
 """
 
 from contextlib import redirect_stderr
@@ -44,12 +45,18 @@ class SpentBranch(FullHost):
                         "## Goal\nThe gate closes.\n\n## Done when\n```bash\ntest -f fence.txt\n```\n")
         return path
 
-    def launch(self, branch):
-        """(its exit code, what it said)."""
+    def launch(self, branch, as_job=False):
+        """What refused a task `from:` that branch, launched alone or as a job's step, or None."""
         said = io.StringIO()
         with patch.object(run, "spawn_bg", return_value=0), redirect_stderr(said), \
                 patch.object(gate, "wait_for_slot", side_effect=AssertionError("waited for a slot")):
-            return run.main([str(self.task(branch)), "--bg"]), said.getvalue()
+            try:
+                if not as_job:
+                    return said.getvalue() if run.main([str(self.task(branch)), "--bg"]) else None
+                job_dir, job = jobs.job_create(self.cfg, [self.task(branch)], {}, None)
+                jobs.job_start_task(self.cfg, job_dir, job["tasks"][0], job["opts"], lambda _: None)
+            except config.Error as refused:
+                return str(refused)
 
     def made(self):
         """The record of each run made since setUp."""
@@ -66,28 +73,37 @@ class SpentBranch(FullHost):
         self.assertEqual((state["state"], state["slot_waiting"]), ("queued", True))
         self.assertEqual(gate.slot_queue()[2], [state["run_id"]])
         self.assertIn("1 waiting and 1 holding", gate.seat_full("fix-api", 1))
+        return state
 
     def test_a_task_from_a_spent_branch_is_refused_at_launch(self):
-        code, said = self.launch("ak/spent")
-        self.assertEqual(code, 2)
-        self.assertIn(SPENT, said)
+        self.assertIn(SPENT, self.launch("ak/spent"))
         self.assertNothingMade()
 
     def test_a_task_from_a_branch_with_a_round_left_queues(self):
-        code, said = self.launch("ak/left")
-        self.assertEqual((code, said), (0, ""))
+        self.assertIsNone(self.launch("ak/left"))
         self.assertOneWaiting()
 
     def test_a_job_step_from_a_spent_branch_is_refused_at_launch(self):
-        with self.assertRaises(config.Error) as refused:
-            jobs.job_create(self.cfg, [self.task("ak/spent")], {}, None)
-        self.assertIn(SPENT, str(refused.exception))
+        self.assertIn(SPENT, self.launch("ak/spent", as_job=True))
         self.assertNothingMade()
 
     def test_a_job_step_from_a_branch_with_a_round_left_queues(self):
-        job_dir, job = jobs.job_create(self.cfg, [self.task("ak/left")], {}, None)
-        jobs.job_start_task(self.cfg, job_dir, job["tasks"][0], job["opts"], lambda _: None)
+        self.assertIsNone(self.launch("ak/left", as_job=True))
         self.assertOneWaiting()
+
+    def test_a_task_reviewing_nothing_queues_from_a_spent_branch(self):
+        self.review_nothing()
+        self.assertIsNone(self.launch("ak/spent"))
+        self.assertTrue(record.review_off(self.assertOneWaiting()))
+
+    def test_a_job_step_reviewing_nothing_queues_from_a_spent_branch(self):
+        self.review_nothing()
+        self.assertIsNone(self.launch("ak/spent", as_job=True))
+        self.assertTrue(record.review_off(self.assertOneWaiting()))
+
+    def review_nothing(self):
+        """The seat binds no reviewers."""
+        config.save_session(self.cfg, "fix-api", "opus", ["opus"], {"reviewers": []})
 
 
 if __name__ == "__main__":
