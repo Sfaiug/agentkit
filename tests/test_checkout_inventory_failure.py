@@ -1,7 +1,7 @@
 """A kept branch's removal trusts only a checkout inventory Git finished reading.
 
 Real Git repositories, with one inventory read failing as a broken Git would: exit 128,
-no listing, a diagnostic.  The checkout stays under its hold until a later attempt reads it.
+no output, a diagnostic.  The checkout stays under its hold until a later attempt reads it.
 """
 
 import sys
@@ -15,7 +15,8 @@ from agentkit import gitcall, record, worktrees
 
 DIAGNOSTIC = "fatal: index file corrupt"
 STAGES = {"tracked": lambda cmd: "diff" in cmd and "--cached" not in cmd,
-          "untracked": lambda cmd: "--others" in cmd}
+          "untracked": lambda cmd: "--others" in cmd,
+          "ignore rules": lambda cmd: "check-ignore" in cmd}
 
 
 class InventoryFailure(unittest.TestCase):
@@ -26,22 +27,24 @@ class InventoryFailure(unittest.TestCase):
     assert_saved = removal.CheckoutRemoval.assert_saved
 
     def failing(self, stage, reads):
-        """Git as it is, except that the `reads`-th listings of `stage` fail (1: inventory, 2: verification)."""
-        real, seen = gitcall.tool_run, []
+        """Git as it is, except that `stage` fails in the inventories `reads` (1: before saving,
+        2: verification), each starting with its tracked listing."""
+        real, inventories = gitcall.tool_run, []
 
         def tool_run(cmd, *args, **kwargs):
-            if STAGES[stage](cmd):
-                seen.append(cmd)
-                if len(seen) in reads:
-                    return 128, "", DIAGNOSTIC
+            if STAGES["tracked"](cmd):
+                inventories.append(cmd)
+            if STAGES[stage](cmd) and len(inventories) in reads:
+                return 128, "", DIAGNOSTIC
             return real(cmd, *args, **kwargs)
         return patch.object(gitcall, "tool_run", tool_run)
 
-    def test_a_failed_listing_keeps_the_checkout_until_git_reads_it(self):
-        for stage, reads in (("tracked", {1}), ("untracked", {1}), ("tracked", {2}),
-                             ("untracked", {2}), ("untracked", {1, 2})):
+    def test_a_failed_read_keeps_the_checkout_until_git_reads_it(self):
+        for case, (stage, reads) in enumerate((
+                ("tracked", {1}), ("untracked", {1}), ("ignore rules", {1}),
+                ("tracked", {2}), ("untracked", {2}), ("untracked", {1, 2}))):
             with self.subTest(stage=stage, reads=reads):
-                directory, wt, state = self.checkout(f"{stage}-{'-'.join(map(str, sorted(reads)))}")
+                directory, wt, state = self.checkout(f"fix-api-{case}")
                 self.edit(wt)
                 lines = []
                 with self.failing(stage, reads):

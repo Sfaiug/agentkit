@@ -939,16 +939,19 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read; `check` to `dirty_paths`."""
+    git read; `check` raises on any of them git could not finish, as in `dirty_paths`."""
     real, sandbox = [], []
     for path in dirty_paths(wt, env, check):
         if path in artifacts:
             continue
-        if (leftover_junk(wt, path)
-                or git_out(wt, "check-ignore", "-q", "--", path, env=env)[0] == 0):
+        if leftover_junk(wt, path):
             sandbox.append(path)
-        else:
-            real.append(path)
+            continue
+        # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed
+        code, out = git_out(wt, "check-ignore", "-q", "--", path, env=env)
+        if check and code not in (0, 1):
+            raise config.Error(f"git check-ignore -q -- {path} failed in {wt}: {out}")
+        (sandbox if code == 0 else real).append(path)
     return real, sandbox
 
 
