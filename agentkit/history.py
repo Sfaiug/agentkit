@@ -835,6 +835,18 @@ def test_audit(repo, since=0):
     return reds, median(end - start for start, end in pieces) if pieces else None, days
 
 
+def _check_tables(db):
+    # Old statistics can favor scanning either table. A reader can also precede
+    # the first write that installs the indexes.
+    indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+
+    def indexed(table, name):
+        return f"{table} INDEXED BY {name}" if name in indexes else table
+
+    return (indexed("checks", "checks_run_id"), indexed("checks", "checks_repository_id"),
+            indexed("runs", "sqlite_autoindex_runs_1"))    # run_id primary key
+
+
 def suite_pace(project, suite, pieces):
     """Median seconds by machine for one of `pieces` and for preparing the tree once.
     Only whole green splits count. A missing sibling could be a piece still running, leaving
@@ -843,16 +855,7 @@ def suite_pace(project, suite, pieces):
     splits, times, preparations = {}, {}, {}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            # Old statistics can favor scanning either table. A reader can also precede
-            # the first write that installs the indexes.
-            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-
-            def indexed(table, name):
-                return f"{table} INDEXED BY {name}" if name in indexes else table
-
-            by_project = indexed("checks", "checks_repository_id")
-            by_run = indexed("checks", "checks_run_id")
-            runs = indexed("runs", "sqlite_autoindex_runs_1")    # run_id primary key
+            by_run, by_project, runs = _check_tables(db)
             for attempt, command, place, took, prep in db.execute(
                     f"WITH recent AS (SELECT DISTINCT run_id FROM {by_project} WHERE repository_id=?1 "
                     "ORDER BY rowid DESC LIMIT 100) "
@@ -885,16 +888,17 @@ def suite_pace(project, suite, pieces):
     return measured(times), measured(preparations)
 
 
-# With stale statistics SQLite may scan checks. A set of run IDs keeps that to one scan.
-_LANDINGS = ("FROM checks WHERE kind='landing' AND run_id IN "
-             "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
+def _landings(db):
+    by_run, _, _ = _check_tables(db)
+    return (f"FROM {by_run} WHERE kind='landing' AND run_id IN "
+            "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
 
 
 def has_landing_check(repo):
     """Whether a finished run of `repo` has even one landing check."""
     try:
-        with contextlib.closing(_connect(readonly=True)) as connection:
-            return bool(connection.execute(f"SELECT 1 {_LANDINGS} LIMIT 1", (repo,)).fetchone())
+        with contextlib.closing(_connect(readonly=True)) as db:
+            return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
     except (OSError, sqlite3.Error):
         return False
 
@@ -904,9 +908,9 @@ def landing_checks(repo):
     named `repo`: a run going may be between a red and its re-run, and its suite's times are kept
     only as its whole list ends (`gate.run_done_when`)."""
     try:
-        with contextlib.closing(_connect(readonly=True)) as connection:
-            return connection.execute(
-                f"SELECT run_id, tree, command, exit {_LANDINGS}", (repo,)).fetchall()
+        with contextlib.closing(_connect(readonly=True)) as db:
+            return db.execute(
+                f"SELECT run_id, tree, command, exit {_landings(db)}", (repo,)).fetchall()
     except (OSError, sqlite3.Error):
         return []
 
