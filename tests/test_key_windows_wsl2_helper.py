@@ -34,17 +34,33 @@ rows = [["NAME", "VERSION"]] + [row.split() for row in (fake / "distros").read_t
 if words == ["--status"]: sys.exit(int(env("STATUS_RC", "0")))
 if words == ["-l", "-v"] and len(rows) == 1 and not env("LIST_EMPTY"): sys.exit(print("none") or 255)
 if words == ["-l", "-v"]: sys.stdout.buffer.write("".join(f"* {{n}}  Wird ausgeführt  {{v}}\\r\\n" for n, v in rows).encode("utf-16-le"))
-if words[:2] == ["--install", "-d"] and (v := env("INSTALL_VERSION", "2")): (fake / "distros").write_text(f"{{words[2]}} {{v}}\\n")
+if words == ["--install", "--help"]: sys.stdout.buffer.write(env("HELP", "  --name <Name>\\r\\n").encode(env("ENC", "utf-16-le")))
+if words[:2] == ["--install", "-d"] and (v := env("INSTALL_VERSION", "2")):
+    name = words[words.index("--name") + 1] if "--name" in words else words[2]
+    with open(fake / "distros", "a") as out: out.write(f"{{name}} {{v}}\\n")
 if words[0] == "--terminate": sys.exit(int(env("TERMINATE_RC", "0")))
 if "--exec" in words: (fake / "stdin").write_bytes(sys.stdin.buffer.read())
 """
-TASKS = ("function New-ScheduledTaskAction { \"$args\" }; function New-ScheduledTaskTrigger {}; function New-ScheduledTaskSettingsSet {}; "
-         "function Register-ScheduledTask { if ($env:FAIL -eq 'register') { Write-Error no }; Write-Host $args }; function Start-ScheduledTask { if ($env:FAIL -eq 'start') { Write-Error no } }; ")
-MADE = ["--status", "-l -v", "--set-default-version 2", "--install -d Debian --no-launch", "-l -v", "-d Debian -u root --exec sh -e -s -- ak", "--terminate Debian"]
+TASKS = """
+function New-ScheduledTaskAction { "$args" }
+function New-ScheduledTaskTrigger { "$args" }
+function New-ScheduledTaskSettingsSet {}
+function Register-ScheduledTask($TaskName, $Action, $Trigger, $Settings, [switch]$Force) {
+    Write-Host "register $TaskName $Action $Trigger"
+    if ($env:FAIL -eq 'register' -or ($env:FAIL -eq 'boot' -and $Trigger -contains '-AtStartup')) { Write-Error no }
+}
+function Start-ScheduledTask { Write-Host "start $args"; if ($env:FAIL -eq 'start') { Write-Error no } }
+"""
+LIST = ["--status", "-l -v"]
+CREATE = LIST + ["--install --help", "--set-default-version 2", "--install -d Debian --name ak --no-launch", "-l -v"]
+
+
+def provision_calls(distro="ak", drive="c"):
+    return [f"-d {distro} -u root --exec sh -e -s -- ak {drive}", f"--terminate {distro}"]
 
 
 class WindowsMachine(unittest.TestCase):
-    def provision(self, files=(), script=PROVISION, words=("/bin/sh", "-e", "-s", "--", "ak"), **env):
+    def provision(self, files=(), script=PROVISION, words=("/bin/sh", "-e", "-s", "--", "ak", "d"), **env):
         """`script` run as `words` where sudo, curl and systemctl are, /sbin/init not, and `files`, a "-> "
         text a link, its /etc and /sbin $ROOT's: its run, its stand-ins' words, the files and directories after."""
         self.root = root = Path(tempfile.mkdtemp(), "a machine"); self.addCleanup(shutil.rmtree, root.parent)
@@ -52,8 +68,11 @@ class WindowsMachine(unittest.TestCase):
         (root / "log").write_text(""); (root / "standin").write_text(STANDIN); (root / "standin").chmod(0o755)
         for name in ("sudo", "curl", "systemctl", "id", "getent", "useradd", "usermod", "userdel", "chmod", "apt-get"):
             (root / "bin" / name).symlink_to(root / "standin")
-        for name in ("mktemp", "mv", "mkdir", "rm", "cat", "sh"): (root / "bin" / name).symlink_to(shutil.which(name))
-        for path, text in dict(files).items(): (root / path).symlink_to(text[3:]) if text.startswith("-> ") else (root / path).write_text(text)
+        for name in ("mktemp", "mv", "mkdir", "rm", "cat", "sh", "awk"): (root / "bin" / name).symlink_to(shutil.which(name))
+        for path, text in dict(files).items():
+            if text == []: (root / path).mkdir()
+            elif text.startswith("-> "): (root / path).symlink_to(text[3:])
+            else: (root / path).write_text(text)
         ran = subprocess.run(words, input=script.replace("/etc/", "$ROOT/etc/").replace("/sbin/", "$ROOT/sbin/"), capture_output=True,
                              text=True, env={"PATH": str(root / "bin"), "ROOT": str(root), "REAL_CHMOD": shutil.which("chmod"), **env})
         return ran, (root / "log").read_text(), {str(p.relative_to(root)): "-> " + os.readlink(p) if p.is_symlink() else os.listdir(p)
@@ -62,26 +81,40 @@ class WindowsMachine(unittest.TestCase):
     def test_a_new_debian_gets_systemd_its_account_and_wsl_conf(self):
         ran, log, files = self.provision()
         self.assertEqual((ran.returncode, files), (0, {"etc/sudoers.d/ak": "ak ALL=(ALL:ALL) NOPASSWD: ALL\n",
-                                                       "etc/wsl.conf": "[boot]\nsystemd=true\n", "passwd/ak": AK}), ran.stderr)
-        self.assertEqual([oct((self.root / "etc" / p).stat().st_mode & 0o777) for p in ("sudoers.d/ak", "wsl.conf")], ["0o440", "0o644"])
+                                                       "etc/wsl.conf": "[boot]\nsystemd=true\n", "passwd/ak": AK, "etc/ak-host-drive": "/mnt/d\n"}), ran.stderr)
+        self.assertEqual([oct((self.root / "etc" / p).stat().st_mode & 0o777) for p in ("sudoers.d/ak", "wsl.conf", "ak-host-drive")], ["0o440", "0o644", "0o644"])
         self.assertEqual([w in log for w in ("apt-get install -y sudo curl systemd-sysv", "useradd -m -s /bin/bash ak", "usermod -aG sudo ak")], [True] * 3)
+
+    def test_existing_config_must_enable_systemd_and_only_the_drive_is_replaced(self):
+        ready = {"passwd/ak": AK, "etc/sudoers.d/ak": "kept\n", "sbin/init": "", "etc/ak-host-drive": "/mnt/c\n"}
+        for conf in ("[boot]\nsystemd=true\n[user]\ndefault=me\n", " [boot] ; init\n\n systemd = TrUe # yes\n"):
+            files = {**ready, "etc/wsl.conf": conf}
+            ran, log, after = self.provision(files)
+            self.assertEqual((ran.returncode, log.splitlines()[:2], after),
+                             (0, ["id -u ak", "getent passwd ak"], {**files, "etc/ak-host-drive": "/mnt/d\n"}), ran.stderr)
+        for conf in ("", [], "-> elsewhere", "-> valid", "systemd=true\n[boot]\n", "[boot]\n#systemd=true\n; systemd=true",
+                     "[boot]\n[user]\nsystemd=true", "[boot]\nsystemd=false", "[boot]\nsystemd=trueish"):
+            files = {"etc/wsl.conf": conf, "etc/valid": "[boot]\nsystemd=true\n"}
+            ran, log, after = self.provision(files)
+            self.assertEqual((ran.returncode, log, after), (1, "", files), conf)
+            self.assertIn("[boot]\nsystemd=true", ran.stderr)
+        for record, env in (("-> wsl.conf", {}), ("/mnt/c\n", {"FAIL_CHMOD": "ak-host-drive"})):
+            files = {**ready, "etc/wsl.conf": "[boot]\nsystemd=true\n", "etc/ak-host-drive": record}
+            ran, _, after = self.provision(files, **env)
+            self.assertEqual((ran.returncode, after), (1, files), ran.stderr)
 
     def test_what_is_there_stays_and_what_fails_or_finds_its_name_taken_leaves_all_but_another_s_file_as_it_was(self):
         readme, mine, theirs = {"etc/sudoers.d/README": "x\n"}, {"passwd/ak": AK}, "theirs\n"
-        kept = {**mine, "etc/sudoers.d/ak": "kept\n"}
-        ran, log, after = self.provision(ready := {**kept, "etc/wsl.conf": "[boot]\nsystemd=true\n[user]\ndefault=me\n", "sbin/init": ""})
-        self.assertEqual((ran.returncode, log, after), (0, "id -u ak\ngetent passwd ak\n", ready), ran.stderr)
-        for files, env, failed, made, other in (
-                ({**kept, "etc/wsl.conf": "-> elsewhere"}, {}, False, False, {}),
-                (readme, {"USERMOD_RC": "1"}, True, True, {}), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, True, {}),
-                (readme, {"RACE": "sudoers.d/ak"}, True, True, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, True, {"etc/sudoers.d/ak": []}),
-                ({"etc/sudoers.d/ak": "stale\n"}, {}, True, False, {}), ({"etc/sudoers.d/ak": "-> elsewhere"}, {}, True, False, {}),
-                *(({"passwd/ak": f"ak:x:{entry}\n"}, {}, True, False, {}) for entry in (
+        for files, env, made, other in (
+                (readme, {"USERMOD_RC": "1"}, True, {}), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, {}),
+                (readme, {"RACE": "sudoers.d/ak"}, True, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, {"etc/sudoers.d/ak": []}),
+                ({"etc/sudoers.d/ak": "stale\n"}, {}, False, {}), ({"etc/sudoers.d/ak": "-> elsewhere"}, {}, False, {}),
+                *(({"passwd/ak": f"ak:x:{entry}\n"}, {}, False, {}) for entry in (
                     "999:999::/var/lib/ak:/bin/bash", "60000:60000::/home/ak:/bin/sh", "1000:1000::/home/ak:/usr/sbin/nologin", "1000:1000::/home/ak:/bin/false")),
-                (mine, {"FAIL_CHMOD": "wsl.conf"}, True, False, {}),
-                (mine, {"RACE": "wsl.conf"}, True, False, {"etc/wsl.conf": theirs}), (mine, {"RACE": "wsl.conf/"}, True, False, {"etc/wsl.conf": []})):
+                (mine, {"FAIL_CHMOD": "wsl.conf"}, False, {}),
+                (mine, {"RACE": "wsl.conf"}, False, {"etc/wsl.conf": theirs}), (mine, {"RACE": "wsl.conf/"}, False, {"etc/wsl.conf": []})):
             ran, log, after = self.provision(files, **env)   # a new account is undone whole
-            self.assertEqual((ran.returncode != 0, after, "useradd" in log, "userdel -r ak" in log), (failed, {**files, **other}, made, made), (env, ran.stderr))
+            self.assertEqual((ran.returncode != 0, after, "useradd" in log, "userdel -r ak" in log), (True, {**files, **other}, made, made), (env, ran.stderr))
         self.assertIn("run userdel -r ak", self.provision(FAIL_CHMOD="sudoers.d", USERDEL_RC="1")[0].stderr)
         bash, got = (shutil.which("bash"), "--noprofile", "-ls", "--", "https://acme.example/install"), "curl -fsSL https://acme.example/install\n"
         self.assertEqual([(ran.returncode, log) for ran, log, _ in (self.provision(script=INSTALL, words=bash, **env) for env in ({}, {"CURL_RC": "22"}))],
@@ -116,25 +149,40 @@ class WindowsMachine(unittest.TestCase):
             'Install-AkInWsl Debian ak "https://acme.example/`n"', 'Ensure-WslKeepAlive "Debian`n"']
         ran, log = self.ps("".join(f"try {{ {c}; 'taken' }} catch {{ 'refused' }}; " for c in bad))
         self.assertEqual((ran.stdout.split(), log), (["refused"] * len(bad), []))
-        named = lambda distro: [m.replace("Debian", distro) for m in MADE[:2] + MADE[5:]]
+        made = CREATE + provision_calls()
+        debian = LIST + ["--set-default-version 2", "--install -d Debian --no-launch", "-l -v"] + provision_calls("Debian")
         # Windows PowerShell's process writer would start Install-AkInWsl's script with this BOM; the caller keeps its encoding and input.
         install = "[Console]::InputEncoding = [Text.Encoding]::UTF8; $a = [Console]::ReadLine(); try { Install-AkInWsl } finally { [Console]::InputEncoding.GetPreamble().Length; $a; [Console]::ReadLine() }"
         for code, distros, env, code_said, calls, stdin in (
                 ("Ensure-WslDistro", "", {"STATUS_RC": "1"}, (0, "reboot-needed"), ["--status", "--install --no-distribution"], None),
-                ("Ensure-WslDistro", "", {}, (0, "ready"), MADE, PROVISION.encode()),
-                ("Ensure-WslDistro", "", {"LIST_EMPTY": "1"}, (0, "ready"), MADE, PROVISION.encode()),
-                ("Ensure-WslDistro kernel-missing", "Debian 1\nkernel-missing 2\n", {}, (0, "ready"), named("kernel-missing"), None),
-                ("Ensure-WslDistro NAME", "NAME 2\n", {}, (0, "ready"), named("NAME"), None),
-                ("Ensure-WslDistro", "Debian 1\n", {}, (1, "`wsl --set-version Debian 2`"), MADE[:2], None),
-                ("Ensure-WslDistro", "", {"INSTALL_VERSION": "1"}, (1, "`wsl --set-version Debian 2`"), MADE[:5], None),
-                ("Ensure-WslDistro", "", {"INSTALL_VERSION": ""}, (1, "registered no Debian"), MADE[:5], None),
-                ("Ensure-WslDistro", "Debian 2\n", {"TERMINATE_RC": "1"}, (1, "--terminate Debian exited 1"), MADE[:2] + MADE[5:], None),
-                (install, "", {}, (0, "3\nacme\nacme-dev\n"), ["-d Debian -u ak --exec bash -ls -- https://agorsy.com/install"], b'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'),
-                (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None),
-                ("Ensure-WslKeepAlive", "", {}, (0, '-d Debian --exec sh -c "exec sleep infinity"'), [], None)):
+                ("Ensure-WslDistro", "", {}, (0, "ready"), made, PROVISION.encode()),
+                ("Ensure-WslDistro", "", {"LIST_EMPTY": "1"}, (0, "ready"), made, PROVISION.encode()),
+                ("Ensure-WslDistro", "Debian 2\n", {"LOCALAPPDATA": r"D:\app", "USERPROFILE": r"C:\me", "ENC": "utf-8"},
+                 (0, "ready"), CREATE + provision_calls(drive="d"), PROVISION.encode()),
+                ("Ensure-WslDistro", "Debian 2\n", {"HELP": "--no-launch"}, (1, "wsl --update"), LIST + ["--install --help"], None),
+                ("Ensure-WslDistro Debian", "", {"HELP": ""}, (0, "ready"), debian, None),
+                ("Ensure-WslDistro kernel-missing", "Debian 1\nkernel-missing 2\n", {"LOCALAPPDATA": "bad", "USERPROFILE": r"F:\me"},
+                 (0, "ready"), LIST + provision_calls("kernel-missing", "f"), None),
+                ("Ensure-WslDistro NAME", "NAME 2\n", {}, (0, "ready"), LIST + provision_calls("NAME"), None),
+                ("Ensure-WslDistro", "ak 1\n", {}, (1, "`wsl --set-version ak 2`"), LIST, None),
+                ("Ensure-WslDistro", "", {"INSTALL_VERSION": "1"}, (1, "`wsl --set-version ak 2`"), CREATE, None),
+                ("Ensure-WslDistro", "", {"INSTALL_VERSION": ""}, (1, "registered no ak"), CREATE, None),
+                ("Ensure-WslDistro", "ak 2\n", {"TERMINATE_RC": "1"}, (1, "--terminate ak exited 1"), LIST + provision_calls(), None),
+                (install, "", {}, (0, "3\nacme\nacme-dev\n"), ["-d ak -u ak --exec bash -ls -- https://agorsy.com/install"], b'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'),
+                (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None)):
             ran, log = self.ps(code, distros, **env)
             self.assertEqual((ran.returncode, code_said[1] in ran.stdout, log, stdin and (self.tmp / "stdin").read_bytes()),
                              (code_said[0], True, calls, stdin), ran.stdout)
+        action = 'register agentkit-wsl-keepalive -Execute wsl.exe -Argument -d ak --exec sh -c "exec sleep infinity" '
+        logon = r"-AtLogOn -User acme\me"
+        for fail in ("", "boot"):
+            ran, _ = self.ps("Ensure-WslKeepAlive", FAIL=fail, USERDOMAIN="acme", USERNAME="me")
+            lines = ran.stdout.splitlines()
+            self.assertEqual((ran.returncode, lines[0], lines[-1]), (0, action + "-AtStartup " + logon, "start agentkit-wsl-keepalive"), ran.stdout)
+            self.assertEqual(len(lines), 4 if fail else 2)
+            if fail:
+                self.assertEqual(lines[1], action + logon)
+                self.assertIn("Administrator", lines[2])
         self.assertEqual([self.ps("Ensure-WslKeepAlive", FAIL=step)[0].returncode for step in ("register", "start")], [1, 1])
 
 
