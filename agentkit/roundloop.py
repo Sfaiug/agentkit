@@ -358,6 +358,13 @@ def needs_base_proof(lp):
     return lp.state.get("base_proof") == "owed"
 
 
+def record_base_proof(lp, why):
+    lp.state["base_proof_note"] = why or None
+    if not why:
+        lp.state["base_proof"] = "proven"
+    lp.save()
+
+
 def own_checks(lp):
     """What judges this change each round: the task's per-round checks as the gate runs them
     -- `with_suite` has already moved any line that is the declared suite to landing -- less
@@ -1264,7 +1271,7 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
         if lp.state.get("review_pr"):
             restore_review_checkout(lp, "tests")
         if action:
-            action()
+            record_base_proof(lp, action())
         validation = getattr(lp, "validation", {})
         if not lp.scratch:
             ok = (ok and validation == gitcall.commit_identity(lp.wt)
@@ -1719,11 +1726,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
 
     if proof is not None:
         # Join before saving any verdict: a death while waiting must resume the proof too.
-        why = proof()
-        lp.state["base_proof_note"] = why or None
-        if not why:
-            lp.state["base_proof"] = "proven"
-        lp.save()
+        record_base_proof(lp, proof())
 
     def moved():
         """Whether the checkout no longer holds the commit verified and reviewed, clean."""

@@ -668,5 +668,30 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertIn("did not finish on base", text)
         self.assertEqual(record.read_state(self.directory)["base_proof"], "owed")
 
+    def test_a_no_review_run_records_its_base_proof_outcome(self):
+        self.fixed()
+        cases = (
+            ("test -f keep.txt", "owed",
+             f"base proof: none shown (every check passes on base {self.base[:12]}"),
+            ("grep -q 'if items' broken.py", "proven",
+             "base proof: a check fails on the old code and passes with this change"),
+        )
+        for check, expected_proof, expected_line in cases:
+            with self.subTest(check=check):
+                lp = self.loop([check])
+                lp.state["reviewers"] = []
+                ok, log = run.verify_work(lp)
+                self.assertTrue(ok, log)
+                verdict = roundloop.review(lp, "", ok, log)
+                state = record.read_state(self.directory)
+                self.assertEqual(verdict, "PASS")
+                self.assertTrue(state["review"]["no_review"])
+                self.assertEqual(state["base_proof"], expected_proof)
+                line = prompts.base_proof_line(state)
+                self.assertTrue(line.startswith(expected_line), line)
+                self.assertIn(line, deliver.pr_body(state))
+                if expected_proof == "proven":
+                    self.assertIsNone(state["base_proof_note"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
