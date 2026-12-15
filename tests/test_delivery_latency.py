@@ -25,9 +25,10 @@ LIVE_RUN = ("INSERT INTO runs (run_id, started_at, final_state, live_at) "     #
             "VALUES ('fix-api', 1000, 'pass', 1010)")
 
 
-def snapshot(*absent):
+def snapshot(*absent, encoding="UTF-8"):
     """A history snapshot with every column but those `absent` names, as an older install's."""
     db = sqlite3.connect(":memory:")
+    db.execute(f"PRAGMA encoding = '{encoding}'")
     for table, (schema, migrations) in TABLES.items():
         db.execute(schema)
         for name, kind in migrations:
@@ -47,8 +48,8 @@ def approve(db, run_id, at, head=ONE, verdict="PASS"):
                "VALUES (?, ?, ?, ?, ?)", (run_id, f"reviewer-{next(REVIEW_IDS)}", verdict, at, head))
 
 
-def acme():
-    db = snapshot()
+def acme(encoding="UTF-8"):
+    db = snapshot(encoding=encoding)
     # approved on an uppercase head, then its selected tests failed and the round overturned it,
     # a failed attempt's live moment no delivery; repaired on a new head
     run(db, "fix-api", 1050, state="fail", live=1150)
@@ -65,7 +66,7 @@ def acme():
     approve(db, "add-cache-4", 1250)
     run(db, "edge", 1000, change="", live=1060)  # approved at `since`, live at the minute
     approve(db, "edge", 1000)
-    run(db, "slow", 0, change="", live=1800)     # started at the epoch, live at five minutes
+    run(db, "slow", -30, change="", live=1800)   # started before the epoch, live at five minutes
     approve(db, "slow", 0)
     approve(db, "slow", 1500)
     run(db, "late", 2000, live=2010)            # approved at `until`
@@ -94,10 +95,12 @@ def acme():
 
 class Measure(unittest.TestCase):
     def test_each_change_counts_once_from_its_first_approval_to_live(self):
-        self.assertEqual(measure(acme(), SINCE, UNTIL, NOW, project="acme-1"), {
-            "latencies": [40, 60, 120, 300], "unfinished": [300, 800],
-            "completed": {"count": 4, "median": 90, "p90": 300, "p95": 300, "max": 300},
-            "deadlines": {60: {"mature": 6, "live": 2}, 300: {"mature": 5, "live": 3}}})
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with self.subTest(encoding):
+                self.assertEqual(measure(acme(encoding), SINCE, UNTIL, NOW, project="acme-1"), {
+                    "latencies": [40, 60, 120, 300], "unfinished": [300, 800],
+                    "completed": {"count": 4, "median": 90, "p90": 300, "p95": 300, "max": 300},
+                    "deadlines": {60: {"mature": 6, "live": 2}, 300: {"mature": 5, "live": 3}}})
 
     def test_evidence_counts_once_now_reaches_it(self):
         db = acme()

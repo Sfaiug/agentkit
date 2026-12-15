@@ -41,21 +41,21 @@ def measure(db, since, until, now, project=None):
     it, so `mature - live` missed it.  None where the snapshot cannot say: reviews keeping no
     approval times, or a project asked of runs keeping no repository.
 
-    An attempt is evidence only from a start at 0 or later: its approval on a nonzero 40 or 64
-    digit hex head at a positive moment from its start through `now`, and its live moment from
-    its start through `now` once it passed.  SQLite orders every number before any text or blob,
-    so `<= :now` refuses a time of either, and its text functions end a value at a NUL byte.
+    An attempt is evidence only from a finite start (SQLite reads 9e999 as infinity): its
+    approval on a nonzero 40 or 64 digit hex head at a positive moment from its start through
+    `now`, and its live moment from its start through `now` once it passed.  SQLite orders every
+    number before any text or blob, so `<= :now` refuses a time of either; `length` ends a value
+    at a NUL, where `trim` reads it whole in any encoding.
     """
     scope = " AND suite_repository_id = :project" if project is not None else ""
     try:
         rows = db.execute(
-            f"WITH attempts AS (SELECT * FROM runs WHERE started_at >= 0{scope}), "
+            f"WITH attempts AS (SELECT * FROM runs WHERE abs(started_at) < 9e999{scope}), "
             f"firsts AS (SELECT {CHANGE} AS id, MIN(reviews.approved_at) AS approved "
             "FROM attempts JOIN reviews USING (run_id) "
             "WHERE length(reviews.reviewed_head_sha) IN (40, 64) "
-            "AND NOT instr(CAST(reviews.reviewed_head_sha AS BLOB), X'00') "
-            "AND reviews.reviewed_head_sha NOT GLOB '*[^0-9a-fA-F]*' "
-            "AND reviews.reviewed_head_sha GLOB '*[1-9a-fA-F]*' AND reviews.approved_at > 0 "
+            "AND trim(reviews.reviewed_head_sha, '0123456789abcdefABCDEF') = '' "
+            "AND trim(reviews.reviewed_head_sha, '0') <> '' AND reviews.approved_at > 0 "
             "AND reviews.approved_at BETWEEN attempts.started_at AND :now GROUP BY id) "
             f"SELECT approved, (SELECT MIN(live_at) FROM attempts WHERE {CHANGE} = firsts.id "
             "AND final_state = 'pass' AND live_at >= firsts.approved "
