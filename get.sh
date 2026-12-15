@@ -72,9 +72,7 @@ main() {
     case $dir in ''|/|.|..|*/.|*/..|*'
 '*) die 'Invalid install directory.' ;; esac
     url=${AK_REPO_URL-https://agorsy.com/agentkit.git}
-    fallback=
-    if [ -z "${AK_REPO_URL+set}" ]; then fallback=https://github.com/Sfaiug/agentkit; fi
-    fallback=${AK_FALLBACK_REPO_URL-$fallback}
+    fallback=${AK_FALLBACK_REPO_URL-}
 
     fresh=false
     if [ ! -e "$dir/.git" ]; then
