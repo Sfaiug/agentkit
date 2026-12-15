@@ -434,33 +434,63 @@ def _owner(path):
     return messages, answered
 
 
+# Claude Code gives this refusal no apiError. Only the classified error needs the missing kind.
+SUBSCRIPTION_REFUSAL = (
+    "Claude Code can't use your Claude subscription, usually because a payment is past due · "
+    "Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), "
+    "or use an Anthropic API key instead")
+
+
 def error(record, cwd, conversation, kind=True):
     """The API error Claude Code recorded as that conversation's last message, "" where none
     ends it, or None where it has no transcript.
 
     A request that failed ends in an entry of its own, `isApiErrorMessage`, holding the text
     the seat showed and, on a line of its own after it unless `kind` is False, the typed kind
-    it records apart from those words (`apiError`), which change between releases; a prompt or
-    an answer after it is the conversation going on.  Its other entries -- titles, modes, queue
-    operations -- are bookkeeping and say neither.
+    it records apart from those words (`apiError`), which change between releases. A later
+    prompt, answer or owner interruption in this conversation supersedes the failure.
     """
     from . import last_entry
     path = transcript(record, cwd, conversation)
     if not path:
         return None
-    entry = last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
-    failed = entry if entry and entry.get("isApiErrorMessage") is True else {}
-    message = failed.get("message")
+
+    def message_here(entry):
+        if entry.get("type") == "assistant":
+            return not any(entry.get(key) for key in UNSAID)
+        # Claude marks both bookkeeping and prompts it starts itself as isMeta.
+        return not entry.get("isSidechain") and (begins(entry) or _interrupt(entry))
+
+    entry = last_entry(path, message_here)
+    if not entry or entry.get("type") != "assistant" or entry.get("isApiErrorMessage") is not True:
+        return ""
+    message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     parts = content if isinstance(content, list) else [{"text": content}]
-    typed = [{"text": failed.get("apiError")}] if kind else []
-    return "\n".join(part["text"] for part in [*parts, *typed]
-                     if isinstance(part, dict) and isinstance(part.get("text"), str)).strip()
+    words = [part["text"] for part in parts
+             if isinstance(part, dict) and isinstance(part.get("text"), str)]
+    if kind:
+        typed = entry.get("apiError")
+        if isinstance(typed, str):
+            words.append(typed)
+        elif typed is None and _text(parts) == SUBSCRIPTION_REFUSAL:
+            words.append("billing_error")
+    return "\n".join(words).strip()
 
 
 def error_words(record, cwd, conversation):
     """`error`'s words alone, without the kind it typed apart from them."""
     return error(record, cwd, conversation, kind=False)
+
+
+def _interrupt(entry):
+    if not entry or entry.get("type") != "user":
+        return None
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    parts = content if isinstance(content, list) else [{"text": content}]
+    return next((part["text"] for part in parts if isinstance(part, dict)
+                 and part.get("text") in INTERRUPTS), None)
 
 
 def interrupted(record, cwd, conversation):
@@ -469,11 +499,7 @@ def interrupted(record, cwd, conversation):
     from . import last_entry, user_message
     path = transcript(record, cwd, conversation)
     entry = path and last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
-    message = entry.get("message") if entry and entry.get("type") == "user" else None
-    content = message.get("content") if isinstance(message, dict) else None
-    parts = content if isinstance(content, list) else [{"text": content}]
-    said = next((part["text"] for part in parts if isinstance(part, dict)
-                 and part.get("text") in INTERRUPTS), None)
+    said = _interrupt(entry)
     kept = said and user_message(entry.get("timestamp"), said)
     return kept["at"] if kept else None
 

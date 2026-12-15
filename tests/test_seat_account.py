@@ -18,12 +18,14 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from agentkit import config, notify, orch, statusbar, usage, watch
 from fixtures import pane
+from test_seat_error_record import SUBSCRIPTION_REFUSAL, answer, api_error, prompt
 from agentkit.harness import claude, codex, muse, opencode
 from agentkit.usage import replenish
 from agentkit.worker import auth_ok
 
 NAME = "fix-api"
 CONVERSATION = "d6fae368-678c-444e-8032-9c5c5338c84e"
+READ = watch.recorded_error
 # Refusals over the empty input field their harness keeps drawn: a move waits for one empty.
 LIMIT = "Usage limit reached\n❯"
 CODEX_LIMIT = "You've hit your usage limit\n›"
@@ -72,9 +74,7 @@ class SeatAccount(unittest.TestCase):
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux))
         self.stack.enter_context(patch.object(statusbar, "dress"))
         self.stack.enter_context(patch.object(watch, "pane_text", side_effect=lambda _: self.pane))
-        # The refusals here are on the pane, as for a harness keeping no record; the stand-in
-        # transcript below is only what makes the conversation resumable.  What a harness's
-        # record says is tests/test_seat_error_record.py's.
+        # By default the pane holds the refusal and the transcript only makes it resumable.
         self.stack.enter_context(patch.object(watch, "recorded_error", return_value=None))
         self.pane = "❯"
         self.tty = self.root / "tty"    # the seat's terminal, last given keys an hour ago
@@ -198,6 +198,48 @@ class SeatAccount(unittest.TestCase):
         self.assertEqual((self.typed, cmd[-1]), ([], watch.ACCOUNT_LINE))
         self.tick()
         self.assertEqual(len(self.commands), 1)
+
+    def test_unusable_claude_subscription_moves_the_same_conversation_once(self):
+        self.stack.enter_context(patch.object(watch, "recorded_error", READ))
+        self.meters(20, 20)
+        self.cached(lambda providers: providers["anthropic"]["accounts"]["second"].update(
+            meters=[], error="unknown: HTTP 403 from api.example/usage"))
+        config.update_session(NAME, account="second", home_account="second")
+        (self.root / ".claude-second").mkdir()
+        (self.root / ".claude-second/projects").symlink_to(self.root / ".claude/projects")
+        transcript = claude.transcript_path(config.session_record(NAME), CONVERSATION)
+        entries = [prompt("Fix the API."), api_error(None, None, SUBSCRIPTION_REFUSAL)]
+        transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+        for delay in (0, watch.STALL_WAIT):
+            self.now += delay
+            self.tick()
+            watch.continue_turns(self.cfg, self.logs.append, accounts=True)
+            self.assertEqual(self.typed, [])
+            self.assertEqual(len(self.commands), 1)
+        cmd = self.commands[0]
+        self.assertIn("AGENTKIT_ACCOUNT=", cmd)
+        self.assertEqual(cmd[cmd.index("--resume") + 1], CONVERSATION)
+        self.assertEqual(cmd[-1], watch.ACCOUNT_LINE)
+        record = config.session_record(NAME)
+        self.assertEqual((record["account"], record["conversation"]), ("default", CONVERSATION))
+        accounts = usage.collect(self.cfg)["anthropic"]["accounts"]
+        self.assertTrue(accounts["second"]["exhausted"])
+        self.assertFalse(accounts["default"]["exhausted"])
+
+    def test_a_quoted_subscription_refusal_never_moves_or_continues_the_seat(self):
+        self.stack.enter_context(patch.object(watch, "recorded_error", READ))
+        config.plan_path(NAME).unlink()    # open work would itself ask for a continuation
+        self.meters(20, 20)
+        transcript = claude.transcript_path(config.session_record(NAME), CONVERSATION)
+        transcript.write_text(json.dumps(answer(SUBSCRIPTION_REFUSAL)) + "\n")
+        self.pane = f"● The message reads\n  \x1b[38;5;153m{SUBSCRIPTION_REFUSAL}\x1b[39m\n❯"
+        self.refusal_tick()
+        transcript.unlink()
+        self.meters(20, 20)
+        self.assertIsNone(watch.recorded_error("claude", NAME))
+        self.refusal_tick()
+        self.assertEqual((self.commands, self.typed), ([], []))
 
     def test_all_accounts_spent_reads_out_of_usage_with_reset_pages_nothing_and_keeps_provider(
             self):
