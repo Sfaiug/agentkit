@@ -87,22 +87,24 @@ if (Test-Path -LiteralPath $binAk -PathType Leaf) {
       $ok = ($LASTEXITCODE -eq 0)
     } catch {}
     if ($ok) {
-      # Pass $homeDir via AK_CLIENT_HOME; only override USERPROFILE for older checkouts that ignore it, never HOME.
+      # Pass $homeDir via AK_CLIENT_HOME so caller and child ssh keep their HOME/USERPROFILE;
+      # older checkouts that ignore AK_CLIENT_HOME still accept home= directly on client_hop.
       $hop = [IO.Path]::Combine($installDir, 'agentkit', 'client_hop.py')
       $legacyHop = $false
       try { $legacyHop = (Test-Path -LiteralPath $hop -PathType Leaf) -and -not ([IO.File]::ReadAllText($hop).Contains('AK_CLIENT_HOME')) } catch {}
       $rc = 1
       $prevHome = $env:AK_CLIENT_HOME
-      $prevProfile = $env:USERPROFILE
       try {
         $env:AK_CLIENT_HOME = $homeDir
-        if ($legacyHop) { $env:USERPROFILE = $homeDir }
         $global:LASTEXITCODE = 1
-        & $py.Source $binAk @args
+        if ($legacyHop) {
+          & $py.Source -c 'import os, pathlib, sys; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).resolve().parent.parent)); from agentkit import client_hop as h; a = sys.argv[2:]; s, r = (''attach'', a) if not a or a[0].startswith(''-'') else (a[0], a[1:]); p = os.environ[''AK_CLIENT_HOME'']; sys.exit(h.client_menu(h.server_alias(p), dry_run=bool(r), home=p) if s == ''attach'' and r in ([], [''--dry-run'']) else h.cli(a))' $binAk @args
+        } else {
+          & $py.Source $binAk @args
+        }
         $rc = $LASTEXITCODE
       } finally {
         $env:AK_CLIENT_HOME = $prevHome
-        if ($legacyHop) { $env:USERPROFILE = $prevProfile }
       }
       exit $rc
     }
