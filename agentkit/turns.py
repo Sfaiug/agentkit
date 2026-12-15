@@ -521,12 +521,9 @@ def first_lines(text, where):
 
 
 # A transient answer is what a person answers by typing `continue`: the same worker session
-# again, after 1, 5, 15, 30 and 60 minutes, then hourly, indefinitely.  The run stays
-# `running` throughout, so its session reads `working`, and never ends in `error` for one.
-TRANSIENT_BACKOFF = (60, 300, 900, 1800, 3600)
-
-
+# again, after 1, 5, 15 and 30 minutes, then hourly, indefinitely.
 TRANSIENT_HOURLY = 3600
+TRANSIENT_BACKOFF = (60, 300, 900, 1800, TRANSIENT_HOURLY)
 
 
 KILL_WINDOW = 60              # a second signal kill inside this many seconds parks the run
@@ -687,10 +684,12 @@ def cannot_run(code, text, stderr, out_dir=None, harness=None):
 
 def transient_wait(out_dir, delay):
     """Sleep out one transient wait of the turn writing into `out_dir` (`run_wait`)."""
-    run_wait(Path(out_dir).parent.parent, delay)
+    from . import retry_slot     # admission reaches turns
+    during = retry_slot.released if delay == TRANSIENT_HOURLY else None
+    run_wait(Path(out_dir).parent.parent, delay, during=during)
 
 
-def run_wait(run_dir, delay):
+def run_wait(run_dir, delay, *, during=None):
     """Sleep out `delay` seconds the run waits on something outside it, with its record saying
     until when.
 
@@ -701,17 +700,17 @@ def run_wait(run_dir, delay):
     starts that clock instead.  A turn with no run record above its round (a direct caller's)
     only sleeps.
     """
+    mark = None
     if (run_dir / "run.json").is_file():
         try:
-            with run_record.recovery_lock(run_dir):
-                state = run_record.read_state(run_dir)
-                if state and state.get("state") == "running":
-                    state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
-                    run_record.save_state(run_dir, state)
+            with run_record.record(run_dir) as state:
+                if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
+                    mark = state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
         except OSError:
-            pass            # an unwritten mark costs a stall rung, never the wait itself
+            mark = None     # an unwritten mark costs a stall rung, never the wait itself
     step = history.close_step(run_dir.name)     # the wait is no step's work
-    time.sleep(delay)
+    with during(run_dir, mark) if during and mark else nullcontext():
+        time.sleep(delay)
     history.open_step(run_dir.name, step)
 
 
