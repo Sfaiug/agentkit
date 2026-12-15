@@ -1,12 +1,13 @@
 """One runner-reported flake tied to the chosen check, its review and its merge."""
 
 from contextlib import closing
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import chosen_flakes, config, history, record
+from agentkit import chosen_flakes, config, history, look, record
 
 HEAD, MERGE, OLD = "a" * 40, "b" * 40, "c" * 40
 COMMAND = "sh suite.sh --all"
@@ -83,7 +84,7 @@ class ChosenFlakes(Sandbox):
         self.db.execute("DELETE FROM test_reds WHERE flaky=0")
         self.assertCountEqual(self.read(), [SEEN, ("x#1", RUN, "fix-api", HEAD, MERGE, 10010)])
 
-    def test_missing_and_replaced_receipts_and_changed_target(self):
+    def test_missing_or_ineligible_receipts(self):
         path = self.directory / "run.json"
         state = record.saved(self.directory)
         path.unlink()
@@ -91,18 +92,37 @@ class ChosenFlakes(Sandbox):
         path.write_text("{")
         self.assertEqual(self.read(), [])
         for changes in (dict(run_id="elsewhere"), dict(merged=1), dict(state="fail"), dict(on_target=True),
-                        dict(merge_sha=OLD), dict(review={"head_sha": HEAD}), dict(review=[]),
-                        dict(review={"passed_head_sha": OLD}), dict(checks_only=True), dict(reviewers=[]),
+                        dict(started_at=None), dict(started_at=9991), dict(started_at=-float("inf")),
+                        dict(finished_at=None), dict(finished_at=9999), dict(finished_at=10011),
+                        dict(finished_at=float("nan")), dict(started_at=True), dict(target=[]),
+                        dict(review=dict(state["review"], verdict="FAIL")),
+                        dict(review=dict(state["review"], done_when=False)),
+                        dict(night="2026-12-14T01:00:00Z", unattended=False, launched_session=None),
+                        dict(merge_sha=OLD), dict(verdict="FAIL"), dict(review=[]),
+                        dict(review=dict(state["review"], passed_head_sha=OLD)),
+                        dict(review=dict(head_sha=HEAD, verdict="PASS", done_when=True)),
+                        dict(checks_only=True), dict(reviewers=[]),
                         dict(repair={"flaky": True}), dict(unattended=True), dict(followup={"run": "fix"}),
                         dict(followups=["flaky: sh check failed, then passed on its re-run"]),
                         dict(followups=[{}]), dict(target="origin/next"), dict(base="origin/origin/main")):
             with self.subTest(changes=changes):
                 record.save_state(self.directory, {**state, **changes})
                 self.assertEqual(self.read(), [])
-        record.save_state(self.directory, dict(state, target="origin/next"))
-        self.assertEqual(self.read(), [])
-        self.assertEqual(self.read(target="next"), [SEEN])
-        record.save_state(self.directory, state)
+
+    def test_receipt_replaced_by_another_process_during_a_read_pass(self):
+        state = record.saved(self.directory)
+        with look.one_look():
+            self.assertEqual(self.read(), [SEEN])
+            replacement = self.directory / "run.tmp"
+            replacement.write_text(json.dumps(dict(state, target="origin/next")))
+            replacement.replace(self.directory / "run.json")
+            self.assertEqual(self.read(), [])
+            self.assertEqual(self.read(target="next"), [SEEN])
+
+    def test_each_observation_must_be_within_the_saved_run(self):
+        self.db.execute("INSERT INTO test_reds SELECT run_id, round, kind, tree, test, flaky, 10001 FROM test_reds")
+        state = record.saved(self.directory)
+        record.save_state(self.directory, dict(state, started_at=9990, finished_at=10000))
         self.assertEqual(self.read(), [SEEN])
 
     def test_unusable_history_never_opens_a_receipt(self):
@@ -111,6 +131,7 @@ class ChosenFlakes(Sandbox):
                            exit=[1, None], narrow=[1, None], rerun=[1, None],
                            started_at=[9991, None, -float("inf")], finished_at=[9989, 10001, None]),
             "runs": dict(change=["", " ", None, b"id"], final_state=["fail", None],
+                         started_at=[None, "bad", -float("inf"), 9991, 10020],
                          merge_sha=[None, "0" * 40, MERGE.upper(), MERGE[:-1], MERGE + "\0"],
                          finished_at=[9999, 10011, "bad", None, float("inf")]),
             "test_reds": dict(kind=["landing"], flaky=[0, None], at=[9999, "bad", None],
@@ -131,6 +152,8 @@ class ChosenFlakes(Sandbox):
     def test_malformed_text_does_not_hide_good_rows(self):
         self.db.execute("INSERT INTO test_reds SELECT run_id, round, kind, tree, CAST(X'80' AS TEXT), "
                         "flaky, at FROM test_reds")
+        self.assertEqual(self.read(), [SEEN])
+        self.db.text_factory = bytes
         self.assertEqual(self.read(), [SEEN])
 
     def test_missing_columns_give_no_evidence_or_migration(self):
