@@ -439,12 +439,14 @@ def _last_message(path):
     return path and last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
 
 
-def rules_out_stall(conversation):
-    """A kept transcript can disprove a pane stall, but its old errors alone cannot start one."""
+def rules_out_stall(conversation, line):
+    """A kept file may predate a rewrite. Only the answer on screen or a later prompt counts."""
     if conversation:
         with suppress(OSError):
             entry = _last_message(kept(conversation))
-            return entry is not None and entry.get("isApiErrorMessage") is not True
+            if entry:
+                return (entry.get("type") == "user"
+                        or line in " ".join((answer(entry) or "").lower().split()))
     return False
 
 

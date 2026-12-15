@@ -309,20 +309,37 @@ class SeatErrorRecord(unittest.TestCase):
                 self.auth.assert_not_called()
                 self.window.assert_not_called()
 
+    def kept_claude(self, entries, pane):
+        name = self.record("claude", entries, pane)
+        record = config.session_record(name)
+        thread = record["conversation"]
+        claude.keep(record, record["cwd"], thread)
+        claude.transcript_path(record, thread).unlink()
+        return name
+
     def test_kept_transcript_distinguishes_a_billing_notice_from_an_answer(self):
         refusal = failed("claude", "unknown", None, BILLING)
         for entries, text, spent in ((answered("claude", BILLING), BILLING, False),
+                                     (answered("claude", "Ready to test."), BILLING, True),
                                      (refusal + [prompt("continue")], BILLING, False),
                                      (refusal, "Done.", False), (refusal, BILLING, True)):
             with self.subTest(last=entries[-1]["type"], text=text, spent=spent):
-                name = self.record("claude", entries, f"● {text}\n❯")
-                record = config.session_record(name)
-                thread = record["conversation"]
-                claude.keep(record, record["cwd"], thread)
-                claude.transcript_path(record, thread).unlink()
+                name = self.kept_claude(entries, f"● {text}\n❯")
                 self.account(name)
                 self.assertEqual(self.marked, [("anthropic", None)] if spent else [])
                 self.assertEqual(self.typed, [])
+
+    def test_an_earlier_kept_answer_cannot_hide_a_new_refusal(self):
+        for text in (BILLING, "Usage limit reached"):
+            for pane in (f"● {text}\n❯", f"\x1b[38;5;210m● {text}\x1b[39m\n❯"):
+                with self.subTest(pane=pane):
+                    name = self.kept_claude(answered("claude", text), pane)
+                    config.record_hook_fact(name, {"session": name, "event": "StopFailure",
+                                                   "at": self.now - 1, "text": text})
+                    self.account(name)
+                    self.assertEqual(self.marked, [("anthropic", None)])
+                    config.write_latch(config.stop_path(name), {"turn": self.now})
+                    self.assertIsNone(watch.stalled_on("claude", pane, name, self.lines.append))
 
     def test_a_goal_stalled_on_a_recorded_error_is_resumed_by_its_own_command(self):
         # the record says why the turn failed, and the screen what starts the goal again

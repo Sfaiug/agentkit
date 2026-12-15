@@ -2318,23 +2318,26 @@ def stalled_on(harness, pane, session, log, *, recorded=...):
     last = lines[-1] if lines else ""
     block = config.manifest(harness).get("stall")
     coloured = isinstance(block, dict) and block.get("coloured") is True
+    said = " ".join(re.sub(r"^[^\w\s]+\s*", "", last).lower().split())
     if lines and coloured and SGR_SEQ.search(pane):
         drawn = [shown for raw, shown in zip(pane.splitlines(), in_colour(pane))
                  if strip_sgr(raw).strip()]      # the rows pane_tail keeps, in its order
         if drawn[-PANE_LINES:][len(lines) - 1] != " ".join(last.split()):
             last = ""
-    elif coloured:
-        said = re.sub(r"^[^\w\s]+\s*", "", last).lower()
-        if not any(said.startswith(mark.lower()) for mark in stalls(harness)):
-            last = ""
+    elif coloured and not any(said.startswith(mark.lower()) for mark in stalls(harness)):
+        last = ""
     if not any(says(last, mark) for mark in stalls(harness)):
         mark = next((mark for line in reversed(lines[:-1]) for mark in stalls(harness)
                      if says(line, mark)), None)
         if mark:
             log(f"{session}: ignored {mark!r}; newer line {lines[-1]!r} is not known chrome")
         return None
-    if orch.harness_plugin(harness).rules_out_stall(session):
-        return None
+    if orch.harness_plugin(harness).rules_out_stall(session, said):
+        # A failed turn can repeat the very words an earlier answer quoted.
+        _, event, words, when = hook_state(harness, hook_facts(session))
+        if (event not in marked_events(harness, "failed") or words.lower() != said
+                or prompted_since(session, when)):
+            return None
     # Quota and goal text can coexist. The quota policy must run before goal resume.
     outcome, word = failed_on(harness, lines)
     return (word if outcome in (SPENT, LIMITED)
