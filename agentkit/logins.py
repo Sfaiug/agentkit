@@ -40,18 +40,24 @@ def read():
     """{provider: {account: {email, ends, plan, checked_at}}}: email, ends and plan as last
     answered (absent until one is), checked_at when last asked, and `_answered`'s replaced_at
     and known where it keeps them; {} when nothing can be read."""
-    try:
-        return _read_for_update()
-    except OSError:
-        return {}
+    return _read_for_update() or {}
 
 
 def _read_for_update():
-    """A writer can replace a file it lacks permission to read, so let read errors stop it."""
+    """None tells writers to leave an unreadable record alone. A missing file starts empty."""
+    record = path()
     try:
-        data = json.loads(path().read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return {}
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        try:
+            record.lstat()    # a dangling link must survive until its target returns
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            pass
+        return None
+    except (OSError, ValueError, RecursionError):
+        return None
     return data if isinstance(data, dict) else {}
 
 
@@ -119,7 +125,10 @@ def refresh(cfg, now=None):
     """
     now = time.time() if now is None else now
     with _alone():
-        old, kept = _read_for_update(), {}
+        old = _read_for_update()
+        if old is None:
+            return {}
+        kept = {}
         for provider in cfg["providers"]:
             asker = harness(cfg, provider)
             for account in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]:
@@ -145,6 +154,8 @@ def renewed(cfg, provider, account, now=None):
         at = time.time()    # as it answered, before a read that can take its time
         if answer:
             kept = _read_for_update()
+            if kept is None:
+                return
             kept[provider] = {**_accounts(kept, provider), account: _answered(
                 _kept(kept, provider, account), answer, time.time() if now is None else now, at,
                 renewed=True)}
