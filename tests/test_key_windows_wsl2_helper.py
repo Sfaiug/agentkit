@@ -96,12 +96,14 @@ class WindowsMachine(unittest.TestCase):
         ready = {"passwd/ak": AK, "etc/sudoers.d/ak": "kept\n", "sbin/init": "", "etc/ak-host-drive": "/mnt/c\n"}
         for conf in ("[boot]\nsystemd=true\n[user]\ndefault=me\n", " [boot] # init\n; comment\n\n systemd = TrUe # yes\n",
                      "[boot]\r\ncommand=echo \\\r\nsystemd=true\r\n", "[boot]\r\nsystemd=tr\\\nue\r\n", "[boot]\rsystemd=true\r",
+                     "[boot]\n[]\nsystemd=true\n", "[boot]\n[ user ]\nsystemd=true\n", "[boot]\n[boot-extra]\nsystemd=true\n",
                      '[BOOT]\nSystemd="TRUE"\n', "[boot]\nsystemd=tr\\\nue\n", "[boot]\nsystemd=true\nsystemd=false\n"):
             files = {**ready, "etc/wsl.conf": conf}
             ran, log, after = self.provision(files)
             self.assertEqual((ran.returncode, after), (0, {**files, "etc/ak-host-drive": "/mnt/d\n"}), ran.stderr)
             self.assertRegex(log, rf"\Aid -u ak\ngetent passwd ak\nchmod 0644 {re.escape(str(self.root))}/etc/\.ak-host-drive\.\w+\n\Z")
         for conf in ("", [], "-> elsewhere", "-> valid", "systemd=true\n[boot]\n", "[boot]\n#systemd=true\n; systemd=true",
+                     "[boot]\r# disabled\rsystemd=true\r", "[boot] # disabled\rsystemd=true\n", "[boot]\rcommand=echo \\q\rsystemd=true\r",
                      "[boot]\n[user] ; copied\nsystemd=true\n", "[boot]\n[other_section]\nsystemd=true\n",
                      "[boot] ; init\nsystemd=true", "[boot]\nsystemd=true ; init", "[boot]\nsystemd=false\nsystemd=true",
                      "[boot]\ncommand=echo \\\nsystemd=true", '[boot]\nsystemd="true#no"', '[boot]\nsystemd="true "',
@@ -117,16 +119,17 @@ class WindowsMachine(unittest.TestCase):
 
     def test_what_is_there_stays_and_what_fails_or_finds_its_name_taken_leaves_all_but_another_s_file_as_it_was(self):
         readme, mine, theirs = {"etc/sudoers.d/README": "x\n"}, {"passwd/ak": AK}, "theirs\n"
-        for files, env, made, other in (
-                (readme, {"USERMOD_RC": "1"}, True, {}), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, {}),
-                (readme, {"RACE": "sudoers.d/ak"}, True, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, {"etc/sudoers.d/ak": []}),
-                ({"etc/sudoers.d/ak": "stale\n"}, {}, False, {}), ({"etc/sudoers.d/ak": "-> elsewhere"}, {}, False, {}),
-                *(({"passwd/ak": f"ak:x:{entry}\n"}, {}, False, {}) for entry in (
+        for files, env, failed, made, other in (
+                (mine, {}, False, False, {"etc/wsl.conf": "[boot]\nsystemd=true\n", "etc/ak-host-drive": "/mnt/d\n"}),
+                (readme, {"USERMOD_RC": "1"}, True, True, {}), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, True, {}),
+                (readme, {"RACE": "sudoers.d/ak"}, True, True, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, True, {"etc/sudoers.d/ak": []}),
+                ({"etc/sudoers.d/ak": "stale\n"}, {}, True, False, {}), ({"etc/sudoers.d/ak": "-> elsewhere"}, {}, True, False, {}),
+                *(({"passwd/ak": f"ak:x:{entry}\n"}, {}, True, False, {}) for entry in (
                     "999:999::/var/lib/ak:/bin/bash", "60000:60000::/home/ak:/bin/sh", "1000:1000::/home/ak:/usr/sbin/nologin", "1000:1000::/home/ak:/bin/false")),
-                (mine, {"FAIL_CHMOD": "wsl.conf"}, False, {}),
-                (mine, {"RACE": "wsl.conf"}, False, {"etc/wsl.conf": theirs}), (mine, {"RACE": "wsl.conf/"}, False, {"etc/wsl.conf": []})):
+                (mine, {"FAIL_CHMOD": "wsl.conf"}, True, False, {}),
+                (mine, {"RACE": "wsl.conf"}, True, False, {"etc/wsl.conf": theirs}), (mine, {"RACE": "wsl.conf/"}, True, False, {"etc/wsl.conf": []})):
             ran, log, after = self.provision(files, **env)   # a new account is undone whole
-            self.assertEqual((ran.returncode != 0, after, "useradd" in log, "userdel -r ak" in log), (True, {**files, **other}, made, made), (env, ran.stderr))
+            self.assertEqual((ran.returncode != 0, after, "useradd" in log, "userdel -r ak" in log), (failed, {**files, **other}, made, made), (env, ran.stderr))
         self.assertIn("run userdel -r ak", self.provision(FAIL_CHMOD="sudoers.d", USERDEL_RC="1")[0].stderr)
         bash, got = (shutil.which("bash"), "--noprofile", "-ls", "--", "https://acme.example/install"), "curl -fsSL https://acme.example/install\n"
         self.assertEqual([(ran.returncode, log) for ran, log, _ in (self.provision(script=INSTALL, words=bash, **env) for env in ({}, {"CURL_RC": "22"}))],

@@ -36,13 +36,10 @@ function Test-WslInstallName {
   $depth = $null
   foreach ($line in $usage) {
     if ($line -cnotmatch '^(\s*)(--[\w-]+)(?:[,\s]|$)') { continue }
-    if ($Matches[2] -ceq '--install') {
-      $depth = $Matches[1].Length
-      if ($line -cmatch $nameOption) { return $true }
-    } elseif ($null -ne $depth) {
-      if ($Matches[1].Length -le $depth) { break }
-      if ($Matches[2] -ceq '--name') { return $true }
-    }
+    if ($Matches[2] -ceq '--install') { $depth = $Matches[1].Length }
+    elseif ($null -eq $depth) { continue }
+    elseif ($Matches[1].Length -le $depth) { break }
+    if ($line -cmatch $nameOption) { return $true }
   }
   return $false
 }
@@ -113,29 +110,38 @@ conf="/etc/wsl.conf"
 create_conf=false
 if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
   create_conf=true
-elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk -v RS='\r' -F '\n' '
-  # A backslash can join lines across LF, never across CR or CRLF.
-  { for (n = 1; n <= NF; n++) parse($n) }
-  function parse(line) {
-    sub(/^[ \t]+/, "", line)
-    if (line ~ /^\[/) boot = (tolower(line) ~ /^\[boot\][ \t]*(#.*)?$/)
-    if (line !~ /^[[:alpha:]][[:alnum:]]*[ \t]*=/) return
-    systemd = boot && tolower(line) ~ /^systemd[ \t]*=/
+elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk -F '\r' '
+  # Comments and invalid lines skip to LF. Only LF can continue a value.
+  { for (n = 1; n <= NF; n++) {
+    line = $n; sub(/^[ \t]+/, "", line)
+    if (!length(line)) continue
+    if (match(line, /^\[[[:alpha:]][[:alnum:]]*/)) {
+      # WSL replaces the name immediately but commits its length only after a valid header.
+      section = tolower(substr(line, 2, RLENGTH - 1))
+      if (substr(line, RLENGTH + 1) !~ /^\][ \t]*(#|$)/) next
+      width = length(section)
+      if (line ~ /#/) next
+      continue
+    }
+    if (line !~ /^[[:alpha:]][[:alnum:]]*[ \t]*=/) next
+    systemd = width == length("boot") && section ~ /^boot/ && tolower(line) ~ /^systemd[ \t]*=/
     sub(/^[^=]*=[ \t]*/, "", line)
     value = ""; quoted = last = 0
     for (i = 1; i <= length(line); i++) {
       c = substr(line, i, 1)
       if (c == "#" && !quoted) break
-      if (c == "\\") {
-        if (i == length(line)) { if (++n > NF) return; line = $n; i = 0; continue }
-        if (substr(line, ++i, 1) !~ /[\\"bnt]/) return
+      if (c == "\\" && i == length(line)) {
+        if (n < NF || (getline) <= 0) next
+        n = 1; line = $1; i = 0; last = length(value); continue
       }
+      if (c == "\\" && substr(line, ++i, 1) !~ /[\\"bnt]/) next
       if (c == "\"") quoted = !quoted
       else value = value c
       if (c !~ /[ \t]/) last = length(value)
     }
     if (systemd && !quoted) { enabled = (tolower(substr(value, 1, last)) == "true"); exit }
-  }
+    if (quoted || i <= length(line)) next
+  } }
   END { exit !enabled }
 ' "$conf"; then
   printf 'windows-machine: enable systemd in a regular /etc/wsl.conf file with:\n[boot]\nsystemd=true\n' >&2
