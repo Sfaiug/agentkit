@@ -10,7 +10,6 @@ fakes of tests/fixtures/fakeadapter.py, judged by the screen.  The terminal has 
 (NO_COLOR).  This test fails against `/bin/false`.
 """
 
-import re
 import sys
 from pathlib import Path
 import textwrap
@@ -27,7 +26,8 @@ MODELS = {"bolt": {"harness": "claude", "effort": "max"},
           "crux": {"harness": "codex", "effort": "medium"}}
 
 # Three tasks and an orchestrator's own change. Only fix-cache took extra rounds, three
-# past its recorded limit of one.
+# past its recorded limit of one. fix-docs' five first-review issues stay under the rescoping
+# threshold: its `in all` row marked `at or over` would leave 100 cells no room for the bars.
 RUNS = [run("fix-api", 1, first_review_lines=40),
         run("fix-cache", 2, first_review_lines=350, rounds_used=4,
             policy='{"review_rounds": 1, "extra_rounds": 3}'),
@@ -35,7 +35,7 @@ RUNS = [run("fix-api", 1, first_review_lines=40),
         run("pr-api", 1, kind="seat PR", change="acme/api#1", first_review_lines=60)]
 REVIEWS = [("fix-api", 1, "medium"), ("fix-cache", 1, "medium", "FAIL", 2),
            ("fix-cache", 2, "medium", "FAIL", 1), ("fix-cache", 3, "medium", "FAIL", 1),
-           ("fix-cache", 4, "medium"), ("fix-docs", 1, "medium", "FAIL", 7)]
+           ("fix-cache", 4, "medium"), ("fix-docs", 1, "medium", "FAIL", 5)]
 # Each limit with a table, in the page's order: its row, ak's default, what it means, its
 # table's heading, what off does, and its table over RUNS at the default
 LIMITS = {
@@ -78,11 +78,10 @@ LIMITS = {
         ["issues  tasks       merged               building  reviewing  own tests  waiting  usage",
          "0           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
          "2           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
-         "7           1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  at or over  in all"])}
+         "5           1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  in all"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
 TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
              "whoever planned")
-WIDTH = 110     # cells keeping every table's bars beside its marks
 
 
 def stands(key, held, runs=True, table=None):
@@ -94,8 +93,8 @@ def stands(key, held, runs=True, table=None):
         table = sample
     lit = f"› {name:<{max(map(len, ROWS))}}  {'off' if held == 0 else f'◂ {held} ▸'}"
     if held == 0 and key != "extra_rounds":
-        table = [re.sub("  (at or )?over", "", line) for line in table]
-    said = [*textwrap.wrap(meaning, WIDTH - 2), *[off] * (held == 0), "",
+        table = [line.removesuffix("over").rstrip() for line in table]
+    said = [*textwrap.wrap(meaning, 98), *[off] * (held == 0), "",
             f"{heading} · {'last 30 days' if runs else 'none yet'}", *["", *table] * runs]
     if key != "orchestrator_lines":
         said += ["", TASK_NOTE]
@@ -125,7 +124,7 @@ class EvidenceIsItsTable(unittest.TestCase):
         """`config · limits` from `c` over a config.toml setting `key` to `held`, in a window of
         its own, the pointer on its row."""
         akconfig.write(self.home, MODELS, settings={key: held})
-        term = Terminal(self.home, size=(WIDTH, 40), env={"NO_COLOR": "1"})
+        term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
