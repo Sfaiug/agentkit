@@ -9811,6 +9811,12 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             if not st.get("live_at") or deployed and not passed:
                 return "pending", None, None
         else:
+            if "output" not in health:
+                # Never synthesize a failure without an observed failed probe; still discover a
+                # late deployment once so it opens a fresh observation window.
+                if st.get("deployed") and not st.get("deployed_at") and not dry_run:
+                    after_merge_deployed(run_dir, st, key, sha, now, probes)
+                return None
             # One typed line: a line break would reach the seat as Enter and send half of it.
             if st.get("deployed") and not dry_run:
                 after_merge_deployed(run_dir, st, key, sha, now, probes)
