@@ -1,8 +1,12 @@
 """Which test files cost a piece of a clean split, and which versions the suite measured."""
 
+from fractions import Fraction
+import hashlib
+from pathlib import PurePosixPath
 import re
+import subprocess
 
-from . import config, gitcall
+from . import gitcall
 
 
 def _file(name):
@@ -12,37 +16,63 @@ def _file(name):
 
 def expensive(cwd, tree, report):
     """(File, blob, seconds) in descending cost, or None if the evidence is unavailable."""
-    if report is None or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree or ""):
+    if report is None or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree or "", re.I):
         return None
     unique, _, total, pieces = report
     candidates = (name for name, seconds in unique.items() if seconds > 0 and _file(name))
     # Fix the budget before looking in Git. A missing file buys no cheaper substitute.
     names = []
-    cost, target = 0, total / pieces
+    cost, target = 0, Fraction(str(total)) / pieces
     for name in sorted(candidates, key=lambda name: (-unique[name], name)):
         names.append(name)
-        cost += unique[name]
+        cost += Fraction(str(unique[name]))
         if cost >= target:
             break
-    if not names:
-        return []
+    # Excluding a directory's contents would also exclude any selected child. Only
+    # overlapping names need separate lookups. Even an empty sample needs its tree.
+    batches = {0: []}
+    selected = set(names)
+    for name in names:
+        depth = sum(str(parent) in selected for parent in PurePosixPath(name).parents)
+        batches.setdefault(depth, []).append(name)
+    blobs = {}
+    for batch in batches.values():
+        found = _blobs(cwd, tree.lower(), batch)
+        if found is None:
+            return None
+        blobs.update(found)
+    return [(name, blobs[name], unique[name]) for name in names if name in blobs]
 
-    env = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
-                         "GIT_ICASE_PATHSPECS"))
+
+def _blobs(cwd, tree, names):
+    # Unlike ls-tree, diff-tree --stdin takes two actual trees and identifies both even
+    # when no paths match. Comparing with the empty tree gives each file's mode and oid.
+    empty = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0").hexdigest()
+    pair = f"{empty} {tree}\n".encode()
+    args = ["git", "diff-tree", "--stdin", "-z", "--no-renames", "--no-relative"]
+    if names:
+        args.extend(["-r", "--"])
+        args.extend(b":(top,literal)" + name.encode() for name in names)
+        args.extend(b":(top,exclude,literal)" + name.encode() + b"/" for name in names)
+    else:
+        args.append("-s")
+    env = gitcall.tool_env()
+    for flag in ("LITERAL", "GLOB", "NOGLOB", "ICASE"):
+        env.pop(f"GIT_{flag}_PATHSPECS", None)
     env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
     try:
-        listing = gitcall.git_bytes(cwd, "--literal-pathspecs", "ls-tree", "-z", "--full-tree",
-                                    tree, "--", *names, env=env)
-    except (config.Error, OSError):
+        # Git echoes unrecognized input (e.g. short IDs) unchanged. Only resolved
+        # trees come back in canonical lowercase.
+        result = subprocess.run(args, cwd=cwd, env=env, input=pair.upper(), capture_output=True,
+                                timeout=gitcall.local_cap())
+    except (OSError, subprocess.TimeoutExpired):
         return None
+    if result.returncode or not result.stdout.startswith(pair):
+        return None
+    fields = iter(result.stdout[len(pair):].decode("utf-8", "surrogateescape").split("\0"))
     blobs = {}
-    for entry in listing.split("\0"):
-        if not entry:
-            continue
-        meta, _, path = entry.partition("\t")
-        mode, kind, oid = meta.split()
-        if len(oid) != len(tree):  # Git also accepts 40 digits as an abbreviated SHA-256.
-            return None
-        if kind == "blob" and mode in ("100644", "100755"):
+    for meta, path in zip(fields, fields):
+        _, mode, _, oid, _ = meta.split()
+        if mode in ("100644", "100755"):
             blobs[path] = oid
-    return [(name, blobs[name], unique[name]) for name in names if name in blobs]
+    return blobs

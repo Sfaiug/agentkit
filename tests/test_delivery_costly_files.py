@@ -2,6 +2,8 @@
 
 import errno
 import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -17,8 +19,8 @@ class CostlyFiles(Sandbox):
         self.repo.mkdir()
         self.git("init", "-q")
         (self.repo / "a").mkdir()
-        for name in ("z", "B", "b", "c", "d", ":foo?.sh", "a/[t].js", "a/t.js", " café\u00a01 "):
-            (self.repo / name).write_text(name)
+        for name in ("z", "B", "b", "c", "d", ":foo?.sh", "a/[t].js", "a/t.js", " caf\xe9\u00a01 "):
+            (self.repo / os.fsdecode(name.encode())).write_bytes(name.encode())
         (self.repo / ":foo?.sh").chmod(0o755)
         (self.repo / "link").symlink_to("z")
         self.git("add", ".")
@@ -28,17 +30,25 @@ class CostlyFiles(Sandbox):
         return gitcall.git(self.repo, *args)
 
     def row(self, name, seconds):
-        return name, self.git("rev-parse", f"{self.tree}:{name}"), seconds
+        return name, self.git("rev-parse", os.fsdecode(f"{self.tree}:{name}".encode())), seconds
 
     def test_same_spread_in_fewer_or_more_pieces_and_exact_name_breaks_ties(self):
         times = {"b": 3, "d": 2, "c": 2, "B": 3, "z": 4}
         first, second = self.row("z", 4), self.row("B", 3)
-        with patch.object(gitcall, "git_bytes", wraps=gitcall.git_bytes) as lookup:
+        with patch.object(subprocess, "run", wraps=subprocess.run) as lookup:
             self.assertEqual(expensive(self.repo, self.tree, (times, {}, 14, 2)), [first, second])
             lookup.assert_called_once()
-            args = lookup.call_args.args
-            self.assertCountEqual(args[args.index("--") + 1:], ["z", "B"])
+            args = lookup.call_args.args[0]
+            self.assertCountEqual(args[args.index("--") + 1:],
+                                  [b":(top,literal)z", b":(top,literal)B",
+                                   b":(top,exclude,literal)z/", b":(top,exclude,literal)B/"])
         self.assertEqual(expensive(self.repo, self.tree, (times, {}, 14, 4)), [first])
+
+    def test_exact_decimal_cutoff_does_not_take_an_extra_tied_file(self):
+        times = {"z": 6.6, "B": 3.3, "d": 0.1, "c": 0.1}
+        report = times, {"b": (2, 9.9)}, 20.0, 2
+        self.assertEqual(expensive(self.repo, self.tree, report),
+                         [self.row("z", 6.6), self.row("B", 3.3), self.row("c", 0.1)])
 
     def test_repeats_count_only_towards_the_target_even_when_it_cannot_be_met(self):
         times = {"z": 4.5, "B": 2, "c": 1, "d": 0}
@@ -51,13 +61,13 @@ class CostlyFiles(Sandbox):
         skipped = ("", ".", "..", "/z", "./z", "a/../z", "a/./t.js", "a//t.js", "a/",
                    "z::case", "z#part", "a\0b", "b\n", "a\x7f", "b\x85", "d\udcff", "c\ufffd")
         times = {**dict.fromkeys(skipped, 1), "z": 0}
-        with patch.object(gitcall, "git_bytes") as lookup:
+        with patch.object(subprocess, "run", wraps=subprocess.run) as lookup:
             self.assertEqual(expensive(self.repo, self.tree, (times, {}, len(skipped), 2)), [])
-            self.assertEqual(expensive(self.repo, self.tree, ({}, {"B": (2, 8)}, 8, 2)), [])
-            lookup.assert_not_called()
+            lookup.assert_called_once()
+            self.assertIn("-s", lookup.call_args.args[0])
 
     def test_literal_names_in_the_original_tree_despite_replacements_and_checkout_edits(self):
-        times = {"a/[t].js": 5, ":foo?.sh": 4, " café\u00a01 ": 3}
+        times = {"a/[t].js": 5, ":foo?.sh": 4, " caf\xe9\u00a01 ": 3}
         expected = [self.row(*item) for item in times.items()]
         (self.repo / "a/[t].js").write_text("staged")
         (self.repo / ":foo?.sh").unlink()
@@ -72,6 +82,11 @@ class CostlyFiles(Sandbox):
         self.assertEqual((self.repo / "a/[t].js").read_text(), "staged")
         self.assertFalse((self.repo / ":foo?.sh").exists())
 
+    def test_git_paths_are_utf8_even_with_an_ascii_filesystem_encoding(self):
+        test = "CostlyFiles.test_literal_names_in_the_original_tree_despite_replacements_and_checkout_edits"
+        subprocess.run([sys.executable, __file__, test], check=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"})
+
     def test_files_outside_the_prefix_do_not_replace_unusable_entries(self):
         commit = gitcall.git(self.repo, "commit-tree", self.tree, "-m", "init", env=gitcall.STAMP)
         self.git("update-index", "--add", "--cacheinfo", "160000", commit, "project")
@@ -79,6 +94,18 @@ class CostlyFiles(Sandbox):
         (self.repo / "new").touch()
         times = {"link": 8, "new": 7, "a": 6, "project": 5, "z": 4}
         self.assertEqual(expensive(self.repo, tree, (times, {"b": (2, 22)}, 52, 2)), [])
+
+    def test_a_directory_and_a_file_in_it_do_not_require_unrelated_subtrees(self):
+        other = self.repo / "a/other"
+        other.mkdir()
+        (other / "file").touch()
+        self.git("add", ".")
+        self.tree = self.git("write-tree")
+        oid = self.git("rev-parse", f"{self.tree}:a/other")
+        (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        times = {"a": 4, "a/t.js": 3, "z": 2, "z/missing": 1}
+        self.assertEqual(expensive(self.repo, self.tree, (times, {"b": (2, 10)}, 20, 2)),
+                         [self.row("a/t.js", 3), self.row("z", 2)])
 
     def test_unavailable_evidence_never_fetches_the_tree(self):
         report = {"z": 2}, {}, 2, 2
@@ -92,9 +119,25 @@ class CostlyFiles(Sandbox):
             self.assertIsNone(expensive(self.repo, tree, report))
         if len(self.tree) == 64:
             self.assertIsNone(expensive(self.repo, self.tree[:40], report))
-        for failure in (gitcall.Stopped(), OSError(errno.E2BIG, "too many arguments")):
-            with patch.object(gitcall, "git_bytes", side_effect=failure):
+        for failure in (subprocess.TimeoutExpired("git", 1), OSError(errno.E2BIG, "too many arguments")):
+            with patch.object(subprocess, "run", side_effect=failure):
                 self.assertIsNone(expensive(self.repo, self.tree, report))
+
+    def test_only_a_full_tree_id_identifies_a_sample_even_when_empty(self):
+        commit = gitcall.git(self.repo, "commit-tree", self.tree, "-m", "init", env=gitcall.STAMP)
+        gitcall.git(self.repo, "tag", "-a", "sample", self.tree, "-m", "tree", env=gitcall.STAMP)
+        present = {"z": 2}, {}, 2, 2
+        repeats = {}, {"z": (2, 4)}, 4, 2
+        for tree, report, expected in (
+                (commit, present, None), (self.git("rev-parse", "sample"), present, None),
+                ("f" * len(self.tree), repeats, None), (self.tree, repeats, []),
+                (self.tree.upper(), present, [self.row("z", 2)])):
+            with self.subTest(tree=tree):
+                self.assertEqual(expensive(self.repo, tree, report), expected)
+        repo = self.root / "sha256"
+        self.git("init", "-q", "--object-format=sha256", str(repo))
+        tree = gitcall.git(repo, "write-tree")
+        self.assertIsNone(expensive(repo, tree[:40], present))
 
 
 if __name__ == "__main__":
