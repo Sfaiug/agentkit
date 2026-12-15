@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run a seat's harness in a terminal of its own, and look at the seat whenever its screen comes
-to rest, starts moving, or its harness exits.
+to rest, starts moving, keeps moving past WAKE, or its harness exits.
 
 ak compacts no seat itself: each harness's own compaction does, and two compactors on one seat
 can only clash. The owner's terminal and the harness's are copied
@@ -30,8 +30,9 @@ from agentkit.pty_relay import Relay
 
 DEFAULT_HARNESS = "claude"
 SETTLE = 0.5    # output stopped this long is a screen at rest: the seat is looked at
-# the longest the loop sleeps with nothing moving: a harness that exited while a process it
-# started still holds its terminal, or a resize, is seen by then
+# the longest the loop sleeps with nothing moving, and how long unbroken output goes before
+# rechecking the screen: a harness that exited while a process it started still holds its
+# terminal, a resize, or a dialog opened mid-burst is seen by then
 WAKE = 5.0
 
 
@@ -62,7 +63,8 @@ def copy_winsize(source_fd, pty_fd, widest):
 
 
 class Looks:
-    """The seat looked at again when its screen comes to rest, starts moving, or its harness exits.
+    """The seat looked at again when its screen comes to rest, starts moving, keeps moving, or its
+    harness exits.
 
     That is when what a seat does changes, on every harness, hook or no hook: a question
     answered, an Esc, an error that ended a turn, a harness with no hook for any of it.  A
@@ -194,9 +196,10 @@ def run(options, command):
             old_handlers[signum] = signal.getsignal(signum)
             signal.signal(signum, forward_signal)
 
-        # when the screen last moved, and whether it has come to rest since: each turn of the two
-        # has the seat looked at again
-        drawn_mono, moving = time.monotonic(), False
+        # when the screen last moved, when it last woke a look, and whether it has come to rest
+        # since: each turn, and each WAKE of unbroken drawing, has the seat looked at again
+        drawn_mono = woke_mono = time.monotonic()
+        moving = False
         looks = seat_looks(options.harness)
         if looks and move is not None:
             _, seat = orch.live_seat(looks.seat, looks.socket, looks.pane)
@@ -205,10 +208,11 @@ def run(options, command):
         widest = config.manifest(options.harness).get("terminal", {}).get("widest")
 
         def output(_data):
-            nonlocal drawn_mono, moving
+            nonlocal drawn_mono, woke_mono, moving
             drawn_mono = time.monotonic()
-            if looks is not None and not moving:
+            if looks is not None and (not moving or drawn_mono - woke_mono >= WAKE):
                 moving = True
+                woke_mono = drawn_mono
                 looks.wake.set()
 
         def alive():
