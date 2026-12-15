@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS runs (
 )
 """
 
-MIGRATIONS = (("task_words", "INTEGER"), ("task_points", "INTEGER"),
+MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
+              ("task_words", "INTEGER"), ("task_points", "INTEGER"),
               ("task_checks", "INTEGER"), ("task_files", "TEXT"), ("orchestrator", "TEXT"),
               ("changed_lines", "INTEGER"), ("live_at", "REAL"), ("slot_wait_seconds", "REAL"),
               ("suite_wait_seconds", "REAL"), ("merge_wait_seconds", "REAL"),
@@ -377,6 +378,8 @@ def _connect(*, readonly=False):
         for name, kind in migrations:
             if name not in have:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    connection.execute("CREATE INDEX IF NOT EXISTS finished_runs_by_repo ON runs(repo, run_id) "
+                       "WHERE finished_at IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")

@@ -136,6 +136,10 @@ class CheckLookup(Sandbox):
             db.executemany("INSERT INTO checks (run_id, kind) VALUES ('fix-web', 'chosen')",
                            [()] * 20000)
         self.assertLess(steps(lookup), 2 * larger)
+        with closing(history._connect()) as db, db:
+            db.executemany("INSERT INTO runs (run_id, repo, finished_at) VALUES (?, 'other', 1)",
+                           ((f"old-{n}",) for n in range(20000)))
+        self.assertLess(steps(lookup), 2 * larger)
 
     def test_pace_with_statistics_from_a_single_run(self):
         self.previous_splits()
