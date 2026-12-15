@@ -43,10 +43,17 @@ ASK = """\
 - conversation.md: each conversation it had as its harness keeps it, oldest first, a `---`
   line where one was left for the next. The user side holds ak's lines as well as the owner's:
   only owner/ says which words are the owner's.
-- plan.md: its plan, `- [x]` a line done and `- [ ]` one open.
-- runs/: each run it launched, with its title, state, whether it merged, when ak confirmed it
-  live (`live_at` in Unix seconds), its PR and its task. A merge alone cannot prove a change
-  is live. An unknown `live_at` proves neither success nor failure.
+- plan.md: its plan, `- [x]` a line done and `- [ ]` one open. A passing check proves its
+  result only on the commit after `done`.
+- runs/: each run it launched, with its title, state, whether it merged, its PR and its task.
+  Read quoted values of `project`, `plan_line` and `merge_sha` as JSON strings.
+  Match `plan_line` to the outcome and `written` time in plan.md. Keep retries separate.
+  `project` shows the recorded path, falling back to `repo`. Compare full paths, never
+  just basenames. In plan.md, `~` means home and `#` marks the root commit.
+  Compare `merge_sha` with the possibly abbreviated `done` commit. Only checks that passed
+  on the same commit of the same project show the work was verified together.
+  `live_at` is when ak confirmed the run live, in Unix seconds. A merge alone cannot prove
+  a change is live. An unknown `live_at` proves neither success nor failure.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -329,6 +336,15 @@ def card(answer):
                     f"\nThe owner answered:\n{answer['answer']}\n"])
 
 
+def run_field(value):
+    """Keep the field on one line and literal backslashes distinct from escaped path bytes."""
+    if value is None:
+        return "unknown"
+    if not value.isprintable() or "\\" in value or value.startswith('"') or value == "unknown":
+        return json.dumps(value)
+    return value
+
+
 def gaps(cfg, name, launch):
     """The findings that quote the owner, the checker and the fingerprint of what it read.
     Only a check that found no gap counts towards a done (`keep`)."""
@@ -378,7 +394,10 @@ def gaps(cfg, name, launch):
                     task = directory / "task.md"
                     files[f"runs/{directory.name}.md"] = (
                         f"title: {state.get('title')}\nstate: {state.get('state')}\n"
+                        f"project: {run_field(record.text(state, 'project', 'repo'))}\n"
+                        f"plan_line: {run_field(record.text(state, 'plan_line'))}\n"
                         f"merged: {'yes' if state.get('merged') else 'no'}\n"
+                        f"merge_sha: {run_field(record.merge_sha(state))}\n"
                         f"live_at: {state.get('live_at') or 'unknown'}\n"
                         f"PR: {state.get('pr') or 'none'}\n\n"
                         + (task.read_text(errors="replace") if task.is_file() else ""))

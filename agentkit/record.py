@@ -50,6 +50,20 @@ def branch_gone(state):
                 or state.get("merged") or state.get("branch_removed"))
 
 
+def text(state, *keys):
+    """The first nonblank string under these names, as recorded."""
+    for key in keys:
+        value = state.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+
+
+def merge_sha(state):
+    """The recorded merge commit, including the names older runs used."""
+    sha = text(state, "merge_sha", "merge_commit", "merge_commit_sha")
+    return sha.strip() if sha else None
+
+
 def _writable(value):
     try:
         str(value)

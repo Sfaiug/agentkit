@@ -9900,10 +9900,8 @@ def after_merge_sha(pr_url, run_state, log):
     A `gh` that cannot say costs this tick for this run, never a notice: the next tick
     asks again.
     """
-    for key in ("merge_sha", "merge_commit", "merge_commit_sha"):
-        sha = run_state.get(key)
-        if isinstance(sha, str) and sha.strip():
-            return sha.strip()
+    if sha := run_record.merge_sha(run_state):
+        return sha
     data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", "mergeCommit")
     oid = None
     if isinstance(data, dict) and isinstance(data.get("mergeCommit"), dict):
