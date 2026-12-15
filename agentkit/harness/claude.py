@@ -448,7 +448,7 @@ def error(record, cwd, conversation, kind=True):
     A request that failed ends in an entry of its own, `isApiErrorMessage`, holding the text
     the seat showed and, on a line of its own after it unless `kind` is False, the typed kind
     it records apart from those words (`apiError`), which change between releases. A later
-    prompt, even a queued one, or an answer in this conversation supersedes the failure.
+    prompt, answer or owner interruption in this conversation supersedes the failure.
     """
     from . import last_entry
     path = transcript(record, cwd, conversation)
@@ -459,7 +459,7 @@ def error(record, cwd, conversation, kind=True):
         if entry.get("type") == "assistant":
             return not any(entry.get(key) for key in UNSAID)
         # Claude marks both bookkeeping and prompts it starts itself as isMeta.
-        return not entry.get("isSidechain") and begins(entry)
+        return not entry.get("isSidechain") and (begins(entry) or _interrupt(entry))
 
     entry = last_entry(path, message_here)
     if not entry or entry.get("type") != "assistant" or entry.get("isApiErrorMessage") is not True:
@@ -483,17 +483,23 @@ def error_words(record, cwd, conversation):
     return error(record, cwd, conversation, kind=False)
 
 
+def _interrupt(entry):
+    if not entry or entry.get("type") != "user":
+        return None
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    parts = content if isinstance(content, list) else [{"text": content}]
+    return next((part["text"] for part in parts if isinstance(part, dict)
+                 and part.get("text") in INTERRUPTS), None)
+
+
 def interrupted(record, cwd, conversation):
     """When the owner interrupted that conversation's turn, where that is its last message, or
     None: a prompt or an answer after it is the conversation going on."""
     from . import last_entry, user_message
     path = transcript(record, cwd, conversation)
     entry = path and last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
-    message = entry.get("message") if entry and entry.get("type") == "user" else None
-    content = message.get("content") if isinstance(message, dict) else None
-    parts = content if isinstance(content, list) else [{"text": content}]
-    said = next((part["text"] for part in parts if isinstance(part, dict)
-                 and part.get("text") in INTERRUPTS), None)
+    said = _interrupt(entry)
     kept = said and user_message(entry.get("timestamp"), said)
     return kept["at"] if kept else None
 

@@ -302,6 +302,17 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(watch.recorded_error("claude", name, words=True),
                                  expected.split("\n")[0])
 
+    def test_an_owner_interrupt_stops_the_subscription_handoff(self):
+        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        for marker in claude.INTERRUPTS:
+            with self.subTest(marker=marker):
+                stopped = prompt([{"type": "text", "text": marker}])
+                name = self.record("claude", [refusal, stopped], "❯")
+                self.assertIsNotNone(watch.interrupted_at("claude", name))
+                self.assertEqual(watch.recorded_error("claude", name), "")
+                self.account(name)
+                self.assertEqual((self.marked, self.typed), ([], []))
+
     def test_a_turn_claude_started_supersedes_a_subscription_refusal(self):
         from test_harness_started_turns import CLAUDE_TURNS
 
