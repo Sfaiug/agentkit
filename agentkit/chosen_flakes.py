@@ -70,7 +70,9 @@ def _receipt(run_id, checkout, target):
     review = state.get("review")
     start, end = state.get("started_at"), state.get("finished_at")
     if (isinstance(review, dict) and not review.get("no_review")
-            and review.get("verdict") == "PASS" and review.get("done_when") is True
+            and review.get("verdict") == "PASS"
+            and (review.get("done_when") is True
+                 or (state.get("review_pr") and review.get("done_when", False) is None))
             and _interval(start, end)):
         return review.get("passed_head_sha"), record.merge_sha(state), start, end
 

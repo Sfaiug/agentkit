@@ -84,6 +84,19 @@ class ChosenFlakes(Sandbox):
         self.db.execute("DELETE FROM test_reds WHERE flaky=0")
         self.assertCountEqual(self.read(), [SEEN, ("x#1", RUN, "fix-api", HEAD, MERGE, 10010)])
 
+    def test_seat_pr_can_defer_the_suite_to_landing(self):
+        state = record.saved(self.directory)
+        state = dict(state, review_pr="https://github.com/acme/acme/pull/42", own_pr=True,
+                     own_orchestrator="writer", executor=None,
+                     review=dict(state["review"], done_when=None, returncode=0, tree_sha="d" * 40,
+                                 reviewer=state["reviewer"], reviewer_provider="openai"))
+        self.db.execute("UPDATE runs SET kind='seat PR', change='acme/acme#42'")
+        record.save_state(self.directory, state)
+        self.assertEqual(self.read(), [(TEST, RUN, "acme/acme#42", HEAD, MERGE, 10000)])
+        state["review"].pop("done_when")
+        record.save_state(self.directory, state)
+        self.assertEqual(self.read(), [])
+
     def test_missing_or_ineligible_receipts(self):
         path = self.directory / "run.json"
         state = record.saved(self.directory)
@@ -97,6 +110,7 @@ class ChosenFlakes(Sandbox):
                         dict(finished_at=float("nan")), dict(started_at=True), dict(target=[]),
                         dict(review=dict(state["review"], verdict="FAIL")),
                         dict(review=dict(state["review"], done_when=False)),
+                        dict(review=dict(state["review"], done_when=None)),
                         dict(night="2026-12-14T01:00:00Z", unattended=False, launched_session=None),
                         dict(merge_sha=OLD), dict(verdict="FAIL"), dict(review=[]),
                         dict(review=dict(state["review"], passed_head_sha=OLD)),
@@ -118,6 +132,9 @@ class ChosenFlakes(Sandbox):
             replacement.replace(self.directory / "run.json")
             self.assertEqual(self.read(), [])
             self.assertEqual(self.read(target="next"), [SEEN])
+            record.save_state(self.directory, state)
+            self.assertEqual(self.read(), [SEEN])
+            self.assertEqual(self.read(target="next"), [])
 
     def test_each_observation_must_be_within_the_saved_run(self):
         self.db.execute("INSERT INTO test_reds SELECT run_id, round, kind, tree, test, flaky, 10001 FROM test_reds")
