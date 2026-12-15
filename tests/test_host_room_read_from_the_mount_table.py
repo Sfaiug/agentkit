@@ -81,13 +81,15 @@ class MountTable(unittest.TestCase):
         def link(drive):
             drive.with_name("d").write_bytes(b"/mnt/d")
             drive.symlink_to(drive.with_name("d"))
-        # a drive named with a tab, to match a name read with its tab
-        table = WINDOWS + rb"F:\134 /mnt/e\011data 9p rw,aname=drvfs;path=F:\134 0 0" b"\n"
-        free = {**FREE, "/mnt/e\tdata": 1}
+        # drives named with a tab and a line separator, to match a name read with either
+        table = (WINDOWS + rb"F: /mnt/e\011data 9p aname=drvfs 0 0" b"\n"
+                 + "G: /mnt/e\u2028data 9p aname=drvfs 0 0\n".encode())
+        free = {**FREE, "/mnt/e\tdata": 1, "/mnt/e\u2028data": 1}
         for name, make in [("link", link), ("folder", Path.mkdir), ("fifo", os.mkfifo),
                            ("empty", holding(b"")), ("relative", holding(b"mnt/d")),
                            ("padded", holding(b"\t/mnt/e")), ("lines", holding(b"/mnt/e\n\n")),
                            ("tab", holding(b"/mnt/e\tdata\n")), ("nul", holding(b"/mnt/d\0")),
+                           ("separator", holding("/mnt/e\u2028data".encode())),
                            ("bytes", holding(b"/mnt/\xff")),
                            ("long", holding(b"/mnt/d" + b"/" * 251))]:
             with self.subTest(name), tempfile.TemporaryDirectory() as folder, \

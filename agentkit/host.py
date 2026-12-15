@@ -900,7 +900,8 @@ def _disk_readings(path):
 def _wsl_host_drive():
     """The absolute path `HOST_DRIVE` holds as its one line, a trailing `/` aside, WSL2's own
     `/mnt/c` where it is absent, or None where it is anything else: a link, no regular file, over
-    256 bytes, no UTF-8, or holding a NUL or a whitespace control character such as a tab.
+    256 bytes, no UTF-8, or holding a NUL or whitespace but a space (Unicode's `Zs`), such as a
+    tab or any line break.
 
     Opened without following a link or waiting on a FIFO's writer, and read through that very
     descriptor, so a link swapped in once it is checked reads nothing else; `/proc` is the
@@ -923,7 +924,7 @@ def _wsl_host_drive():
     finally:
         os.close(fd)
     if len(line) > 256 or not name.startswith("/") or any(
-            c == "\0" or c.isspace() and unicodedata.category(c) == "Cc" for c in name):
+            c == "\0" or c.isspace() and unicodedata.category(c) != "Zs" for c in name):
         return None
     return name.rstrip("/") or "/"
 
