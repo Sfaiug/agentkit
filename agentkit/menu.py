@@ -1091,7 +1091,7 @@ def spinner_lines(doing, began, above, keys):
 
 
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True,
-           after=None):
+           after=None, handoff=False):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
     terminal.frame draws it, then, where the screen has room, what it waits on in words,
@@ -1103,20 +1103,29 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     -- or `keyboard`, taken for the wait -- the screen is drawn, and again after a resize, and its
     rule glides once the fetch is past motion.WAIT (motion.fetching), on the clock's own frames.
     Esc, the end of input or a click on `esc back` raises Back, `work` left to finish on its own
-    and its answer unused; any other key is let go, and the pointer draws it again.
+    and its answer unused; any other key is let go, and the pointer draws it again.  With
+    `handoff`, a drawn wait reads one report at a time (terminal.waiting_input), so a stream of
+    them cannot hold it past the answer, and one of those keys queued as it lands raises Back
+    (terminal.queued_keys).
     With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
     click and every other key are let go (including any already queued when it ends), and at
     the end of input it draws no more and still waits for the answer.
     """
+    def leaves(key):
+        return key.name in ("esc", "eof") or (
+            key.name == "click" and terminal.under(key, spots).cell == "esc")
+
     with _uninterruptible() if not back else nullcontext():
         fetch = work if isinstance(work, Fetch) else Fetch(work)
         fetch.join(motion.FRAME if after is None else after)
         given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
                  and keyboard.take())
-        keys = keys if back else ""
+        keys, handoff = (keys, handoff) if back else ("", False)
+        spots = None
         eof = False
         try:
-            with terminal.no_control() if not back and given else nullcontext():
+            with (terminal.no_control() if not back and given else nullcontext(),
+                  terminal.waiting_input() if handoff else nullcontext(()) as queued):
                 while fetch.is_alive() and terminal.taken() and not eof:
                     lines = body()        # laid out again after a resize: no line wider than it
                     said = spinner_lines(doing, fetch.began, len(lines),
@@ -1129,16 +1138,17 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                         clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
                     key = moving(clock, timeout=TICK, going=fetch.is_alive)
                     while key is not None and (not back or key.name != "point"):
-                        if back and (key.name in ("esc", "eof")
-                                     or key.name == "click"
-                                     and terminal.under(key, spots).cell == "esc"):
+                        if back and leaves(key):
                             raise Back
                         if key.name == "eof":
                             eof = True
                             break
-                        if not back and not fetch.is_alive():
+                        # an ordinary wait reads on through the keys queued as the answer lands
+                        if (handoff or not back) and not fetch.is_alive():
                             break
                         key = moving(clock, timeout=TICK, going=fetch.is_alive)
+                if spots is not None and any(map(leaves, queued)):
+                    raise Back
                 return fetch.answer()
         finally:
             if not back and terminal.taken():
@@ -4059,9 +4069,13 @@ def _your_runs(cfg, session, selected, held, scope, hub, recount_r, recount_w):
     lock, recount = threading.Lock(), {"running": False, "pending_rescan": False,
                                        "result": None, "started_stamp": runs_mark(),
                                        "started_cfg": cfg}
-    # back=False: a read left running would go on reading cfg while c changes it
-    _, _, paid, own_teams, worked = waited(lambda: matrix.counted(cfg, with_own=True), title,
-                                           doing=RUNS_DID, back=False)
+    # Esc can hand cfg back to c before the reader even starts.
+    snapshot = copy.deepcopy(cfg)
+    try:
+        _, _, paid, own_teams, worked = waited(
+            lambda: matrix.counted(snapshot, with_own=True), title, doing=RUNS_DID, handoff=True)
+    except Back:
+        return
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
