@@ -942,6 +942,7 @@ FRAME = "AK_MENU_FRAME"   # the descriptor a menu starting itself again leaves i
 _TAKEN = None      # the Keyboard that has the terminal now, or None
 _GIVEN = False     # one gave it back, and no screen is ak's: what is written keeps its colours
 _KEYED = b""       # what a keyboard sent past the key it was read for, or while `sense` asked
+_WAIT_BYTES = None  # bytes decoded inside `waiting_input`, None on a screen that scrolls
 _PRESSED = False   # the left button went down and has not been read coming up
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
@@ -1397,14 +1398,27 @@ def _words(theme, rgb):
     return f"{'light' if theme == WHITE else 'dark'} {rgb}"
 
 
+@contextmanager
+def waiting_input():
+    """A wait ignores the wheel, so let it check for completion after each report."""
+    global _WAIT_BYTES
+    was, _WAIT_BYTES = _WAIT_BYTES, 0
+    try:
+        yield
+    finally:
+        _WAIT_BYTES = was
+
+
 def _byte(fd, wait=None):
     """The next byte the keyboard sent: one already read, else one sent within `wait` seconds."""
-    global _KEYED
+    global _KEYED, _WAIT_BYTES
     if not _KEYED:
         if wait is not None and not select.select([fd], [], [], wait)[0]:
             return b""
         _KEYED = os.read(fd, 1)
     byte, _KEYED = _KEYED[:1], _KEYED[1:]
+    if _WAIT_BYTES is not None:
+        _WAIT_BYTES += len(byte)
     return byte
 
 
@@ -1464,7 +1478,7 @@ def read_key(timeout=None, wake=None):
         key = _key(fd)
         if key is None:            # the button went down: the click is when it comes up
             _PRESSED = True
-        elif key.name.startswith("wheel"):
+        elif _WAIT_BYTES is None and key.name.startswith("wheel"):
             key = _notches(key, fd)
         elif key.name == "answer":     # the terminal's, to `sense` or `follow`, and no key at all
             key = None
@@ -1536,6 +1550,40 @@ def no_control():
                 pass
 
 
+QUEUE_LIMIT = 65536     # bound read-ahead when a sender keeps the keyboard readable
+
+
+def queued_keys():
+    """Keys queued when a wait ends, in order, so its caller can still act on Back."""
+    global _PRESSED, _HELD, _KEYED
+    left, more = QUEUE_LIMIT, _TAKEN is not None
+    while left > 0 and (_NEXT or _KEYED or more):
+        if not (_NEXT or _KEYED):
+            # Collect ordinary keys before decoding them, stopping at a possible Back.
+            # Only the decoder may read past Esc, to finish that one report.
+            fd, queued = sys.stdin.fileno(), bytearray()
+            while len(queued) < left and select.select([fd], [], [], 0)[0]:
+                byte = os.read(fd, 1)
+                if not byte:
+                    break
+                queued += byte
+                if byte in (b"\x1b", b"\x04"):
+                    break
+            else:
+                more = False     # keys arriving during decoding belong to the next screen
+                if not queued:
+                    break
+            _KEYED = bytes(queued)
+        with waiting_input():
+            key = read_key(0)
+            left -= _WAIT_BYTES  # includes the rest of a report read live
+        if key is not None:
+            yield key
+            if key.name == "eof":
+                break
+    _PRESSED, _HELD = False, None
+
+
 def drop_keys():
     """Discard the keys already queued on a taken keyboard and any unfinished mouse press,
     without blocking or chasing a continuing stream: what was typed during a wait that cannot
@@ -1557,7 +1605,7 @@ def drop_keys():
         left = pending[0]
     except (OSError, ValueError):
         try:
-            left = 65536 if select.select([fd], [], [], 0)[0] else 0
+            left = QUEUE_LIMIT if select.select([fd], [], [], 0)[0] else 0
         except (OSError, ValueError):
             return
     while left > 0:
