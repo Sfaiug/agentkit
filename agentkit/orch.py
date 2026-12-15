@@ -3367,12 +3367,15 @@ def _fetch_parallel(groups, workers, outcomes):
     except BaseException:
         stop.set()
         # Wait on `done` before `join`: an interrupted Python 3.11 join can mark a live thread stopped.
-        for thread, done in threads:
-            if thread.ident is not None:
-                for wait, ready in ((done.wait, done.is_set), (thread.join, lambda: not thread.is_alive())):
-                    while not ready():
-                        with suppress(KeyboardInterrupt):
-                            wait()
+        while True:
+            try:
+                for thread, done in threads:
+                    if thread.ident is not None:
+                        done.wait()
+                        thread.join()
+                break
+            except KeyboardInterrupt:
+                pass
         raise
     if unexpected:
         raise unexpected[0]

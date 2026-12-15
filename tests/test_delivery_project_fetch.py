@@ -11,14 +11,10 @@ from agentkit import config, gitcall, host, orch
 
 class ProjectFetch(Sandbox):
     def setUp(self):
-        super().setUp()
-        config.CODE.mkdir(parents=True, exist_ok=True)
-        self._seq = 0
+        super().setUp(); config.CODE.mkdir(parents=True, exist_ok=True); self._seq = 0
 
     def git(self, cwd, *args):
-        return subprocess.run(
-            ["git", "-C", str(cwd), "-c", "user.name=Acme", "-c", "user.email=acme@example.com", *args],
-            check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Acme", "-c", "user.email=acme@example.com", *args], check=True, capture_output=True, text=True).stdout.strip()
 
     def make_repo(self, name, checkout=None, *, update=None, branch=None):
         up, self._seq = self.root / "remotes" / f"{name}-{self._seq}", self._seq + 1
