@@ -1570,11 +1570,19 @@ def queued_keys():
     """Keys queued when a wait ends, in order, so its caller can still act on Back."""
     global _PRESSED, _HELD, _KEYED
     left, more = QUEUE_LIMIT, _TAKEN is not None
+    pending = array.array("i", [0])
     while left > 0 and (_NEXT or _KEYED or more):
+        visible = None
         if not (_NEXT or _KEYED):
+            fd, queued = sys.stdin.fileno(), bytearray()
+            # A PTY can reveal more of one write as we read, so measure before each report.
+            try:
+                fcntl.ioctl(fd, termios.FIONREAD, pending)
+                visible = pending[0]
+            except (AttributeError, OSError, ValueError):
+                pass    # still bounded by QUEUE_LIMIT
             # Collect ordinary keys before decoding them, stopping at a possible Back.
             # Only the decoder may read past Esc, to finish that one report.
-            fd, queued = sys.stdin.fileno(), bytearray()
             while len(queued) < left and select.select([fd], [], [], 0)[0]:
                 byte = os.read(fd, 1)
                 if not byte:
@@ -1590,6 +1598,10 @@ def queued_keys():
         with _single_reports():
             key = read_key(0)
             left -= _WAIT_BYTES  # includes the rest of a report read live
+            # A wheel ending exactly at the boundary leaves a fresh swipe for the table.
+            # A split report crosses it and may have keys behind its continuation.
+            if _WAIT_BYTES == visible and key is not None and key.name.startswith("wheel"):
+                more = False
         if key is not None:
             yield key
             if key.name == "eof":
