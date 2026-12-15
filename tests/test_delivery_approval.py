@@ -1,10 +1,11 @@
 """A review's history row keeps the commit it reviewed and when ak first stood behind its PASS.
 
 The moment is taken once the reviewer exited 0 with a PASS ak weighed, on checks that did not
-fail, the verified commit still in the checkout: before any test chosen behind that PASS, or
-another author's suite, runs, and kept where they turn it to FAIL.  A review whose PASS never
-stood has none; each review keeps its own.  In-process `roundloop.review` on a hand-built loop
-(as in test_deferred_checks.py), its reviewer and tests faked, ak's clock counting reads.
+fail, the commit it was given verified and still in the checkout, clean, a PR's too: before any
+test chosen behind that PASS, or another author's suite, runs, and kept where they turn it to
+FAIL.  A review whose PASS never stood has none; each review keeps its own.  In-process
+`roundloop.review` on a hand-built loop (as in test_deferred_checks.py), its reviewer and tests
+faked, ak's clock counting reads.
 """
 
 from contextlib import ExitStack
@@ -142,6 +143,26 @@ class DeliveryApproval(unittest.TestCase):
                 self.assertEqual(self.review(answer, ok=ok, chosen=("sh suite.sh", ["a.py"])),
                                  ("FAIL", None, self.head))
                 self.assertEqual(self.tested, [])
+
+    def test_a_pr_whose_checkout_changed_under_its_review_passes_unapproved(self):
+        def edit(*_args, **_kw):
+            (self.lp.wt / "api.py").write_text("answer = 42\n")     # tracked, in the checkout
+            return PASS
+
+        capped = roundloop.prompts.capped
+
+        def replacing(lp, diff):    # a new HEAD once the pinned change is read
+            run.git(self.lp.wt, "commit", "--allow-empty", "-m", "replaced")
+            return capped(lp, diff)
+
+        self.lp.state.update(review_pr="https://github.com/acme/api/pull/7", head_sha=self.head)
+        del self.lp.validation      # a PR's loop verifies nothing before its review
+        self.lp.cmds = []
+        for answer, diffed in ((edit, capped), (PASS, replacing)):
+            with self.subTest(answer=answer), \
+                    patch.object(roundloop.prompts, "capped", side_effect=diffed):
+                run.git(self.lp.wt, "reset", "--hard", self.head)
+                self.assertEqual(self.review(answer), ("PASS", None, self.head))
 
     def test_a_scratch_review_has_no_commit_to_approve(self):
         self.lp.scratch, self.lp.validation = True, {}
