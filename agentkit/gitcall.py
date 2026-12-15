@@ -947,8 +947,10 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
         if leftover_junk(wt, path):
             sandbox.append(path)
             continue
-        # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed
-        code, out = git_out(wt, "check-ignore", "-q", "--", path, env=env)
+        # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed.
+        # `./` keeps a name like `:(draft)notes.md` a path: check-ignore refuses all pathspec
+        # magic, `:(literal)` too, and would fail on it in a healthy repository.
+        code, out = git_out(wt, "check-ignore", "-q", "--", f"./{path}", env=env)
         if check and code not in (0, 1):
             raise config.Error(f"git check-ignore -q -- {path} failed in {wt}: {out}")
         (sandbox if code == 0 else real).append(path)

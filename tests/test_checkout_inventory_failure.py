@@ -59,6 +59,13 @@ class InventoryFailure(unittest.TestCase):
                 self.assertTrue(worktrees.stop_checkout(state, lines.append, keep_branch=True))
                 self.assert_saved(wt, state)
 
+    def test_a_name_like_pathspec_magic_is_read_as_work(self):
+        directory, wt, state = self.checkout()
+        (wt / ":(draft)notes.md").write_text("draft\n")
+        self.assertTrue(worktrees.stop_checkout(state, self.fail, keep_branch=True))
+        self.assertEqual(self.git(self.repo, "show", f"{state['branch']}::(draft)notes.md"), "draft")
+        self.assertFalse(record.read_state(directory).get("checkout_kept"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
