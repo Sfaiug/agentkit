@@ -6,7 +6,8 @@ about 40 runs open on a Go tree, their turns' cold builds asked for more CPU tha
 and every project's changes waited hours (15 Nov 2026).  Black-box: the program `AK_BIN` names
 runs from outside through tests/fixtures/akbin.py, with a scripted harness from fakeadapter.py
 whose `sh` step reads a file the account's cache holds through `$GOCACHE` and writes one beside
-it; the class skips where bubblewrap cannot box one.
+it, in a box with a tmpfs `/tmp` (`rerun_boxed`) so a container's overlay root filesystem never
+refuses the turn's cache overlay; the class skips where bubblewrap cannot box one.
 """
 
 import sys
@@ -15,7 +16,11 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import Home, boxable
+from fixtures.akbin import Home, boxable, rerun_boxed
+
+# A turn's warm Go cache overlays onto its out dir, which the kernel refuses on another overlay
+# (as a container's root filesystem is): a tmpfs /tmp takes the overlay wherever bwrap boxes one.
+BOX = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp")
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a turn here")
@@ -42,4 +47,5 @@ class ATurnBuildsOnTheAccountsGoCache(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed(BOX)
     unittest.main()
