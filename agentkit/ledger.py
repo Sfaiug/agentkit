@@ -146,7 +146,7 @@ def summed(teams):
     for team in teams:
         for view, key, fields in VIEWS:
             buckets = grouped[view]
-            for row in team.get(view, ()):
+            for row in team[view]:
                 acc = buckets.setdefault(row[key], _bucket(fields))
                 for field in fields:
                     acc[field] += row[field]

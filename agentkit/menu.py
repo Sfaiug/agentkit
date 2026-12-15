@@ -7308,10 +7308,9 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
     its value and `default N` where that is not ak's default, then under each what it means,
     at 0 what off does (config.POLICY), and how its runs did (size_table):
     the tasks `your runs`' first line counts for whom `c`'s marks are for, `efforts` held over
-    them (runs_team), also counting tasks with no reviewer in round zero, and every own change,
-    which has no builder and no reviewer. Read as the page opens and drawn again as the value
-    moves, each explanation before its evidence.  ← and → move the pointed one a step
-    (limit_step), saved to config.toml at once where
+    them (runs_team), and every own change, which has no builder and no reviewer. Read as the
+    page opens and drawn again as the value moves, each explanation before its evidence.  ← and
+    → move the pointed one a step (limit_step), saved to config.toml at once where
     config.host_policy takes it.  The owner's design of 5 Nov 2026."""
     from . import own     # here, not at the top: own imports menu
     # That design also said, after each table, what your runs would have done at its value,
@@ -7330,21 +7329,17 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
                                      "config · limits", doing=RUNS_DID, back=False)
     if team:
         now, marked = team
-        tasks = ledger.summed(own.limit_views(teams, marked, fresh, now))
-        unreviewed = any(row["rounds"] == 0 for row in tasks["rounds"])
+        tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
+        whose = own.task_note(fresh, marked)
     else:
         tasks = ledger.summed([])
+        whose = "tasks: cannot read the seat's marks"
 
-    def under(key, held, table, width):
+    def under(key, held, table, width, note):
         _, _, meaning, off = config.POLICY[key]
         said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
-        lines = ["", *("  " + part for text in said for part in terminal.wrap(text, width - 2)),
-                 *table]
-        if key != "orchestrator_lines":
-            whose = (own.task_note(fresh, marked, unreviewed and key == "review_rounds")
-                     if team else "tasks: cannot read the seat's marks")
-            lines += ["", *(terminal.styled(line, "muted") for line in own.indented(whose, width))]
-        return lines
+        return ["", *("  " + part for text in said for part in terminal.wrap(text, width - 2)),
+                *table, *([] if key == "orchestrator_lines" else note)]
 
     def take(key, value):
         try:
@@ -7360,6 +7355,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
         width = terminal.layout_width()
+        note = ["", *(terminal.styled(line, "muted") for line in own.indented(whose, width))]
         tables = {"review_rounds": size_table.rounds(
                       tasks["rounds"], numbers["review_rounds"], width, paid),
                   "executor_lines": size_table.lines(
@@ -7374,7 +7370,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],
                  ("step", lambda step, key=key: limit_step(key, numbers[key], step),
                   lambda value, key=key: take(key, value)),
-                 "", under(key, numbers[key], tables[key], width))
+                 "", under(key, numbers[key], tables[key], width, note))
                 for key, (default, *_) in config.POLICY.items()], ""
     config_page("limits", page, move=("limit", "value"))
 
