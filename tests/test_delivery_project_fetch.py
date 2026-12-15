@@ -21,20 +21,17 @@ class ProjectFetch(Sandbox):
             check=True, capture_output=True, text=True).stdout.strip()
 
     def make_repo(self, name, checkout=None, *, update=None, branch=None):
-        up = self.root / "remotes" / f"{name}-{self._seq}"
-        self._seq += 1
+        up, self._seq = self.root / "remotes" / f"{name}-{self._seq}", self._seq + 1
         up.parent.mkdir(parents=True, exist_ok=True)
         self.git(self.root, "init", "-q", "-b", "main", str(up))
         (up / "AGENTS.md").write_text(f"# {name}\n\n{name} rule one.\n")
-        self.git(up, "add", "AGENTS.md")
-        self.git(up, "commit", "-qm", "init")
+        self.git(up, "add", "AGENTS.md"); self.git(up, "commit", "-qm", "init")
         target = config.CODE / name if checkout is None else Path(checkout)
         target.parent.mkdir(parents=True, exist_ok=True)
         self.git(self.root, "clone", "-q", str(up), str(target))
         if update:
             branch and self.git(up, "checkout", "-qb", branch)
-            (up / "AGENTS.md").write_text(update)
-            self.git(up, "commit", "-qam", "update")
+            (up / "AGENTS.md").write_text(update); self.git(up, "commit", "-qam", "update")
         return up, target
 
     def seats(self, **mapping):
@@ -74,8 +71,7 @@ class ProjectFetch(Sandbox):
         _, shared = self.make_repo("acme-shared", update="Shared two.\n")
         wt, symlink, pad = self.root / "b-shared-wt", self.root / "c-shared-link", self.root / "pad"
         self.git(shared, "worktree", "add", "-q", "-b", "side", str(wt))
-        symlink.symlink_to(shared)
-        pad.mkdir()
+        symlink.symlink_to(shared); pad.mkdir()
         dotdot = pad / ".." / "code" / "acme-shared"
         _, same_1 = self.make_repo("acme", self.root / "d-one/acme", update="One release.\n", branch="release")
         _, same_2 = self.make_repo("acme", self.root / "e-two/acme", update="Two two.\n")
@@ -97,8 +93,7 @@ class ProjectFetch(Sandbox):
         up_bad.rename(up_bad.with_name("removed"))
         _, hub = self.make_repo("b-hub", self.root / "b-hub", update="Hub two.\n")
         before_refs = tuple(self.git(r, "rev-parse", "refs/remotes/origin/main") for r in (other, hub))
-        child, gone = hub / "c-gone-git", self.root / "d-missing"
-        child.mkdir()
+        child, gone = hub / "c-gone-git", self.root / "d-missing"; child.mkdir()
         _, ok_1 = self.make_repo("y-ok", self.root / "y-ok", update="Ok one.\n")
         _, ok_2 = self.make_repo("z-ok", self.root / "z-ok", update="Ok two.\n")
         wt_y = self.root / "x-wt-ok"
@@ -146,18 +141,25 @@ class ProjectFetch(Sandbox):
         emfile = [True]
         emfile_p, _ = self.trace_fetch(lambda r, _: (_ for _ in ()).throw(OSError(errno.EMFILE, "EMFILE")) if r == repo_b and threading.current_thread() is not caller and emfile and emfile.pop() else None)
         self.assertEqual(self.run_fetch(8, emfile_p), set(repos))
-        # Interrupt during wait or Thread.start stops queued repos and finishes active workers first.
-        active, unblock, hit, real_wait = threading.Event(), threading.Event(), [False], threading.Event.wait
+        # Interrupts during join, cleanup wait, or Thread.start stop queued repos and finish active workers.
+        active, unblock, hit = threading.Event(), threading.Event(), [0]
+        real_join, real_wait = threading.Thread.join, threading.Event.wait
         slow, slow_st = self.trace_fetch(lambda _, n: (active.set() if n == 2 else None, real_wait(unblock, 5)))
+        def interrupt_join(t, *a, **kw):
+            if threading.current_thread() is caller and not hit[0] and real_wait(active, 5):
+                hit[0] = 1; raise KeyboardInterrupt
+            return real_join(t, *a, **kw)
         def interrupt_wait(ev, *a, **kw):
             if threading.current_thread() is caller:
-                if not hit[0] and real_wait(active, 5):
-                    hit[0] = True; raise KeyboardInterrupt
-                unblock.set()
+                if hit[0] == 1 and not ev.is_set():
+                    hit[0] = 2; raise KeyboardInterrupt
+                hit[0] == 2 and unblock.set()
             return real_wait(ev, *a, **kw)
         with self.assertRaises(KeyboardInterrupt):
-            self.run_fetch(4, patch.object(threading.Event, "wait", interrupt_wait), slow)
-        self.assertEqual(len(slow_st["order"]), 2)
+            self.run_fetch(4, patch.object(threading.Thread, "join", interrupt_join), patch.object(threading.Event, "wait", interrupt_wait), slow)
+        self.assertEqual((len(slow_st["order"]), hit[0], slow_st["active"]), (2, 2, 0))
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_fetch(8, patch.object(threading.Thread, "start", side_effect=KeyboardInterrupt))
         entered, done = threading.Event(), threading.Event()
         with self.assertRaises(KeyboardInterrupt):
             self.run_fetch(8, patch.object(threading.Thread, "start", lambda t: (real_start(t), entered.wait(5) and (_ for _ in ()).throw(KeyboardInterrupt))), patch.object(orch, "fetch_project", lambda r: (entered.set(), real_fetch(r), done.set())[1] if r == repo_a else real_fetch(r)))

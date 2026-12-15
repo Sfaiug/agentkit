@@ -3352,13 +3352,6 @@ def _fetch_parallel(groups, workers, outcomes):
         finally:
             done.set()
 
-    def join_started():
-        # Wait on each worker's event before join(): Python 3.11's interrupted join() can mark a live thread stopped.
-        for thread, done in threads:
-            if thread.ident is not None or thread in threading.enumerate():
-                done.wait()
-                thread.join()
-
     try:
         for _ in range(workers):
             done = threading.Event()
@@ -3369,10 +3362,17 @@ def _fetch_parallel(groups, workers, outcomes):
             except (OSError, RuntimeError):
                 threads.pop()
                 break
-        join_started()
+        for thread, _done in threads:
+            thread.join()
     except BaseException:
         stop.set()
-        join_started()
+        # Wait on `done` before `join`: an interrupted Python 3.11 join can mark a live thread stopped.
+        for thread, done in threads:
+            if thread.ident is not None:
+                for wait, ready in ((done.wait, done.is_set), (thread.join, lambda: not thread.is_alive())):
+                    while not ready():
+                        with suppress(KeyboardInterrupt):
+                            wait()
         raise
     if unexpected:
         raise unexpected[0]
