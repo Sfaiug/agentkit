@@ -89,12 +89,12 @@ def _time(value):
 
 
 def _whole(alert_id, entry):
-    """Whether `entry` holds every field, filed under its own id, handed back no earlier than detected."""
-    if not (isinstance(entry, dict) and set(FIELDS) <= entry.keys() and isinstance(alert_id, str)
-            and entry["alert_id"] == alert_id):
+    """Whether `entry` holds every field, filed under its own nonblank id, handed back no earlier
+    than detected."""
+    if not (isinstance(entry, dict) and set(FIELDS) <= entry.keys() and entry["alert_id"] == alert_id):
         return False
     handback = entry["handback_recorded_at"]
-    return (all(isinstance(entry[field], str) and entry[field] for field in ("run_id", "merge_sha"))
+    return (all(isinstance(entry[field], str) and entry[field] for field in ("alert_id", "run_id", "merge_sha"))
             and _time(entry["detected_at"])
             and (handback is None or _time(handback) and handback >= entry["detected_at"])
             and type(entry["deployment_at_detection"]) in (bool, type(None)))

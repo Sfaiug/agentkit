@@ -89,8 +89,8 @@ class ReleaseSignal(HealthAfterMerge):
         self.assertEqual(len(self.lines), 2)
 
     def test_a_notice_without_its_own_whole_record_is_told_unattributed(self):
-        # legacy, another run's, another merge's, incomplete, absurdly late, reversed
-        for link in (None, "other", "w", "e", "g", "f"):
+        # legacy, another run's, another merge's, incomplete, absurdly late, reversed, blank
+        for link in (None, "other", "w", "e", "g", "f", ""):
             with self.subTest(link=link):
                 self.setUp()
                 _, sha = self.broken()
@@ -105,7 +105,8 @@ class ReleaseSignal(HealthAfterMerge):
                          "b": {**entry, "alert_id": "b", "detected_at": "soon"}, "c": "junk",
                          "d": {**entry, "alert_id": "d", "deployment_at_detection": 1},
                          "e": {**entry, "alert_id": "e"}, "g": {**entry, "alert_id": "g", "detected_at": 10 ** 309},
-                         "f": {**entry, "alert_id": "f", "handback_recorded_at": NOW - 3}}
+                         "f": {**entry, "alert_id": "f", "handback_recorded_at": NOW - 3},
+                         "": {**entry, "alert_id": ""}}
                 del store["e"]["handback_recorded_at"]
                 stored = json.loads(json.dumps({"release_alerts": store}, sort_keys=True))
                 self.assertEqual([alert["alert_id"] for alert in release_history.alerts(stored, "run-a")],
@@ -113,7 +114,7 @@ class ReleaseSignal(HealthAfterMerge):
                 watch.save_state({**stored, "after_merge": {KEY: {"pending": {
                     "sha": sha, "line": "health: exit 1 failed on main after this merge.", "typed": None,
                     "run": "run-a", "check": "health: exit 1", "source": "health", "finished": NOW - 600,
-                    "target": "main", "session": SEAT, **({"alert": link} if link else {})}}}})
+                    "target": "main", "session": SEAT, **({} if link is None else {"alert": link})}}}})
                 self.state = watch.load_state()
                 self.tick()
                 saved = watch.load_state()
