@@ -936,8 +936,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     the `tests` that piece named that failed, or hung, again alone (`confirmed`), if any; a
     command run whole runs none alone, and names as `failed` those its last go failed, for its
     verdict to keep (`check_line`).  The
-    piece is "" where the command ran whole or a piece was killed confirming none -- at the
-    limit, which stops its siblings with it, or for silence -- and the suite whole where no
+    piece is "" where the command ran whole or, none confirming tests of its own, a piece was
+    killed confirming none -- at the limit, which stops its siblings with it, or for silence --
+    and the suite whole where no
     command failed and yet the checks did not pass (the
     checkout changed under them, the suite's own doing as far as the lander can tell); {}
     where the checks passed or no exits were reported.  A piece out of memory
@@ -947,9 +948,10 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     this one confirmed any.
     Tests among `over`, the target's own red, are named by none: a piece that confirmed nothing
     else is not red, checks red in nothing else are `over` those they failed, and a red of
-    anything else has them all `excused`, and is `interrupted` where it is a piece its runner did
-    not end (`gate.ran_to_end`) and that confirmed none: it says nothing of the change, so the
-    bare tip answers it afresh this pass (`_check_members`)."""
+    anything else has them all `excused`; that red, or one `short`, is `interrupted` where a piece
+    its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
+    none: what the checks found then may be the host's, so it gets no `parts`, no later pass
+    keeps it and the bare tip answers it afresh (`_check_members`)."""
     from . import gate
     if ok or not marks:
         return {}
@@ -968,13 +970,15 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if not reds and any(code != 0 for code in codes.values()):
             landed += [test for tests in named.values() for test in tests]
             continue
-        piece = "" if not reds or any(code is None and not named.get(share)
-                                      for share, code in codes.items()) else reds[0]
+        killed = any(code is None and not named.get(share) for share, code in codes.items())
+        piece = reds[0] if reds and (own[reds[0]] or not killed) else ""
+        cut = {"interrupted": True} if over and any(
+            not named.get(share) and not gate.ran_to_end(code) for share, code in codes.items()
+        ) else {}
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
-            return {"command": cmd, "piece": piece, "short": True}
+            return {"command": cmd, "piece": piece, "short": True, **cut}
         tests = own[piece] if piece else None
-        cut = over and piece and not tests and not gate.ran_to_end(codes[piece])
-        if tests and parts is not None:
+        if tests and parts is not None and not cut:
             # A test every piece runs, red in each, is one question: asked once for each piece,
             # it ran alone on the top rebuilt without the culprit 21 times, passing each time,
             # before that top went whole (14 Nov 2026).
@@ -987,8 +991,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         failed = [] if codes else [test for tests in named.values() for test in tests
                                    if test not in over]
         return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
-                **({"failed": failed} if failed else {}), **excused,
-                **({"interrupted": True} if cut else {})}
+                **({"failed": failed} if failed else {}), **excused, **cut}
     if landed:
         return {"over": sorted(set(landed))}
     return {"command": suite, "piece": "", **excused} if suite else {}
@@ -1646,6 +1649,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 nonlocal pending, rebuild, target_red
                 member, saved, scratch = stacks[index][:3]
                 fix, after, there = answer["fix"], ahead(index), {}
+                # cut off, its red the bare tip answered already (`decide`); no verdict keeps it
+                compared = fix.pop("interrupted", None)
                 if member not in verdicts:
                     if after and fix.get("tests") and not stopped():
                         _, text = _stack_member(repo, saved, tip, upstream, opened, scratch)
@@ -1656,7 +1661,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                  fix["command"], fix["piece"], fix["tests"], log,
                                                  () if not over or member.name == over["run"]
                                                  else tuple(over["tests"]))
-                    if "fix" in there and fix["command"] == suite and not saved.get("repair"):
+                    if ("fix" in there and fix["command"] == suite and not saved.get("repair")
+                            and not compared):
                         _put_back(scratch, tip)
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream, target_tree,
                                           suite, fix["piece"], log, tip_green,
@@ -1710,7 +1716,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             target_red = True
                             return
                     if "fix" in answer:
-                        fix.pop("interrupted", None)    # this pass's: no verdict keeps it
                         # Only this green-to-red transition identifies a culprit.
                         # Later stacks need new checks on trees without this member.
                         blame(index, answer)
@@ -1772,7 +1777,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 failing = answers[tuple(stacks[red_index][3:])]
                                 command = failing["fix"].get("command")
                                 tests = tuple(failing["fix"].get("tests") or ())
-                                if command and tests:
+                                # one cut off (`red_part`) narrows by whole checks too: its
+                                # tests may be the host's, and each whole check carries its own
+                                # cut to the bare tip (`decide`)
+                                if command and tests and "interrupted" not in failing["fix"]:
                                     narrowing = command, tests
                                     owner = next((index for index, stack in enumerate(stacks)
                                                   if command in stack[4]), 0)
