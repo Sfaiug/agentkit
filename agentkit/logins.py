@@ -138,13 +138,14 @@ def renewed(cfg, provider, account, now=None):
         if answer:
             kept = read()
             kept[provider] = {**_accounts(kept, provider), account: _answered(
-                _kept(kept, provider, account), answer, now, at, renewed=True)}
+                _kept(kept, provider, account), answer, time.time() if now is None else now, at,
+                renewed=True)}
             config._write_json(path(), kept)
 
 
 def _answered(last, answer, now, at, renewed=False):
-    """`last`, one account's of `read`'s, asked `now` (None: `at`) and kept with `answer`,
-    `_ask`'s, where it gave one at `at`.
+    """`last`, one account's of `read`'s, asked `now` and kept with `answer`, `_ask`'s, where it
+    gave one at `at`.
 
     A login made again in ak (`renewed`), naming its owner, plan or end, over one that named
     one, or one naming another owner or plan than the last named, replaced it: `replaced_at` is
@@ -156,13 +157,14 @@ def _answered(last, answer, now, at, renewed=False):
     if not answer:
         return {**last, "checked_at": now}
     known = last.get("known") if isinstance(last.get("known"), dict) else {}
-    named = {key: last.get(key) or known.get(key) for key in ("email", "ends", "plan")}
-    changed = {key for key in ("email", "plan")
-               if named[key] and answer.get(key) and named[key] != answer[key]}
-    replaced = any(named.values()) and any(answer.values()) if renewed else bool(changed)
+    named = {**known, **{key: last[key] for key in ("email", "ends", "plan")
+                         if last.get(key) is not None}}
+    told = {key: value for key, value in answer.items() if value is not None}
+    changed = {key for key in named.keys() & told.keys() - {"ends"} if named[key] != told[key]}
+    replaced = bool(named and told) if renewed else bool(changed)
     new = "email" in changed or renewed and replaced
-    known = {} if new else {key: was for key, was in named.items() if was and not answer.get(key)}
-    login = {**last, **answer, "checked_at": at if now is None else now}
+    known = {} if new else {key: value for key, value in named.items() if key not in told}
+    login = {**last, **answer, "checked_at": now}
     login.pop("known", None)
     return {**login, **({"replaced_at": at} if replaced else {}),
             **({"known": known} if known else {})}

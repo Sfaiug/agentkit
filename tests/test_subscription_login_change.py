@@ -69,6 +69,7 @@ class LoginChange(unittest.TestCase):
         steps = [   # (owner, plan) the default login answers, and whether it replaced the last
             (("a@acme.test", "pro"), False),        # a plan named the first time
             (("a@acme.test", "pro"), False),        # asked again
+            (("a@acme.test", "pro", FAR + 1), False),   # its end moved
             (("a@acme.test", "max"), True),         # the same owner on another plan
             (None, False),                          # nothing read
             (("b@acme.test", "max"), True),         # another owner
@@ -92,10 +93,10 @@ class LoginChange(unittest.TestCase):
                 (self.fake / "fail-default").touch()
             logins.refresh(self.cfg, now=self.now)
             replaced_at = self.now - 1 if replaced else replaced_at  # default answered, then second
-            email, plan = login or (email, plan)
+            email, plan = (login or (email, plan))[:2]
             self.assertEqual(logins.since("anthropic"), (email, plan, replaced_at), step)
             self.assertEqual(logins.whose("anthropic"), (email, plan), step)
-            if step == 4:
+            if login == ("b@acme.test", "max") and replaced:   # exactly what is kept
                 self.assertEqual(logins.read()["anthropic"]["default"], {
                     "email": "b@acme.test", "ends": FAR, "plan": "max",
                     "checked_at": self.now - 2, "replaced_at": self.now - 1})
@@ -122,26 +123,29 @@ class LoginChange(unittest.TestCase):
         self.assertEqual(logins.since("anthropic"), ("b@acme.test", "pro", 41 + logins.ASK_EVERY))
 
     def test_a_login_known_only_by_its_end_is_one_a_renewal_replaces_or_replaced_by(self):
-        read, ends = logins.read, {"email": None, "ends": FAR, "plan": None}
+        read, nobody = logins.read, {"email": None, "ends": None, "plan": None}
         second = {"email": "two@acme.test", "ends": FAR, "plan": "pro", "checked_at": 1}
 
         def read_late():    # unreadable until the adapter answered, and slow
             found = read() if self.now > 10 else {}
             self.now += 5
             return found
-        for before, after in ((ends, ("a@acme.test", "pro")), (ends, (None, None)),
-                              ({**ends, "email": "a@acme.test", "plan": "pro"}, (None, None))):
+        for before, after in (({"ends": FAR}, ("a@acme.test", "pro", FAR)),
+                              ({"ends": 0}, (None, None, 0)),    # an end long past is one
+                              ({"email": "a@acme.test", "ends": FAR, "plan": "pro"},
+                               (None, None, FAR))):
             for gap in (False, True):   # whether its credentials were briefly unreadable first
                 config._write_json(logins.path(), {"anthropic": {
-                    "default": {**before, "checked_at": 1}, "second": second}})
+                    "default": {**nobody, **before, "checked_at": 1}, "second": second}})
                 if gap:
                     self.answer("default", None, None, ends=None)
                     logins.refresh(self.cfg, now=1 + logins.ASK_EVERY)
                 self.answer("default", *after)
                 self.now = 10
                 with patch.object(logins, "read", side_effect=read_late):
-                    logins.renewed(self.cfg, "anthropic", "default", now=10)
-                self.assertEqual(logins.since("anthropic"), (*after, self.answered), gap)
+                    logins.renewed(self.cfg, "anthropic", "default")
+                self.assertEqual(logins.since("anthropic"), (*after[:2], self.answered), gap)
+                self.assertEqual(logins.read()["anthropic"]["default"]["checked_at"], self.now)
                 self.assertEqual(logins.since("anthropic", "second"), ("two@acme.test", "pro", None))
 
     def test_a_replacement_is_when_its_ask_answered_however_early_the_tick_began(self):
