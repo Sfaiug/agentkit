@@ -484,26 +484,23 @@ login)
       "$stage/.claude.json" "$cfg_json" oauthAccount
     exit $?
   fi
-  # Claude Code keeps CLAUDE_CONFIG_DIR=<dir>'s login in a Keychain item named for <dir>: claude signs in to a
-  # stage dir whose item kc-exec-locked holds locked, and a checked one goes over the live one.  claude leads
-  # a group of its own, so a stop reaches what it starts and never a pipeline's peers beside ak.
+  # Claude Code keeps CLAUDE_CONFIG_DIR=<dir>'s login in a Keychain item named for <dir>: claude signs in to a stage dir whose
+  # item kc-exec-locked holds locked, a checked one goes over the live one, and a stop reaches all claude starts, never ak's peers.
   lead='import contextlib as c, os, signal as s, sys; s.signal(s.SIGTTOU, s.SIG_IGN); os.setpgid(0, 0)
 with c.suppress(OSError): os.tcgetpgrp(0) == os.getpgid(os.getppid()) and os.tcsetpgrp(0, os.getpid())
 for n in (s.SIGTTOU, s.SIGINT, s.SIGQUIT): s.signal(n, s.SIG_DFL)
 os.execvp(sys.argv[1], sys.argv[1:])'
-  # The finisher, in a session no hangup, ^C or stop of this group reaches, outwaits the group it is given, commits
-  # when given one and removes the stage; SIGTERM cancels a commit not yet begun, as commit-keychain blocks it in one.
-  finish='import contextlib as c, os, shutil, signal as s, subprocess as sp, sys, time
+  # The commit runs in a session of its own, which no hangup or ^C reaches and no stop of this group kills.
+  # SIGTERM cancels one not yet begun; one begun completes, as commit-keychain blocks signals for it.
+  finish='import contextlib as c, os, shutil, signal as s, subprocess as sp, sys
 with c.suppress(PermissionError): os.setsid()
 s.signal(s.SIGHUP, s.SIG_IGN); s.signal(s.SIGINT, s.SIG_IGN)
-py, stage, svc, acct, group, *commit = sys.argv[1:]; child, cancelled, rc = None, False, 143
+py, stage, svc, acct = sys.argv[1:5]; child, cancelled, rc = None, False, 143
 def stop(*_): global cancelled; cancelled = True; child and child.terminate()
 s.signal(s.SIGTERM, stop)
 try:
-    with c.suppress(ProcessLookupError):   # claude, or the Keychain daemon for it, may write the stage till its group ends
-        while group: os.killpg(int(group), 0); time.sleep(0.05)
-    if commit and not cancelled:
-        child = sp.Popen(["python3", "-I", py, "commit-keychain", svc, *commit]); cancelled and child.terminate()
+    if not cancelled:
+        child = sp.Popen(["python3", "-I", py, "commit-keychain", svc, *sys.argv[5:]]); cancelled and child.terminate()
         rc = child.wait(); rc = 128 - rc if rc < 0 else rc
 finally:
     s.signal(s.SIGTERM, s.SIG_IGN)
@@ -515,10 +512,14 @@ set +em   # SHELLOPTS or BASH_ENV may turn on errexit, handled here, or job cont
 stage_py=$1 kc_acct=$2 live_svc=$3 creds=$4 cfg=$5 lead=$6 finish=$7 lock_fd=${AGENTKIT_STAGE_LOCK_FD:-}
 stage=${AGENTKIT_STAGE_DIR:-} stage_svc=${AGENTKIT_STAGE_SVC:-} sig_rc=0 handed_off=0 claude_pid= commit_pid=
 case $lock_fd in ""|*[!0-9]*) exit 1 ;; esac; [ -n "$stage" ] && [ -n "$stage_svc" ] || exit 1
-clean_stage() {   # the dir names the item, so it goes only once the Keychain itself answers the item is gone
+wipe() {   # the dir names the item, so it goes only once the Keychain itself answers the item is gone
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     security delete-generic-password -s "$stage_svc" -a "$kc_acct" </dev/null >/dev/null 2>&1 || break; done
   security find-generic-password -s "$stage_svc" -a "$kc_acct" </dev/null >/dev/null 2>&1; [ $? -eq 44 ] && rm -rf -- "$stage"; }
+clean_stage() {   # in a session of its own, so a stop that kills this group leaves it to end once the Keychain answers
+  ( trap - HUP INT TERM; export stage stage_svc kc_acct
+    exec python3 -I -c "import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])" bash -c "set +em; $(declare -f wipe); wipe" ) ||
+  { [ $? -ge 126 ] && wipe; }; }
 take_tty() {   # the terminal back from the group claude led, so a ^C from here on reaches this shell
   python3 -I -c "import contextlib as c, os, signal as s, sys; s.signal(s.SIGTTOU, s.SIG_IGN)
 with c.suppress(OSError): os.tcgetpgrp(0) == int(sys.argv[1]) and os.tcsetpgrp(0, os.getpgrp())" "$1"; }
@@ -528,15 +529,14 @@ catch() { trap "on_sig 129" HUP; trap "on_sig 130" INT; trap "on_sig 143" TERM; 
 stop_if_signalled() { [ "$sig_rc" -eq 0 ] || exit "$sig_rc"; }
 cleanup() {
   rc=$?; trap "" HUP INT TERM
-  [ "$handed_off" -eq 1 ] || [ "$sig_rc" -eq 0 ] || rc=$sig_rc
-  # the finisher outwaits a write claude or the Keychain daemon has in flight; this shell waits a grace, as a stop kills
-  if [ -n "$claude_pid" ]; then
-    kill -TERM -"$claude_pid" "$claude_pid" 2>/dev/null; handed_off=1; eval "exec ${lock_fd}>&-"
-    python3 -I -c "$finish" "$stage_py" "$stage" "$stage_svc" "$kc_acct" "$claude_pid" & commit_pid=$!
-    if ended; then wait "$claude_pid" 2>/dev/null; take_tty "$claude_pid"; wait "$commit_pid"
-    else take_tty "$claude_pid"; exit "$rc"; fi
-  fi
-  if [ "$handed_off" -eq 0 ]; then clean_stage || [ "$rc" -ne 0 ] || rc=1
+  if [ "$handed_off" -eq 0 ]; then
+    [ "$sig_rc" -eq 0 ] || rc=$sig_rc
+    # cleaned at once if claude outlasts its grace, as a stop SIGKILLs a second on, then once a write in flight is done
+    if [ -n "$claude_pid" ]; then
+      kill -TERM -"$claude_pid" "$claude_pid" 2>/dev/null; ended || clean_stage; wait "$claude_pid" 2>/dev/null
+      while kill -0 -"$claude_pid" 2>/dev/null; do sleep 0.05; done; take_tty "$claude_pid"
+    fi
+    clean_stage || [ "$rc" -ne 0 ] || rc=1
   elif ! kill -0 "$commit_pid" 2>/dev/null && [ -d "$stage" ]; then   # the finisher ended before its cleanup
     python3 -I "$stage_py" kc-delete "$stage_svc" "$kc_acct"
     case $? in 0) rm -rf -- "$stage" ;; 126|127) clean_stage ;; esac
@@ -554,7 +554,7 @@ python3 -I "$stage_py" keychain-read "$stage_svc" "$kc_acct" | python3 -I "$stag
 stop_if_signalled
 # commit-keychain and kc-delete take the stage lock themselves; a stop as it is let go leaves the login to commit
 trap "" HUP INT TERM; handed_off=1; eval "exec ${lock_fd}>&-"; catch; stop_if_signalled
-python3 -I -c "$finish" "$stage_py" "$stage" "$stage_svc" "$kc_acct" "" "$live_svc" "$kc_acct" "${creds%/*}" \
+python3 -I -c "$finish" "$stage_py" "$stage" "$stage_svc" "$kc_acct" "$live_svc" "$kc_acct" "${creds%/*}" \
   claudeAiOauth.accessToken "$stage/.claude.json" "$cfg" oauthAccount --clear-file "$creds" &
 commit_pid=$!; [ "$sig_rc" -eq 0 ] || on_sig "$sig_rc"
 while wait "$commit_pid"; rc=$?; [ "$rc" -gt 128 ] && kill -0 "$commit_pid" 2>/dev/null; do :; done

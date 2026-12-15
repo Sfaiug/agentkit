@@ -23,23 +23,23 @@ if mode == "browser":   # what a login opens outlives it, holding every descript
     rec["browser"] = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=null, stdout=null, stderr=null, close_fds=False).pid
 if "EMAIL" in env: open(os.path.join(cdir, ".claude.json"), "w").write(json.dumps({{"oauthAccount": {{"emailAddress": env["EMAIL"]}}}}))
 if "TOK" in env: put(env["TOK"], int(env.get("DUPS", 1)))
-def late(*_):   # a write in flight at the stop lands only once the adapter has given up waiting and left
-    while os.getppid() == rec["ppid"]: time.sleep(0.01)
-    put("late"); open(env["NOTE"], "w").close(); sys.exit(1)
+def late(*_):   # a write in flight at the stop, slow as a Keychain round trip, lands once the first cleanup took the dir
+    while os.path.exists(cdir): time.sleep(0.01)
+    time.sleep(0.5); put("late"); open(env["NOTE"], "w").close(); sys.exit(1)
 if mode in ("hang", "late"): signal.signal(signal.SIGTERM, late if mode == "late" else lambda *_: time.sleep(60))
 open(env["REC"] + ".tmp", "w").write(json.dumps(rec)); os.replace(env["REC"] + ".tmp", env["REC"])
 if mode in ("hang", "late", "wait"): time.sleep(60)
+if "RC" in env: sys.exit(int(env["RC"]))
 '''
 
-# as python3: refuses the account lookup, or the finisher and kc-delete; pauses the finisher; or tells at commit's flock;
-# as security: holds the live write until the test lets it go, or answers an account-scoped find with FIND_RC
+# python3 refusing, pausing or telling as PY_SHIM asks; security holding the live write (or HOLD's) till STALL, or a find's FIND_RC
 SHIM = f'''#!{sys.executable}
 import os, sys, time
 a, env, name, mode = sys.argv[1:], os.environ, os.path.basename(sys.argv[0]), os.environ.get("PY_SHIM")
 real, finisher = {sys.executable!r} if name == "python3" else env["FAKE_SECURITY"], a[:2] == ["-I", "-c"] and "os.setsid" in a[2]
 note = lambda: open(env["NOTE"], "w").close()
 if name == "security":
-    while a[:1] == ["-i"] and "STALL" in env and not os.path.exists(env["STALL"]): note(); time.sleep(0.02)
+    while a[:1] == [env.get("HOLD", "-i")] and "STALL" in env and not os.path.exists(env["STALL"]): note(); time.sleep(0.02)
     if len(a) == 5 and a[0] == "find-generic-password" and "FIND_RC" in env: sys.exit(int(env["FIND_RC"]))
 elif mode == "nopwd" and any("getpwuid" in x for x in a) or mode == "fail" and (finisher or a[2:3] == ["kc-delete"]): sys.exit(127)
 elif mode == "pause" and finisher: note(); time.sleep(60)
@@ -64,7 +64,7 @@ class GuardedKeychainLogin(unittest.TestCase):
         self.jobs.write_text("set -m\n")   # as a BASH_ENV: job control in every bash the login runs
 
     def start(self, *args, cmd=None, **env):   # the adapter leading a session of its own, on a terminal it controls
-        master, slave = pty.openpty()
+        master, slave = pty.openpty(); self.rec.unlink(missing_ok=True)
         with open(self.root / "out", "w") as out, open(self.root / "err", "a") as err:
             p = subprocess.Popen(cmd or ["bash", str(ADAPTER), "login", *args], stdin=slave, stdout=out, stderr=err,
                                  env={**self.env, **env}, preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
@@ -73,7 +73,7 @@ class GuardedKeychainLogin(unittest.TestCase):
         self.addCleanup(lambda: p.poll() is None and (os.killpg(p.pid, signal.SIGKILL), p.wait()))
         return p, master
 
-    def login(self, *args, **env): self.rec.unlink(missing_ok=True); return self.start(*args, **env)[0].wait(30), (self.root / "out").read_text()
+    def login(self, *args, **env): return self.start(*args, **env)[0].wait(30), (self.root / "out").read_text()
 
     def until(self, done):
         end = time.monotonic() + 30
@@ -118,9 +118,10 @@ class GuardedKeychainLogin(unittest.TestCase):
                                  ([(live, tok if rc == 0 else "tok-a")], rc == 1 and oauth("stale"), mail if rc == 0 else "a@acme.test", []), (env, mail))
 
     def test_stage_dir_goes_only_once_the_keychain_says_its_item_is_gone(self):
-        for extra, kept, left in (({"FIND_RC": "36"}, True, 0), ({"DUPS": "16"}, False, 0), ({"DUPS": "17"}, True, 1)):
+        for extra, rc, kept, left in (({"FIND_RC": "36"}, 1, True, 0), ({"DUPS": "16"}, 1, False, 0), ({"DUPS": "17"}, 1, True, 1),
+                                      ({"DUPS": "3", "RC": "9"}, 9, False, 0)):   # a login claude fails is cleaned up alike
             self.db.unlink(missing_ok=True)
-            self.assertEqual(self.login(TOK="t", EMAIL="owner@acme.test", PATH=self.shimmed, **extra)[0], 1, extra)
+            self.assertEqual(self.login(TOK="t", EMAIL="owner@acme.test", PATH=self.shimmed, **extra)[0], rc, extra)
             self.assertEqual((len(self.staged()), len(self.tokens())), (int(kept), left), extra)
             for d in self.tmp.iterdir(): shutil.rmtree(d)
 
@@ -130,19 +131,18 @@ class GuardedKeychainLogin(unittest.TestCase):
         p, _ = self.start(cmd=pipe, TOK="t", EMAIL="ok@acme.test", MODE="wait")
         os.kill(self.record()["ppid"], signal.SIGTERM)   # the adapter, beside tee in its pipeline's group
         self.assertEqual((p.wait(30), status.read_text(), self.tokens(), self.staged()), (0, "143 0\n", [], []))
-        self.rec.unlink()
         p, _ = self.start(EMAIL="ok@acme.test", MODE="late")
         self.record()
-        os.kill(p.pid, signal.SIGTERM)
-        self.until(lambda: p.poll() is not None and not self.staged())
-        self.assertEqual((p.returncode, self.note.exists(), self.tokens()), (143, True, []))
+        os.kill(p.pid, signal.SIGTERM)   # the write claude has in flight lands after the first cleanup; the second takes it
+        self.assertEqual((p.wait(30), self.note.exists(), self.tokens(), self.staged()), (143, True, [], []))
 
     def test_a_hung_claude_stopped_on_pty_relays_schedule_still_leaves_no_stage(self):
-        p, _ = self.start(TOK="t", EMAIL="ok@acme.test", MODE="hang")
-        rec = self.record()
-        self.assertTrue(pty_relay._stop_pgrp(p, p.pid, signal.SIGTERM, extra_pgrps=lambda: {rec["pid"]}))
-        self.until(lambda: not self.staged())
-        self.assertEqual(self.tokens(), [])
+        for hold in ({}, {"HOLD": "delete-generic-password", "STALL": str(self.stall), "PATH": self.shimmed}):
+            p, _ = self.start(TOK="t", EMAIL="ok@acme.test", MODE="hang", **hold)
+            rec = self.record()
+            self.assertTrue(pty_relay._stop_pgrp(p, p.pid, signal.SIGTERM, extra_pgrps=lambda: {rec["pid"]}))
+            if hold: self.stall.touch(); self.until(lambda: not self.staged())   # a Keychain answering once all is killed
+            self.assertEqual((self.tokens(), self.staged()), ([], []), hold)
 
     def test_a_stop_before_the_commit_begins_cancels_it(self):
         (self.home / ".claude").mkdir()
