@@ -9,7 +9,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import batch_replay, round_tests
+from agentkit import batch_replay
 
 M = 60
 NOW = 2_000_000_000
@@ -17,7 +17,8 @@ T = NOW - 86400
 
 
 def hold(at, *names, until=None, landed=()):
-    return "hold", json.dumps([*landed, *names]), len(names), at, at if until is None else until, None
+    finished = at if until is None else until
+    return "hold", json.dumps([*landed, *names]), len(names), at, finished, None
 
 
 def check(at, *names, took=20 * M, outcome="pass", landed=()):
@@ -33,6 +34,11 @@ def estimate(rows, ready=1, now=NOW):
 
 
 class BatchWindow(unittest.TestCase):
+    def test_the_replay_loads_nothing_else_of_agentkit(self):
+        # The rest of agentkit reads the checkout and the home as it loads.
+        self.assertEqual({name for name in sys.modules if name.startswith("agentkit")},
+                         {"agentkit", "agentkit.batch_replay"})
+
     def test_one_arrival_two_minutes_into_a_twenty_minute_suite_saves_sixteen_minutes(self):
         joined = [OPEN, hold(T + 30 * M, "a"), hold(T + 32 * M, "a", "b"),
                   check(T + 32 * M, "a", "b")]
@@ -66,9 +72,9 @@ class BatchWindow(unittest.TestCase):
         self.assertEqual(estimate(ALONE)["sample_size"], 1)
 
     def test_times_out_of_order_drop_their_interval_alone(self):
-        after = [hold(T + 90 * M, "z"), check(T + 93 * M, "z")]
+        after = [check(T + 80 * M, "y"), hold(T + 110 * M, "z"), check(T + 113 * M, "z")]
         for interval in (
-                [hold(T - M, "a"), check(T + 32 * M, "a")],     # before the opening check
+                [hold(T + 18 * M, "a"), check(T + 32 * M, "a")],    # before the opening check ended
                 [hold(T + 30 * M, "a", until=T + 33 * M), check(T + 32 * M, "a")],
                 [hold(T + 30 * M, "a"), check(T + 25 * M, "a")],
                 [hold(T + 30 * M, "a"), check(T + 32 * M, "a", took=-M)]):
@@ -84,23 +90,28 @@ class BatchWindow(unittest.TestCase):
             with self.subTest(interval=interval):
                 self.assertIsNone(estimate([OPEN, *interval]))
 
-    def test_members_that_are_not_distinct_run_names_drop_their_interval(self):
-        for members, size in (('["a"', 1), ('{"a": 1}', 1), ('"a"', 1), (None, 1), ("[" * 10**5, 1),
-                              ('["a", "a"]', 2), ('["a", ""]', 2), ('["a", 3]', 2), ('["a"]', 2),
-                              ('["a"]', 0), ('["a"]', "1")):
-            for at in (1, 2):   # the hold, then the closing check
-                rows = list(ALONE)
-                decision, _, _, *times = rows[at]
-                rows[at] = decision, members, size, *times
-                with self.subTest(members=members[:9] if members else members, size=size, at=at):
-                    self.assertIsNone(estimate(rows))
+    def test_members_other_than_distinct_run_directory_names_count_for_nothing(self):
+        measured = [check(T, "earlier", took=10 * M), hold(T + 30 * M, "a"),
+                    check(T + 32 * M, "a", "b", took=30 * M)]
+        self.assertEqual(estimate(measured)["typical_check_seconds"], 20 * M)
+        for members, size in (
+                ('["a", "b"', 2), ('{"a": 1, "b": 2}', 2), (None, 2), ("[" * 10**5, 2),
+                ('["a", "a"]', 2), ('["a", ""]', 2), ('["a", 3]', 2), ('["a", ".."]', 2),
+                ('["a", "x/b"]', 2), ('["a", "b\\u0000"]', 2), ('["a", "b"]', 3),
+                ('["a", "b"]', 0), ('["a", "b"]', "2")):
+            with self.subTest(members=members and members[:20], size=size):
+                self.assertIsNone(estimate([*measured[:2], ("check", members, size,
+                                                             *measured[2][3:])]))
+                # Nor does it time the suite.
+                later = "check", members, size, T + 70 * M, T + 130 * M, "pass"
+                self.assertEqual(estimate([*measured, later])["typical_check_seconds"], 20 * M)
 
     def test_only_the_last_two_weeks_count(self):
         finished = T + 52 * M
         self.assertEqual(estimate(ALONE, now=finished)["sample_size"], 1)
         self.assertIsNone(estimate(ALONE, now=finished - 1))
-        self.assertEqual(estimate(ALONE, now=T + round_tests.WINDOW)["sample_size"], 1)
-        self.assertIsNone(estimate(ALONE, now=T + round_tests.WINDOW + 1))
+        self.assertEqual(estimate(ALONE, now=T + batch_replay.WINDOW)["sample_size"], 1)
+        self.assertIsNone(estimate(ALONE, now=T + batch_replay.WINDOW + 1))
 
     def test_only_the_last_rows_count_unreadable_ones_too(self):
         unreadable = "check", None, None, None, None, None

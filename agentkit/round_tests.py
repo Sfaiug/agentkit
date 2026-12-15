@@ -37,11 +37,11 @@ import re
 import tempfile
 import time
 
-from . import gitcall, history, landing_history, suite_times
+from . import batch_replay, gitcall, history, landing_history, suite_times
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
-WINDOW = 14 * 86400
+WINDOW = batch_replay.WINDOW
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
