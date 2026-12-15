@@ -16,9 +16,10 @@ class InstallWorkflow(unittest.TestCase):
         if value.startswith("'"):
             self.assertRegex(value, r"^'(?:[^']|'')*'$")
             return value[1:-1].replace("''", "'")
-        # A colon can introduce an image tag, but not another mapping inside a plain value.
-        self.assertRegex(value, r"^\w[\w ./@:-]*$")
-        self.assertNotRegex(value, r":(?:\s|$)")
+        # Plain values can contain punctuation. Only YAML indicators have special meaning.
+        self.assertTrue(value)
+        self.assertNotIn(value[0], ",[]{}#&*!|>%@`")
+        self.assertNotRegex(value, r"(?:^[-?]|:)(?:\s|$)")
         return value
 
     def block(self, text):
@@ -28,6 +29,8 @@ class InstallWorkflow(unittest.TestCase):
         fields = {}
         for entry in re.split(r"\n(?=\S)", text):
             head, _, body = entry.partition("\n")
+            # Keep quoted strings intact when dropping a trailing YAML comment.
+            head = re.sub(r"""(: "(?:\\.|[^"\\])*"|: '(?:''|[^'])*')| +#.*""", r"\1", head)
             self.assertRegex(head, r"^[\w-]+:( \S.*)?$")
             key, value = head.split(":", 1)
             self.assertNotIn(key, fields)
