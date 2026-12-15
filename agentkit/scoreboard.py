@@ -397,21 +397,21 @@ def compute(now=None):
             "paged": sum(kind == "paged" for kind, _ in kinds),
             "hours": median(answers) if answers else None})
         # the time the owner feels: from their first message of an intent to the done that ends
-        # it, and to the last of its changes live
+        # it, and to the last of its changes live; a time held as anything but a number is unknown
         intents = [done for done in dones or () if in_week(done[0], end)]
-        known = [done for done in intents if done[1] is not None]
+        known = [done for done in intents if isinstance(done[1], (int, float))]
         took = [(at - began) / 3600 for at, began, _, _ in known]
-        lived = [(live - began) / 3600 for _, began, live, _ in known if live is not None]
+        lived = [(live - began) / 3600 for _, began, live, _ in known if isinstance(live, (int, float))]
         answers = [answered for _, _, _, answered in known]
         intent.append(None if dones is None else {
             "measured": len(took), "hours": median(took) if took else None,
             "live": len(lived), "live_hours": median(lived) if lived else None,
             "answer_share": sum(answers) / (sum(took) * 3600) if sum(took) and None not in answers else None})
         # and to live as a distribution beside the approval's (`delivery`), so work moved before
-        # an approval shows: each done whose first message is known and whose last change went
-        # live after it by `now`; one not confirmed live counts only among the done, never failed
-        reached = [live - began for _, began, live, _ in intents if isinstance(began, (int, float))
-                   and isinstance(live, (int, float)) and 0 < began <= live <= now]
+        # an approval shows: each done whose first message came before it and before its last
+        # change went live by `now`; one untimed counts only among the done, never as failed
+        reached = [live - began for at, began, live, _ in known if isinstance(live, (int, float))
+                   and 0 < began <= at and began <= live <= now]
         intent_live.append(None if dones is None else {"done": len(intents), **delivery_latency.summary(reached)})
         for label in ("products", "ak"):
             group = [row for row in ended if (row["repo"] in own_names) == (label == "ak")]
@@ -455,7 +455,10 @@ def compute(now=None):
     board["intent_live"] = intent_live
     try:
         with contextlib.closing(history._connect(readonly=True)) as db:
-            db.execute("BEGIN")     # one snapshot for both weeks
+            # one snapshot for both weeks, taken by a first read, as BEGIN waits for one: a week
+            # whose query fails cannot leave the other to see a migration committed meanwhile
+            db.execute("BEGIN")
+            db.execute("SELECT 1 FROM sqlite_master").fetchall()
             # each change in the week of its first approval as `in_week` bounds weeks: the shared
             # boundary and `now` the last 7 days', and `measure` reads nothing after `now`
             board["delivery"] = [delivery_latency.measure(db, now - week, math.inf, now),
@@ -637,8 +640,8 @@ def render(board=None):
             return "not recorded"
         if not stats["done"]:
             return "no intent done"
-        text = f"{stats['count']} of {stats['done']} done intents confirmed live"
-        return text + (f", from first message: {spread(stats)}" if stats["count"] else "")
+        text = f"{stats['count']} of {stats['done']} done intents timed from first message to live"
+        return text + (f": {spread(stats)}" if stats["count"] else "")
 
     def delivered(stats):
         if stats is None:
@@ -649,13 +652,11 @@ def render(board=None):
         text = f"{done['count'] + len(late)} changes approved, {done['count']} live"
         text += f": {spread(done)}" if done["count"] else ""
         text += f"; {len(late)} unfinished" + (f", oldest {terminal.format_age(late[-1])}" if late else "")
-        # the owner's targets (15 Dec 2026): half live within the first deadline, the median's
-        for deadline, share in zip(delivery_latency.TARGETS, ("50%", "95%")):
-            due = stats["deadlines"][deadline]
+        for deadline, due in stats["deadlines"].items():
             text += (f"; in {terminal.format_age(deadline)}: "
-                     + (f"{due['live']} of {due['mature']} live" if due["mature"] else "none due yet")
-                     + f", target {share}")
-        return text
+                     + (f"{due['live']} of {due['mature']} live" if due["mature"] else "none due yet"))
+        median, most = map(terminal.format_age, delivery_latency.TARGETS)
+        return text + f"; target: median {median}, 95% in {most}"     # the owner's, 15 Dec 2026
 
     def owner(stats):
         if stats is None:

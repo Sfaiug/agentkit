@@ -24,10 +24,11 @@ from agentkit import config, gate, history, scoreboard, status, terminal
 
 NOW = 1_800_000_000
 WEEK = 7 * 86400
+TARGET = "target: median 1m, 95% in 5m"
 CURRENT = ("6 changes approved, 3 live: median 1m, p90 2m, p95 2m, worst 2m; 3 unfinished, oldest "
-           "10m; in 1m: 2 of 4 live, target 50%; in 5m: 3 of 4 live, target 95%")
+           f"10m; in 1m: 2 of 4 live; in 5m: 3 of 4 live; {TARGET}")
 BEFORE = ("3 changes approved, 2 live: median 4m, p90 9m, p95 9m, worst 9m; 1 unfinished, oldest "
-          "7d; in 1m: 1 of 3 live, target 50%; in 5m: 1 of 3 live, target 95%")
+          f"7d; in 1m: 1 of 3 live; in 5m: 1 of 3 live; {TARGET}")
 
 
 class DeliveryScoreboard(unittest.TestCase):
@@ -101,19 +102,33 @@ class DeliveryScoreboard(unittest.TestCase):
     def test_a_week_of_no_timed_approval_and_unfinished_young_work_stay_unknown(self):
         self.attempt("young", NOW - 60, [NOW - 30])
         self.assertEqual(self.board(100)["delivery"], (
-            "1 changes approved, 0 live; 1 unfinished, oldest <1m; in 1m: none due yet, target 50%; "
-            "in 5m: none due yet, target 95%", "no timed approval"))
+            f"1 changes approved, 0 live; 1 unfinished, oldest <1m; in 1m: none due yet; in 5m: none due yet; "
+            f"{TARGET}", "no timed approval"))
 
-    def test_an_older_schema_gives_no_measurement_and_is_never_written(self):
+    def test_an_older_schema_gives_no_measurement_and_is_never_written_even_migrated_meanwhile(self):
         config.HOME.mkdir(parents=True)
         with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute("CREATE TABLE runs (run_id TEXT, started_at REAL, final_state TEXT, live_at REAL)")
+            db.execute("PRAGMA journal_mode=WAL")       # as history's: a write never waits on a read
+            db.execute("CREATE TABLE runs (run_id TEXT, started_at REAL, final_state TEXT, live_at REAL, change TEXT)")
             db.execute("CREATE TABLE reviews (run_id TEXT, review_id TEXT)")
-            db.execute("INSERT INTO runs VALUES ('fix-api', ?, 'pass', ?)", (NOW - 120, NOW - 60))
+            db.execute("INSERT INTO runs VALUES ('fix-api', ?, 'pass', ?, NULL)", (NOW - 120, NOW - 60))
         before = history.path().read_bytes()
         self.assertEqual(scoreboard.compute(NOW)["delivery"], [None, None])
         self.assertEqual(self.board(40)["delivery"], ("not recorded", "not recorded"))
         self.assertEqual(history.path().read_bytes(), before)
+        measure, weeks = scoreboard.delivery_latency.measure, []
+
+        def migrating(*args):       # a newer ak migrates history between the two weeks' reads
+            weeks.append(measure(*args))
+            with closing(sqlite3.connect(history.path())) as db, db:
+                if len(weeks) == 1:
+                    db.execute("ALTER TABLE reviews ADD COLUMN approved_at REAL")
+                    db.execute("ALTER TABLE reviews ADD COLUMN reviewed_head_sha TEXT")
+                    db.execute("INSERT INTO reviews VALUES ('fix-api', 'r1', ?, ?)", (NOW - 90, "a" * 40))
+            return weeks[-1]
+        with patch.object(scoreboard.delivery_latency, "measure", migrating):
+            self.assertEqual(scoreboard.compute(NOW)["delivery"], [None, None])
+        self.assertEqual(scoreboard.compute(NOW)["delivery"][0]["latencies"], [30])     # the next board's
 
     def test_first_message_to_live_omits_unknown_and_invalid_times_and_shows_its_coverage(self):
         self.attempt("idle", NOW - 60)       # a history keeping approval times, none this fortnight
@@ -122,20 +137,22 @@ class DeliveryScoreboard(unittest.TestCase):
                  (NOW - 30, NOW - 3600, None, 0),            # not confirmed live, never a failure
                  (NOW - 20, NOW - 3600, NOW + 60, 0),        # confirmed after now
                  (NOW - 10, NOW - 100, NOW - 200, 0), (NOW - 5, NOW - 100, math.inf, 0),
+                 (NOW - 4, NOW - 2, NOW - 1, 0),             # its first message after its done
+                 (NOW - 3, "garbled", NOW - 1, 0), (NOW - 2, NOW - 100, "garbled", 0),
                  (NOW - WEEK, NOW - WEEK - 7200, NOW - WEEK - 3600, 0),
                  (NOW - WEEK - 1, NOW - WEEK - 7200, NOW - WEEK - 60, 0)]
         with patch.object(history, "dones", return_value=dones):
             board = scoreboard.compute(NOW)
             cells = self.board(40)
         self.assertEqual(board["intent_live"], [
-            {"done": 8, "count": 3, "median": 3600, "p90": 8700, "p95": 8700, "max": 8700},
+            {"done": 11, "count": 3, "median": 3600, "p90": 8700, "p95": 8700, "max": 8700},
             {"done": 1, "count": 1, "median": 7140, "p90": 7140, "p95": 7140, "max": 7140}])
         self.assertEqual(cells["intent live"], (
-            "3 of 8 done intents confirmed live, from first message: median 1h, p90 2h, p95 2h, worst 2h",
-            "1 of 1 done intents confirmed live, from first message: median 1h, p90 1h, p95 1h, worst 1h"))
+            "3 of 11 done intents timed from first message to live: median 1h, p90 2h, p95 2h, worst 2h",
+            "1 of 1 done intents timed from first message to live: median 1h, p90 1h, p95 1h, worst 1h"))
         self.assertEqual(cells["delivery"], ("no timed approval", "no timed approval"))
         with patch.object(history, "dones", return_value=[(NOW - 30, NOW - 3600, None, 0)]):
-            self.assertEqual(self.board(100)["intent live"], ("0 of 1 done intents confirmed live", "no intent done"))
+            self.assertEqual(self.board(100)["intent live"], ("0 of 1 done intents timed from first message to live", "no intent done"))
 
 
 if __name__ == "__main__":
