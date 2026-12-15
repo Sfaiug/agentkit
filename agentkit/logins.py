@@ -132,9 +132,9 @@ def renewed(cfg, provider, account, now=None):
     the tick asks every time it runs."""
     asker = harness(cfg, provider)
     with _alone():
+        kept = read()   # before the ask, so the time a replacement is kept is its answer's
         answer = asker and _ask(asker, account)
         if answer:
-            kept = read()
             kept[provider] = {**_accounts(kept, provider), account: _answered(
                 _kept(kept, provider, account), answer, now, renewed=True)}
             config._write_json(path(), kept)
@@ -144,8 +144,8 @@ def _answered(last, answer, now=None, renewed=False):
     """`last`, one account's of `read`'s, asked `now` (None: as it answered) and kept with
     `answer`, `_ask`'s, where it gave one.
 
-    A login made again in ak (`renewed`) over one that named its owner or plan, or one that
-    names another owner or plan than the last named, replaced it: `replaced_at` is when that
+    A login made again in ak (`renewed`) over one that named its owner, plan or end, naming one
+    itself, or one that names another owner or plan than the last named, replaced it: `replaced_at` is when that
     answer came, after any reading of the old login taken while it was asked, however early the
     ask began.  It goes in the one record, so no reader ever sees it with the old login's plan.
     An owner or plan an answer cannot name (null) stays `known` until one is named again, so a
@@ -157,8 +157,8 @@ def _answered(last, answer, now=None, renewed=False):
     known = last.get("known") if isinstance(last.get("known"), dict) else {}
     named = {key: last.get(key) or known.get(key) for key in ("email", "plan")}
     changed = {key for key, was in named.items() if was and answer[key] and was != answer[key]}
-    replaced = (any(named.values()) and bool(answer["email"] or answer["plan"]) if renewed
-                else bool(changed))
+    logged = lambda login: any(login.get(key) is not None for key in ("email", "ends", "plan"))
+    replaced = logged({**last, **named}) and logged(answer) if renewed else bool(changed)
     new = "email" in changed or renewed and replaced
     known = {} if new else {key: was for key, was in named.items() if was and not answer[key]}
     login = {**last, **answer, "checked_at": at if now is None else now}
@@ -168,10 +168,15 @@ def _answered(last, answer, now=None, renewed=False):
 
 
 def whose(provider, account=None):
-    """(email, plan, replaced_at) of `provider`'s `account` login as last answered, each None
-    where not known, from one read so the time a login replaced the one before is always that
-    plan's; the plan in `login-end`'s own words: a screen names it as its harness does
+    """(email, plan) of `provider`'s `account` login as last answered, either None where not
+    known, the plan in `login-end`'s own words: a screen names it as its harness does
     (`Harness.plan_name`)."""
+    return since(provider, account)[:2]
+
+
+def since(provider, account=None):
+    """`whose`, and when that login replaced the one before it (`_answered`), None where it
+    replaced none known: from one read, so that time is always that plan's."""
     login = _kept(read(), provider, account or config.DEFAULT_ACCOUNT)
     return login.get("email"), login.get("plan"), login.get("replaced_at")
 

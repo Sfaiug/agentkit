@@ -44,6 +44,7 @@ class LoginChange(unittest.TestCase):
         def asking(harness, account):
             answer = ask(harness, account)
             self.now += 1
+            self.answered = self.now
             return answer
         for patcher in (*(patch.object(config, name, root / name.lower()) for name in
                           ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK")),
@@ -57,14 +58,14 @@ class LoginChange(unittest.TestCase):
                     "models": {"opus": {"harness": "claude", "provider": "anthropic"}}}
         self.answer("second", "two@acme.test", "pro")
 
-    def answer(self, account, email, plan):
+    def answer(self, account, email, plan, ends=FAR):
         (self.fake / f"answer-{account}").write_text(
-            json.dumps({"email": email, "ends": FAR, "plan": plan}))
+            json.dumps({"email": email, "ends": ends, "plan": plan}))
 
     def test_a_new_owner_or_plan_is_kept_with_when_its_answer_came(self):
         config._write_json(logins.path(), {"anthropic": {   # from before plans were kept
             "default": {"email": "a@acme.test", "ends": FAR, "checked_at": 0}}})
-        self.assertEqual(logins.whose("anthropic"), ("a@acme.test", None, None))
+        self.assertEqual(logins.since("anthropic"), ("a@acme.test", None, None))
         steps = [   # (owner, plan) the default login answers, and whether it replaced the last
             (("a@acme.test", "pro"), False),        # a plan named the first time
             (("a@acme.test", "pro"), False),        # asked again
@@ -92,12 +93,13 @@ class LoginChange(unittest.TestCase):
             logins.refresh(self.cfg, now=self.now)
             replaced_at = self.now - 1 if replaced else replaced_at  # default answered, then second
             email, plan = login or (email, plan)
-            self.assertEqual(logins.whose("anthropic"), (email, plan, replaced_at), step)
+            self.assertEqual(logins.since("anthropic"), (email, plan, replaced_at), step)
+            self.assertEqual(logins.whose("anthropic"), (email, plan), step)
             if step == 4:
                 self.assertEqual(logins.read()["anthropic"]["default"], {
                     "email": "b@acme.test", "ends": FAR, "plan": "max",
                     "checked_at": self.now - 2, "replaced_at": self.now - 1})
-        self.assertEqual(logins.whose("anthropic", "second"), ("two@acme.test", "pro", None))
+        self.assertEqual(logins.since("anthropic", "second"), ("two@acme.test", "pro", None))
 
     def test_a_login_made_again_over_a_known_one_replaced_it(self):
         self.answer("default", "a@acme.test", "pro")
@@ -111,13 +113,25 @@ class LoginChange(unittest.TestCase):
         logins.renewed(self.cfg, "anthropic", "default", now=20)
         self.assertEqual(logins.read(), {"anthropic": {"default": {
             **first, "checked_at": 20, "replaced_at": 21}}})
-        self.answer("default", None, None)          # a login that names nobody replaced nothing
+        self.answer("default", None, None, ends=None)   # a login naming nothing replaced nothing
         logins.renewed(self.cfg, "anthropic", "default", now=30)
-        self.assertEqual(logins.whose("anthropic"), (None, None, 21))
+        self.assertEqual(logins.since("anthropic"), (None, None, 21))
         self.answer("default", "b@acme.test", "pro")  # another owner, after that gap
         self.now = 40 + logins.ASK_EVERY
         logins.refresh(self.cfg, now=self.now)
-        self.assertEqual(logins.whose("anthropic"), ("b@acme.test", "pro", 41 + logins.ASK_EVERY))
+        self.assertEqual(logins.since("anthropic"), ("b@acme.test", "pro", 41 + logins.ASK_EVERY))
+
+    def test_a_login_known_only_by_its_end_is_one_a_renewal_replaces_or_replaced_by(self):
+        read, ends = logins.read, {"email": None, "ends": FAR, "plan": None}
+        for before, after in ((ends, ("a@acme.test", "pro")), (ends, (None, None)),
+                              ({**ends, "email": "a@acme.test", "plan": "pro"}, (None, None))):
+            config._write_json(logins.path(), {"anthropic": {"default": {**before, "checked_at": 1}}})
+            self.answer("default", *after)
+            self.now = 10
+            with patch.object(logins, "read", side_effect=lambda: (    # a slow read
+                    read(), setattr(self, "now", self.now + 5))[0]):
+                logins.renewed(self.cfg, "anthropic", "default", now=10)
+            self.assertEqual(logins.since("anthropic"), (*after, self.answered))
 
     def test_a_replacement_is_when_its_ask_answered_however_early_the_tick_began(self):
         config._write_json(logins.path(), {"anthropic": {
