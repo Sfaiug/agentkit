@@ -76,10 +76,9 @@ $Utf8 = [System.Text.UTF8Encoding]::new($false)
 $homeDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $binAk = [IO.Path]::Combine(__INSTALL_DIR__, 'bin', 'ak')
 if (Test-Path -LiteralPath $binAk -PathType Leaf) {
-  $py = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue
-  if ($null -ne $py) {
+  foreach ($py in @(Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     & $py.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >$null 2>&1
-    if ($LASTEXITCODE -eq 0) { & $py.Source $binAk @args; exit $LASTEXITCODE }
+    if ($LASTEXITCODE -eq 0) { $env:USERPROFILE = $homeDir; $env:HOME = $homeDir; & $py.Source $binAk @args; exit $LASTEXITCODE }
   }
 }
 $dryRun = $false
@@ -95,7 +94,7 @@ if (-not (Test-Path -LiteralPath $serverFile -PathType Leaf)) { [Console]::Error
 $alias = [IO.File]::ReadAllText($serverFile).Split("`n")[0].Trim()
 if ($alias -cnotmatch $HostRe) { [Console]::Error.WriteLine("ak: invalid server alias '$alias'"); exit 2 }
 if ($dryRun) { Write-Output "would run ssh -t $alias ak --client"; exit 0 }
-$ssh = Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue
+$ssh = Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue -TotalCount 1
 if ($null -eq $ssh) { [Console]::Error.WriteLine('ak: ssh.exe not found; enable Windows OpenSSH Client'); exit 1 }
 $takersFile = [IO.Path]::Combine($homeDir, '.agentkit', 'tmp', 'takers')
 $takers = @()

@@ -100,7 +100,8 @@ pkg_install() (
   case "$mgr" in
     apt) [ "${AK_PKG_NO_UPDATE:-}" = 1 ] || _pkg_run env DEBIAN_FRONTEND=noninteractive apt-get update -y || return $?
          _pkg_run env DEBIAN_FRONTEND=noninteractive apt-get install -y -- "${pkgs[@]}" ;;
-    dnf) _pkg_run dnf install -y -- "${pkgs[@]}" ;;
+    # dnf5 (Fedora 41+) rejects `--` for install; _pkg_valid_name already rejects leading `-`.
+    dnf) _pkg_run dnf install -y "${pkgs[@]}" ;;
     pacman) _pkg_run pacman -Syu --noconfirm --needed -- "${pkgs[@]}" ;;
     zypper) _pkg_run zypper --non-interactive install -- "${pkgs[@]}" ;;
   esac

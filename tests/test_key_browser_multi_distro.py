@@ -67,7 +67,7 @@ case "$2" in dnf|zypper|env) > "$HOME/installed" ;; esac
         (self.home.path / "installed").unlink()
         self.assertIn("already installed", self.check(sys.executable, self.root / "bootstrap.py"))
         log = self.log.read_text()
-        self.assertEqual(log.count("sudo -n dnf install -y -- chromium\n"), 2)
+        self.assertEqual(log.count("sudo -n dnf install -y chromium\n"), 2)
         self.assertEqual(log.count("rpm -q --whatprovides -- dejavu-sans-fonts\n"), 4)
         self.assertEqual(log.count("sudo -n systemctl restart"), 1)
 

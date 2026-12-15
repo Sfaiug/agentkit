@@ -43,7 +43,7 @@ def make_fake_ssh(fbin):
         src = fbin / "ssh.cs"
         src.write_text(
             'using System; class S { static int Main(string[] a) { string s = string.Join(" ", a);\n'
-            'if (s.Contains("standby --takers")) { Console.WriteLine("acme-b"); return 0; }\n'
+            'if (s.Contains("standby --takers")) { Console.Write("acme-b\\n"); return 0; }\n'
             'if (s.Contains(" acme ")) { string r = Environment.GetEnvironmentVariable("FAKE_ACME_RC");'
             ' return string.IsNullOrEmpty(r) ? 0 : int.Parse(r); }\n'
             'return s.Contains("-o ConnectTimeout=10 -t acme-b ak --client") ? 7 : 9; } }\n')

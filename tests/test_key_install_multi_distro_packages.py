@@ -9,7 +9,7 @@ from fixtures import installer
 from fixtures.akbin import LOG, Home
 from test_install_needs_sudo_and_python import OLD_PYTHON, PYTHONS
 
-INSTALL = {"dnf": ["install", "-y", "--"], "zypper": ["--non-interactive", "install", "--"],
+INSTALL = {"dnf": ["install", "-y"], "zypper": ["--non-interactive", "install", "--"],
            "pacman": ["-Syu", "--noconfirm", "--needed", "--"]}
 TOOLS = "tmux mosh git gh jq curl rsync crontab bwrap ssh chromium chromium-browser node npm".split()
 # The default Python stays old on both RPM systems. On openSUSE even installing the
