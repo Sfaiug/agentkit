@@ -92,6 +92,24 @@ def save_job(job_dir, job):
         tmp.replace(path)
 
 
+def job_claim(job_dir, current, seen):
+    """Refuse a resume's claim unless the receipt as it stands under its lock, `current`, still
+    names the launcher the resume found dead in `seen`, unfinished.
+
+    A claim writes the claimant's pid, and only a job's owner starts its tasks, so of every
+    resume that found the same launcher dead, the first owns the job and the rest stand down
+    here.  What it claims is `current`, never its older read: the dead launcher's last save and
+    gc's tidying since that read both stand.  `seen` None claims nothing.
+    """
+    if seen is None:
+        return
+    if current.get("finished_at"):
+        raise record.StopRequested(f"{Path(job_dir).name} was stopped")
+    owner = ("pid", "process_identity")
+    if [current.get(key) for key in owner] != [seen.get(key) for key in owner]:
+        raise config.Error(f"{Path(job_dir).name} was taken over since this resume read it")
+
+
 def job_logger(job_dir):
     def log(message):
         line = f"{datetime.now():%H:%M:%S} {message}"
@@ -1649,9 +1667,11 @@ def finished_answer(job):
     return 1 if any(task["state"] in JOB_UNDELIVERED for task in tasks) else 0
 
 
-def spawn_job_bg(job_dir, relaunch=None):
+def spawn_job_bg(job_dir, seen=None, relaunch=None):
     """Detach the job the way a single run detaches; the child resumes it in the background.
 
+    `seen` is the receipt a person's resume read: the child starts only on that claim
+    (`job_claim`), and claims the job over again as it then stands.
     `relaunch` is the receipt the tick found with its launcher gone.  It must still be that
     receipt under the lock, the relaunch is stamped on it for `job_admission` to count, and
     the child is given the job's seat: a tick from cron has none, and the tasks the job starts
@@ -1676,6 +1696,7 @@ def spawn_job_bg(job_dir, relaunch=None):
             finished = finished_answer(job)
             if finished is not None:
                 return finished
+            job_claim(job_dir, job, seen)
             unit = f"agentkit-job-{job_dir.name}"
             if turns.scope_is_real(job.get("scope")):
                 unit = orch.next_scope_unit(unit)   # an old launcher's scope may linger
@@ -1735,7 +1756,7 @@ def cmd_job_resume(argv):
     if launcher_alive and not own_child:
         raise config.Error(f"{argv[0]} is still running as pid {job['pid']}")
     if background:
-        return spawn_job_bg(job_dir)
+        return spawn_job_bg(job_dir, job)
     finished = finished_answer(job)
     if finished is not None:
         return finished
@@ -1744,21 +1765,25 @@ def cmd_job_resume(argv):
     if job.get("cwd") and Path(job["cwd"]).is_dir():
         os.chdir(job["cwd"])
     cfg = config.load()
-    # Finished tasks keep their result with their run and ladder flags intact. Anything
-    # running without a live worker is left running: the loop adopts its kept run in a
-    # worker, resuming it through the existing run resume, so no branch runs twice. Only
-    # tasks that never started are re-derived here; unstarted tasks start under the same
-    # rules as a fresh job.
-    for task in job["tasks"]:
-        if task["state"] in (*JOB_TERMINAL, "running", "waiting"):
-            continue
-        task["state"] = "queued"
-    # A stop since the read above is final (`save_job`): the stopper printed its line, and this
-    # resume names it and stands down, whether it lands before this save or before the loop
-    # takes the receipt over -- as a run stopped during its preflight does.
+    # A stop since the read above is final (`job_claim`, `save_job`): the stopper printed its
+    # line, and this resume names it and stands down, whether it lands before this claim or
+    # before the loop takes the receipt over -- as a run stopped during its preflight does.
     try:
-        save_job(job_dir, job)
-        return run_job_loop(cfg, job_dir, job)
+        with record.recovery_lock(job_dir):
+            claimed = read_job(job_dir) or {}
+            job_claim(job_dir, claimed, job)
+            # Finished tasks keep their result with their run and ladder flags intact. Anything
+            # running without a live worker is left running: the loop adopts its kept run in a
+            # worker, resuming it through the existing run resume, so no branch runs twice.
+            # Only tasks that never started are re-derived here; unstarted tasks start under
+            # the same rules as a fresh job.
+            for task in claimed["tasks"]:
+                if task["state"] in (*JOB_TERMINAL, "running", "waiting"):
+                    continue
+                task["state"] = "queued"
+            claimed.update(record.process_owner())
+            save_job(job_dir, claimed)
+        return run_job_loop(cfg, job_dir, claimed)
     except record.StopRequested as exc:
         print(f"{exc}; nothing to resume")
         return 1
