@@ -31,8 +31,7 @@ def released(receipt, check):
     release = failed = False
     try:
         with gate.slot_lock(), record.record(run_dir) as state:
-            # Retry a missed marker write only on the exact receipt we tried to mark.
-            if state == receipt.written:
+            if state.get("transient_wait") == receipt.written.get("transient_wait"):
                 state["transient_wait"] = receipt["transient_wait"]
             check(state, "running")
             release = (state.get("slot_started_at") is not None and not state.get("run_depth")

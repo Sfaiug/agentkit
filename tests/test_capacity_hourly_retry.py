@@ -46,7 +46,6 @@ class HourlyRetry(Sandbox):
 
     def test_peer_takes_slot_and_wake_waits_for_peer(self):
         wake = time.time() + turns.TRANSIENT_HOURLY
-        peer = config.RUNS / "peer"
 
         def sleep(delay):
             self.assertEqual(delay, turns.TRANSIENT_HOURLY)
@@ -56,7 +55,7 @@ class HourlyRetry(Sandbox):
             self.assertIn("retry", gate.slot_note(state))
             self.assertEqual(watch.loop_wait(state), wake)
             self.assertIsNone(history.close_step(self.run_dir.name))
-            self.admit(peer.name)
+            self.peer = self.admit("peer")
             self.change(process_identity=dict(state["process_identity"], started_at=1234))
             time.time.return_value += delay
             self.assertIsNone(gate.slot_place(record.read_state(self.run_dir)))
@@ -71,7 +70,7 @@ class HourlyRetry(Sandbox):
             self.assertEqual(watch.loop_wait(state), wake)
             self.assertIsNone(history.close_step(self.run_dir.name))
             time.time.return_value += delay
-            with record.record(peer) as other:
+            with record.record(self.peer) as other:
                 other["state"] = "pass"
             self.enterContext(patch.object(update, "first_place", return_value=True))
 
@@ -146,6 +145,7 @@ class HourlyRetry(Sandbox):
                 return flush(state)
             if written:
                 flush(state)
+            self.change(thawed_at=time.time())
             raise OSError("write failed")
 
         for written in (False, True):
@@ -153,7 +153,8 @@ class HourlyRetry(Sandbox):
                 record.save_state(self.run_dir, self.before)
                 with run.run_slot(self.run_dir), patch.object(record.Record, "flush", faulty):
                     self.retry(self.note_place)
-                self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
+                after = record.read_state(self.run_dir)
+                self.assertEqual((gate.slot_place(after), after["thawed_at"]), ("holding", time.time()))
         self.assertEqual(self.places, [None, "holding", None, None])
 
     def test_only_the_ordinary_top_level_owner_can_release(self):
