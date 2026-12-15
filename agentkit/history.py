@@ -1887,9 +1887,11 @@ def ended_runs(since, until):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
+                # CASE checks the dates first. With the repository index SQLite otherwise
+                # opened every finished run's record in suite_run on each doctor probe.
                 return [dict(row) for row in connection.execute(
-                    "SELECT * FROM runs WHERE finished_at >= ? AND finished_at <= ? "
-                    f"AND {REAL_WORK}", (since, until))]
+                    "SELECT * FROM runs WHERE CASE WHEN finished_at >= ? AND finished_at <= ? "
+                    f"THEN {REAL_WORK} END", (since, until))]
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
