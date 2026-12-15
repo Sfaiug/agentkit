@@ -162,6 +162,17 @@ RULES = [
               "agentkit/roundloop.py",
               "agentkit/deliver.py"),
      "max": 0},
+    # A full inventory of the runs is the records API's to give: a scan elsewhere reads every
+    # record, ended runs' of years too, and through `runs()` keeps each whole for the process's
+    # life, to answer one question a query in record.py answers from the fields it needs, kept
+    # compact while their files do not change (`record.branches`, a new worktree's names).  The
+    # fewer callers scan, the less each process holds and the fewer places a change in how
+    # records are kept must reach.  58 the day the rule was written; 57 once the naming moved.
+    {"name": "full run scans",
+     "flags": (),
+     "pattern": r"\b(record|run_record)\.(runs|runs_now|run_dirs)\(",
+     "home": ("agentkit/record.py",),
+     "max": 57},
     # A run's writer owns the temporary files and recovery lock it leaves on disk.
     {"name": "run record write",
      "flags": (),

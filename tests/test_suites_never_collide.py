@@ -8,6 +8,7 @@ No tmux, no network, no harness call.
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, deliver, gitcall, run
+from agentkit import config, deliver, gitcall, record, run
 
 SMOKE = (REPO / "tests/smoke.sh").read_text()
 
@@ -80,10 +81,11 @@ class BranchNames(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="v5j-branches-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        patcher = patch.object(config, "WT", self.root / "wt")
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        (self.root / "wt").mkdir()
+        for name in ("WT", "RUNS"):
+            patcher = patch.object(config, name, self.root / name.lower())
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            (self.root / name.lower()).mkdir()
 
     def repo(self, name="repo", remote=True):
         """A repository with one commit, and a bare `origin` it has already pushed `main` to."""
@@ -112,6 +114,12 @@ class BranchNames(unittest.TestCase):
                               capture_output=True, text=True, check=True).stdout.strip()
         _, branch = run.make_worktree(path, run_id, slug, base)
         return branch
+
+    def receipt(self, name, path, branch, state="pass"):
+        """A run's record, as its loop writes it, holding `branch` in `path`."""
+        (config.RUNS / name).mkdir(exist_ok=True)
+        record.save_state(config.RUNS / name, {"run_id": name, "repo": str(path),
+                                               "branch": branch, "state": state})
 
     def broken_ls_remote(self, error):
         """Everything git does still works; only the remote lookup fails, as a stub's would."""
@@ -163,6 +171,25 @@ class BranchNames(unittest.TestCase):
                 with self.broken_ls_remote(error):
                     branch = self.make(path, "smoke-make-hello-pass", f"run-stub-{n}")
                 self.assertEqual(branch, "ak/smoke-make-hello-pass")
+
+    def test_a_name_a_retained_record_holds_stays_its_runs(self):
+        path, other = self.repo(), self.repo("other")
+        git(path, "branch", "ak/fix-api")
+        self.on_origin(path, "ak/fix-api-2")
+        # no branch of these left: an ending removed the ended one's, and the active one's went
+        self.receipt("ended", path, "ak/fix-api-3")
+        self.receipt("active", path, "ak/fix-api-4", "running")
+        self.receipt("elsewhere", other, "ak/fix-api-5")
+        self.receipt("changed", path, "ak/fix-api-6")
+        self.receipt("removed", path, "ak/fix-api-7")
+        (config.RUNS / "torn").mkdir()
+        (config.RUNS / "torn/run.json").write_text("{")
+        self.assertEqual(self.make(path, "fix-api", "run-1"), "ak/fix-api-5")
+        self.receipt("changed", path, "ak/fix-api-8")
+        self.assertEqual(self.make(path, "fix-api", "run-2"), "ak/fix-api-6")
+        shutil.rmtree(config.RUNS / "removed")
+        self.assertEqual(self.make(path, "fix-api", "run-3"), "ak/fix-api-7")
+        self.assertEqual(self.make(path, "fix-api", "run-4"), "ak/fix-api-9")
 
 
 class RejectedPush(unittest.TestCase):

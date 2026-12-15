@@ -188,6 +188,36 @@ def runs():
     return look.once("runs", runs_now)
 
 
+def _held(state):
+    """What `branches` keeps of a record: its repository and branch, None for an unreadable one."""
+    return None if state is None else (state.get("repo"), state.get("branch"))
+
+
+def _named(path):
+    return _held(_state(path))
+
+
+def branches(repo):
+    """Hides how a run's record holds its repository and branch, and what reading thousands costs:
+    every branch a readable record of a run in `repo` holds, an ended run's too.
+
+    `parsed` keeps each record read only as those two, so a cold look parses one record at a time
+    and keeps none whole, and a look again opens only the records changed since; one this process
+    already keeps whole (`read_state(shared=True)`) answers for itself.
+    """
+    repo, taken = str(repo), set()
+    for directory in run_dirs():
+        path = directory / "run.json"
+        whole = parsed.kept(path, _state) is not None
+        try:
+            held = _held(parsed.read(path, _state)) if whole else parsed.read(path, _named)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if held is not None and held[0] == repo:
+            taken.add(held[1])
+    return taken
+
+
 def process_owner(pid=None):
     pid = os.getpid() if pid is None else pid
     return {"pid": pid, "process_identity": host.process_identity(pid)}

@@ -1170,6 +1170,8 @@ def make_worktree(repo, run_id, slug, base):
                     taken.add(ref[len("refs/heads/"):])
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
+    # Every run's record read before the lock, so that under it only one changed since is opened.
+    run_record.branches(repo)
     # One run names a branch at a time, the repository's `refs` locked from the look to the
     # branch made: two runs of one title started together would both find a name free, and the
     # second fail to make it.  Its checkout comes after, so a slow one holds no other run.
@@ -1179,8 +1181,7 @@ def make_worktree(repo, run_id, slug, base):
         # A name a run's record holds stays that run's once its branch is gone: an ending takes
         # its branch by name more than once (`worktrees.settle_run`), and a run of the same title
         # given the name in between lost its branch before its checkout held it.
-        taken |= {state.get("branch") for _, state in run_record.runs()
-                  if state.get("repo") == str(repo)}
+        taken |= run_record.branches(repo)
         branch, suffix = f"ak/{slug}", 1
         while branch in taken or git(repo, "rev-parse", "--verify", "--quiet",
                                      f"refs/heads/{branch}", check=False):
