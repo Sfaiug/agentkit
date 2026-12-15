@@ -19,6 +19,9 @@ class OpenCodeQuestions(Sandbox):
                                        records=runs, live=live, harness="opencode", auth_out={},
                                        gh_out={}, token_out={}, previous={})["word"]
 
+        def resized(pane):
+            return "".join(row.ljust(45) for row in (" ? Ready    +\n" + pane).splitlines())
+
         question = "  ┃\n  ┃  Questions\n  ┃\n  ┃  Which color?"
         wrapped = question + "\n  ┃  More detail about the choice" * watch.PANE_LINES
         box = question + "\n  ┃\n"
@@ -26,15 +29,19 @@ class OpenCodeQuestions(Sandbox):
         clipped = box + ("  ┃  1. Red\n  ┃     A warm color\n  ┃  2. Blue\n  ┃     A cool color\n"
                          "  ┃  3. Type your own answer")
         controls = ("↑↓ select  enter        esc dismiss\n  ┃             submit",
-                    "↑↓ select  enter submit  esc dismiss", "enter submit  esc close",
+                    "↑↓ select  enter submit  esc dismiss",
                     "⇆ tab  ↑↓ select  enter confirm  esc dismiss",
                     "⇆ tab  ↑↓        enter        esc\n  ┃         select    toggle       dismiss",
                     "⇆ tab  enter submit  esc dismiss")
         dialogs = [box + "  ┃  " + keys + "\n  ┃" for keys in controls]
-        for dialog in (wrapped, clipped, *dialogs):
+        custom = clipped + "\n  ┃\n  ┃  enter submit  esc close\n  ┃"
+        for dialog in (wrapped, clipped, custom, *dialogs):
             with self.subTest(dialog=dialog):
                 self.assertEqual(word(dialog), "needs you")
-                self.assertEqual(word(dialog + "\n" + composer), "working")
+                self.assertEqual(word(resized(dialog)), "needs you")
+                closed = dialog + "\n" + composer
+                self.assertEqual(word(closed), "working")
+                self.assertEqual(word(resized(closed)), "working")
                 self.assertEqual(word(dialog.replace("Questions", "Commands")), "working")
 
 

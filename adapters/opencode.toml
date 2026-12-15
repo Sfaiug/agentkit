@@ -198,13 +198,13 @@ state = "asking"
 lines = 10
 all = ["permission required", "allow once", "enter confirm"]
 
-# The question tool sends no permission event. Even the first choice can fall below
-# the pane. The live Questions box runs to the bottom, where the composer ends in ╹.
+# The question tool sends no permission event. Choices can be clipped and tmux -J
+# can join rows after a resize. The live box reaches the bottom without the composer's ╹.
 [[rule]]
 id = "asking.question"
 state = "asking"
 whole = true
-rows = '^( *┃)  Questions(?:\n\1.*)+\Z'
+rows = '┃  Questions\s+┃(?:[^\n╹]|\n *┃)*\Z'
 
 # `esc interrupt` is 2.0.13's own wording -- no `to`, unlike Claude, Codex and Muse.
 [[rule]]
