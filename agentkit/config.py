@@ -755,6 +755,10 @@ def load():
     orchestrating for B without it.  Nothing writes it back until the config is next saved,
     which then writes `[defaults]` and the top-level `pace_margin` in their place.
     """
+    return _load()
+
+
+def _load(check_choices=True):
     path = HOME / CONFIG_NAME
     home = _read_toml(path)
     _policy_in(path, home or {})    # the home file's, whichever file answers for the models
@@ -811,30 +815,12 @@ def load():
         raise Error(f'{held("money")}: [money] currency must be "USD" or "EUR"')
     if "vat" in cfg.get("money", {}) and not in_power10(cfg["money"]["vat"], 2):
         raise Error(f"{held('money')}: [money] vat must be a number from 0 to 100")
-    if not isinstance(defaults.setdefault("orchestrator", names[0]), str):
-        raise Error(f"{path}: [defaults].orchestrator must be a model name "
-                    f"(got {defaults['orchestrator']!r})")
-    written = "workers" in defaults        # an empty group nobody wrote is no choice of one
-    workers = defaults.setdefault("workers", [])
-    if (not isinstance(workers, list) or any(not isinstance(name, str) for name in workers)
-            or len(set(workers)) != len(workers)):
-        raise Error(f"{path}: [defaults].workers must list distinct model names "
-                    f"(got {workers!r})")
-    if "reviewers" in defaults:     # empty, new seats start with none (orch.default_crew)
-        reviewers = defaults["reviewers"]
-        if (not isinstance(reviewers, list)
-                or any(not isinstance(name, str) for name in reviewers)
-                or len(set(reviewers)) != len(reviewers)):
-            raise Error(f"{path}: [defaults].reviewers must list distinct model names "
-                        f"(got {reviewers!r})")
-    if "continue_with" in defaults:
-        _check_continue_with(f"{path}: [defaults].continue_with", defaults["continue_with"])
-    # a main to go back to is a moved seat's alone (orch.role_texts): new seats start on theirs
-    defaults.pop("back_to", None)
     # [defaults] may name a model removed since by hand: passed over here, as a default nobody
     # named is, and the first model takes a place it empties, so a seat can still start with
     # Enter.
-    _fall_back(defaults, names, written)
+    _effective(defaults, names, f"{path}: [defaults]")
+    if check_choices:
+        cfg["defaults"] = role_choices.checked(defaults, f"{path}: [defaults]")
     hosts = provider_hosts()
     for name, entry in cfg["providers"].items():
         if name in hosts and isinstance(entry, dict):
@@ -1127,6 +1113,25 @@ def company(cfg, maker):
     tables = [*cfg["providers"].items(), *(shipped().get("providers") or {}).items()]
     return next((name for name, entry in tables
                  if isinstance(entry, dict) and entry.get("maker") == maker), maker.lower())
+
+
+def _effective(defaults, left, where):
+    """`[defaults]` as new seats take them, in place: the marks checked, then kept to models
+    `left` (_fall_back)."""
+    if not isinstance(defaults.get("orchestrator", ""), str):
+        raise Error(f"{where}.orchestrator must be a model name (got {defaults['orchestrator']!r})")
+    for key in ("workers", "reviewers"):
+        group = defaults.get(key, [])
+        if (not isinstance(group, list) or any(not isinstance(name, str) for name in group)
+                or len(set(group)) != len(group)):
+            raise Error(f"{where}.{key} must list distinct model names (got {group!r})")
+    if "continue_with" in defaults:
+        _check_continue_with(f"{where}.continue_with", defaults["continue_with"])
+    # a main to go back to is a moved seat's alone (orch.role_texts): new seats start on theirs
+    defaults.pop("back_to", None)
+    if left:    # a config handed to save may offer none: every pair then fails its mark
+        _fall_back(defaults, left, "workers" in defaults)   # workers nobody wrote are no choice
+    return defaults
 
 
 def _fall_back(defaults, left, written=True):
@@ -1512,6 +1517,11 @@ def save(cfg, defaults=None):
     the entries load gives it, the shipped default's for a file with none (keep_efforts), so
     none moves with them.  All of it under the config lock, so no other write lands between
     the file read and the file written, nor on the same temp file.
+
+    Each role_choices pair written anew needs a model marked for its role (role_choices.checked),
+    a pair the file holds keeping its own while its model is unmarked.  A `defaults` of
+    role_choices alone (role_choices.set_choices) replaces those roles in the file's latest
+    config, `cfg` written only where there is no file yet, every pair in them needing its mark.
     """
     cfg.pop("turns_on_machines", None)      # the switch each machine's marks replaced (#2471)
     _work_in(cfg)
@@ -1522,14 +1532,32 @@ def save(cfg, defaults=None):
             held = (_read_toml(path) or {}).get("defaults")
         except Error:
             held = None       # nothing readable to keep: `cfg`'s are written
+        field, explicit = role_choices.FIELD, ()
+        mend = defaults is None and isinstance(held, dict)  # passed over once checked as written
         if defaults is None:
-            defaults = passed_over(held, cfg) if isinstance(held, dict) else held
+            defaults = cfg.get("defaults") if held is None else held
+        elif isinstance(defaults, dict) and defaults.keys() == {field}:
+            if path.exists():   # else a first write, of `cfg`
+                cfg = load()    # the latest config, refused unreadable or invalid
+            base = held if isinstance(held, dict) else cfg.get("defaults", {})
+            if not isinstance(base, dict):
+                raise Error(f"cannot write {CONFIG_NAME}: [defaults] is not a table")
+            stored, explicit = base.get(field, {}), defaults[field]
+            if not isinstance(stored, dict) or not isinstance(explicit, dict):
+                raise Error(f"[defaults].{field} must be a table of roles")
+            defaults = {**base, field: {**stored, **explicit}}
         elif isinstance(held, dict) and isinstance(defaults, dict):
             defaults = {**{key: value for key, value in held.items() if key not in _DEFAULTS_ORDER},
                         **defaults}
+        if isinstance(defaults, dict) and field in defaults:
+            marks = _effective(dict(defaults), offered(cfg), "[defaults]")
+            defaults = role_choices.checked(defaults, "[defaults]", cfg, marks=marks,
+                                            previous=held, explicit=explicit)
+        if mend:
+            defaults = passed_over(defaults, cfg)
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
         try:
-            before = load()
+            before = _load(check_choices=False)     # a save may mend what load() refuses
         except Error:
             before = None       # no entries readable: no seat had efforts off them to keep
         for name in session_records() if before else ():
