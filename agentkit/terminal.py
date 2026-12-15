@@ -1400,13 +1400,13 @@ def _words(theme, rgb):
 
 @contextmanager
 def waiting_input():
-    """A wait ignores the wheel. An unfinished press ends with the wait, even on Back."""
+    """Read one report at a time. Iterate the queued keys when the wait finishes."""
     global _PRESSED, _HELD
     with _single_reports():
         try:
-            yield
+            yield queued_keys()
         finally:
-            _PRESSED, _HELD = False, None
+            _PRESSED, _HELD = False, None    # an unfinished press ends even on Back
 
 
 @contextmanager
