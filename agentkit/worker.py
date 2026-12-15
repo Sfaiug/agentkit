@@ -836,12 +836,15 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     # whose events name none; read by nothing that reads the turn's words
     (out_dir / "account").write_text(turn_env.get(config.ACCOUNT_ENV) or config.DEFAULT_ACCOUNT)
     (out_dir / "model").write_text(entry["model"])
+    checks = json.loads(turn_env.pop(hand_in.CHECKS_ENV, "null"))
     turn_env[hand_in.ENV] = hand_in.start(out_dir, workspace, turn_env.pop(hand_in.CONTINUE, None),
-                                       role=role, findings=turn_env.pop(hand_in.FINDINGS_ENV, None),
-                                       checks=json.loads(turn_env.pop(hand_in.CHECKS_ENV, "null")))
+                                        role=role, findings=turn_env.pop(hand_in.FINDINGS_ENV, None),
+                                        checks=checks)
     base = turn_env.pop(BASE_ENV, None)
     preamble = PREAMBLES[role]
-    if GATE in preamble:
+    if hand_in.owner_check(role, (checks or {}).get("shared_quote_dir")):
+        preamble = "You are the reviewer checking the owner's requests. Read the record without editing it."
+    elif GATE in preamble:
         if users_declared(workspace, base) == "real":
             preamble = preamble.replace(GATE, f"{GATE}\n{REAL_USERS}")
     prompt = out_dir / "prompt.md"

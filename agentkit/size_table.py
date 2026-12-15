@@ -44,9 +44,12 @@ def _by_size(what, counted, step, hours, sizes, limit, width, paid):
                   width, paid)
 
 
-def issues(first_issues, width, paid):
-    """First reviews count raw issues, independent of today's rescoping threshold."""
-    rows = [(str(row["issues"]), row, row["live"], "")
+def issues(first_issues, limit, width, paid):
+    """`first_issues` at `rescope_findings` `limit` (`_drawn`): a row of each number of issues,
+    fewest first, marked `at or over` a limit on.  The mark places the limit among past first
+    reviews' raw counts and never says what a run will do, which such a count cannot tell."""
+    rows = [(str(row["issues"]), row, row["live"],
+             "at or over" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
     return _drawn(f"{PER_TASK}, by first-review issues", "issues",
                   "tasks", HOUR_COLUMNS, rows, width, paid)

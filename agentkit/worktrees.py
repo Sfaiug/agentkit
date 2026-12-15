@@ -279,7 +279,8 @@ def preserve_checkout(state, wt, log):
         if (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD") != f"refs/heads/{branch}"
                 or gitcall.in_progress(wt, "rebase", "merge")):
             raise config.Error(f"the checkout is off {branch} or a rebase or merge is unfinished")
-        paths, _junk = gitcall.committable_paths(wt, artifacts)
+        # A listing git could not finish is not an empty one: what it missed would go with the checkout.
+        paths, _junk = gitcall.committable_paths(wt, artifacts, check=True)
         if paths:
             # --only takes these paths, leaving staged junk and done-when artifacts out.
             # Hooks may rewrite or refuse work; saving it must do neither.
@@ -287,7 +288,7 @@ def preserve_checkout(state, wt, log):
             paths = [f":(literal){path}" for path in paths]
             gitcall.git(wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--only", "-m",
                         state.get("title") or "Save run work", "--", *paths)
-        remaining, junk = gitcall.committable_paths(wt, artifacts)
+        remaining, junk = gitcall.committable_paths(wt, artifacts, check=True)
         # Work staged differently from the working file may be invisible to diff HEAD.
         # It must stay too, unless the classifier already left it out as junk or an artifact.
         staged = gitcall.git(wt, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD").split("\0")

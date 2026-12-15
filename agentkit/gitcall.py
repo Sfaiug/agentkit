@@ -545,17 +545,18 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def dirty_paths(wt, env=None):
+def dirty_paths(wt, env=None, check=False):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
     un-quoted and split off its status column; `-z` hands back the raw paths. `--no-renames`
     keeps both paths so a selected commit takes a rename's deletion too. `env` is the
     reader's: an index of its own (`GIT_INDEX_FILE`) for a checkout another process works in,
-    whose own index is then neither locked nor rewritten.
+    whose own index is then neither locked nor rewritten. `check` raises on a listing git
+    could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", check=False, env=env)
-    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z", check=False, env=env)
+    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", check=check, env=env)
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z", check=check, env=env)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
@@ -933,21 +934,26 @@ def commit_leftovers(wt, log, artifacts, state):
     log("WARN committed uncommitted executor changes: " + ", ".join(real + gone))
 
 
-def committable_paths(wt, artifacts=(), env=None):
+def committable_paths(wt, artifacts=(), env=None, check=False):
     """(the dirty paths a commit of the checkout would take, the leftover junk it leaves): the
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read."""
+    git read; `check` raises on any of them git could not finish, as in `dirty_paths`."""
     real, sandbox = [], []
-    for path in dirty_paths(wt, env):
+    for path in dirty_paths(wt, env, check):
         if path in artifacts:
             continue
-        if (leftover_junk(wt, path)
-                or git_out(wt, "check-ignore", "-q", "--", path, env=env)[0] == 0):
+        if leftover_junk(wt, path):
             sandbox.append(path)
-        else:
-            real.append(path)
+            continue
+        # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed.
+        # `./` keeps a name like `:(draft)notes.md` a path: check-ignore refuses all pathspec
+        # magic, `:(literal)` too, and would fail on it in a healthy repository.
+        code, out = git_out(wt, "check-ignore", "-q", "--", f"./{path}", env=env)
+        if check and code not in (0, 1):
+            raise config.Error(f"git check-ignore -q -- {path} failed in {wt}: {out}")
+        (sandbox if code == 0 else real).append(path)
     return real, sandbox
 
 
@@ -1170,6 +1176,8 @@ def make_worktree(repo, run_id, slug, base):
                     taken.add(ref[len("refs/heads/"):])
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
+    # Every run's record read before the lock, so that under it only one changed since is opened.
+    run_record.branches(repo)
     # One run names a branch at a time, the repository's `refs` locked from the look to the
     # branch made: two runs of one title started together would both find a name free, and the
     # second fail to make it.  Its checkout comes after, so a slow one holds no other run.
@@ -1179,8 +1187,7 @@ def make_worktree(repo, run_id, slug, base):
         # A name a run's record holds stays that run's once its branch is gone: an ending takes
         # its branch by name more than once (`worktrees.settle_run`), and a run of the same title
         # given the name in between lost its branch before its checkout held it.
-        taken |= {state.get("branch") for _, state in run_record.runs()
-                  if state.get("repo") == str(repo)}
+        taken |= run_record.branches(repo)
         branch, suffix = f"ak/{slug}", 1
         while branch in taken or git(repo, "rev-parse", "--verify", "--quiet",
                                      f"refs/heads/{branch}", check=False):

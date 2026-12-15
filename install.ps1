@@ -6,7 +6,7 @@ $HostRe = '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
 $Usage = @('usage: install.ps1 [--server | --client ALIAS] [-HomeDir PATH] [-InstallDir PATH] [-MachineHelper PATH] [-SkipPath] [-h|--help]',
   '  or:  irm https://agorsy.com/install.ps1 | iex',
-  '--server makes this PC ak''s server, in WSL2 Debian (wsl --install -d Debian); --client ALIAS a client of the server `ssh ALIAS` reaches')
+  '--server makes this PC ak''s server, in WSL2 Debian (wsl --install -d Debian --name ak --no-launch); --client ALIAS a client of the server `ssh ALIAS` reaches')
 
 # $text as a PowerShell literal: PowerShell reads each of these quotes as ', so each is doubled.
 function ConvertTo-PSLiteral([string]$text) { "'" + ($text -replace "['\u2018-\u201b]", '$&$&') + "'" }
@@ -173,7 +173,7 @@ exit $code
   # Windows keeps 24 GB and 2 cores at least, as macOS does beside its Linux machine.
   $memoryGb = Get-LinuxShare ([math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)) 24
   $changed = Ensure-WslConfig $homeDir $memoryGb (Get-LinuxShare ([Environment]::ProcessorCount) 2)
-  if ((Ensure-WslDistro -Distro Debian -User ak) -eq 'reboot-needed') {
+  if ((Ensure-WslDistro -Distro ak -User ak) -eq 'reboot-needed') {
     $retry = if ($PSCommandPath) { '& ' + (ConvertTo-PSLiteral $PSCommandPath) } else { '& ([scriptblock]::Create((irm https://agorsy.com/install.ps1)))' }
     $retry += ' --server'
     foreach ($k in $paths.Keys) { $retry += " $k $(ConvertTo-PSLiteral $paths[$k])" }
@@ -182,13 +182,13 @@ exit $code
     # wsl --status failed, saying WSL was missing; return, as exit would close irm | iex's window and this message with it.
     $global:LASTEXITCODE = 0; return
   }
-  # Ensure-WslDistro stopped Debian, so a distro running now holds WSL2 at the size it started with; none may fail the list.
+  # Ensure-WslDistro stopped ak, so a distro running now holds WSL2 at the size it started with; none may fail the list.
   if ($changed -and @(@(& wsl.exe -l --running -q) -replace "`0" -match '\A\s*[\w.-]+\s*\z').Count) {
     Write-Output 'note: `wsl --shutdown` applies the new .wslconfig limits; it stops every running WSL distro'
   }
   $global:LASTEXITCODE = 0
-  Ensure-WslKeepAlive -Distro Debian
-  Install-AkInWsl -Distro Debian -User ak
+  Ensure-WslKeepAlive -Distro ak
+  Install-AkInWsl -Distro ak -User ak
   Remove-Item -LiteralPath $serverFile -Force -ErrorAction SilentlyContinue   # a client's record would make the next run one again
   $akPs1 = @'
 # agentkit Windows server shim (PS 5.1+ and 7+): ak in WSL2 Debian, as its account ak, on this terminal.  Windows
@@ -198,7 +198,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 if (($args -join '').Contains("`0")) { [Console]::Error.WriteLine('ak: an argument holds a NUL character'); exit 2 }
 $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@('~/.local/bin/ak') + $args) -join "`0"))
 # A wsl.exe that cannot start throws, leaving $LASTEXITCODE as it was.
-try { & wsl.exe -d Debian -u ak --exec python3 -c "o=__import__('os');a=[x.decode()for(x)in(__import__('base64').b64decode(__import__('sys').argv[1]).split(bytes(1)))];o.execv(o.path.expanduser(a[0]),a)" $b64 } catch { [Console]::Error.WriteLine("ak: $_"); exit 1 }
+try { & wsl.exe -d ak -u ak --exec python3 -c "o=__import__('os');a=[x.decode()for(x)in(__import__('base64').b64decode(__import__('sys').argv[1]).split(bytes(1)))];o.execv(o.path.expanduser(a[0]),a)" $b64 } catch { [Console]::Error.WriteLine("ak: $_"); exit 1 }
 exit $LASTEXITCODE
 '@
 }
@@ -217,7 +217,7 @@ if (-not $skipPath) {
     if ($null -ne $p) { $env:PATH = $p }
   }
 }
-if ($server) { Write-Output 'server: ak runs in WSL2 Debian; `ak` opens its menu from any terminal' } else {
+if ($server) { Write-Output 'server: ak runs in its own WSL2 distro named ak; `ak` opens its menu from any terminal' } else {
   if ($null -eq (Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('note: ssh.exe not found; enable Windows OpenSSH Client') }
   Write-Output "client: the server is ``ssh $alias``; ``ak`` runs the menu there"
 }

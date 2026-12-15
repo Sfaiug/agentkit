@@ -51,8 +51,8 @@ from urllib.parse import urlsplit
 
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gc, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
-               machine_turn, notify, orch, owner, parsed, pause, questions, seat_pass,
-               seat_tokens, staffing,
+               machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
+               seat_pass, seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
@@ -10098,6 +10098,8 @@ def after_merge_checks(state, dry_run, log, now=None):
     episodes = state.setdefault("after_merge", {})
     if not isinstance(episodes, dict):
         episodes = state["after_merge"] = {}
+    if not dry_run:
+        release_history.prune(state, now)   # saved by this tick's state save, if by nothing sooner
 
     def _save():
         try:
@@ -10109,6 +10111,10 @@ def after_merge_checks(state, dry_run, log, now=None):
     def _when(value):
         return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
                 else None)
+
+    def _at():
+        # the tick's time advanced by its own elapsed time, which a clock set back cannot undo
+        return now + max(0, time.time() - started)
 
     directories = run_record.run_dirs()
     grouped = {}
@@ -10267,7 +10273,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                 log(f"WARN {key}: a newer merge's health is unreadable; "
                     "the after-merge notice waits a tick")
                 continue
-            finished, run_name, _, st, sha, pr_url, _, check, url = candidate
+            finished, run_name, run_dir, st, sha, pr_url, _, check, url = candidate
             target = after_merge_target(st)
             line = reverting[1] if reverting else after_merge_line(check or "A check", target, url or pr_url)
             try:
@@ -10281,6 +10287,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                 # Kept until it is told or its repository goes green: a seat in a turn is
                 # told at its next prompt, past the window its merge leaves meanwhile
                 episodes[key] = {"pending": pending}
+                release_history.accept(state, pending, run_record.read_state(run_dir), _at())
                 _save()
         check = pending.get("check")
         target = pending.get("target") or "main"
@@ -10298,6 +10305,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                                log, typed=pending.get("typed"), receipt=kept):
             episodes[key] = {"notified": sha, "at": now, "run": run_name, "check": check,
                              "finished": finished}
+            release_history.handed_back(state, pending, _at())
             _save()
             broke_after_merge(run_name, log)
             log(f"handed run {run_name} back for {check} on {target} after its merge")

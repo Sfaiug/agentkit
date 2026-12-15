@@ -29,6 +29,7 @@ BOARD = {
     "products": [STATS, {**STATS, "runs": 8, "merged": 5, "first_round": .6, "unmerged": .2,
                          "hours": 2.0, "tokens": 900}],
     "ak": [None, None], "tokens": [None, None], "intent": [None, None],
+    "intent_live": [None, None], "delivery": [None, None],
     "owner": [None, None], "built": [None, None],
     "waits": [None, None], "merged": [None, None], "checks": [None, None],
     "parks": [{"parked": 1}, {"parked": 0}], "conflicts": [None, None], "sunk": [None, None],

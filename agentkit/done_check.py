@@ -65,10 +65,10 @@ work changed and no picture shows, quoting the ask that changed it; or a questio
 explain that no reply of the seat's answered. Only the owner can drop or revise an ask.
 A later revision replaces the earlier ask.
 
-Hand in each gap as `ak hand-in finding owner/N.md:LINE "what the work does not hold" "why the
-owner needs it" --quote "the owner's words"`, the words copied exactly from that message or
-answer. Here the quote is what makes a finding a gap, never a note: ak keeps each gap the owner's
-own words hold and drops every other. Then `ak hand-in done`, with gaps or with none.
+Hand in each gap separately, even when one quote covers several requests. Use
+`ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
+Copy the words exactly from the owner's message or answer. Finish with `ak hand-in done` even if
+you found no gaps.
 """
 
 # what a seat owes while its plan's every line is done and no check found that it holds
@@ -368,7 +368,7 @@ def gaps(cfg, name, launch):
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
             files, said = {}, {}
             for n, (_, words, text, *_) in enumerate(owner, 1):
-                path = f"owner/{n}.md"
+                path = f"{hand_in.OWNER_DIR}/{n}.md"
                 files[path] = text
                 said[path] = words
             files["conversation.md"] = "---\n\n".join(
@@ -415,7 +415,7 @@ def gaps(cfg, name, launch):
                 account = usage.account(cfg, entry["provider"], model=model)[0]
                 env = {} if account is None else config.account_env(account)
                 # One line of the owner's can ask for several things.
-                env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": "owner"})
+                env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": hand_in.OWNER_DIR})
                 if locale.getencoding() != "UTF-8":
                     # Python's UTF-8 mode works in the C locale even without C.UTF-8 installed.
                     env.update(LC_ALL="C", PYTHONUTF8="1")
@@ -429,10 +429,11 @@ def gaps(cfg, name, launch):
             raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                "`ak hand-in done`")
         found, seen = [], set()
-        for row in review.findings:
-            path, quote = row["path"], row["evidence"].get("quote", "")
-            if not quote.strip():
-                continue
+        for row in review.records[:-1]:
+            if row["kind"] != "finding" or not row["evidence"].get("quote", "").strip():
+                raise config.Error(f"{model} could not check {name}: each gap must be a finding "
+                                   "with an owner quote")
+            path, quote = row["path"], row["evidence"]["quote"]
             # Only an owner file identifies one message or answer, whatever line was cited.
             if path in said:
                 key = path, quote, row["what"], row["why"]

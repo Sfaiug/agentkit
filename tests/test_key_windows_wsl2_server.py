@@ -15,20 +15,23 @@ WORDS = ([], [""], ["run", "", 'fix "menu"', ""])
 AK = "#!{python}\nimport json, sys\nprint(json.dumps(sys.argv[1:]), flush=True)\nsys.exit(7)\n"
 # curl's script prints the words sh hands it.
 CURL = "#!/bin/sh\necho 'echo \"$@\"'\n"
-# Logs its words; runs python3 as ak, whose home is linux/; has Debian on WSL 2; --status exits $STATUS_RC; the distros
+# Logs its words; runs python3 as ak, whose home is linux/; has ak and Debian on WSL 2; --status exits $STATUS_RC; the distros
 # running are $RUNNING's, and with none its list fails.
 WSL = """#!{python}
 import os, sys
 w, env = sys.argv[1:], os.environ.get
 with open(env("FAKE") + "/log", "a") as log: log.write(" ".join(w) + "\\n")
-if w[:6] == ["-d", "Debian", "-u", "ak", "--exec", "python3"]: os.execve(sys.executable, ["python3", *w[6:]], {{**os.environ, "HOME": env("FAKE") + "/linux"}})
+if w[:6] == ["-d", "ak", "-u", "ak", "--exec", "python3"]: os.execve(sys.executable, ["python3", *w[6:]], {{**os.environ, "HOME": env("FAKE") + "/linux"}})
 if "--exec" in w: sys.stdin.buffer.read()
-if w == ["-l", "-v"]: sys.stdout.buffer.write("* Debian  Running  2\\r\\n".encode("utf-16-le"))
+if w == ["-l", "-v"]: sys.stdout.buffer.write("* Debian  Running  2\\r\\n  ak  Stopped  2\\r\\n".encode("utf-16-le"))
 if w == ["-l", "--running", "-q"]: sys.stdout.buffer.write(env("RUNNING", "").encode("utf-16-le")); sys.exit(0 if env("RUNNING") else 1)
 sys.exit(int(env("STATUS_RC", "0")) if w == ["--status"] else 0)
 """
 # The helper but for what only Windows has: 32 GB of memory and Task Scheduler.
-STUBS = ". $env:MACHINE\nfunction Get-CimInstance {{ [pscustomobject]@{{ TotalPhysicalMemory = 32GB }} }}\nfunction Ensure-WslKeepAlive {{}}\n"
+STUBS = """. $env:MACHINE
+function Get-CimInstance {{ [pscustomobject]@{{ TotalPhysicalMemory = 32GB }} }}
+function Ensure-WslKeepAlive($Distro) {{ Add-Content "$env:FAKE/log" "keep $Distro" }}
+"""
 
 
 class WindowsWsl2Server(unittest.TestCase):
@@ -94,11 +97,13 @@ class WindowsWsl2Server(unittest.TestCase):
         (self.tmp / "elsewhere").mkdir(); home = self.tmp / "elsewhere/my home"
         # Set-Location moves PowerShell but not .NET's current directory, where a path .NET resolved would land.
         install = "Set-Location elsewhere; & $env:INSTALL --server -HomeDir 'my home' -SkipPath -MachineHelper $env:HELPER; exit $LASTEXITCODE"
-        ran, log = self.ps(install, RUNNING="Ubuntu\r\n")
+        ran, log = self.ps(install, RUNNING="Debian\r\n", LOCALAPPDATA=r"D:\app")
         self.assertEqual((ran.returncode, sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file()), (self.tmp / "my home").exists()),
                          (0, [".local/bin/ak.cmd", ".local/bin/ak.ps1", ".wslconfig"], False), ran.stderr)
-        self.assertEqual(((home / ".wslconfig").read_text().splitlines()[:2], log[-1], "`wsl --shutdown` applies" in ran.stdout),
-                         (["[wsl2]", "memory=16GB"], "-d Debian -u ak --exec bash -ls -- https://agorsy.com/install", True))
+        self.assertEqual(log, ["--status", "-l -v", "-d ak -u root --exec sh -e -s -- ak d", "--terminate ak", "-l --running -q",
+                               "keep ak", "-d ak -u ak --exec bash -ls -- https://agorsy.com/install"])
+        self.assertEqual(((home / ".wslconfig").read_text().splitlines()[:2], "`wsl --shutdown` applies" in ran.stdout),
+                         (["[wsl2]", "memory=16GB"], True))
         self.assertFalse((home / ".local/bin/ak.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
         ran, _ = self.ps(install.replace("my home", "new home"))   # nothing else running
         self.assertEqual((ran.returncode, "`wsl --shutdown` applies" in ran.stdout), (0, False), ran.stderr)

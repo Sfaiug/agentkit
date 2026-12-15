@@ -1,0 +1,201 @@
+"""Recent peak RSS admission reads stay read-only and skip older or unusable run records."""
+
+from contextlib import ExitStack, closing
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import config, history, record  # noqa: E402
+
+NOW = 20 * 86400
+WINDOW_START = NOW - 7 * 86400
+
+
+class CapacityMeasuredPeaks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix=".ak-test-capacity-peaks-", dir=REPO)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        for name in ("HOME", "RUNS"):
+            self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
+        config.HOME.mkdir()
+        config.RUNS.mkdir()
+        self.stack.enter_context(patch.object(history.time, "time", return_value=NOW))
+        # Initialize the real schema, migrations, and partial finished_runs_by_repo index.
+        with closing(history._connect()) as db:
+            indexes = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertIn("finished_runs_by_repo", indexes)
+
+    def add_run(self, run_id, *, peak=512.0, finished=NOW - 60, state="pass",
+                repo="acme", receipt_repo=None):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(
+                "INSERT INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (run_id, repo, state, finished, peak))
+        if receipt_repo is not None:
+            self.write_receipt(run_id, receipt_repo)
+
+    def write_receipt(self, run_id, repo_path):
+        run_dir = config.RUNS / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        record.save_state(run_dir, {"run_id": run_id, "repo": repo_path})
+
+    def read_with_probes(self):
+        opened, suite_checked, writer_locks = [], [], []
+        real_read_state = record.read_state
+        real_suite_run = history.suite_run
+        real_writing = history._writing
+        real_waiter_writing = history.waiter.writing
+
+        def track_read_state(run_dir, *args, **kwargs):
+            opened.append(Path(run_dir).name)
+            return real_read_state(run_dir, *args, **kwargs)
+
+        def track_suite(run_id, repo):
+            suite_checked.append(run_id)
+            return real_suite_run(run_id, repo)
+
+        def track_writing(*args, **kwargs):
+            writer_locks.append("_writing")
+            return real_writing(*args, **kwargs)
+
+        def track_waiter_writing(*args, **kwargs):
+            writer_locks.append("waiter.writing")
+            return real_waiter_writing(*args, **kwargs)
+
+        with patch.object(record, "read_state", side_effect=track_read_state), \
+                patch.object(history, "suite_run", side_effect=track_suite), \
+                patch.object(history, "_writing", side_effect=track_writing), \
+                patch.object(history.waiter, "writing", side_effect=track_waiter_writing):
+            value = history.recent_peak_rss_mb()
+        return value, opened, suite_checked, writer_locks
+
+    def test_skips_old_and_unusable_records_and_never_takes_writer_lock(self):
+        # Meaningful older rows with receipts on disk, including legacy suite data.
+        for i in range(40):
+            self.add_run(f"old-real-{i}", peak=9000 + i, finished=WINDOW_START - 3600 - i,
+                         receipt_repo="/home/fixture/code/acme")
+        self.add_run("old-edge", peak=9500, finished=WINDOW_START - 1,
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("old-smoke", peak=9600, finished=WINDOW_START - 10,
+                     repo=history.SANDBOX_REPO)
+        self.add_run("old-tmp-suite", peak=9700, finished=WINDOW_START - 20,
+                     receipt_repo="/home/fixture/.agentkit/tmp/suite-old/acme")
+        self.add_run("future-edge", peak=9800, finished=NOW + 1,
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("still-running", peak=9900, finished=None, state="running",
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("text-finished", peak=9950, finished="not-a-timestamp",
+                     receipt_repo="/home/fixture/code/acme")
+
+        # Recent rows with bad peaks or excluded states must not open receipts either.
+        for name, peak in (
+            ("bad-none", None), ("bad-zero", 0), ("bad-neg", -42.5),
+            ("bad-inf", float("inf")), ("bad-ninf", float("-inf")),
+            ("bad-nan", float("nan")), ("bad-text", "bad"), ("bad-blob", b"raw"),
+        ):
+            self.add_run(name, peak=peak, receipt_repo="/home/fixture/code/acme")
+        self.add_run("recent-stopped", peak=8000, state="stopped",
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("recent-unknown", peak=8100, state=history.UNKNOWN,
+                     receipt_repo="/home/fixture/code/acme")
+
+        # Recent suite runs: one by repo name, one identifiable only via saved .agentkit/tmp path.
+        self.add_run("recent-smoke", peak=8200, repo=history.SANDBOX_REPO,
+                     receipt_repo="/home/fixture/code/agentkit-smoke")
+        self.add_run("recent-tmp-suite", peak=8300, repo="acme",
+                     receipt_repo="/home/fixture/.agentkit/tmp/suite-1/acme")
+
+        # Usable recent real runs, including both inclusive window edges, NULL state, and
+        # a collected run whose receipt is gone.
+        self.add_run("edge-start", peak=200, finished=WINDOW_START,
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("edge-now", peak=600, finished=NOW, state="fail",
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("recent-null-state", peak=400, finished=NOW - 100, state=None,
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("recent-no-receipt", peak=800, finished=NOW - 200)
+
+        # Even on an un-recounted DB (user_version=0), peak reads must not take the writer lock,
+        # both before and after ANALYZE populates index statistics.
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("PRAGMA user_version = 0")
+
+        expected_opened = {
+            "recent-tmp-suite", "edge-start", "edge-now", "recent-null-state", "recent-no-receipt",
+        }
+        expected_suite = expected_opened | {"recent-smoke"}
+        for analyzed in (False, True):
+            if analyzed:
+                with closing(sqlite3.connect(history.path())) as db, db:
+                    db.execute("ANALYZE")
+            with self.subTest(analyzed=analyzed):
+                before = history.path().read_bytes()
+                peak, opened, suite_checked, writer_locks = self.read_with_probes()
+                self.assertEqual(peak, 500.0)
+                self.assertEqual(history.path().read_bytes(), before)
+                self.assertEqual(writer_locks, [])
+                self.assertEqual(len(opened), len(expected_opened))
+                self.assertEqual(set(opened), expected_opened)
+                self.assertEqual(len(suite_checked), len(expected_suite))
+                self.assertEqual(set(suite_checked), expected_suite)
+
+    def test_corrected_recent_receipt_counts_immediately(self):
+        self.add_run("real-1", peak=200.0, receipt_repo="/home/fixture/code/acme")
+        self.add_run("real-2", peak=400.0, receipt_repo="/home/fixture/code/acme")
+        self.add_run("flip", peak=1000.0,
+                     receipt_repo="/home/fixture/.agentkit/tmp/suite-2/acme")
+
+        self.assertEqual(history.recent_peak_rss_mb(), 300.0)
+
+        self.write_receipt("flip", "/home/fixture/code/acme")
+        self.assertEqual(history.recent_peak_rss_mb(), 400.0)
+
+        self.write_receipt("flip", "/home/fixture/.agentkit/tmp/suite-2/acme")
+        self.assertEqual(history.recent_peak_rss_mb(), 300.0)
+
+    def test_missing_malformed_or_empty_history_returns_none_without_locking(self):
+        # Only excluded rows -> None.
+        self.add_run("old-only", peak=512.0, finished=WINDOW_START - 1,
+                     receipt_repo="/home/fixture/code/acme")
+        self.add_run("stopped-only", peak=512.0, state="stopped")
+        self.add_run("zero-only", peak=0)
+        peak, opened, suite_checked, writer_locks = self.read_with_probes()
+        self.assertIsNone(peak)
+        self.assertEqual(opened, [])
+        self.assertEqual(suite_checked, [])
+        self.assertEqual(writer_locks, [])
+
+        # Missing database -> None and does not create a file.
+        history.path().unlink()
+        peak, _, _, writer_locks = self.read_with_probes()
+        self.assertIsNone(peak)
+        self.assertEqual(writer_locks, [])
+        self.assertFalse(history.path().exists())
+
+        # Malformed database -> None.
+        history.path().write_text("not a sqlite database")
+        peak, _, _, writer_locks = self.read_with_probes()
+        self.assertIsNone(peak)
+        self.assertEqual(writer_locks, [])
+
+        # Valid SQLite file missing the runs table -> None.
+        history.path().unlink()
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("CREATE TABLE other (x INTEGER)")
+        peak, _, _, writer_locks = self.read_with_probes()
+        self.assertIsNone(peak)
+        self.assertEqual(writer_locks, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
