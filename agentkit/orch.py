@@ -49,8 +49,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter, deque
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
 from pathlib import Path
@@ -3309,36 +3308,65 @@ def write_rulebook(session, new=None):
     return path
 
 
-def _fetch_group_key(repo):
-    """Filesystem identity of `repo`'s Git common directory in its own git environment, or None."""
-    try:
-        info = os.stat(gitcall.common_dir(repo, env=gitcall.project_env(repo)))
-    except (config.Error, OSError, ValueError):
-        return None
-    return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
-
-
 def _fetch_workers(group_count):
     """Concurrent fetch slots bounded by eligible groups and local CPU availability."""
-    if group_count <= 1:
-        return 1
     cpus = max(1, host.cpu_count() or 1)
     if hasattr(os, "sched_getaffinity"):
         with suppress(OSError):
             cpus = min(cpus, len(os.sched_getaffinity(0)) or 1)
-    return 1 if cpus <= 1 else min(group_count, max(2, math.isqrt(cpus)))
+    return 1 if group_count <= 1 or cpus <= 1 else min(group_count, max(2, math.isqrt(cpus)))
 
 
-def _fetch_group(group):
-    outcomes = {}
-    for repo in group:
-        try:
-            fetch_project(repo)
-        except config.Error as exc:
-            outcomes[repo] = str(exc)
-        else:
-            outcomes[repo] = None
-    return outcomes
+def _fetch_parallel(groups, workers, outcomes):
+    """Run independent `groups` across up to `workers` threads; return repos to retry serially."""
+    queue, lock, stop = deque(groups), threading.Lock(), threading.Event()
+    retry, unexpected, threads = [], [], []
+
+    def worker():
+        while not stop.is_set():
+            with lock:
+                if not queue or stop.is_set():
+                    return
+                group = queue.popleft()
+            for index, repo in enumerate(group):
+                if stop.is_set():
+                    return
+                try:
+                    fetch_project(repo)
+                    result = None
+                except config.Error as exc:
+                    result = str(exc)
+                except OSError:
+                    # Shed concurrency on resource limits (e.g. EMFILE) and retry once descriptors clear.
+                    with lock:
+                        retry.extend(group[index:])
+                    return
+                except BaseException as exc:
+                    with lock:
+                        unexpected.append(exc)
+                    stop.set()
+                    return
+                with lock:
+                    outcomes[repo] = result
+
+    try:
+        for _ in range(workers):
+            try:
+                thread = threading.Thread(target=worker)
+                thread.start()
+                threads.append(thread)
+            except (OSError, RuntimeError):
+                break
+        for thread in threads:
+            thread.join()
+    except BaseException:
+        stop.set()
+        for thread in threads:
+            thread.join()
+        raise
+    if unexpected:
+        raise unexpected[0]
+    return retry + [repo for group in queue for repo in group]
 
 
 def fetch_projects(fetched=None):
@@ -3354,41 +3382,52 @@ def fetch_projects(fetched=None):
     """
     repos = sorted({*checkouts(), *(Path(record["repo"]) for record in
                                     config.session_records().values() if record.get("repo"))})
-    if _fetch_workers(len(repos)) <= 1:
-        outcomes = _fetch_group(repos)
-    else:
-        grouped, serial, outcomes = {}, [], {}
-        for repo in repos:
-            key = _fetch_group_key(repo)
-            (serial if key is None else grouped.setdefault(key, [])).append(repo)
+    outcomes, grouped = {}, {}
+
+    def group_key(repo):
+        try:
+            info = os.stat(gitcall.common_dir(repo, env=gitcall.project_env(repo)))
+        except (config.Error, OSError, ValueError):
+            return None
+        return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
+
+    def serial(items):
+        for repo in items:
+            try:
+                fetch_project(repo)
+                outcomes[repo] = None
+            except config.Error as exc:
+                outcomes[repo] = str(exc)
+
+    def flush():
+        if not grouped:
+            return
         groups = list(grouped.values())
+        grouped.clear()
         workers = _fetch_workers(len(groups))
-        pool = None
-        if workers > 1:
-            with suppress(OSError, RuntimeError):
-                pool = ThreadPoolExecutor(max_workers=workers)
-        if pool is None:
-            serial.extend(repo for group in groups for repo in group)
+        retry = (_fetch_parallel(groups, workers, outcomes) if workers > 1
+                 else [repo for group in groups for repo in group])
+        if retry:
+            serial(sorted(retry))
+
+    try:
+        if _fetch_workers(len(repos)) <= 1:
+            serial(repos)
         else:
-            with pool:
-                submitted = []
-                for index, group in enumerate(groups):
-                    try:
-                        submitted.append(pool.submit(_fetch_group, group))
-                    except (OSError, RuntimeError):
-                        serial.extend(repo for rest in groups[index:] for repo in rest)
-                        break
-                for future in submitted:
-                    outcomes.update(future.result())
-        if serial:
-            outcomes.update(_fetch_group(sorted(serial)))
-    failed = []
-    for repo in repos:
-        if outcomes[repo] is None:
-            if fetched is not None:
-                fetched.add(repo)
-        else:
-            failed.append(outcomes[repo])
+            for repo in repos:
+                key = group_key(repo)
+                if key is None:
+                    flush()
+                    serial([repo])
+                else:
+                    grouped.setdefault(key, []).append(repo)
+            flush()
+    finally:
+        if fetched is not None:
+            for repo in repos:
+                if outcomes.get(repo, False) is None:
+                    fetched.add(repo)
+    failed = [outcomes[repo] for repo in repos if outcomes[repo] is not None]
     if failed:
         raise config.Error("; ".join(failed))
 
