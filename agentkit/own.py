@@ -129,6 +129,9 @@ def last(role):
 # (the owner, 24 Nov 2026: "for exec how fast and it goes through without any extra findings and
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
+# The rate the owner approved on 8 Dec 2026 as "went live" has always counted merged tasks, and
+# reads "merged" since 12 Dec.  Asked on 15 Dec 2026 whether it should instead count only the
+# merges that recorded going live, the owner: 'Keep "merged"'.
 MERGED = "merged"
 LEAD = {"tasks": lambda row, _: str(row["tasks"]), MERGED: likely("live", "tasks")}
 # The owner, 8 Dec 2026: 'What does "left out" mean?'
