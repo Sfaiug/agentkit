@@ -46,29 +46,35 @@ class SpentBranch(FullHost):
         return path
 
     def launch(self, branch, as_job=False):
-        """What refused a task `from:` that branch, launched alone or as a job's step, or None."""
+        """(its exit code, what it said) for a task `from:` that branch, launched alone or as a
+        job's step: a refusal raised is exit 2 and its sentence, as bin/ak ends it."""
         said = io.StringIO()
         with patch.object(run, "spawn_bg", return_value=0), redirect_stderr(said), \
                 patch.object(gate, "wait_for_slot", side_effect=AssertionError("waited for a slot")):
             try:
                 if not as_job:
-                    return said.getvalue() if run.main([str(self.task(branch)), "--bg"]) else None
+                    return run.main([str(self.task(branch)), "--bg"]), said.getvalue()
                 job_dir, job = jobs.job_create(self.cfg, [self.task(branch)], {}, None)
                 jobs.job_start_task(self.cfg, job_dir, job["tasks"][0], job["opts"], lambda _: None)
             except config.Error as refused:
-                return str(refused)
+                return 2, said.getvalue() + str(refused)
+        return 0, said.getvalue()
 
     def made(self):
         """The record of each run made since setUp."""
         return [record.read_state(path) for path in set(config.RUNS.iterdir()) - self.before
                 if path.is_dir()]
 
-    def assertNothingMade(self):
+    def assertRefused(self, launched):
+        code, said = launched
+        self.assertEqual(code, 2)
+        self.assertIn(SPENT, said)
         self.assertEqual((self.made(), gate.slot_queue()[2]), ([], []))
         self.assertFalse(config.JOBS.exists() and any(config.JOBS.iterdir()))
         self.assertIsNone(gate.seat_full("fix-api", 1))
 
-    def assertOneWaiting(self):
+    def assertOneWaiting(self, launched):
+        self.assertEqual(launched, (0, ""))
         (state,) = self.made()
         self.assertEqual((state["state"], state["slot_waiting"]), ("queued", True))
         self.assertEqual(gate.slot_queue()[2], [state["run_id"]])
@@ -76,30 +82,24 @@ class SpentBranch(FullHost):
         return state
 
     def test_a_task_from_a_spent_branch_is_refused_at_launch(self):
-        self.assertIn(SPENT, self.launch("ak/spent"))
-        self.assertNothingMade()
+        self.assertRefused(self.launch("ak/spent"))
 
     def test_a_task_from_a_branch_with_a_round_left_queues(self):
-        self.assertIsNone(self.launch("ak/left"))
-        self.assertOneWaiting()
+        self.assertOneWaiting(self.launch("ak/left"))
 
     def test_a_job_step_from_a_spent_branch_is_refused_at_launch(self):
-        self.assertIn(SPENT, self.launch("ak/spent", as_job=True))
-        self.assertNothingMade()
+        self.assertRefused(self.launch("ak/spent", as_job=True))
 
     def test_a_job_step_from_a_branch_with_a_round_left_queues(self):
-        self.assertIsNone(self.launch("ak/left", as_job=True))
-        self.assertOneWaiting()
+        self.assertOneWaiting(self.launch("ak/left", as_job=True))
 
     def test_a_task_reviewing_nothing_queues_from_a_spent_branch(self):
         self.review_nothing()
-        self.assertIsNone(self.launch("ak/spent"))
-        self.assertTrue(record.review_off(self.assertOneWaiting()))
+        self.assertTrue(record.review_off(self.assertOneWaiting(self.launch("ak/spent"))))
 
     def test_a_job_step_reviewing_nothing_queues_from_a_spent_branch(self):
         self.review_nothing()
-        self.assertIsNone(self.launch("ak/spent", as_job=True))
-        self.assertTrue(record.review_off(self.assertOneWaiting()))
+        self.assertTrue(record.review_off(self.assertOneWaiting(self.launch("ak/spent", as_job=True))))
 
     def review_nothing(self):
         """The seat binds no reviewers."""
