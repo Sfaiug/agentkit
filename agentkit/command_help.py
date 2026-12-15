@@ -341,23 +341,23 @@ def render(command):
     return body + f"\n\nExample: {example}\n"
 
 
-def asked(argv, passage=None):
-    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text of the
-    `passage` flag, (the index its verb's flag pairs begin at, the flag), in a flag's place."""
+def asked(argv, start=None):
+    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text of a
+    `QUOTES` flag in a flag's place, its verb's flag pairs beginning at index `start`."""
     args = argv[:argv.index("--")] if "--" in argv else argv
-    start, flag = passage or (len(args), None)
-    cited = {at + 1 for at in range(start, len(args) - 1, 2) if args[at] == flag}
+    cited = {at + 1 for at in range(start or len(args), len(args) - 1, 2) if args[at] in QUOTES}
     return any(arg in ("-h", "--help") and at not in cited for at, arg in enumerate(args))
 
 
 # Each command's flags whose exit and lines are their whole answer: each takes no word, help
 # included, as help's 0 and lines after one would read as that answer.
 ANSWERS = {"standby": ("--home", "--takers", "--steady")}
-# Each verb's flag whose text is a quote, whatever it spells, with the index its flag pairs
-# begin at (`hand_in.checked`'s grammar): a task line `--help` cited with `--requirement` is
-# that passage, and help printed for it would drop its finding.  Help asked anywhere else,
-# another flag's text included, is help as it always was.
-PASSAGES = {"hand-in finding": (4, "--requirement")}
+# Flags whose text is words quoted from a file or the task, whatever they spell, and the index
+# each verb taking them begins its flag pairs at (`hand_in.checked`'s grammar): an owner's answer
+# `--help` cited with `--quote` is that answer, and help printed for it would drop its finding.
+# Help asked anywhere else, `--run`'s command included, is help as it always was.
+QUOTES = ("--quote", "--before", "--requirement")
+PASSAGES = {"hand-in finding": 4, "hand-in follow-up": 4, "hand-in dispute": 3}
 
 
 def show(command, argv):

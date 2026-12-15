@@ -163,19 +163,29 @@ class Cited(unittest.TestCase):
         out.mkdir()
         channel = hand_in.start(out, self.wt)
 
-        def ak(*args):
+        def ak(*args, channel=channel):
             return subprocess.run([sys.executable, str(REPO / "bin/ak"), "hand-in", *args],
                                   cwd=self.wt, env={**os.environ, hand_in.ENV: channel,
                                                     "PYTHONUTF8": "1"},
                                   capture_output=True, timeout=60)
 
-        # help asked anywhere but as --requirement's text is help, as it always was, and
-        # records nothing: as another flag's text, or after `--requirement` quoted as one
-        for words in (("--run", "--help"), ("--quote", "-h"), ("--quote", "--requirement", "-h")):
+        # help asked anywhere but as a quoting flag's text is help, as it always was, and
+        # records nothing: as --run's command, or after `--requirement` quoted as one
+        for words in (("--run", "--help"), ("--quote", "--requirement", "-h")):
             done = ak("finding", "api.py:1", "mode is wrong", "breaks callers", *words)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn(b"usage: ak hand-in finding", done.stdout)
             self.assertEqual(hand_in.read(channel).records, [])
+        # a file's words quoted, a follow-up's lines at base too, are those words
+        (self.wt / "flags.md").write_text("--help\n-h\n")
+        (self.root / "quoting").mkdir()
+        quoting = hand_in.start(self.root / "quoting", self.wt)
+        for words in (("finding", "flags.md:1", "--quote", "--help"),
+                      ("follow-up", "flags.md:2", "--quote", "-h", "--before", "-h")):
+            done = ak(*words[:2], "flag is wrong", "breaks callers", *words[2:], channel=quoting)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(row["evidence"]["quote"], row.get("before"))
+                          for row in hand_in.read(quoting).records], [("--help", None), ("-h", "-h")])
         for passage in ("--help", "-h"):
             done = ak(*finding("--requirement", passage, proof=f"{PROOF} # {passage}"))
             self.assertEqual(done.returncode, 0, done.stderr)
