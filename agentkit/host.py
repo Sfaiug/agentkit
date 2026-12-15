@@ -897,8 +897,9 @@ def _disk_readings(path):
 
 
 def _wsl_host_drive():
-    """The mount point `HOST_DRIVE` names, WSL2's own `/mnt/c` where it is absent, or None where
-    it is no regular file of at most 256 bytes of UTF-8; a name no `drvfs` row lists watches none.
+    """The absolute path `HOST_DRIVE` holds as its one line, a trailing `/` aside, WSL2's own
+    `/mnt/c` where it is absent, or None where it is anything else: a link, no regular file, over
+    256 bytes, no UTF-8, or a character `str.isprintable` refuses, a NUL, tab or newline among them.
 
     Opened without following a link or waiting on a FIFO's writer, and read through that very
     descriptor, so a link swapped in once it is checked reads nothing else; `/proc` is the
@@ -914,12 +915,15 @@ def _wsl_host_drive():
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
         with open(f"/proc/self/fd/{fd}", "rb") as file:
-            name = file.read(257)
-        return os.path.normpath(name.decode().strip()) if len(name) <= 256 else None
+            line = file.read(257)
+        name = line.decode().removesuffix("\n")
     except (OSError, UnicodeDecodeError):
         return None
     finally:
         os.close(fd)
+    if len(line) > 256 or not name.startswith("/") or not name.isprintable():
+        return None
+    return name.rstrip("/") or "/"
 
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,

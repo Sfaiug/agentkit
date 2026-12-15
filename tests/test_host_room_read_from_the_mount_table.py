@@ -70,6 +70,7 @@ class MountTable(unittest.TestCase):
     def test_wsl2_s_room_is_the_windows_drive_its_disk_grows_on(self):
         self.assertEqual(self.disk_use(WINDOWS, FREE), (400, 500))
         self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt/d/\n")), (400, 600))
+        self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt//d\n")), (400, 1000))
         self.assertEqual(self.disk_use(b"acme /mnt/c 9p rw,aname=acme;path=drvfs,trans=fd 0 0\n",
                                        FREE), (400, 1000))
 
@@ -77,12 +78,20 @@ class MountTable(unittest.TestCase):
         def link(drive):
             drive.with_name("d").write_bytes(b"/mnt/d")
             drive.symlink_to(drive.with_name("d"))
+        # a drive named with a tab, to match a name read with its tab
+        table = WINDOWS + rb"F:\134 /mnt/e\011data 9p rw,aname=drvfs;path=F:\134 0 0" b"\n"
+        free = {**FREE, "/mnt/e\tdata": 1}
         for name, make in [("link", link), ("folder", Path.mkdir), ("fifo", os.mkfifo),
-                           ("relative", holding(b"mnt/d")), ("lines", holding(b"/mnt/d\n/mnt/e")),
+                           ("empty", holding(b"")), ("relative", holding(b"mnt/d")),
+                           ("padded", holding(b"\t/mnt/e")), ("lines", holding(b"/mnt/e\n\n")),
+                           ("tab", holding(b"/mnt/e\tdata\n")), ("nul", holding(b"/mnt/d\0")),
                            ("bytes", holding(b"/mnt/\xff")),
-                           ("long", holding(b"/mnt/d" + b" " * 251))]:
-            with self.subTest(name):
-                self.assertEqual(self.disk_use(WINDOWS, FREE, make), (400, 1000))
+                           ("long", holding(b"/mnt/d" + b"/" * 251))]:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(host, "HOST_DRIVE", Path(folder) / "ak-host-drive"):
+                make(host.HOST_DRIVE)
+                self.assertIsNone(host._wsl_host_drive())
+                self.assertEqual(self.disk_use(table, free, make), (400, 1000))
 
     def test_a_link_swapped_in_once_opened_reads_nothing_else(self):
         real_open = os.open
