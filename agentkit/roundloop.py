@@ -1750,12 +1750,13 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # ak stands behind the PASS here, before any test it runs behind one may still turn it: the
     # moment kept with the review, of a reviewer that exited 0 on checks that did not fail, on
     # the commit it was given, verified and still in the checkout, clean even where a PR's
-    # verdict lets tracked edits by (`restore_review_checkout` puts them back).  The files are
-    # read against that commit before HEAD is, so a HEAD moved meanwhile is seen either way.
+    # verdict lets tracked edits by (`restore_review_checkout` puts them back).  The files and
+    # the index are read against that commit before HEAD is, so a HEAD moved meanwhile is seen.
     approved_at = None
     if verdict == "PASS" and not checkout_changed and at and at == identity.get("head_sha"):
         try:
             if (gitcall.git_out(lp.wt, "diff", "--quiet", at)[0] == 0
+                    and gitcall.git_out(lp.wt, "diff", "--cached", "--quiet", at)[0] == 0
                     and gitcall.git(lp.wt, "rev-parse", "HEAD") == at):
                 approved_at = time.time()
         except config.Error:

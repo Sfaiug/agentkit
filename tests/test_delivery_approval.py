@@ -167,6 +167,11 @@ class DeliveryApproval(unittest.TestCase):
         def edit():
             (self.lp.wt / "api.py").write_text("answer = 42\n")     # tracked, in the checkout
 
+        def stage():    # an edit staged, its file put back as it was
+            edit()
+            run.git(self.lp.wt, "add", "api.py")
+            (self.lp.wt / "api.py").write_text("answer = 41\n")
+
         def replace():
             run.git(self.lp.wt, "commit", "--allow-empty", "-m", "replaced")
 
@@ -186,6 +191,7 @@ class DeliveryApproval(unittest.TestCase):
         del self.lp.validation      # a PR's loop verifies nothing before its review
         self.lp.cmds = []
         for during, diffed, reading, verdict in ((edit, capped, (), "PASS"),
+                                                 (stage, capped, (), "PASS"),
                                                  (nothing, replacing, (), "PASS"),
                                                  (nothing, capped, (replace,), "FAIL"),
                                                  (nothing, capped, (stop,), "PASS")):
