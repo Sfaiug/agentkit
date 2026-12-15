@@ -26,13 +26,36 @@ function Invoke-Wsl([string]$Line, $Stdin) {
 # WSL's ASCII names and flags come through in UTF-8 or with a NUL after each byte in UTF-16LE.
 function Get-WslOutput {
   $lines = & wsl.exe @args
-  if ($LASTEXITCODE -eq 0) { $lines -replace "`0", '' }
+  $lines -replace "`0", ''
+}
+
+# Some WSL builds reject --install --help and even global --help exits nonzero.
+# In global usage, --name must be nested under --install (also offered by --mount).
+function Test-WslInstallName {
+  $nameOption = '(?<![\w-])--name(?![\w-])'
+  $usage = Get-WslOutput --install --help 2>$null
+  if ($LASTEXITCODE -ne 0) { $usage = Get-WslOutput --help }
+  elseif (-not ($usage -cmatch '^\s*--(install|mount)(\s|$)')) { return [bool]($usage -cmatch $nameOption) }
+  $depth = $null
+  foreach ($line in $usage) {
+    if ($line -cnotmatch '^(\s*)(--[\w-]+)(?:[,\s]|$)') { continue }
+    if ($Matches[2] -ceq '--install') {
+      $depth = $Matches[1].Length
+      if ($line -cmatch $nameOption) { return $true }
+    } elseif ($null -ne $depth) {
+      if ($Matches[1].Length -le $depth) { break }
+      if ($Matches[2] -ceq '--name') { return $true }
+    }
+  }
+  return $false
 }
 
 # No header ends in a number; a new host's list fails.
 function Get-WslVersion([string]$Distro) {
   $ErrorActionPreference = 'Stop'
-  foreach ($line in (Get-WslOutput -l -v)) {
+  $lines = Get-WslOutput -l -v
+  if ($LASTEXITCODE -ne 0) { return $null }
+  foreach ($line in $lines) {
     $fields = -split ($line -replace '\*', '')
     if ($fields.Count -ge 3 -and $fields[0] -eq $Distro -and $fields[-1] -match '\A\d+\z') { return $fields[-1] }
   }
@@ -72,7 +95,7 @@ function Ensure-WslDistro([string]$Distro = 'ak', [string]$User = 'ak') {
   if ($null -eq $version) {
     $install = '--install -d Debian'
     if ($Distro -cne 'Debian') {
-      if (-not ((Get-WslOutput --install --help) -cmatch '(?<![\w-])--name(?![\w-])')) {
+      if (-not (Test-WslInstallName)) {
         throw "windows-machine: run ``wsl --update`` for --name so ak can use its own distro instead of modifying your personal Debian distro"
       }
       $install += " --name $Distro"
@@ -93,10 +116,27 @@ conf="/etc/wsl.conf"
 create_conf=false
 if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
   create_conf=true
-elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk -F '[[:space:]]*=[[:space:]]*' '
-  { sub(/[;#].*/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, "") }
-  /^\[/ { boot = ($0 == "[boot]") }
-  boot && $1 == "systemd" { enabled = (NF == 2 && tolower($2) == "true") }
+elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk '
+  { sub(/\r$/, ""); sub(/^[ \t]+/, "") }
+  /^\[[[:alpha:]][[:alnum:]]*\][ \t]*(#.*)?$/ { boot = (tolower($0) ~ /^\[boot\]/) }
+  /^[[:alpha:]][[:alnum:]]*[ \t]*=/ {
+    systemd = boot && tolower($0) ~ /^systemd[ \t]*=/
+    sub(/^[^=]*=[ \t]*/, "")
+    # WSL joins continued values, strips quotes and takes the first assignment.
+    value = ""; quoted = last = 0
+    for (i = 1; i <= length($0); i++) {
+      c = substr($0, i, 1)
+      if (c == "#" && !quoted) break
+      if (c == "\\") {
+        if (i == length($0)) { if (getline <= 0) next; i = 0; continue }
+        if (substr($0, ++i, 1) !~ /[\\"bnt]/) next
+      }
+      if (c == "\"") quoted = !quoted
+      else value = value c
+      if (c !~ /[ \t]/) last = length(value)
+    }
+    if (systemd && !quoted) { enabled = (tolower(substr(value, 1, last)) == "true"); exit }
+  }
   END { exit !enabled }
 ' "$conf"; then
   printf 'windows-machine: enable systemd in a regular /etc/wsl.conf file with:\n[boot]\nsystemd=true\n' >&2
@@ -140,9 +180,12 @@ function Ensure-WslKeepAlive([string]$Distro = 'ak', [string]$TaskName = 'agentk
   $action = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument "-d $Distro --exec sh -c `"exec sleep infinity`""
   # Task Scheduler's defaults stop a task after 3 days and on battery.
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"))
+  $owner = "$env:USERDOMAIN\$env:USERNAME"
+  $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $owner))
   try {
-    Register-ScheduledTask $TaskName -Action $action -Trigger $triggers -Settings $settings -Force | Out-Null
+    # WSL distros belong to a user. S4U lets that user run the task before interactive logon.
+    $principal = New-ScheduledTaskPrincipal -UserId $owner -LogonType S4U
+    Register-ScheduledTask $TaskName -Principal $principal -Action $action -Trigger $triggers -Settings $settings -Force | Out-Null
   } catch {
     Register-ScheduledTask $TaskName -Action $action -Trigger $triggers[1] -Settings $settings -Force | Out-Null
     Write-Output 'note: ak starts at logon. Run the installer once as Administrator to start ak at boot before logon.'
