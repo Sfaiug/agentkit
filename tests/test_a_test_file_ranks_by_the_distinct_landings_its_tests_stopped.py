@@ -52,7 +52,7 @@ class TestFileDistinctLandingRanking(Sandbox):
         lp = SimpleNamespace(wt=wt, scratch=False, upstream="origin/main", base_sha="base",
                              state={"repo": f"/{repo}", "worktree": str(wt)})
         with (patch.object(gitcall, "declared_suite", return_value=LINE),
-              patch.object(suite_times, "handed", return_value=json.dumps(record)),
+              patch.object(suite_times, "snapshot", return_value=(repo, json.dumps(record))),
               patch.object(suite_times, "origins", return_value={}),
               patch.object(gitcall, "git", return_value="tree"),
               patch.object(deliver, "turn_path", return_value=wt / "turn"),

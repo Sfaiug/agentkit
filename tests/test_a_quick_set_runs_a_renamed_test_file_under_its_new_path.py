@@ -46,7 +46,7 @@ def _chosen(wt, base, record, red=(), reds=None):
     lp = SimpleNamespace(wt=wt, scratch=False, upstream="origin/main", base_sha=base,
                          state={"repo": "/acme", "worktree": str(wt), "target_sha": base})
     with (patch.object(gitcall, "declared_suite", return_value=LINE),
-          patch.object(suite_times, "handed", return_value=json.dumps(record)),
+          patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(record))),
           patch.object(history, "test_audit", return_value=(reds or {}, None, 1)),
           patch.object(deliver, "turn_path", return_value=wt / "turn"),
           patch.object(land, "red_tests", return_value=list(red))):

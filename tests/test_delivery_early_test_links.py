@@ -33,7 +33,7 @@ class EarlyTestLinks(LiveRuns):
             (self.wt / name.partition("::")[0]).touch()
         lp = SimpleNamespace(wt=self.wt, scratch=False, upstream="origin/main", base_sha=self.base,
                              state=dict(self.state("edit"), target_sha=self.base))
-        with (patch.object(suite_times, "handed", return_value=json.dumps(times)),
+        with (patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(times))),
               patch.object(land, "red_tests", return_value=red)):
             return round_tests.chosen(lp)
 
