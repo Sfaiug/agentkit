@@ -1792,12 +1792,13 @@ def slot_waits(since, until):
                 # counted no wait
                 wait = ("COALESCE(slot_wait_seconds, 0)" if "slot_wait_seconds" in {
                     row[1] for row in connection.execute("PRAGMA table_info(runs)")} else "0")
-                # REAL_WORK last: it reads a run's record, which the columns spare most rows; a
-                # REAL column keeps text it was given, which is no wait
+                # CASE keeps the column checks ahead of REAL_WORK, which SQLite reorders a plain
+                # AND around, so rows outside the window never open run records; a REAL column
+                # keeps text it was given, which is no wait
                 return connection.execute(
-                    f"SELECT session, started_at, finished_at, {wait} FROM runs WHERE session <> "
-                    "'' AND started_at < finished_at AND finished_at BETWEEN ? AND ? AND "
-                    f"typeof({wait}) IN ('integer', 'real') AND {REAL_WORK}",
+                    f"SELECT session, started_at, finished_at, {wait} FROM runs WHERE CASE WHEN "
+                    "session <> '' AND started_at < finished_at AND finished_at BETWEEN ? AND ? "
+                    f"AND typeof({wait}) IN ('integer', 'real') THEN {REAL_WORK} END",
                     (since, until)).fetchall()
             finally:
                 connection.close()
