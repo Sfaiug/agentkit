@@ -1,0 +1,143 @@
+"""`ak run status --tests` shows this checkout's last 24h of landing checks and retry waits."""
+
+import os, sqlite3, sys, time, unittest
+from contextlib import closing, contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+from agentkit import deliver, history, landing_history, landing_report
+from fixtures.akbin import Home
+from fixtures.gitrig import Rig
+
+SCHEMA = landing_history.SCHEMA + """;
+CREATE TABLE runs (run_id TEXT, repo TEXT);
+CREATE TABLE checks (run_id TEXT, kind TEXT, tree TEXT, command TEXT, requested_at REAL,
+                     started_at REAL, finished_at REAL, narrow INTEGER, rerun INTEGER, exit INTEGER);
+CREATE INDEX checks_run_id ON checks(run_id);
+CREATE TABLE test_reds (run_id TEXT, round INTEGER, kind TEXT, tree TEXT, test TEXT, flaky INTEGER, at REAL);"""
+
+
+class LandingReport(unittest.TestCase):
+    def setUp(self):
+        self.home = self.enterContext(Home())
+        self.rig = Rig(self.home)
+        self.rig.git("config", "ak.repository", "0123456789ab")
+        self.times = self.home.write(".agentkit/state/test-times-0123456789ab.json",
+                                     {"tests/test_slow.py": 200, "tests/test_ok.py": 5})
+        self.db = self.home.path / ".agentkit/history.db"
+        with self.connect() as db:
+            db.executescript(SCHEMA)
+            db.executemany("INSERT INTO runs VALUES (?, ?)",
+                           [("fix-a", "widgets"), ("fix-b", "widgets"), ("fix-other", "widgets")])
+        self.now = time.time()
+
+    @contextmanager
+    def connect(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            yield db
+            db.commit()
+
+    def line(self, target="origin/main"):
+        return deliver.merge_lock_path(self.rig.git("remote", "get-url", "origin"), target).name
+
+    def run_cli(self, cwd=None, columns=120):
+        done = self.home.ak("run", "status", "--tests", cwd=cwd or self.rig.path, env={"COLUMNS": str(columns)})
+        self.assertEqual(done.code, 0, done.err)
+        return done.out
+
+    def add_check(self, db, run="fix-a", tree="h1", kind="landing", cmd="AK_SHARD=1/8 suite",
+                  req=None, start=None, end=None, narrow=0, rerun=0):
+        return db.execute("INSERT INTO checks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                          (run, kind, tree, cmd, req, start, end, narrow, rerun)).lastrowid
+
+    def add_dec(self, db, line, run="fix-a", head="h1", members='["fix-a"]', batch=1,
+                decision="check", start=None, end=None, outcome="pass", after=0, through=0):
+        db.execute("INSERT INTO landing_decisions VALUES (?, ?, 'tree', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (line, run, head, members, batch, decision, start, end, outcome, after, through))
+
+    def test_shared_batch_interleaving_other_branch_nested_widths_and_readonly(self):
+        self.rig.git("checkout", "-q", "-b", "release")
+        self.rig.git("push", "-q", "-u", "origin", "release")
+        self.rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")
+        other = deliver.merge_lock_path(str(self.home.root / "remotes/other/widgets.git"), "origin/release").name
+        t, rel, main = self.now - 5000, self.line("origin/release"), self.line()
+        with self.connect() as db:
+            after = self.add_check(db, cmd="AK_SHARD=1/2 suite", start=t - 200, end=t - 100)
+            self.add_check(db, cmd="AK_SHARD=2/2 suite", start=t - 200, end=t - 180)
+            for i in range(1, 9):
+                self.add_check(db, cmd=f"AK_SHARD={i}/8 suite", start=t, end=t + 30)
+            self.add_check(db, "fix-other", narrow=1, rerun=1, req=t, start=t + 500)
+            self.add_check(db, kind="chosen", narrow=1, rerun=1, req=t, start=t + 500)
+            th1 = self.add_check(db, narrow=1, rerun=1, req=t, start=t + 3720, end=t + 3724)
+            # Shared batch of 3 with 4 members (prefix ignored); 61m elapsed, 62m retry wait (not 4s runtime)
+            self.add_dec(db, rel, members='["fix-prev","fix-a","fix-b","fix-c"]', batch=3,
+                         start=t, end=t + 3660, after=after, through=th1)
+            self.add_check(db, "fix-b", "h2", narrow=1, rerun=1, req=t, start=t + 4, end=t + 5)
+            th2 = self.add_check(db, "fix-b", "h2", narrow=1, rerun=1, req=t + 10, start=t + 9)
+            self.add_dec(db, rel, "fix-b", "h2", start=t + 10, end=t + 55, outcome="fail", after=th1, through=th2)
+            self.add_dec(db, rel, batch=2, start=t, end=t + 300, outcome="over", after=th2, through=th2)
+            for s, e, o in ((t, t + 120, "short"), (t + 20, None, None), (t + 30, t + 40, None), (t + 40, "bad", "pass")):
+                self.add_dec(db, rel, start=s, end=e, outcome=o)
+            for kind in ("probe", "narrow", "narrow", "hold"):
+                self.add_dec(db, rel, decision=kind, start=t, end=t + 5, outcome=None)
+            for other_line, at in ((main, t), (other, t), (rel, self.now - 100000)):
+                self.add_dec(db, other_line, batch=9, start=at, end=at + 9999, outcome="fail")
+        nested = self.rig.path / "src/sub"
+        nested.mkdir(parents=True)
+        snap = lambda: (self.db.read_bytes(), self.times.read_bytes(),
+                        self.rig.git("for-each-ref"), self.rig.git("status", "--porcelain"))
+        before, outs = snap(), {cols: self.run_cli(nested, columns=cols) for cols in (120, 40)}
+        self.assertEqual(snap(), before)
+        self.assertEqual(self.home.calls("gh") + self.home.calls("ssh"), [])
+        for cols, out in outs.items():
+            self.assertTrue(all(len(l) <= cols and l == l.rstrip() for l in out.splitlines()), out)
+            flat = " ".join(out.split())
+            self.assertLess(flat.index("Landing (last 24h) origin/release"), flat.index("tests/test_slow.py"))
+            tail = " 0 0 0 split" if cols == 120 else " 0 flakes 0 catches 0 main red split"
+            for text in ("3 completed (1 pass, 1 fail, 1 over (known target)); 1 short (out of memory); "
+                         "2 lacking outcome; 1 unknown completion time",
+                         "median 5m, p90 1h 1m (n=3)", "6 attempts covered, median 2, max 3 (n=3)",
+                         "3 recorded; wait median 31m 2s, p90 1h 2m (n=2/3; 1 unknown)",
+                         "1 probe, 2 narrow, 1 hold", "tests/test_slow.py 200.0s" + tail):
+                self.assertIn(text, flat)
+            self.assertNotIn("running", flat.lower())
+
+    def test_bad_times_zero_vs_unavailable_retries_snapshot_and_absent_or_unencodable(self):
+        t, line = self.now - 600, self.line()
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            self.add_check(db, cmd="AK_SHARD=1/2 suite", start=t, end="soon")
+            row = self.add_check(db, narrow=1, rerun=1, req=t, start=t + 4, end=t + 5)
+            self.add_dec(db, line, batch=0, start=t + 10, end=t + 5, through=row)
+        flat = " ".join(self.run_cli().split())
+        for text in ("Landing (last 24h) origin/main", "elapsed unknown (n=0/1)",
+                     "batch size unknown (n=0/1)", "1 recorded; wait median 4.0s, p90 4.0s (n=1)"):
+            self.assertIn(text, flat)
+        real = landing_report.retries
+        def race(db, window):
+            self.assertTrue(db.in_transaction)
+            with self.connect() as w:
+                w.execute("DELETE FROM checks")
+            return real(db, window)
+        with patch.object(history, "path", return_value=self.db), patch.object(landing_report, "retries", race):
+            self.assertIn("1 recorded", " ".join(landing_report.render(self.rig.path, 120, self.now)))
+        self.assertIn("retries 0 recorded", " ".join(self.run_cli().split()))
+        with self.connect() as db: db.execute("DROP INDEX checks_run_id")
+        self.assertIn("retries unavailable", " ".join(self.run_cli().split()))
+        self.rig.git("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+        self.assertNotIn("Landing (last 24h)", self.run_cli())
+        self.assertNotEqual(self.home.run("git", "-C", str(self.rig.path), "symbolic-ref", "-q", "refs/remotes/origin/HEAD").code, 0)
+        bad = self.home.path / "code" / os.fsdecode(b"widgets-\xff")
+        self.home.run("git", "clone", "-q", str(self.rig.bare), str(bad))
+        self.home.run("git", "-C", str(bad), "symbolic-ref", "refs/remotes/origin/HEAD", os.fsdecode(b"refs/remotes/origin/dev-\xff"))
+        self.assertNotIn("Landing (last 24h)", self.run_cli(bad))
+        with self.connect() as db: db.execute("DROP TABLE landing_decisions")
+        self.rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.assertNotIn("Landing (last 24h)", self.run_cli())
+        with closing(sqlite3.connect(":memory:")) as mem:
+            self.assertIsNone(landing_report.snapshot(mem, "bad-\udcff", 0, 10))
+
+
+if __name__ == "__main__":
+    unittest.main()

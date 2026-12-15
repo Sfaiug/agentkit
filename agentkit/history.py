@@ -805,7 +805,9 @@ def test_audit(repo, since=0):
                     "COUNT(DISTINCT CASE WHEN flaky=0 AND t.kind IN "
                     "('done-when','chosen','rules','landing') THEN t.run_id END) AS catches, "
                     "COUNT(DISTINCT CASE WHEN flaky=0 AND t.kind='tip' THEN t.run_id END) "
-                    "AS main_red, MIN(at) AS first, MAX(at) AS last "
+                    "AS main_red, MIN(CASE WHEN typeof(at) IN ('integer','real') AND abs(at)<9e999 "
+                    "THEN at END) AS first, MAX(CASE WHEN typeof(at) IN ('integer','real') "
+                    "AND abs(at)<9e999 THEN at END) AS last "
                     "FROM test_reds t JOIN runs r USING (run_id) WHERE r.repo=? GROUP BY test",
                     (repo,))}
                 for test, run_id in connection.execute(
@@ -820,14 +822,16 @@ def test_audit(repo, since=0):
                         "SELECT c.run_id, c.tree, c.command, c.kind='landing' AND c.rerun=0, "
                         "c.exit, c.started_at, c.finished_at "
                         "FROM checks c JOIN runs r USING (run_id) WHERE r.repo=? "
-                        "AND command GLOB 'AK_SHARD=*' AND c.finished_at>=c.started_at "
-                        "ORDER BY c.rowid", (repo,)):
+                        "AND command GLOB 'AK_SHARD=*' "
+                        "AND typeof(c.started_at) IN ('integer','real') AND abs(c.started_at)<9e999 "
+                        "AND typeof(c.finished_at) IN ('integer','real') AND abs(c.finished_at)<9e999 "
+                        "AND c.finished_at>=c.started_at ORDER BY c.rowid", (repo,)):
                     moments += started, finished
                     if first and gate.ran_to_end(code):
                         share, _, suite = command.partition(" ")
                         checks.setdefault((run, tree, suite, share.partition("/")[2]), []).append(
                             (started, finished))
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, UnicodeEncodeError):
         pass
     # A first run holds each share of `AK_SHARD=k/N` once (`rerun`): N of them are all N
     pieces = max((ran for (*_, count), ran in checks.items() if count == str(len(ran)) != "1"),
