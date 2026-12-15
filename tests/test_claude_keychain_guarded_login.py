@@ -23,8 +23,8 @@ if mode == "browser":   # what a login opens outlives it, holding every descript
     rec["browser"] = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=null, stdout=null, stderr=null, close_fds=False).pid
 if "EMAIL" in env: open(os.path.join(cdir, ".claude.json"), "w").write(json.dumps({{"oauthAccount": {{"emailAddress": env["EMAIL"]}}}}))
 if "TOK" in env: put(env["TOK"], int(env.get("DUPS", 1)))
-def late(*_):   # a write in flight at the stop lands after the stage dir is gone
-    while os.path.exists(cdir): time.sleep(0.01)
+def late(*_):   # a write in flight at the stop lands only once the adapter has given up waiting and left
+    while os.getppid() == rec["ppid"]: time.sleep(0.01)
     put("late"); open(env["NOTE"], "w").close(); sys.exit(1)
 if mode in ("hang", "late"): signal.signal(signal.SIGTERM, late if mode == "late" else lambda *_: time.sleep(60))
 open(env["REC"] + ".tmp", "w").write(json.dumps(rec)); os.replace(env["REC"] + ".tmp", env["REC"])
@@ -60,10 +60,10 @@ class GuardedKeychainLogin(unittest.TestCase):
         self.env.update(HOME=str(self.home), PATH=f"{self.root}/bin:{self.env['PATH']}", TMPDIR=str(self.tmp), KC_DB=str(self.db),
                         REC=str(self.rec), NOTE=str(self.note), FAKE_SECURITY=str(self.root / "bin/security"),
                         AGENTKIT_FORBID_EMAILS="Owner@Acme.Test\tmain", CLAUDE_SECURESTORAGE_CONFIG_DIR=str(self.root / "bad"))
-        self.shimmed = f"{self.root}/shim:{self.env['PATH']}"
+        self.shimmed, self.jobs = f"{self.root}/shim:{self.env['PATH']}", self.root / "jobs.sh"
+        self.jobs.write_text("set -m\n")   # as a BASH_ENV: job control in every bash the login runs
 
-    def start(self, *args, cmd=None, **env):
-        """The adapter leading a session of its own, on a terminal it controls."""
+    def start(self, *args, cmd=None, **env):   # the adapter leading a session of its own, on a terminal it controls
         master, slave = pty.openpty()
         with open(self.root / "out", "w") as out, open(self.root / "err", "a") as err:
             p = subprocess.Popen(cmd or ["bash", str(ADAPTER), "login", *args], stdin=slave, stdout=out, stderr=err,
@@ -107,16 +107,15 @@ class GuardedKeychainLogin(unittest.TestCase):
             self.db.unlink(missing_ok=True)
             self.assertEqual(self.login(**env, TOK="tok-a", EMAIL="a@acme.test", MODE="browser")[0], 0)
             rec = self.record()
-            self.addCleanup(os.kill, rec["browser"], signal.SIGKILL)
-            os.kill(rec["browser"], 0)   # what claude left runs on, never holding the stage lock claude saw held
+            os.kill(rec["browser"], 0); self.addCleanup(os.kill, rec["browser"], signal.SIGKILL)   # it runs on, never holding the lock
             with open(rec["lock"]) as lock: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertEqual((rec["locked"], rec["fg"], rec["ignored"], rec["secure"], self.tokens(), email(), self.staged()),
                              (True, True, [False] * 3, None, [(live, "tok-a")], "a@acme.test", []), env)
             creds.write_bytes(oauth("stale"))
             for tok, mail, rc in (("tok-b", "OWNER@acme.TEST", 1), (None, "b@acme.test", 1), ("tok-c", "c@acme.test", 0)):
                 self.assertEqual(self.login("again", **env, EMAIL=mail, **({"TOK": tok} if tok else {}))[0], rc, (env, mail))
-                self.assertEqual((self.tokens(), creds.exists(), email(), self.staged()),
-                                 ([(live, tok if rc == 0 else "tok-a")], rc == 1, mail if rc == 0 else "a@acme.test", []), (env, mail))
+                self.assertEqual((self.tokens(), creds.exists() and creds.read_bytes(), email(), self.staged()),
+                                 ([(live, tok if rc == 0 else "tok-a")], rc == 1 and oauth("stale"), mail if rc == 0 else "a@acme.test", []), (env, mail))
 
     def test_stage_dir_goes_only_once_the_keychain_says_its_item_is_gone(self):
         for extra, kept, left in (({"FIND_RC": "36"}, True, 0), ({"DUPS": "16"}, False, 0), ({"DUPS": "17"}, True, 1)):
@@ -135,24 +134,23 @@ class GuardedKeychainLogin(unittest.TestCase):
         p, _ = self.start(EMAIL="ok@acme.test", MODE="late")
         self.record()
         os.kill(p.pid, signal.SIGTERM)
-        self.assertEqual((p.wait(30), self.note.exists(), self.tokens(), self.staged()), (143, True, [], []))
+        self.until(lambda: p.poll() is not None and not self.staged())
+        self.assertEqual((p.returncode, self.note.exists(), self.tokens()), (143, True, []))
 
     def test_a_hung_claude_stopped_on_pty_relays_schedule_still_leaves_no_stage(self):
-        for _ in range(3):   # the schedule is a real second: a host too loaded to clean within it tries again
-            for path in (self.db, self.rec, *self.tmp.iterdir()): shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
-            p, _ = self.start(TOK="t", EMAIL="ok@acme.test", MODE="hang")
-            rec = self.record()
-            self.assertTrue(pty_relay._stop_pgrp(p, p.pid, signal.SIGTERM, extra_pgrps=lambda: {rec["pid"]}))
-            if not self.staged(): break
-        self.assertEqual((self.tokens(), self.staged()), ([], []))
+        p, _ = self.start(TOK="t", EMAIL="ok@acme.test", MODE="hang")
+        rec = self.record()
+        self.assertTrue(pty_relay._stop_pgrp(p, p.pid, signal.SIGTERM, extra_pgrps=lambda: {rec["pid"]}))
+        self.until(lambda: not self.staged())
+        self.assertEqual(self.tokens(), [])
 
     def test_a_stop_before_the_commit_begins_cancels_it(self):
         (self.home / ".claude").mkdir()
         with open(self.home / ".claude/.stage-pair.lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)   # the commit waits here, its flock call telling the test
-            for shim, key in (("pause", None), ("flock", None), ("flock", b"\x03")):
+            for shim, key, jobs in (("pause", None, ""), ("flock", None, ""), ("flock", b"\x03", ""), ("flock", b"\x03", str(self.jobs))):
                 self.note.unlink(missing_ok=True)
-                p, tty = self.start(TOK="t", EMAIL="ok@acme.test", PY_SHIM=shim, PATH=self.shimmed)
+                p, tty = self.start(TOK="t", EMAIL="ok@acme.test", PY_SHIM=shim, PATH=self.shimmed, BASH_ENV=jobs)
                 self.until(self.note.exists)
                 os.write(tty, key) if key else os.kill(p.pid, signal.SIGTERM)
                 self.assertEqual((p.wait(30), self.tokens(), self.staged()), (143, [], []), (shim, key))
@@ -166,12 +164,12 @@ class GuardedKeychainLogin(unittest.TestCase):
             else: self.assertTrue(pty_relay._stop_pgrp(p, p.pid, signal.SIGTERM))   # TERM, then KILL a second on
             self.stall.touch()
             self.until(lambda: not self.staged())
-            self.assertEqual((p.wait(30), self.tokens()), (0 if stop == "term" else -signal.SIGKILL, [(svc_for(None), stop)]))
+            self.assertEqual((p.wait(30), self.tokens(), json.loads((self.home / ".claude.json").read_text())["oauthAccount"]),
+                             (0 if stop == "term" else -signal.SIGKILL, [(svc_for(None), stop)], {"emailAddress": "ok@acme.test"}))
 
     def test_errexit_job_control_a_failed_finisher_and_a_denied_cleanup(self):
-        (bash_env := self.root / "m.sh").write_text("set -m\n")
         denied = json.dumps({"delete-generic-password": [36, "denied\n", False]})
-        for env, rc, left in (({"SHELLOPTS": "errexit"}, 0, 0), ({"BASH_ENV": str(bash_env)}, 0, 0),
+        for env, rc, left in (({"SHELLOPTS": "errexit"}, 0, 0), ({"BASH_ENV": str(self.jobs)}, 0, 0),
                               ({"PY_SHIM": "fail", "PATH": self.shimmed}, 127, 0), ({"KC_FAULT": denied}, 0, 1)):
             self.db.unlink(missing_ok=True)
             self.assertEqual(self.login(TOK="t", EMAIL="ok@acme.test", **env)[0], rc, env)
