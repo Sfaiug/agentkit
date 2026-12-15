@@ -1639,6 +1639,16 @@ def run_job_loop(cfg, job_dir, job):
     return 1 if undelivered else 0
 
 
+def finished_answer(job):
+    """What resuming a job whose every task has ended prints and exits with; None while one
+    has not, or the receipt has no task list."""
+    tasks = job.get("tasks")
+    if tasks is None or not all(task["state"] in JOB_TERMINAL for task in tasks):
+        return None
+    print(f"{job_block_line(job)} (already finished)")
+    return 1 if any(task["state"] in JOB_UNDELIVERED for task in tasks) else 0
+
+
 def spawn_job_bg(job_dir, relaunch=None):
     """Detach the job the way a single run detaches; the child resumes it in the background.
 
@@ -1660,6 +1670,12 @@ def spawn_job_bg(job_dir, relaunch=None):
                 if job != relaunch:
                     raise config.Error(f"{job_dir.name} changed while the tick read it")
                 job["relaunches"] = [*(job.get("relaunches") or []), time.time()]
+            # Read under the lock the child's pid is written under, so a job that ended since
+            # its caller looked is seen: its child would have nothing to run, and its pid would
+            # stop the tick striking off the line it is typing, so the line would go twice.
+            finished = finished_answer(job)
+            if finished is not None:
+                return finished
             unit = f"agentkit-job-{job_dir.name}"
             if turns.scope_is_real(job.get("scope")):
                 unit = orch.next_scope_unit(unit)   # an old launcher's scope may linger
@@ -1720,10 +1736,9 @@ def cmd_job_resume(argv):
         raise config.Error(f"{argv[0]} is still running as pid {job['pid']}")
     if background:
         return spawn_job_bg(job_dir)
-    if all(task["state"] in JOB_TERMINAL for task in job["tasks"]):
-        job_block = job_block_line(job)
-        print(f"{job_block} (already finished)")
-        return 1 if any(task["state"] in JOB_UNDELIVERED for task in job["tasks"]) else 0
+    finished = finished_answer(job)
+    if finished is not None:
+        return finished
     # A task that names no repo inherits the checkout the job was launched from, and neither a
     # tick from cron nor a detached child starts there: the job goes back to it first.
     if job.get("cwd") and Path(job["cwd"]).is_dir():
