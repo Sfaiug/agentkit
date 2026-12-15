@@ -1,0 +1,171 @@
+"""Independent project rule fetches overlap while shared Git stores stay serial."""
+
+from contextlib import ExitStack
+import errno, os, subprocess, threading, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config, gitcall, host, orch
+
+
+class ProjectFetch(Sandbox):
+    def setUp(self):
+        super().setUp(); config.CODE.mkdir(parents=True, exist_ok=True); self._seq = 0
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Acme", "-c", "user.email=acme@example.com", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def make_repo(self, name, checkout=None, *, update=None, branch=None):
+        up, self._seq = self.root / "remotes" / f"{name}-{self._seq}", self._seq + 1
+        up.parent.mkdir(parents=True, exist_ok=True)
+        self.git(self.root, "init", "-q", "-b", "main", str(up))
+        (up / "AGENTS.md").write_text(f"# {name}\n\n{name} rule one.\n")
+        self.git(up, "add", "AGENTS.md"); self.git(up, "commit", "-qm", "init")
+        target = config.CODE / name if checkout is None else Path(checkout)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.git(self.root, "clone", "-q", str(up), str(target))
+        if update:
+            branch and self.git(up, "checkout", "-qb", branch)
+            (up / "AGENTS.md").write_text(update); self.git(up, "commit", "-qam", "update")
+        return up, target
+
+    def seats(self, **mapping):
+        for name, repo in mapping.items():
+            config.save_session(self.cfg, name, "opus", ["astra"], {"cwd": str(repo), "repo": str(repo)})
+
+    def run_fetch(self, cpus, *patches, fetched=None):
+        result, before = (set() if fetched is None else fetched), set(threading.enumerate())
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(host, "cpu_count", return_value=cpus))
+            if hasattr(os, "sched_getaffinity"):
+                stack.enter_context(patch.object(os, "sched_getaffinity", return_value=set(range(cpus))))
+            list(map(stack.enter_context, patches))
+            orch.fetch_projects(result)
+        self.assertFalse([t for t in set(threading.enumerate()) - before if t.is_alive()])
+        return result
+
+    def trace_fetch(self, on_enter=None, *, filter_set=None):
+        lock, real, st = threading.Lock(), orch.fetch_project, {"active": 0, "peak": 0, "order": [], "seen": {}}
+        def wrapped(repo):
+            counted = filter_set is None or repo in filter_set
+            with lock:
+                st["order"].append(repo)
+                if counted:
+                    st["active"] += 1
+                    st["peak"], st["seen"][repo] = max(st["peak"], st["active"]), st["active"]
+                n = len(st["order"])
+            try:
+                on_enter and on_enter(repo, n)
+                return real(repo)
+            finally:
+                if counted:
+                    with lock: st["active"] -= 1
+        return patch.object(orch, "fetch_project", side_effect=wrapped), st
+
+    def test_overlap_shared_worktree_aliases_renamed_default_and_caller_set(self):
+        _, shared = self.make_repo("acme-shared", update="Shared two.\n")
+        wt, symlink, pad = self.root / "b-shared-wt", self.root / "c-shared-link", self.root / "pad"
+        self.git(shared, "worktree", "add", "-q", "-b", "side", str(wt))
+        symlink.symlink_to(shared); pad.mkdir()
+        dotdot = pad / ".." / "code" / "acme-shared"
+        _, same_1 = self.make_repo("acme", self.root / "d-one/acme", update="One release.\n", branch="release")
+        _, same_2 = self.make_repo("acme", self.root / "e-two/acme", update="Two two.\n")
+        self.seats(s_main=shared, s_wt=wt, s_link=symlink, s_dotdot=dotdot, s_one=same_1, s_two=same_2)
+        shared_paths, barrier = sorted((shared, wt, symlink, dotdot)), threading.Barrier(3, timeout=5)
+        traced, st = self.trace_fetch(lambda r, _: barrier.wait() if r in (shared_paths[0], same_1, same_2) else None, filter_set=set(shared_paths))
+        caller, keep = threading.current_thread(), self.root / "already-fetched"
+        class CallerSet(set):
+            def add(inner, item):
+                self.assertIs(threading.current_thread(), caller); super().add(item)
+        fetched = self.run_fetch(16, traced, fetched=CallerSet([keep]))
+        self.assertEqual((st["peak"], [r for r in st["order"] if r in shared_paths], fetched), (1, shared_paths, {keep, shared, wt, symlink, dotdot, same_1, same_2}))
+        for name, text in (("s_main", "Shared two."), ("s_wt", "Shared two."), ("s_link", "Shared two."), ("s_one", "One release."), ("s_two", "Two two.")):
+            self.assertIn(text, config.seat_rulebook(name))
+
+    def test_failures_ungrouped_order_and_inherited_git_env(self):
+        _, other = self.make_repo("acme-other", self.root / "outside/acme-other", update="Other two.\n")
+        up_bad, bad_remote = self.make_repo("a-bad-remote", self.root / "a-bad-remote")
+        up_bad.rename(up_bad.with_name("removed"))
+        _, hub = self.make_repo("b-hub", self.root / "b-hub", update="Hub two.\n")
+        before_refs = tuple(self.git(r, "rev-parse", "refs/remotes/origin/main") for r in (other, hub))
+        child, gone = hub / "c-gone-git", self.root / "d-missing"; child.mkdir()
+        _, ok_1 = self.make_repo("y-ok", self.root / "y-ok", update="Ok one.\n")
+        _, ok_2 = self.make_repo("z-ok", self.root / "z-ok", update="Ok two.\n")
+        wt_y = self.root / "x-wt-ok"
+        self.git(ok_1, "worktree", "add", "-q", "-b", "side", str(wt_y))
+        self.seats(s_bad=bad_remote, s_child=child, s_gone=gone, s_wt=wt_y, s_y=ok_1, s_z=ok_2)
+        traced, st = self.trace_fetch()
+        real_common = gitcall.common_dir
+        probe = lambda r, *a, **kw: (_ for _ in ()).throw(gitcall.Stopped("timeout")) if r == wt_y else real_common(r, *a, **kw)
+        keep, fetched = self.root / "caller-entry", {self.root / "caller-entry"}
+        env = {"GIT_DIR": str(other / ".git"), "GIT_COMMON_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        with self.assertRaises(config.Error) as raised:
+            self.run_fetch(16, patch.dict(os.environ, env), patch.object(gitcall, "common_dir", probe), traced, fetched=fetched)
+        names = ("a-bad-remote", "c-gone-git", "d-missing")
+        self.assertEqual([next((n for n in names if n in m), "") for m in str(raised.exception).split("; ")], list(names))
+        self.assertEqual(([st["seen"][r] for r in (child, gone, wt_y)], fetched), ([1, 1, 1], {keep, wt_y, ok_1, ok_2}))
+        self.assertLess(st["order"].index(wt_y), st["order"].index(ok_1))
+        for name, text in (("s_y", "Ok one."), ("s_z", "Ok two.")):
+            self.assertIn(text, config.seat_rulebook(name))
+        self.assertEqual(tuple(self.git(r, "rev-parse", "refs/remotes/origin/main") for r in (other, hub)), before_refs)
+
+    def test_serial_fallbacks_thread_failure_emfile_interrupt_and_bound(self):
+        _, repo_a = self.make_repo("acme-a")
+        no_thread = patch.object(threading.Thread, "start", side_effect=AssertionError("thread"))
+        self.assertEqual(self.run_fetch(16, no_thread), {repo_a})
+        up_b, repo_b = self.make_repo("acme-b")
+        repos = [repo_a, repo_b, *(self.make_repo(f"acme-{i}")[1] for i in range(2))]
+        self.assertEqual(self.run_fetch(1, no_thread), set(repos))
+        self.assertEqual(self.run_fetch(16, patch.object(threading.Thread, "start", side_effect=RuntimeError("no"))), set(repos))
+        offline, real_start, real_fetch = up_b.with_name("offline-b"), threading.Thread.start, orch.fetch_project
+        up_b.rename(offline)
+        caller, release, starts, calls, fetched = threading.current_thread(), threading.Event(), [], [], set()
+        def fail_second(t):
+            starts.append(t)
+            if len(starts) == 2:
+                release.set(); raise RuntimeError("can't start new thread")
+            return real_start(t)
+        def once_fetch(repo):
+            calls.append(repo)
+            repo == repo_a and threading.current_thread() is not caller and release.wait(5)
+            try: return real_fetch(repo)
+            finally: repo == repo_b and offline.exists() and offline.rename(up_b)
+        with self.assertRaises(config.Error):
+            self.run_fetch(8, patch.object(threading.Thread, "start", fail_second), patch.object(orch, "fetch_project", once_fetch), fetched=fetched)
+        self.assertEqual((calls.count(repo_b), fetched), (1, set(repos) - {repo_b}))
+        emfile = [True]
+        emfile_p, _ = self.trace_fetch(lambda r, _: (_ for _ in ()).throw(OSError(errno.EMFILE, "EMFILE")) if r == repo_b and threading.current_thread() is not caller and emfile and emfile.pop() else None)
+        self.assertEqual(self.run_fetch(8, emfile_p), set(repos))
+        # Interrupts during join, cleanup wait, or Thread.start stop queued repos and finish active workers.
+        active, unblock, hit = threading.Event(), threading.Event(), [0]
+        real_join, real_wait = threading.Thread.join, threading.Event.wait
+        slow, slow_st = self.trace_fetch(lambda _, n: (active.set() if n == 2 else None, real_wait(unblock, 5)))
+        def interrupt_join(t, *a, **kw):
+            if threading.current_thread() is caller and not hit[0] and real_wait(active, 5):
+                hit[0] = 1; raise KeyboardInterrupt
+            return real_join(t, *a, **kw)
+        def interrupt_wait(ev, *a, **kw):
+            if threading.current_thread() is caller:
+                if hit[0] == 1 and not ev.is_set():
+                    hit[0] = 2; raise KeyboardInterrupt
+                hit[0] == 2 and unblock.set()
+            return real_wait(ev, *a, **kw)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_fetch(4, patch.object(threading.Thread, "join", interrupt_join), patch.object(threading.Event, "wait", interrupt_wait), slow)
+        self.assertEqual((len(slow_st["order"]), hit[0], slow_st["active"]), (2, 2, 0))
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_fetch(8, patch.object(threading.Thread, "start", side_effect=KeyboardInterrupt))
+        entered, done = threading.Event(), threading.Event()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_fetch(8, patch.object(threading.Thread, "start", lambda t: (real_start(t), entered.wait(5) and (_ for _ in ()).throw(KeyboardInterrupt))), patch.object(orch, "fetch_project", lambda r: (entered.set(), real_fetch(r), done.set())[1] if r == repo_a else real_fetch(r)))
+        self.assertTrue(done.is_set())
+        repos += [self.make_repo(f"acme-more-{i}")[1] for i in range(2)]
+        cap, barrier, spawned = 3, threading.Barrier(3, timeout=5), [0]
+        bounded, b_st = self.trace_fetch(lambda _, n: barrier.wait() if n <= cap else None)
+        fetched = self.run_fetch(9, patch.object(threading.Thread, "start", lambda t: (spawned.__setitem__(0, spawned[0] + 1), real_start(t))[1]), bounded)
+        self.assertEqual((spawned[0], b_st["peak"], fetched), (cap, cap, set(repos)))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

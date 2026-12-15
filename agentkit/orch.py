@@ -41,6 +41,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -48,7 +49,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
 from pathlib import Path
@@ -3307,25 +3308,139 @@ def write_rulebook(session, new=None):
     return path
 
 
+def _fetch_workers(group_count):
+    """Concurrent fetch slots bounded by eligible groups and local CPU availability."""
+    cpus = max(1, host.cpu_count() or 1)
+    if hasattr(os, "sched_getaffinity"):
+        with suppress(OSError):
+            cpus = min(cpus, len(os.sched_getaffinity(0)) or 1)
+    return 1 if group_count <= 1 or cpus <= 1 else min(group_count, max(2, math.isqrt(cpus)))
+
+
+def _fetch_parallel(groups, workers, outcomes):
+    """Run independent `groups` across up to `workers` threads; return repos to retry serially."""
+    queue, lock, stop = deque(groups), threading.Lock(), threading.Event()
+    retry, unexpected, threads = [], [], []
+
+    def worker(done):
+        try:
+            while not stop.is_set():
+                with lock:
+                    if not queue or stop.is_set():
+                        return
+                    group = queue.popleft()
+                for index, repo in enumerate(group):
+                    if stop.is_set():
+                        return
+                    try:
+                        fetch_project(repo)
+                        result = None
+                    except config.Error as exc:
+                        result = str(exc)
+                    except OSError:
+                        # Shed concurrency on resource limits (e.g. EMFILE) and retry once descriptors clear.
+                        with lock:
+                            retry.extend(group[index:])
+                        return
+                    except BaseException as exc:
+                        with lock:
+                            unexpected.append(exc)
+                        stop.set()
+                        return
+                    with lock:
+                        outcomes[repo] = result
+        finally:
+            done.set()
+
+    try:
+        for _ in range(workers):
+            done = threading.Event()
+            thread = threading.Thread(target=worker, args=(done,))
+            threads.append((thread, done))
+            try:
+                thread.start()
+            except (OSError, RuntimeError):
+                threads.pop()
+                break
+        for thread, _done in threads:
+            thread.join()
+    except BaseException:
+        stop.set()
+        # Wait on `done` before `join`: an interrupted Python 3.11 join can mark a live thread stopped.
+        while True:
+            try:
+                for thread, done in threads:
+                    if thread.ident is not None:
+                        done.wait()
+                        thread.join()
+                break
+            except KeyboardInterrupt:
+                pass
+        raise
+    if unexpected:
+        raise unexpected[0]
+    return retry + [repo for group in queue for repo in group]
+
+
 def fetch_projects(fetched=None):
     """The tick's pass: `fetch_project` for each checkout and each project a seat is filed under,
     each one fetched added to the set `fetched`.
 
     Only a fetch shows a merge there, ak's own or one made anywhere else; the seat's next prompt
     then carries the new rules (`rulebook_news`), and each project, with a seat or none, runs its
-    new `setup:` (`machine_setup`).  A project that fails is named and waits for the next tick,
-    after every other project is fetched.
+    new `setup:` (`machine_setup`).  Independent repositories overlap within a small CPU-based
+    bound, while checkouts sharing a Git common directory stay in order and checkouts that cannot
+    be grouped safely run without overlap.  A project that fails is named and waits for the next
+    tick, after every other project is fetched.
     """
-    failed = []
-    for repo in sorted({*checkouts(), *(Path(record["repo"]) for record in
-                                        config.session_records().values() if record.get("repo"))}):
+    repos = sorted({*checkouts(), *(Path(record["repo"]) for record in
+                                    config.session_records().values() if record.get("repo"))})
+    outcomes, grouped = {}, {}
+
+    def group_key(repo):
         try:
-            fetch_project(repo)
-        except config.Error as exc:
-            failed.append(str(exc))
+            info = os.stat(gitcall.common_dir(repo, env=gitcall.project_env(repo)))
+        except (config.Error, OSError, ValueError):
+            return None
+        return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
+
+    def serial(items):
+        for repo in items:
+            try:
+                fetch_project(repo)
+                outcomes[repo] = None
+            except config.Error as exc:
+                outcomes[repo] = str(exc)
+
+    def flush():
+        if not grouped:
+            return
+        groups = list(grouped.values())
+        grouped.clear()
+        workers = _fetch_workers(len(groups))
+        retry = (_fetch_parallel(groups, workers, outcomes) if workers > 1
+                 else [repo for group in groups for repo in group])
+        if retry:
+            serial(sorted(retry))
+
+    try:
+        if _fetch_workers(len(repos)) <= 1:
+            serial(repos)
         else:
-            if fetched is not None:
-                fetched.add(repo)
+            for repo in repos:
+                key = group_key(repo)
+                if key is None:
+                    flush()
+                    serial([repo])
+                else:
+                    grouped.setdefault(key, []).append(repo)
+            flush()
+    finally:
+        if fetched is not None:
+            for repo in repos:
+                if outcomes.get(repo, False) is None:
+                    fetched.add(repo)
+    failed = [outcomes[repo] for repo in repos if outcomes[repo] is not None]
     if failed:
         raise config.Error("; ".join(failed))
 
