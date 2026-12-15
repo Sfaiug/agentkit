@@ -27,8 +27,11 @@ class RetainedBranchNames(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="retained-names-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        # a temporary home, every record in it written long before: `parsed` keeps what it reads
+        # a temporary home, git's too, every record in it written long before: `parsed` keeps
+        # what it reads
         for patcher in (patch.object(config, "HOME", self.root / "home"),
+                        patch.dict(os.environ, {"HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1",
+                                                "GIT_CONFIG_GLOBAL": os.devnull}),
                         patch.object(parsed, "FRESH", 0)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -85,7 +88,7 @@ class RetainedBranchNames(unittest.TestCase):
             self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
         self.assertEqual((names, self.whole()), ([], 0))
 
-    def test_a_record_kept_whole_already_answers_for_itself(self):
+    def test_a_record_kept_whole_answers_for_itself_only_while_unchanged(self):
         mine = self.receipt("mine", "ak/fix-api")
         record.read_state(mine.parent, shared=True)        # another reader in this process
         for _ in range(2):
@@ -93,10 +96,16 @@ class RetainedBranchNames(unittest.TestCase):
                 self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
             self.assertNotIn("mine", names)
             self.assertEqual(self.whole(), 1)
+        # replaced since: read for its names alone, and what is kept whole stays as it was
+        self.receipt("mine", "ak/fix-api-7", notes="x" * BULK)
+        self.assertEqual(record.branches(self.repo), {"ak/fix-api-7"})
+        self.assertEqual(parsed.kept(mine, record._state)[1]["branch"], "ak/fix-api")
 
     def test_the_lock_opens_only_what_changed_after_the_look_before_it(self):
         removed = self.receipt("removed", "ak/fix-api-3")
         replaced = self.receipt("replaced", "ak/fix-api-4")
+        (config.RUNS / "torn").mkdir()
+        (config.RUNS / "torn/run.json").write_text('{"branch": "ak/fix-api-3", ')
         head = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
                               capture_output=True, text=True, check=True).stdout.strip()
         locked = []
@@ -117,7 +126,8 @@ class RetainedBranchNames(unittest.TestCase):
         lock = types.SimpleNamespace(**{**vars(fcntl), "flock": flock})
         with self.opened() as names, patch.object(gitcall, "fcntl", lock):
             wt, branch = gitcall.make_worktree(self.repo, "run-1", "fix-api", head)
-        # the new record's name and the replacement's are taken, and the removed one's is free
+        # the new record's name and the replacement's are taken, the removed one's free and the
+        # torn one's never held; only the new and the replaced are opened under the lock
         self.assertEqual(branch, "ak/fix-api-3")
         self.assertEqual(sorted(names[locked[0]:]), ["new", "replaced"])
         self.assertEqual(self.whole(), 0)

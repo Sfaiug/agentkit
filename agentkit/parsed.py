@@ -23,7 +23,7 @@ def read(path, parse):
     except OSError:
         _KEPT.pop(key, None)
         raise
-    stamp = info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+    stamp = _stamp(info)
     kept = _KEPT.get(key)
     if kept is not None and kept[0] == stamp:
         return kept[1]
@@ -32,6 +32,20 @@ def read(path, parse):
     if time.time_ns() - info.st_ctime_ns >= FRESH:
         _KEPT[key] = stamp, value
     return value
+
+
+def _stamp(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def current(path, parse):
+    """What `read` keeps of `parse(path)` while the file's stat still reads as it was, else None:
+    a reader wanting less of a file than `parse` makes takes it from there, keeping nothing more."""
+    found = _KEPT.get((os.fspath(path), parse))
+    try:
+        return found[1] if found is not None and found[0] == _stamp(os.stat(path)) else None
+    except OSError:
+        return None
 
 
 def kept(path, parse):

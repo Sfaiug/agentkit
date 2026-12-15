@@ -86,6 +86,11 @@ class BranchNames(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
             (self.root / name.lower()).mkdir()
+        # git's home too: a caller's signing or hooks never reach these repositories
+        patcher = patch.dict(os.environ, {"HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1",
+                                          "GIT_CONFIG_GLOBAL": os.devnull})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def repo(self, name="repo", remote=True):
         """A repository with one commit, and a bare `origin` it has already pushed `main` to."""
