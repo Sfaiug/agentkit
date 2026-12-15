@@ -12,8 +12,7 @@ class SyncPrune(unittest.TestCase):
 
     def publish(self):
         subprocess.run([site.SYNC, self.work, self.web], env=self.env, check=True, timeout=30)
-        cur = self.web.readlink()
-        for p in (cur, *cur.rglob("*")):
+        for p in (cur := self.web.readlink(), *cur.rglob("*")):
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o755 if p.is_dir() else 0o644, p)
         return cur
 
@@ -28,6 +27,7 @@ class SyncPrune(unittest.TestCase):
         (self.releases / "keep").touch()
         (old := self.releases / "rel-stale").mkdir()
         os.utime(old, (1, 1))
+        (self.releases / "rel-.sync-pack-aborted").mkdir(0o700)
         self.assertEqual(self.publish(), history[-1])
         self.assertEqual(set(self.releases.iterdir()), {*history[-3:], link, self.releases / "keep", self.releases / ".sync.lock"})
         self.assertEqual(link.readlink(), self.work)

@@ -9,6 +9,7 @@ FILES = (("site/index.html", "index.html"), ("get.sh", "get.sh"), ("install.ps1"
 # A caller's GIT_DIR, GIT_INDEX_FILE or the like would aim git at another repository.
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 SIGNALS = {signal.SIGINT, signal.SIGTERM}
+PACK_STAGE = "rel-.sync-pack-"
 
 
 def git(*args, check=True):
@@ -81,12 +82,8 @@ def _matches(web, releases, shas, fmt, served):
                 and check(None, "fsck", "--connectivity-only", "--no-dangling", "--no-progress")):
             for path in repacked:
                 if os.lstat(path).st_nlink > 1:  # Never chmod a local clone's copy.
-                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-                    try:
-                        with tempfile.TemporaryDirectory(prefix="rel-", dir=releases) as tmp:
-                            os.replace(shutil.copyfile(path, Path(tmp) / "copy"), path)
-                    finally:
-                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                    with tempfile.TemporaryDirectory(prefix=PACK_STAGE, dir=releases) as tmp:
+                        os.replace(shutil.copyfile(path, Path(tmp) / "copy"), path)
                 os.chmod(path, 0o644)
             return cur
     except OSError:
@@ -98,8 +95,11 @@ def _prune(releases, keep_current, keep_prev=2):
         with os.scandir(releases) as entries:
             old = [e for e in entries if e.name.startswith("rel-") and e.name != keep_current.name and e.is_dir(follow_symlinks=False)]
         old.sort(key=lambda e: (e.stat(follow_symlinks=False).st_mtime_ns, e.name), reverse=True)
-        for e in old[keep_prev:]:
-            shutil.rmtree(e.path, ignore_errors=True)
+        for e in old:
+            if keep_prev and (not e.name.startswith(PACK_STAGE) or os.path.lexists(Path(e.path) / "agentkit.git")):
+                keep_prev -= 1
+            else:
+                shutil.rmtree(e.path, ignore_errors=True)
     except OSError:
         return
 
