@@ -29,8 +29,7 @@ class SyncPrune(unittest.TestCase):
             history.append(self.publish())
         self.assertEqual(len(set(history)), 5)
         self.assertEqual(set(self.releases.glob("rel-*")), set(history[-3:]))
-        link = self.releases / "rel-link"
-        link.symlink_to(self.work)
+        (link := self.releases / "rel-link").symlink_to(self.work)
         (self.releases / "keep").touch()
         (old := self.releases / "rel-stale").mkdir()
         os.utime(old, (1, 1))
@@ -42,15 +41,17 @@ class SyncPrune(unittest.TestCase):
         data = f"commit refs/heads/main\ncommitter Acme <acme@example.com> 0123456789 +0000\ndata 1\nx\nfrom {self.main}\n\n"
         subprocess.run(["git", "-C", self.work, "fast-import", "--quiet", "--date-format=raw-permissive"],
                        input=data.encode(), env=self.env, check=True)
-        cur = self.publish()
-        self.assertEqual(self.publish(), cur)
+        self.assertEqual(cur := self.publish(), self.publish())
         self.git(f"--git-dir={self.mirror}", "repack", "-ad")
         self.git(f"--git-dir={self.mirror}", "update-server-info")
-        for p in self.mirror.rglob("*"):  # Git creates read-only packs. Restore the published modes.
-            p.chmod(0o755 if p.is_dir() else 0o644)
         self.assertEqual(self.publish(), cur)
+        for p in (self.mirror / "objects/pack").glob("pack-*"):
+            p.rename(p.with_name("archive-" + p.name[5:]))
+        self.git(f"--git-dir={self.mirror}", "update-server-info")
+        self.assertNotEqual(cur, new := self.publish())
+        self.git(f"--git-dir={self.mirror}", "repack", "-ad")
         next((self.mirror / "objects/pack").glob("*.idx")).unlink()
-        self.assertNotEqual(self.publish(), cur)
+        self.assertNotEqual(self.publish(), new)
 
     def test_damage_rebuilds(self):
         tree = self.git("-C", self.work, "rev-parse", "live^{tree}")
@@ -63,6 +64,7 @@ class SyncPrune(unittest.TestCase):
             ("agentkit.git/shallow", Path.touch), ("agentkit.git/objects/info/alternates", Path.touch),
             ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref: refs/heads/main\xc2\xa0\n")),
             ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref: refs/heads/main\xff\n")),
+            ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref:  refs/heads/main\n")),
             ("", lambda p: p.chmod(0o700)), ("index.html", lambda p: p.chmod(0o600)),
             ("agentkit.git/refs/tags", lambda p: p.chmod(0)),
             ("agentkit.git/info/refs", lambda p: (p.unlink(), os.mkfifo(p))),
@@ -81,9 +83,8 @@ class SyncPrune(unittest.TestCase):
         (bad := self.work / "host:repo").mkdir()
         for i in range(3):
             (self.releases / f"rel-{i}").mkdir(parents=True)
-        before = set(self.releases.iterdir())
         self.assertNotEqual(site.AgorsySync.sync(self, bad, self.web).returncode, 0)
-        self.assertEqual(set(self.releases.iterdir()), before)
+        self.assertCountEqual(os.listdir(self.releases), ["rel-0", "rel-1", "rel-2"])
         self.git("-C", self.work, "replace", self.live, self.main)
         cur = self.publish()
         self.assertEqual((cur / "get.sh").read_text(), "live get.sh\n")

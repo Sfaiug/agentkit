@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Publish committed main and live atomically, retaining two previous releases."""
-import fcntl, os, shutil, signal, stat, subprocess, sys, tempfile, time
+import fcntl, os, re, shutil, signal, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 # (path in `live`, name served); one `live` lacks is left out of the release.
@@ -33,62 +33,48 @@ def commit(src, branch):
     return git("-C", src, "rev-parse", "--verify", f"{oid}^{{commit}}").stdout.decode().strip()
 
 
-def _source(src):
-    repo = os.path.join(src, ".git")
-    if not os.path.lexists(repo):
-        repo = src
-    if git(f"--git-dir={repo}", "rev-parse", "--is-shallow-repository").stdout.strip() != b"false":
-        sys.exit(f"sync.sh: {src} is a shallow clone")
-    shas = {b: commit(src, b) for b in ("main", "live")}
-    fmt = git("-C", src, "rev-parse", "--show-object-format").stdout.decode().strip()
-    served = {}
-    for path, name in FILES:
-        entry = git("-C", src, "ls-tree", "-z", shas["live"], "--", path).stdout
-        if not entry:
-            continue
-        mode, kind, oid = entry.split(b"\t")[0].split()
-        if kind != b"blob" or mode not in (b"100644", b"100755"):
-            sys.exit(f"sync.sh: {path} in live is no regular file")
-        served[name] = git("-C", src, "cat-file", "blob", oid).stdout
-    return shas, fmt, served
-
-
-def _raise(error):
-    raise error
-
-
 def _matches(web, releases, shas, fmt, served):
     try:
+        def _raise(error):
+            raise error
+
         raw = os.readlink(web)
         name = os.path.basename(raw)
         cur = releases / name
         if not name.startswith("rel-") or raw != str(cur) or cur.lstat().st_mode != stat.S_IFDIR | 0o755:
             return None
-        for d, dirs, files in os.walk(os.fsencode(cur), onerror=_raise, followlinks=False):
-            for entries, mode in ((dirs, stat.S_IFDIR | 0o755), (files, stat.S_IFREG | 0o644)):
-                if any(os.lstat(os.path.join(d, f)).st_mode != mode for f in entries):
-                    return None
         mirror = cur / "agentkit.git"
         objects = mirror / "objects"
+        packdir = os.fsencode(objects / "pack")
+        listing = objects / "info/packs"
+        for d, dirs, files in os.walk(os.fsencode(cur), onerror=_raise, followlinks=False):
+            if any(os.lstat(os.path.join(d, f)).st_mode != stat.S_IFDIR | 0o755 for f in dirs):
+                return None
+            for f in files:
+                st = os.lstat(path := os.path.join(d, f))
+                # Repack writes read-only packs and regenerates the listing under its own umask.
+                if st.st_nlink == 1 and ((st.st_mode == stat.S_IFREG | 0o444 and d == packdir and f.startswith(b"pack-"))
+                        or (st.st_mode == stat.S_IFREG | 0o664 and path == os.fsencode(listing))):
+                    os.chmod(path, 0o644)
+                elif st.st_mode != stat.S_IFREG | 0o644:
+                    return None
         if os.path.lexists(mirror / "shallow") or os.path.lexists(objects / "info/alternates"):
             return None
         if set(os.listdir(cur)) != {"agentkit.git", *served}:
             return None
         refs = f"{shas['live']}\trefs/heads/live\n{shas['main']}\trefs/heads/main\n".encode()
-        for fname, blob in {**served, "agentkit.git/info/refs": refs}.items():
+        for fname, blob in {**served, "agentkit.git/info/refs": refs, "agentkit.git/HEAD": b"ref: refs/heads/main\n"}.items():
             if (cur / fname).stat().st_size != len(blob) or (cur / fname).read_bytes() != blob:
                 return None
-        packdir = os.fsencode(objects / "pack")
         packs = [p for p in os.listdir(packdir) if p.endswith(b".pack")]
         for p in packs:
-            if not p.isascii() or not all(os.path.isfile(os.path.join(packdir, f)) for f in (p, p[:-5] + b".idx")):
+            if (not re.fullmatch(rb"pack-[0-9a-f]{%d}\.pack" % len(shas["main"]), p)
+                    or not all(os.path.isfile(os.path.join(packdir, f)) for f in (p, p[:-5] + b".idx"))):
                 return None
-        listing = objects / "info/packs"
         lines = [b"P " + p + b"\n" for p in packs]
         # Git terminates the list with a blank line, even for an unpacked mirror.
-        if listing.stat().st_size > sum(map(len, lines)) + 1:
-            return None
-        if sorted(listing.read_bytes().removesuffix(b"\n").splitlines(keepends=True)) != sorted(lines):
+        if (listing.stat().st_size > sum(map(len, lines)) + 1
+                or sorted(listing.read_bytes().removesuffix(b"\n").splitlines(keepends=True)) != sorted(lines)):
             return None
 
         def check(expected, *args):
@@ -132,17 +118,31 @@ def main(src, web_root="/var/www/agorsy"):
     releases.mkdir(exist_ok=True)
     os.chmod(releases, 0o755)
     lock = os.open(releases / ".sync.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
-    try:
+    with os.fdopen(lock, "r+b", buffering=0):
         if not stat.S_ISREG(os.fstat(lock).st_mode):
             sys.exit("sync.sh: .sync.lock must be a regular file")
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _publish(src, web, releases)
-    finally:
-        os.close(lock)
+        _publish(src, web, releases, *_source(src))
 
 
-def _publish(src, web, releases):
-    shas, fmt, served = _source(src)
+def _source(src):
+    dotgit = os.path.join(src, ".git")
+    repo = dotgit if os.path.lexists(dotgit) else src
+    if git(f"--git-dir={repo}", "rev-parse", "--is-shallow-repository").stdout.strip() != b"false":
+        sys.exit(f"sync.sh: {src} is a shallow clone")
+    shas = {b: commit(src, b) for b in ("main", "live")}
+    fmt = git("-C", src, "rev-parse", "--show-object-format").stdout.decode().strip()
+    served = {}
+    for path, name in FILES:
+        if entry := git("-C", src, "ls-tree", "-z", shas["live"], "--", path).stdout:
+            mode, kind, oid = entry.split(b"\t")[0].split()
+            if kind != b"blob" or mode not in (b"100644", b"100755"):
+                sys.exit(f"sync.sh: {path} in live is no regular file")
+            served[name] = git("-C", src, "cat-file", "blob", oid).stdout
+    return shas, fmt, served
+
+
+def _publish(src, web, releases, shas, fmt, served):
     if cur := _matches(web, releases, shas, fmt, served):
         return _prune(releases, cur)
     rel = Path(tempfile.mkdtemp(prefix=f"rel-{time.time_ns():020d}-", dir=releases))
