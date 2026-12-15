@@ -2,7 +2,8 @@
 kind its change ran before its first run with a verdict, one that errored or was stopped, in its
 team, its crew and every view it is in; all else about the task, its reviews among it, still
 comes from that first run with a verdict (tests/test_key_models_json_counts_tasks_by_team.py).
-A change none of whose runs got a verdict is still no task.
+A change none of whose runs got a verdict counts as
+tests/test_key_a_task_that_ended_without_a_verdict_counts_what_it_spent.py says.
 
 Black-box: tests/test_key_models_json_run_usage.py's Home, the runs and their reviews written into
 its history.db; judged by the output and exit code.  Fails against /bin/false.
@@ -31,13 +32,11 @@ class ATasksAttemptsBeforeItsFirstVerdictCount(WeekMeters):
         self.seat(45, 100_000)
         self.read(40, 20)
         # fix-api errored after an hour of build worth 2 points, its relaunch passed after an
-        # hour worth 1; fix-docs, stopped, is no task
+        # hour worth 1
         self.turn(35, (20_000, 0, 0, 0), run_id="fix-api", role="executor")
         self.turn(35, (10_000, 0, 0, 0), run_id="fix-api-again", role="executor")
-        self.turn(35, (40_000, 0, 0, 0), run_id="fix-docs", role="executor")
         found = self.teams([run("fix-api", 2, **ERRORED),
-                            run("fix-api-again", 1, change="fix-api"),
-                            run("fix-docs", 1, **STOPPED)])
+                            run("fix-api-again", 1, change="fix-api")])
         team, = found["teams"]
         # each run was reviewed once in round 1: the errored run's review is not the task's
         self.assertEqual((team["tasks"], team["live"], team["reviews"]), (1, 1, 1))

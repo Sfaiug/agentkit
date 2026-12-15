@@ -8,11 +8,12 @@ kind `task` that ended with a verdict (`record.JUDGED`) and every later run of i
 however it ended or while it runs (a relaunch from its kept branch carries the change on,
 `runs.change`), one task of the team of its first run, counted where that run ended; the runs of
 its kind before that one, which ended with none (they errored or were stopped), add their hours
-and usage to what it took, and nothing else.  An own change is the same of kind `seat PR`.  A run
-of another kind (a follow-up, a repair) is neither, an own change is no task, and a task written
-again under a new title is a new task: what links it to the one before it is their first run's
-plan line under the same session (`runs.plan_line`, `plan.link`, `runs.session`), which `seats`
-counts as one outcome.
+and usage to what it took, and nothing else.  A change none of whose runs of the kind got one is
+a task of them all that did not merge once each has ended and one recorded work, counted where
+the last ended.  An own change is the same of kind `seat PR`.  A run of another kind (a
+follow-up, a repair) is neither, an own change is no task, and a task written again under a new
+title is a new task: what links it to the one before it is their first run's plan line under the
+same session (`runs.plan_line`, `plan.link`, `runs.session`), which `seats` counts as one outcome.
 """
 
 from collections import Counter, defaultdict
@@ -53,12 +54,33 @@ def _whole(value, low=0):
 
 def _judged(runs, kind, since, until):
     """(`runs` from its first judged run of `kind`, when that run ended in [since, until], and
-    those with every run of `kind` before it, whose hours and usage they took too); else empty."""
+    those with every run of `kind` before it, whose hours and usage they took too); with none
+    judged, every run of `kind` as both, when each has ended, the last in [since, until], and one
+    recorded work; else empty."""
     start = next((at for at, row in enumerate(runs) if row.get("kind") == kind
                   and row["final_state"] in record.JUDGED), None)
-    if start is None or not since <= (runs[start]["finished_at"] or 0) <= until:
-        return [], []
-    return runs[start:], [row for row in runs[:start] if row.get("kind") == kind] + runs[start:]
+    if start is not None:
+        task, ended = runs[start:], runs[start]["finished_at"] or 0
+        spent = [row for row in runs[:start] if row.get("kind") == kind] + task
+    else:
+        # a change that never got a verdict spent what its runs did all the same, once none goes on
+        task = spent = [row for row in runs if row.get("kind") == kind]
+        if not all(row["final_state"] in record.ENDED for row in task) or not any(
+                (row.get(column) or 0) > 0 for row in task for column in
+                ("executor_seconds", "reviewer_seconds", "executor_tokens", "reviewer_tokens")):
+            return [], []
+        ended = max(row["finished_at"] or 0 for row in task)
+    return (task, spent) if since <= ended <= until else ([], [])
+
+
+def _merged(task):
+    """(Whether the first run of `task`, as `_judged` gives it, merged, whether any did), each
+    run's merge read once, as a receipt can go between two reads; one whose runs never got a
+    verdict counts as one that did not merge, even where a stop landed after a merge."""
+    if task[0]["final_state"] not in record.JUDGED:
+        return False, False
+    first = history.merged(task[0])
+    return first, first or any(map(history.merged, task[1:]))
 
 
 def _size(runs):
@@ -293,7 +315,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         if own:
             share = _share(wrote, own[0], "own_orchestrator")
             if (size := _size(own)) is not None:
-                live = any(map(history.merged, own))
+                _, live = _merged(own)
                 count = own_sizes.setdefault(_upto(size, OWN_SIZE),
                                              _bucket(("changes", "live", "lines_live")))
                 count["changes"] += 1
@@ -330,8 +352,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
                 own_teams.setdefault(own_key, {**_team(own_roles), "outcomes": {}})]
-        first_merged = history.merged(task[0])
-        live = first_merged or any(map(history.merged, task[1:]))
+        first_merged, live = _merged(task)
         broke = live and any(map(history.broke_at_landing, task))
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
