@@ -2010,9 +2010,26 @@ def checks(since, until):
 def recent_peak_rss_mb():
     """Median measured peak of real runs finished in the last seven days, or None."""
     now = time.time()
-    peaks = [peak for row in ended_runs(now - 7 * 86400, now)
-             if isinstance(peak := row.get("peak_rss_mb"), (int, float))
-             and math.isfinite(peak) and peak > 0]
+    try:
+        with _LOCK:
+            connection = _connect(readonly=True)
+            try:
+                # CASE keeps the cheap window and numeric checks ahead of REAL_WORK even with
+                # `finished_runs_by_repo`, so older or unmeasured rows never open run records.
+                rows = connection.execute(
+                    "SELECT peak_rss_mb FROM runs WHERE CASE "
+                    "WHEN typeof(finished_at) NOT IN ('integer', 'real') THEN 0 "
+                    "WHEN finished_at < ? OR finished_at > ? THEN 0 "
+                    "WHEN typeof(peak_rss_mb) NOT IN ('integer', 'real') THEN 0 "
+                    "WHEN peak_rss_mb <= 0 OR peak_rss_mb >= ? THEN 0 "
+                    f"WHEN {REAL_WORK} THEN 1 ELSE 0 END",
+                    (now - 7 * 86400, now, math.inf)).fetchall()
+            finally:
+                connection.close()
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return None
+    peaks = [peak for (peak,) in rows
+             if isinstance(peak, (int, float)) and math.isfinite(peak) and peak > 0]
     return median(peaks) if peaks else None
 
 
