@@ -19,6 +19,7 @@ import sqlite3
 from . import config, history, rates, staffing, usage
 
 DAY = 86400
+WEEK = 7 * DAY
 
 
 def days(cfg, since, until, *, meters=None):
@@ -27,13 +28,12 @@ def days(cfg, since, until, *, meters=None):
     day of its second reading.  Its points are summed exactly, so that days summed and rounded
     once are what `math.fsum` makes of their steps.
 
-    A login's readings are its probe readings of its shared week (`shared_weeks`), a model's
-    own cap of that name (`scope`) none, whose `used` is a number from 0 to 100 and whose `at` is
-    a number, in the order of `at`, then of the row; any other row is no reading.  A step is two
-    of a login's readings next to each other: it counts where both name one plan (`usage._text`)
-    and the second holds no less than the first, rising by the difference, as a step across two
-    plans, from or to a reading naming none, or
-    down (a week that began again) says nothing of what its tokens took.  It holds the login's
+    A login's readings are its countable readings (`_countable`) of its shared week
+    (`shared_weeks`), in the order of `at`, then of the row; any other row is no reading.  A step
+    is two of a login's readings next to each other: it counts where both name one plan
+    (`usage._text`) and the second holds no less than the first, rising by the difference, as a
+    step across two plans, from or to a reading naming none, or down (a week that began again)
+    says nothing of what its tokens took.  It holds the login's
     rows of its provider's harnesses (`_ours`) after its first reading and by its second:
     a seat row its `tokens`, a turn row its four counts summed, each a whole number or a turn
     row's NULL, summing above zero.  Output counts apart from the rest, zero where the row
@@ -216,51 +216,61 @@ def _valued(logins, fitted, rows):
 
 
 def shared_weeks(cfg, since, until, *, db=None, newest=None):
-    """{(provider, account, meter)} of each configured provider's logins' shared week now
-    (`usage.week_names`), read once so `days`, `run_usage` and `seat_usage` select the same
-    readings.  A login
-    a configured provider no longer lists that has probe readings in [since, until] takes the
-    one shared week its configured logins name between them; a provider whose configured logins
-    name two or none gains no login.  `newest`, a (provider, account, meter) of a login's reading
-    newer than the snapshot of usage, stands in for what that holds of the login."""
-    configured = {name: set(config.accounts(cfg, name) or [config.DEFAULT_ACCOUNT])
-                  for name in cfg["providers"]}
+    """{(provider, account): (meter, window)} of each configured provider's logins' shared week,
+    read once so `days`, `run_usage` and `seat_usage` select the same readings.  A login's week is
+    the one the snapshot of usage names for it now (`usage.week_names`), whatever its window
+    (None), though config.toml no longer lists it; a login it names none for, as one whose usage
+    cannot be read now or one it no longer holds, takes the one meter no model's own cap
+    (`usage._own_cap`) whose every countable reading (`_countable`) in [since, until] spans a
+    week, of that window alone (`WEEK`), and none where its readings hold two or none.  `newest`,
+    a (provider, account, meter) of a login's reading newer than the snapshot of usage, stands in
+    for what that holds of the login."""
+    configured = cfg["providers"]
     held = {name: prov for name, prov in staffing._cached_providers().items()
             if name in configured}
-    known = {(provider, login, meter)
+    weeks = {(provider, account or config.DEFAULT_ACCOUNT): (meter, None)
              for provider, accounts in usage.week_names(cfg, held).items()
-             for account, meter in accounts.items()
-             if usage._text(meter) is not None
-             and (login := account or config.DEFAULT_ACCOUNT) in configured[provider]
-             and (provider, login) != (newest or ())[:2]}
+             for account, meter in accounts.items() if usage._text(meter) is not None}
     if newest and newest[0] in configured:      # a provider config.toml has since dropped has none
-        known.add(newest)
-    by_provider = {}
-    for provider, _, meter in known:
-        by_provider.setdefault(provider, set()).add(meter)
-    one = {provider: next(iter(found)) for provider, found in by_provider.items()
-           if len(found) == 1}
-    if not one:
-        return known
-    return known | {(provider, account, one[provider])
-                    for provider, account in _probe_logins(db, since, until)
-                    if provider in one and usage._text(account) is not None
-                    and account not in configured[provider]}
+        weeks[newest[:2]] = (newest[2], None)
+    found = {}
+    for provider, account, meter in _week_long(db, since, until):
+        if (provider in configured and (provider, account) not in weeks
+                and usage._text(account) is not None and usage._text(meter) is not None
+                and not usage._own_cap(cfg, provider, {"name": meter})):
+            found.setdefault((provider, account), []).append(meter)
+    return {**weeks, **{login: (meters[0], WEEK) for login, meters in found.items()
+                        if len(meters) == 1}}
 
 
-def _probe_logins(db, since, until):
-    """[(provider, account)] with probe readings in [since, until], using `db` or a fresh
-    read-only connection; [] where the history cannot be read."""
-    query = ("SELECT DISTINCT provider, account FROM meter_readings "
-             "WHERE source = 'probe' AND typeof(at) IN ('integer', 'real') "
-             "AND at >= ? AND at <= ?")
-    if db is not None:
-        return db.execute(query, (since, until)).fetchall()
-    try:
-        with closing(history._connect(readonly=True)) as conn:
-            return conn.execute(query, (since, until)).fetchall()
-    except (OSError, sqlite3.Error):
-        return []
+def of_week(week, meter, spans):
+    """Whether a reading of `meter` spanning `spans` seconds is one of `week`, a login's
+    (meter, window) in `shared_weeks`: of any span where its window is None."""
+    return week is not None and meter == week[0] and week[1] in (None, spans)
+
+
+def _week_long(db, since, until):
+    """[(provider, account, meter)] of each meter whose every countable reading in [since, until]
+    spans a week, read off `db` or a fresh read-only connection; [] where the history cannot be
+    read."""
+    if db is None:
+        try:
+            with closing(history._connect(readonly=True)) as db:
+                return _week_long(db, since, until)
+        except (OSError, sqlite3.Error):
+            return []
+    return db.execute(f"SELECT provider, account, meter FROM meter_readings WHERE {_countable(db)} "
+                      "GROUP BY provider, account, meter HAVING MIN(window_secs IS ?)",
+                      (since, until, WEEK)).fetchall()
+
+
+def _countable(db):
+    """Where a `meter_readings` row is a countable reading in [?, ?]: a probe's, of no model's
+    own cap of its name (`scope`, which a history from before it lacks), its `used` a number from
+    0 to 100 and its `at` a number."""
+    return (f"source = 'probe' AND {_optional(db, 'meter_readings', 'scope')} IS NULL "
+            "AND typeof(used) IN ('integer', 'real') AND used >= 0 AND used <= 100 "
+            "AND typeof(at) IN ('integer', 'real') AND at >= ? AND at <= ?")
 
 
 def _ours(cfg):
@@ -287,18 +297,14 @@ def _harness(turn):
 
 
 def _readings(db, meters, since, until):
-    """{(provider, account): [(at, used, plan)] in order} of each login's probe readings of its
-    shared week in [since, until] (`meters`), a model's own cap none."""
-    scope = _optional(db, "meter_readings", "scope")
+    """{(provider, account): [(at, used, plan)] in order} of each login's countable readings
+    (`_countable`) of its shared week in [since, until] (`meters`, `of_week`)."""
     rows = db.execute(
-        "SELECT provider, account, meter, at, used, plan FROM meter_readings "
-        f"WHERE source = 'probe' AND {scope} IS NULL AND typeof(used) IN "
-        "('integer', 'real') AND used >= 0 AND used <= 100 AND typeof(at) IN "
-        "('integer', 'real') AND at >= ? AND at <= ? ORDER BY at, rowid",
-        (since, until)).fetchall()
+        "SELECT provider, account, meter, window_secs, at, used, plan FROM meter_readings "
+        f"WHERE {_countable(db)} ORDER BY at, rowid", (since, until)).fetchall()
     logins = {}
-    for provider, account, meter, at, used, plan in rows:
-        if (provider, account, meter) in meters:
+    for provider, account, meter, spans, at, used, plan in rows:
+        if of_week(meters.get((provider, account)), meter, spans):
             logins.setdefault((provider, account), []).append((at, used, usage._text(plan)))
     return logins
 

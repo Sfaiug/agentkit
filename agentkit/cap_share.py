@@ -28,8 +28,9 @@ def of(provider, plan, scope):
 
     Reads history.db once, read-only, in one snapshot: no migration runs ahead of it.  Each
     login's shared week is what `week_meters.shared_weeks` names for it, and only moments holding
-    both that meter (no `scope`) and `scope`'s cap on `plan`, with valid numeric `used` and `at`,
-    are readings.  Readings where neither meter moved are dropped before pairing stretches.
+    both a reading of it (`week_meters.of_week`, no `scope`) and `scope`'s cap on `plan`, with
+    valid numeric `used` and `at`, are readings.  Readings where neither meter moved are dropped
+    before pairing stretches.
     """
     if not (usage._text(provider) and usage._text(plan) and usage._text(scope)):
         return None
@@ -80,9 +81,10 @@ def _read(answer):
 
 
 def _weeks(db, provider, newest=None):
-    """{account: the name of its shared week} of `provider`'s logins (`shared_weeks`)."""
-    return {account: meter for prov, account, meter in week_meters.shared_weeks(
-                config.load(), -math.inf, math.inf, db=db, newest=newest) if prov == provider}
+    """{account: its shared week} of `provider`'s logins (`week_meters.shared_weeks`)."""
+    return {account: week for (prov, account), week in week_meters.shared_weeks(
+                config.load(), -math.inf, math.inf, db=db, newest=newest).items()
+            if prov == provider}
 
 
 def _of(db, provider, plan, scope, weeks):
@@ -90,7 +92,7 @@ def _of(db, provider, plan, scope, weeks):
     if not weeks:
         return None
     rows = db.execute(
-        "SELECT account, meter, used, at, scope FROM meter_readings "
+        "SELECT account, meter, window_secs, used, at, scope FROM meter_readings "
         "WHERE provider = ? AND plan = ? "
         "AND (scope IS NULL OR scope = ?) "
         "AND typeof(used) IN ('integer', 'real') AND used >= 0 AND used <= 100 "
@@ -98,11 +100,11 @@ def _of(db, provider, plan, scope, weeks):
         "ORDER BY at, rowid",
         (provider, plan, scope)).fetchall()
     by_login = {}       # {account: {at: [week_used, cap_used]}}
-    for account, meter, used, at, row_scope in rows:
+    for account, meter, spans, used, at, row_scope in rows:
         if not math.isfinite(at) or (week := weeks.get(account)) is None:
             continue
         if row_scope is None:
-            if meter != week:
+            if not week_meters.of_week(week, meter, spans):
                 continue
             slot = 0
         else:

@@ -121,7 +121,8 @@ class ModelsJsonRunUsage(WeekMeters):
                 "reviewer": {"points": {}, "unrated": 6_000},
                 "orchestrator": {"points": {"acme": {"Max": 15}}, "unrated": 100_000}}
         self.assertEqual(self.usage(), want)
-        # brine absent from the usage cache (no readable shared week): its tokens stay unrated
+        # brine absent from the usage cache: its week its own readings', which fit bolt-1 no
+        # rate, so its tokens stay unrated
         cache = self.home.path / ".agentkit/state/usage.json"
         cached = json.loads(cache.read_text())
         del cached["providers"]["brine"]
@@ -181,7 +182,8 @@ class ModelsJsonRunUsage(WeekMeters):
         self.assertEqual(runs["seats"], [])
 
     def test_a_login_no_longer_configured_values_its_builds_under_its_plan(self):
-        # removed acme login: 10 points for 100,000 tokens -> 100 pts/M; both builds rated
+        # removed acme login, its week its own readings': 10 points for 100,000 tokens -> 100
+        # pts/M; both builds rated, the second after its last reading
         self.read(50, 10, account="removed")
         self.turn(45, (100_000, 0, 0, 0), account="removed", run_id="fix-api", role="executor")
         self.read(40, 20, account="removed")
