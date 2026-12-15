@@ -69,7 +69,7 @@ class ClientHop(unittest.TestCase):
         opts = ["-o", "ConnectTimeout=10"]
         self.assertEqual(run.call_args_list, [
             call(["ssh", "-t", "acme", "ak", "--client"]),
-            call(["ssh", "-o", "BatchMode=yes", *opts, "acme", '"$HOME"/.local/bin/ak standby --takers'],
+            call(["ssh", "-o", "BatchMode=yes", *opts, "-T", "acme", '"$HOME"/.local/bin/ak standby --takers'],
                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10),
             *[call(["ssh", *opts, "-t", name, "ak", "--client"]) for name in ("acme", "a", "b")]])
 
