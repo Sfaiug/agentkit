@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
-from agentkit import config, history, round_tests, roundloop, run
+from agentkit import config, gitcall, history, round_tests, roundloop, run
 
 PASS = (0, "VERDICT: PASS", None, False)
 FAIL = (0, "VERDICT: FAIL\n## Findings\n- api.py:1 - wrong answer - breaks callers", None, False)
@@ -137,32 +137,69 @@ class DeliveryApproval(unittest.TestCase):
             (self.lp.wt / "api.py").write_text("answer = 42\n")     # the checkout under review
             return PASS
 
-        for answer, ok in ((FAIL, True), ((1, *PASS[1:]), True), (PASS, False), (moved, True)):
-            with self.subTest(answer=answer, ok=ok):
+        capped = roundloop.prompts.capped
+
+        def switching(lp, diff):    # another commit checked out once the change is read
+            run.git(self.lp.wt, "commit", "--allow-empty", "-m", "between")
+            return capped(lp, diff)
+
+        def back(*_args, **_kw):    # and the reviewed one again before the reviewer looks
+            run.git(self.lp.wt, "reset", "--hard", self.head)
+            return PASS
+
+        for answer, ok, diffed in ((FAIL, True, capped), ((1, *PASS[1:]), True, capped),
+                                   (PASS, False, capped), (moved, True, capped),
+                                   (back, True, switching)):
+            with self.subTest(answer=answer, ok=ok), \
+                    patch.object(roundloop.prompts, "capped", side_effect=diffed):
                 run.git(self.lp.wt, "checkout", "--", "api.py")
                 self.assertEqual(self.review(answer, ok=ok, chosen=("sh suite.sh", ["a.py"])),
                                  ("FAIL", None, self.head))
                 self.assertEqual(self.tested, [])
 
     def test_a_pr_whose_checkout_changed_under_its_review_passes_unapproved(self):
-        def edit(*_args, **_kw):
-            (self.lp.wt / "api.py").write_text("answer = 42\n")     # tracked, in the checkout
-            return PASS
+        armed = []      # what befalls the checkout as the approval reads its files
+        capped, git_out = roundloop.prompts.capped, gitcall.git_out
 
-        capped = roundloop.prompts.capped
+        def nothing():
+            pass
+
+        def edit():
+            (self.lp.wt / "api.py").write_text("answer = 42\n")     # tracked, in the checkout
+
+        def replace():
+            run.git(self.lp.wt, "commit", "--allow-empty", "-m", "replaced")
+
+        def stop():
+            raise gitcall.Stopped("git diff did not answer in time")
 
         def replacing(lp, diff):    # a new HEAD once the pinned change is read
-            run.git(self.lp.wt, "commit", "--allow-empty", "-m", "replaced")
+            replace()
             return capped(lp, diff)
+
+        def read(repo, *args, **kw):
+            if armed and args == ("diff", "--quiet", self.head):
+                armed.pop()()
+            return git_out(repo, *args, **kw)
 
         self.lp.state.update(review_pr="https://github.com/acme/api/pull/7", head_sha=self.head)
         del self.lp.validation      # a PR's loop verifies nothing before its review
         self.lp.cmds = []
-        for answer, diffed in ((edit, capped), (PASS, replacing)):
-            with self.subTest(answer=answer), \
-                    patch.object(roundloop.prompts, "capped", side_effect=diffed):
+        for during, diffed, reading, verdict in ((edit, capped, (), "PASS"),
+                                                 (nothing, replacing, (), "PASS"),
+                                                 (nothing, capped, (replace,), "FAIL"),
+                                                 (nothing, capped, (stop,), "PASS")):
+            def answer(*_args, **_kw):
+                during()
+                armed.extend(reading)
+                return PASS
+
+            with self.subTest(during=during, diffed=diffed, reading=reading), \
+                    patch.object(roundloop.prompts, "capped", side_effect=diffed), \
+                    patch.object(gitcall, "git_out", side_effect=read):
                 run.git(self.lp.wt, "reset", "--hard", self.head)
-                self.assertEqual(self.review(answer), ("PASS", None, self.head))
+                self.assertEqual(self.review(answer), (verdict, None, self.head))
+                self.assertEqual(armed, [])
 
     def test_a_scratch_review_has_no_commit_to_approve(self):
         self.lp.scratch, self.lp.validation = True, {}
