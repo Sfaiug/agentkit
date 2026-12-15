@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
 from . import command_help, config, gitcall, guard, history, look, parsed, task, terminal
@@ -37,10 +38,11 @@ CHECK_LIMIT = 600    # an unfinished check proves nothing
 EYE = "your eye"
 DEFERRED = " · deferred"
 STAMP = "%Y-%m-%d %H:%M"
+COMMIT = r"[0-9a-f]{7,40}"
 LINE = re.compile(r"^- \[(?P<mark>[ x])\] (?P<what>.+?) · (?:check: `(?P<check>[^`]+)`|"
                   + EYE + r") · (?P<project>.+?)(?P<deferred>" + re.escape(DEFERRED) + r")? · written "
                   r"(?P<when>\d{4}-\d\d-\d\d \d\d:\d\d)"
-                  r"(?: on (?P<base>[0-9a-f]{7,40}))?(?: · done (?P<done>.+))?$")
+                  rf"(?: on (?P<base>{COMMIT}))?(?: · done (?P<done>.+))?$")
 
 
 def seat():
@@ -248,13 +250,17 @@ def holds(repo, commit, history=None):
     whichever branch is checked out there?  With `history`, that revision must descend from
     it: a remote changed to another repository brings that one's history into the same
     objects, the old root still among them, so what a check runs on is held to its own."""
-    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+    if not re.fullmatch(COMMIT, commit):
         return False
     test = (["merge-base", "--is-ancestor", commit, history] if history
             else ["cat-file", "-e", f"{commit}^{{commit}}"])
+    env = git_env()
+    if not history:
+        # The checkout must hold the root locally, even inside another repository.
+        env.update(GIT_DIR=".git", GIT_NO_LAZY_FETCH="1")
     try:
         return subprocess.run(["git", "-C", str(repo), *test],
-                              capture_output=True, timeout=30, env=git_env(),
+                              capture_output=True, timeout=30, env=env,
                               stdin=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -439,7 +445,7 @@ BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s*\[[^\]\n]*\](?!\()")
 # what marks a line `ak plan` wrote, however its spacing was changed by hand since
 WRITTEN = re.compile(r"\bcheck\s*:|·\s*written\b|·\s*your\s+eye\b|·\s*done\b", re.I)
 # the done a check line's proof stamps: the commit its check passed on
-PASSED_ON = re.compile(r"[0-9a-f]{7,40}(?: |$)")
+PASSED_ON = re.compile(rf"{COMMIT}(?: |$)")
 
 
 def is_open(line):
@@ -486,15 +492,57 @@ def link(found):
     return f"{found['what']} · written {found['when']}"
 
 
-def served_line(name, commands, exclude=()):
-    """The first free matching open line, or the first taken match if none is free.
+def _matching_lines(name, checks, repo):
+    """A bare project label can stand in only until a checkout is known for that check."""
+    def bare(project):
+        # A basename may contain a literal '#', and a home path can have no slash.
+        shown, _, written = project.rpartition("#")
+        return "/" not in project and not (shown.startswith("~") and re.fullmatch(COMMIT, written))
 
-    Outcome and written stamp keep the link when `ak plan check` replaces the check.
+    @cache
+    def checkout(project):
+        return place(name, project)
+
+    def common(path):
+        # Follow symlinks before project_env's abspath collapses any following "..".
+        path = Path(path).resolve(strict=True)
+        return gitcall.common_dir(path, env=gitcall.project_env(path))
+
+    def belongs(path):
+        try:
+            return path.samefile(repo) or common(path).samefile(common(repo))
+        except (OSError, RuntimeError, ValueError, config.Error):
+            return False
+
+    lines = open_lines(name)
+    for line in map(LINE.match, lines):
+        check = line["check"].strip()
+        if check not in checks:
+            continue
+        project = line["project"]
+        if repo is None:
+            yield line
+        elif bare(project):
+            if not any(checkout(other["project"]) for other in map(LINE.match, lines)
+                       if other["check"].strip() == check):
+                yield line
+        elif (path := checkout(project)) and belongs(path):
+            yield line
+
+
+def served_line(name, commands, exclude=(), repo=None):
+    """The first free matching open line on `repo`, or the first taken match if none is free.
+
+    Without a checkout, match by command alone.
     """
     checks = {task.split_once(command)[0].strip() for command in commands}
-    matches = [link(line) for line in map(LINE.match, open_lines(name))
-               if line["check"].strip() in checks]
-    return next((line for line in matches if line not in exclude), matches[0] if matches else None)
+    taken = None
+    for line in _matching_lines(name, checks, repo):
+        found = link(line)
+        if found not in exclude:
+            return found
+        taken = taken or found
+    return taken
 
 
 def finished(name):
