@@ -1,0 +1,110 @@
+name: Install
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED: would run ssh -t acme ak --client
+
+jobs:
+  linux-distros:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:trixie-slim, ubuntu:24.04, fedora:41, archlinux:latest, opensuse/tumbleweed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git checkout --detach HEAD
+          git branch -f main HEAD && git branch -f live HEAD
+      - run: |
+          docker run --rm -i -v "$PWD:/src:ro" "${{ matrix.image }}" bash -e <<'ROOT'
+          case $(bash /src/tools/pkg.sh detect) in
+            apt) apt-get update && apt-get install -y --no-install-recommends sudo passwd ;;
+            dnf) dnf install -y sudo shadow-utils ;;
+            pacman) pacman -Syu --noconfirm --needed sudo shadow ;;
+            zypper) zypper --non-interactive install --no-recommends sudo shadow ;;
+          esac
+          useradd -m -s /bin/bash aktest
+          mkdir -p /etc/sudoers.d
+          printf '%s\n' 'Defaults:aktest !targetpw' 'aktest ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/aktest
+          chmod 0440 /etc/sudoers.d/aktest
+          cp -a /src /tmp/src-repo
+          chown -R aktest: /tmp/src-repo
+          sudo -H -u aktest bash -eo pipefail -c '
+            if command -v git; then echo "Git already installed, cannot test bootstrap"; exit 1; fi
+            AK_REPO_URL=/tmp/src-repo AK_REF=main AK_TTY="" sh /tmp/src-repo/get.sh --client acme
+            ~/.local/bin/ak --help
+            ~/.local/bin/ak --dry-run | grep -Fx "${{ env.EXPECTED }}"
+          '
+          ROOT
+
+  linux-sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          bash tools/pkg.sh install bwrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python3 -c 'from agentkit import box; box.check()'
+          python3 tests/test_key_pkg_manager_abstraction.py
+          python3 tests/test_key_universal_get_sh.py
+          python3 tests/test_key_get_sh_update_ready.py
+          command -v pwsh
+          python3 tests/test_key_windows_wsl2_helper.py
+          python3 tests/test_key_windows_wsl2_server.py
+
+  macos-client:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git checkout --detach HEAD
+          git branch -f main HEAD && git branch -f live HEAD
+      - shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          HOME=$(mktemp -d)
+          export HOME
+          AK_REPO_URL="$PWD" AK_REF=main AK_TTY="" sh ./get.sh --client acme
+          ~/.local/bin/ak --help
+          ~/.local/bin/ak --dry-run | grep -Fx "$EXPECTED"
+          bash -n tools/linux-machine.sh
+
+  windows-client:
+    runs-on: windows-latest
+    steps:
+      # The installer test checks the bytes of its PowerShell here-string.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          $dir = "$env:RUNNER_TEMP\ak-home"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --client acme -HomeDir $dir -SkipPath
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content -Raw "$dir\.agentkit\state\server").Trim() -cne 'acme') { throw 'Wrong server' }
+          if (!(Test-Path "$dir\.local\bin\ak.cmd" -PathType Leaf)) { throw 'Missing ak.cmd' }
+          $result = & "$dir\.local\bin\ak.ps1" --dry-run
+          if ($LASTEXITCODE -or "$result" -cne $env:EXPECTED) { throw "ak.ps1 printed $result" }
+      - shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:HOME = $env:USERPROFILE = "$env:RUNNER_TEMP\ak-home"
+          $result = python bin/ak --dry-run
+          if ("$result" -cne $env:EXPECTED) { throw "bin/ak printed $result" }
+          python tests/test_client_hop.py
+          python tests/test_key_cross_platform_client_hop.py
+          python tests/test_key_windows_install_ps1.py
