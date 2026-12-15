@@ -71,7 +71,7 @@ class LandingReport(unittest.TestCase):
             self.add_dec(db, rel, "fix-b", "h2", start=t + 10, end=t + 55, outcome="fail", after=th1, through=th2)
             self.add_dec(db, rel, batch=2, start=t, end=t + 300, outcome="over", after=th2, through=th2)
             for s, e, o in ((t, t + 120, "short"), (t + 20, None, None), (t + 30, t + 40, None),
-                            (None, t + 10, None), ("bad", t + 20, None), (t + 40, "bad", "short")):
+                            (None, t + 10, None), ("bad", t + 20, None), (t + 40, "bad", "pass"), (t + 50, "bad", "short")):
                 self.add_dec(db, rel, start=s, end=e, outcome=o)
             for kind in ("probe", "narrow", "narrow", "hold"):
                 self.add_dec(db, rel, decision=kind, start=t, end=t + 5, outcome=None)
@@ -88,7 +88,7 @@ class LandingReport(unittest.TestCase):
             self.assertLess(flat.index("Landing (last 24h) origin/release"), flat.index("tests/test_slow.py"))
             tail = " 0 0 0 split" if cols == 120 else " 0 flakes 0 catches 0 main red split"
             for text in ("3 completed (1 pass, 1 fail, 1 over (known target)); 2 short (out of memory); "
-                         "2 lacking outcome; 1 unknown completion time",
+                         "2 lacking outcome; 2 unknown completion time",
                          "median 5m, p90 1h 1m (n=3)", "6 attempts covered, median 2, max 3 (n=3)",
                          "3 recorded; wait median 31m 2s, p90 1h 2m (n=2/3; 1 unknown)",
                          "1 probe, 2 narrow, 1 hold", "tests/test_slow.py 200.0s" + tail):
