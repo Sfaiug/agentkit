@@ -401,7 +401,8 @@ none = ["esc to interrupt"]
 signatures = ["API Error", "Overloaded", "rate limit", "rate_limit_error",
               "Usage limit reached", "usage_limit_reached", "You've hit your",
               "model_requires_usage_credits", "You've reached your",
-              "Can't reach the API server"]
+              "Can't reach the API server",
+              "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew"]
 refusals = ["usage limit", "rate limit", "rate_limit_error", "overloaded", "529",
             "500", "502", "503", "504", "Internal server error", "API Error",
             "Can't reach the API server", "at capacity"]

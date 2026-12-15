@@ -460,9 +460,11 @@ class SeatWordsBounded(unittest.TestCase):
                 self.assertNotIn("status", state["stalls"].get("fix-api", {}))
                 # Codex's answer behind its `•` is still a stall, typed at as any other
                 self.assertEqual("fix-api" in state["stalls"], harness == "codex")
-        # while a notice it draws in colour still parks the account it ran on, a colour tmux
-        # carries on from the line above included
-        for pane in ("\x1b[38;5;220m\x1b[49m●\x1b[39m \x1b[38;5;220mAPI Error: 429 Usage limit reached",
+        # A notice still parks the account, even when tmux carries colour from the line above.
+        billing = ("● Claude Code can't use your Claude subscription, usually because a payment "
+                   "is past due · Pay or renew at https://claude.ai/settings/billing")
+        for pane in (f"{billing}\n❯", f"\x1b[38;5;210m{billing}\x1b[39m\n❯",
+                     "\x1b[38;5;220m\x1b[49m●\x1b[39m \x1b[38;5;220mAPI Error: 429 Usage limit reached",
                      "\x1b[38;5;220m● first coloured line\nAPI Error: 429 Usage limit reached\n"
                      "\x1b[39m❯"):
             with self.subTest(pane=pane):
