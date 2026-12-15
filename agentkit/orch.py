@@ -289,7 +289,7 @@ def account_order(cfg, model, readings, first=None):
         amount, unknown = usage.model_budget(cfg, model, providers)
         return (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
                 usage.on_credits(cfg, model, providers),
-                usage.model_low(cfg, model, providers), unknown is not None, -amount)
+                bool(usage.model_low(cfg, model, providers)), unknown is not None, -amount)
     accounts = config.accounts(cfg, provider) or list(readings)
     ordered = sorted((a for a in accounts if a in readings), key=rank)
     if first is None:

@@ -6523,7 +6523,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             cfg, model, {provider: readings.get(account, {})})
 
     def low(account):
-        return usage.model_low(cfg, model, {provider: readings.get(account, {})})
+        return bool(usage.model_low(cfg, model, {provider: readings.get(account, {})}))
 
     def between(takes):
         """Move the seat to the first login in its order (`orch.account_order`) that `takes`
