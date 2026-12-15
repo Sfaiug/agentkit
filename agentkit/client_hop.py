@@ -130,7 +130,8 @@ def client_menu(home_alias, *, dry_run=False, home=None):
                 break
     elif ssh := _ssh():
         try:
-            asked = subprocess.run([ssh, "-o", "BatchMode=yes", *CONNECT, home_alias,
+            # -T: an alias's RequestTTY force would print the list's LF as CRLF, refused as no list
+            asked = subprocess.run([ssh, "-o", "BatchMode=yes", *CONNECT, "-T", home_alias,
                                     '"$HOME"/.local/bin/ak standby --takers'],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, timeout=TIMEOUT)
