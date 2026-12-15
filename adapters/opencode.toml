@@ -198,13 +198,13 @@ state = "asking"
 lines = 10
 all = ["permission required", "allow once", "enter confirm"]
 
-# The question tool sends no permission event. Its controls can wrap or fall below
-# the pane, but the live box still runs to the bottom with numbered choices or keys.
+# The question tool sends no permission event. Even the first choice can fall below
+# the pane. The live Questions box runs to the bottom, where the composer ends in ╹.
 [[rule]]
 id = "asking.question"
 state = "asking"
 whole = true
-rows = '^ *┃  Questions\n(?: *┃.*\n)* *┃  (?:1\. .+|.*\benter\b.*\besc\b.*)(?:\n *┃.*)*\Z'
+rows = '^( *┃)  Questions(?:\n\1.*)+\Z'
 
 # `esc interrupt` is 2.0.13's own wording -- no `to`, unlike Claude, Codex and Muse.
 [[rule]]

@@ -19,24 +19,23 @@ class OpenCodeQuestions(Sandbox):
                                        records=runs, live=live, harness="opencode", auth_out={},
                                        gh_out={}, token_out={}, previous={})["word"]
 
-        box = "  ┃\n  ┃  Questions\n  ┃\n  ┃  Which color?\n  ┃\n"
+        question = "  ┃\n  ┃  Questions\n  ┃\n  ┃  Which color?"
+        wrapped = question + "\n  ┃  More detail about the choice" * watch.PANE_LINES
+        box = question + "\n  ┃\n"
         composer = '  ┃\n  ┃  Ask anything… "Explain this"\n  ┃\n  ┃  Build auto\n  ╹▀▀▀'
         clipped = box + ("  ┃  1. Red\n  ┃     A warm color\n  ┃  2. Blue\n  ┃     A cool color\n"
                          "  ┃  3. Type your own answer")
-        self.assertEqual(word(clipped), "needs you")
-        self.assertEqual(word(clipped + "\n" + composer), "working")
-        for controls in ("↑↓ select  enter        esc dismiss\n  ┃             submit",
-                         "↑↓ select  enter submit  esc dismiss", "enter submit  esc close",
-                         "⇆ tab  ↑↓ select  enter confirm  esc dismiss",
-                         "⇆ tab  ↑↓        enter        esc\n  ┃         select    toggle       dismiss",
-                         "⇆ tab  enter submit  esc dismiss"):
-            keys = "  ┃  " + controls + "\n  ┃"
-            dialog = box + keys
-            self.assertEqual(word(dialog + "\n" + composer), "working")
-            self.assertEqual(word(dialog.replace("Questions", "Commands")), "working")
-            self.assertEqual(word(dialog), "needs you", controls)
-            tall = box + "  ┃     detail\n" * watch.PANE_LINES + keys
-            self.assertEqual(word(tall), "needs you", controls)
+        controls = ("↑↓ select  enter        esc dismiss\n  ┃             submit",
+                    "↑↓ select  enter submit  esc dismiss", "enter submit  esc close",
+                    "⇆ tab  ↑↓ select  enter confirm  esc dismiss",
+                    "⇆ tab  ↑↓        enter        esc\n  ┃         select    toggle       dismiss",
+                    "⇆ tab  enter submit  esc dismiss")
+        dialogs = [box + "  ┃  " + keys + "\n  ┃" for keys in controls]
+        for dialog in (wrapped, clipped, *dialogs):
+            with self.subTest(dialog=dialog):
+                self.assertEqual(word(dialog), "needs you")
+                self.assertEqual(word(dialog + "\n" + composer), "working")
+                self.assertEqual(word(dialog.replace("Questions", "Commands")), "working")
 
 
 if __name__ == "__main__":
