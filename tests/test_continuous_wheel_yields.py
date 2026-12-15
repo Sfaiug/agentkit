@@ -17,6 +17,7 @@ from agentkit.terminal import Key
 DOWN = b"\x1b[<65;10;12M"
 UP = b"\x1b[<64;10;12M"
 SIDE = b"\x1b[<66;10;12M"
+POINT = b"\x1b[<35;10;12M"
 
 
 class ContinuousWheel(unittest.TestCase):
@@ -30,7 +31,9 @@ class ContinuousWheel(unittest.TestCase):
         self.enterContext(patch.object(sys, "stdin", keyboard))
         self.enterContext(patch.multiple(
             terminal, _TAKEN=SimpleNamespace(fd=self.slave, again=(None,)), _KEYED=b"",
-            _NEXT=None, _HELD=None, _PRESSED=False, _AWAY=False, _POINTER=None, _SPOTS={}))
+            _NEXT=None, _HELD=None, _PRESSED=False, _AWAY=False, _POINTER=None, _SPOTS={},
+            _MOVED=0.0, _POINTED=terminal.Spot(), _HALF_TYPED=b"",
+            time=SimpleNamespace(monotonic=lambda: 1.0)))
 
     def send(self, data):
         self.assertEqual(os.write(self.master, data), len(data))
@@ -83,6 +86,20 @@ class ContinuousWheel(unittest.TestCase):
                 Key("char", "j"), Key("space")])
         self.assertIsNone(terminal.read_key(0))
 
+    def test_move_at_the_ceiling_finishes_without_reading_the_next_line(self):
+        self.send(DOWN + POINT + b"hello\n")
+        with patch.object(terminal, "QUEUE_LIMIT", len(DOWN) + 4), terminal.waiting_input():
+            self.assertEqual(list(terminal.queued_keys()),
+                             [Key("wheel-down"), Key("point", "", 10, 12)])
+        self.assertEqual(os.read(self.slave, 100), b"hello\n")
+
+    def test_move_leaves_the_whole_swipe_for_the_scrolling_page(self):
+        self.send(POINT + DOWN * 3 + b"q")
+        with terminal.waiting_input():
+            self.assertEqual(terminal.read_key(0), Key("point", "", 10, 12))
+        self.assertEqual(terminal.read_key(0), Key("wheel-down", notches=3))
+        self.assertEqual(terminal.read_key(0), Key("char", "q"))
+
     def test_back_after_a_paste(self):
         self.send(b"x" * 8192 + b"\x1b")
         with terminal.waiting_input():
@@ -111,6 +128,32 @@ class ContinuousWheel(unittest.TestCase):
         self.assertEqual(terminal.read_key(0), Key("char", "1"))
         with patch.object(terminal, "_TAKEN", None):
             self.assertEqual(terminal.readline(), "hello")
+
+    def test_line_immediately_after_back_keeps_its_first_byte(self):
+        for wait in (False, True):
+            with self.subTest(wait=wait):
+                self.send(b"\x1bhello\n")
+                with terminal.waiting_input():
+                    self.assertEqual(next(terminal.queued_keys()), Key("esc"))
+                with patch.object(terminal, "_TAKEN", None):
+                    if wait:
+                        self.assertTrue(terminal.wait_line(1))
+                    self.assertEqual(terminal.readline(), "hello")
+                self.assertIsNone(terminal.read_key(0))
+
+    def test_a_press_on_the_wait_cannot_click_after_back(self):
+        for handoff in (False, True):
+            with self.subTest(handoff=handoff):
+                self.send(b"\x1b[<0;10;12M\x1b")
+                with terminal.waiting_input():
+                    if handoff:
+                        keys = terminal.queued_keys()
+                        self.assertEqual(next(keys), Key("esc"))
+                    else:
+                        self.assertIsNone(terminal.read_key(0))
+                        self.assertEqual(terminal.read_key(0), Key("esc"))
+                self.send(b"\x1b[<0;10;12m")
+                self.assertEqual(terminal.read_key(0), Key("other"))
 
     def test_back_restores_coalescing_even_with_the_iterator_still_open(self):
         self.send(b"\x1b" + DOWN * 3)

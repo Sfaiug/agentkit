@@ -859,7 +859,7 @@ def readline(prompt=""):
     sys.stdout.write(prompt)
     sys.stdout.flush()
     while b"\n" not in _HALF_TYPED:
-        byte = os.read(keyboard, 1)
+        byte = _byte(keyboard)    # Esc may have put the first byte of this line back
         if not byte:
             line, _HALF_TYPED = _HALF_TYPED, b""
             return _REPORT.sub("", line.decode("utf-8", "replace")) or None
@@ -900,9 +900,9 @@ def wait_line(timeout, wake=None):
     watching = [keyboard, *_wakes(wake)]
     while b"\n" not in _HALF_TYPED:
         left = deadline - time.monotonic()
-        if left <= 0 or keyboard not in select.select(watching, [], [], left)[0]:
+        if left <= 0 or (not _KEYED and keyboard not in select.select(watching, [], [], left)[0]):
             return False
-        byte = os.read(keyboard, 1)
+        byte = _byte(keyboard)
         if not byte:
             return True            # end of input, which is how a script goes back
         _HALF_TYPED += byte
@@ -1400,7 +1400,18 @@ def _words(theme, rgb):
 
 @contextmanager
 def waiting_input():
-    """A wait ignores the wheel, so let it check for completion after each report."""
+    """A wait ignores the wheel. An unfinished press ends with the wait, even on Back."""
+    global _PRESSED, _HELD
+    with _single_reports():
+        try:
+            yield
+        finally:
+            _PRESSED, _HELD = False, None
+
+
+@contextmanager
+def _single_reports():
+    """Return control between reports, counting the bytes needed to finish each one."""
     global _WAIT_BYTES
     was, _WAIT_BYTES = _WAIT_BYTES, 0
     try:
@@ -1455,7 +1466,9 @@ def read_key(timeout=None, wake=None):
     key, _NEXT = _NEXT, None
     fd = sys.stdin.fileno()
     until = None if timeout is None else time.monotonic() + timeout
-    while key is None:
+    # A wait must also get a move before we read the key after it into _NEXT.
+    coalesce = _WAIT_BYTES is None
+    while key is None and (coalesce or _HELD is None):
         if not _KEYED:
             again = _TAKEN.again[0] if _TAKEN is not None else None
             left = None if until is None else max(0, until - time.monotonic())
@@ -1478,7 +1491,7 @@ def read_key(timeout=None, wake=None):
         key = _key(fd)
         if key is None:            # the button went down: the click is when it comes up
             _PRESSED = True
-        elif _WAIT_BYTES is None and key.name.startswith("wheel"):
+        elif coalesce and key.name.startswith("wheel"):
             key = _notches(key, fd)
         elif key.name == "answer":     # the terminal's, to `sense` or `follow`, and no key at all
             key = None
@@ -1574,7 +1587,7 @@ def queued_keys():
                 if not queued:
                     break
             _KEYED = bytes(queued)
-        with waiting_input():
+        with _single_reports():
             key = read_key(0)
             left -= _WAIT_BYTES  # includes the rest of a report read live
         if key is not None:
