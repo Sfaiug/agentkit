@@ -4,6 +4,7 @@ no record whole doing it: in-process, counting the records it opens and those it
 """
 
 from contextlib import contextmanager
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -87,6 +88,19 @@ class RetainedBranchNames(unittest.TestCase):
         with self.opened() as names:
             self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
         self.assertEqual((names, self.whole()), ([], 0))
+
+    def test_a_record_that_failed_to_read_is_read_again(self):
+        mine = self.receipt("mine", "ak/fix-api")
+        read = Path.read_text
+
+        def failing(path, *args, **kwargs):
+            if path == mine:
+                raise OSError(errno.EIO, "temporary read failure")
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", failing):
+            self.assertEqual(record.branches(self.repo), set())
+        self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
 
     def test_a_record_kept_whole_answers_for_itself_only_while_unchanged(self):
         mine = self.receipt("mine", "ak/fix-api")
