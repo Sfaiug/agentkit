@@ -190,9 +190,10 @@ class KnownRetry(unittest.TestCase):
                 self.unblamed(red, own)
 
     def test_a_tip_cut_off_after_an_ordinary_check_blames_nobody_and_keeps_nothing(self):
-        for prefix in (False, True):
-            with self.fresh(prefix=prefix):
-                own, red = self.new_test("exit 143", prefix, late=True)
+        for missing, prefix in (("continue", False), ("exit 143", False), ("continue", True),
+                                ("exit 143", True)):
+            with self.fresh(missing=missing, prefix=prefix):
+                own, red = self.new_test(missing, prefix, late=True)
                 self.unblamed(red, own)
                 self.assertEqual(land._trees(self.turn, "red_stacks")[1], {})
 

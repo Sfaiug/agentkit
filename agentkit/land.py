@@ -436,8 +436,9 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     proves nothing, so the whole piece then decides, but for a member `behind` green stacks
     (`blame`): the red stays the member's own and no whole piece runs on the tip, as the member
     alone on the tip did fail them, nothing says the tip does, and a piece on the tip for every
-    member blamed for its own new test would cost each pass minutes -- unless that probe was cut
-    off beside `over` (`red_part`'s `interrupted`), which says nothing of the member either.
+    member blamed for its own new test would cost each pass minutes -- but beside `over`, the
+    target's named red, only the tip naming them as not there (`absent`) says so: a run that
+    skipped them unnamed, or was cut off, may hide an outage the suite whole there shows.
     Red there is the target's: the entry under `tree` counts the probe and holds the line
     (`paused`) until the retry ladder's next step, and red through the whole ladder starts the
     target's one repair (`_repair`); a repeat of named tests keeps them in the entry, with those
@@ -452,15 +453,14 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     again, absent = None, []
     if tests:
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
-                                shard=piece or None, only=tests, kind="tip", absent=absent,
-                                over=over)
+                                shard=piece or None, only=tests, kind="tip", absent=absent)
         again = red.get("tests")
         if ok:
             log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
                 f"piece AK_SHARD={piece}, run alone: the red is the member's own")
             return True
         _put_back(scratch, tip)
-        if behind and not again and "interrupted" not in red:
+        if behind and not again and (absent or not over):
             return True
     if not again:       # a repeat needs no piece to say the tip is red
         # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s
