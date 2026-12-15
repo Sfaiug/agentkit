@@ -7,7 +7,8 @@ in the same pass.  An inconclusive step gets its whole check, as without them.  
 the first holding a red test's file runs it; a test named by no file runs there, and a suite
 naming it not there passes it, unless it named it run and failed too or the run moved its
 checkout, and a probe on a suite helper passes it only on names the helper handed back.  A
-probe silence stopped before it ended them is red in them, as one failing them is.
+probe silence stopped before it ended them is red in them, as one failing them is; one the
+shell or a signal ended, here or there, proves nothing of what it named, nor does such a step.
 
 Offline: real Git and checks, the suite a shell runner that runs only those asked for and
 names each it runs and each that fails, sandbox records, fake processes and wakes; a helper's
@@ -243,6 +244,22 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
         red = 'echo t_tax >> "$AK_RAN"; echo t_tax >> "$AK_FAILED"; ' + GONE + "exit 1"
         self.assertIs(self.probe(red, ("t_tax", "test_new.sh")), False)
         self.assertIsNone(self.probe(red, ("t_tax", "test_new.sh"), unread=("failed",)))
+
+    def test_a_run_its_runner_did_not_end_proves_nothing_of_what_it_named(self):
+        # t_tax named as run, or as run and failed, and test_new.sh as not there
+        ran = 'echo t_tax >> "$AK_RAN"; ' + GONE
+        for named, probed, step in ((ran, True, ["land"]),
+                                    (ran + 'echo t_tax >> "$AK_FAILED"; ', False, ["fix"])):
+            for code in (1, 143, 126, 127):     # its runner's end, SIGTERM's, the shell's
+                with self.subTest(named=named, code=code):
+                    command, ended = f"{named}exit {code}", code == 1
+                    for here in (False, True):
+                        self.assertIs(self.probe(command, ("t_tax", "test_new.sh"), here=here),
+                                      probed if ended else None)
+                    answer = land._check_tests(self.directory, self.state, self.scratch, "tree",
+                                               command, "1/1", ["t_tax", "test_new.sh"],
+                                               lambda _: None)
+                    self.assertEqual(list(answer), step if ended else [])
 
     def test_a_probe_silence_stopped_before_its_tests_ended_is_red(self):
         self.state["silence_minutes"] = 0.02

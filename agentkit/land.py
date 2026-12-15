@@ -428,8 +428,8 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     member's own, the piece then in `green`, what the tip passed on this pass.  Where
     the stack's red was its `tests` failing again alone, those alone run there first: passing
     there, each named as run (`gate.run_suite(only=)`), the member's change is what fails them,
-    and the piece need not run.  Failing there again, named as run and as failed by a run that
-    ended in a failing exit on the pinned tip (`gate.run_suite(confirmed=)`), they are a red that
+    and the piece need not run.  Failing there again, named as run and as failed by a run its
+    runner ended failing on the pinned tip (`gate.run_suite(confirmed=)`), they are a red that
     repeats, which no step of the retry ladder would clear: the target's own, repaired at once,
     and the piece need not run either.  A probe that neither passes nor confirms one of them
     (the tests are not on the tip, as a test the member added is not; its runner named nothing)
@@ -1204,8 +1204,8 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     there (`gate.passes_what_it_holds`), False where the run failed naming one of them both as
     run and as failed (`AK_FAILED`), or silence stopped it before it ended one of them
     (`gate.unfinished`), and None where it proved neither -- no helper took it, it was stopped
-    otherwise, the helper lost it, had no room or handed back no names, a test was not named as
-    run.
+    otherwise, its runner did not end it (`gate.ran_to_end`: the shell, a signal, a helper that
+    lost it or had no room), the helper handed back no names, a test was not named as run.
     It takes no turn and keeps no flaky sighting: a red only a probe shows is no evidence
     (`_check_tests` decides)."""
     from . import gate, helper, history, run, worker
@@ -1244,7 +1244,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
             ended["exit"] = None if killed else code
         if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
             return False
-        if killed or code < 0 or away and code in (*helper.GONE, helper.FULL):
+        if killed or not gate.ran_to_end(code):
             return None
         ran, failed, absent = ([helper.failed(away, "1/1", which)
                                 for which in ("ran", "failed", "not-there")] if away else
