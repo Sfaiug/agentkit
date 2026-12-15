@@ -18,19 +18,19 @@ from fixtures.akbin import REAL_TMUX
 from test_key_limits_first_issues_table import AT, HEADING, open_at
 from test_key_limits_size_table import drawn, marked
 
-# (issues, tasks, tasks live), 6's tasks alone paid: a mark coming and going beside its usage
-ROWS = [(5, 20, 10), (6, 20, 10), (7, 20, 10), (9, 20, 10)]
-TABLE = ["issues  tasks     merged               building  reviewing  own tests  waiting         usage",
-         "5          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
-         "6          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h  $0.55 · 1.2%",
-         "7          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
-         "9          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -"]
+# (issues, tasks, tasks live): 6 and 9 merged none, their numbers totals; 6's tasks alone paid
+ROWS = [(5, 20, 10), (6, 20, 0), (7, 20, 10), (9, 5, 0)]
+TABLE = ["issues  tasks     merged               building  reviewing  own tests  waiting          usage",
+         "5          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h              -",
+         "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h  $5.54 · 12.0%  in all",
+         "7          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h              -",
+         "9           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h              -  in all"]
 SAID = (f"{HEADING} · last 30 days",)
 
 
 def opened(case, threshold):
-    """The page at `threshold`, 110 cells keeping the bars beside a mark."""
-    return open_at(case, threshold, rows=ROWS, paid="fix-api-6-0", size=(110, 40))
+    """The page at `threshold`, 120 cells keeping the bars beside a mark and `in all`."""
+    return open_at(case, threshold, rows=ROWS, paid="fix-api-6-0", size=(120, 40))
 
 
 def held(value, *rows):
@@ -47,13 +47,12 @@ class RescopingTableMarksRowsAtOrOverItsThreshold(unittest.TestCase):
         term.keys("Right")
         term.wait(held("◂ 7 ▸", 3, 4))
 
-    def test_lowered_past_every_row_then_off_and_on_again_only_the_marks_move(self):
-        term = opened(self, 2)
-        term.wait(held("◂ 2 ▸", 1, 2, 3, 4))
-        for key, value, rows in (("Left", "◂ 1 ▸", (1, 2, 3, 4)), ("Left", "off ▸", ()),
-                                 ("Right", "◂ 1 ▸", (1, 2, 3, 4))):
+    def test_opened_off_none_is_marked_and_no_step_on_or_back_moves_a_number(self):
+        term = opened(self, 0)
+        term.wait(held("off ▸"))
+        for key, value in (("Right", 1), ("Right", 2), ("Left", 1), ("Left", 0), ("Right", 1)):
             term.keys(key)
-            term.wait(held(value, *rows))
+            term.wait(held(f"◂ {value} ▸", 1, 2, 3, 4) if value else held("off ▸"))
 
 
 if __name__ == "__main__":
