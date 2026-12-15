@@ -15,12 +15,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
+sys.path[:0] = [str(REPO), str(REPO / "tests")]
 from agentkit import config, logins
+from fixtures.clock import Clock
 
 FAR = 1000 + 30 * 86400      # a login further off than a week: its meter is grey
 
@@ -216,7 +218,9 @@ class Refresh(unittest.TestCase):
                 release.wait(10)
                 return answer
             return ask(harness, account)
-        with patch.object(logins, "_ask", side_effect=asking):
+        clock = Clock(time.sleep)
+        clock.time = lambda: 1003     # when the renewal's answer came, after it waited
+        with patch.object(logins, "_ask", side_effect=asking), patch.object(logins, "time", clock):
             tick = threading.Thread(target=logins.refresh, args=(self.cfg, 1001), name="tick")
             tick.start()
             self.assertTrue(tick_asks.wait(10))
@@ -230,7 +234,8 @@ class Refresh(unittest.TestCase):
             renew.join(10)
         self.assertEqual(asked, [("tick", "default"), ("renew", "default")])
         self.assertEqual(logins.read(), {"anthropic": {"default": {
-            "email": "owner@acme.test", "ends": FAR, "plan": None, "checked_at": 1002}}})
+            "email": "owner@acme.test", "ends": FAR, "plan": None, "checked_at": 1002,
+            "replaced_at": 1003}}})
 
     def test_j_a_renewed_login_that_answers_nothing_writes_nothing(self):
         logins.refresh(self.cfg, now=1000)
