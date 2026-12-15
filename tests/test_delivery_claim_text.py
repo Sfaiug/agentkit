@@ -169,12 +169,18 @@ class Cited(unittest.TestCase):
                                                     "PYTHONUTF8": "1"},
                                   capture_output=True, timeout=60)
 
-        # help asked anywhere but as a quoting flag's text is help, as it always was, and
-        # records nothing: as --run's command, or after `--requirement` quoted as one
-        for words in (("--run", "--help"), ("--quote", "--requirement", "-h")):
-            done = ak("finding", "api.py:1", "mode is wrong", "breaks callers", *words)
+        # help asked anywhere but as the text of a flag its verb quotes with is help, as it
+        # always was, and records nothing: as --run's command, after `--requirement` quoted as
+        # one, or as the text of a flag the verb refuses
+        for verb, *words in (
+                ("finding", "breaks callers", "--run", "--help"),
+                ("finding", "breaks callers", "--quote", "--requirement", "-h"),
+                ("finding", "breaks callers", "--run", PROOF, "--before", "-h"),
+                ("follow-up", "breaks callers", "--run", PROOF, "--requirement", "--help"),
+                ("dispute", "--quote", "mode", "--before", "-h")):
+            done = ak(verb, "api.py:1", "mode is wrong", *words)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn(b"usage: ak hand-in finding", done.stdout)
+            self.assertIn(f"usage: ak hand-in {verb}".encode(), done.stdout)
             self.assertEqual(hand_in.read(channel).records, [])
         # a file's words quoted, a follow-up's lines at base too, are those words
         (self.wt / "flags.md").write_text("--help\n-h\n")
