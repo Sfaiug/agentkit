@@ -408,9 +408,20 @@ collect)   # KEY FOLDER...: an ended turn's out dir, the bundle and exit turn.sh
   awake
   cd "$ROOT/$2" && [ -f code ] && shift 2 && mkdir -p "${@/#/home/}" &&
     tar -c out back.bundle code "${@/#/home/}" || exit 253 ;;
-finish)    # `lent` first, in a moment: a replacement under way must not write as the tree goes
+finish)    # `lent` first, in a moment: a replacement under way must not write as the tree goes.
+  # Each piece's cost (piece.sh) is kept only as one whole short line of digits in a file of its
+  # own, said after the tree went, so a reader that stopped never keeps the tree.
   locked "$ROOT/lent.lock" rm -f "$ROOT/$2/lent"
-  rm -rf "${ROOT:?}/$2" ;;
+  costs=
+  for cost in "$ROOT/$2/ak-$2-"*.out/cost; do
+    shard=${cost%.out/cost} line=
+    shard=${shard#"$ROOT/$2/ak-$2-"}
+    [ -f "$cost" ] && [ ! -L "$cost" ] && { IFS= read -r -n 64 line && [ ${#line} -lt 64 ] &&
+      ! read -r -n 1 _; } 2>/dev/null <"$cost" || continue
+    case $shard$line in *[!0123456789\ -]*) ;; *) costs+="$shard $line"$'\n' ;; esac
+  done
+  rm -rf "${ROOT:?}/$2"
+  printf %s "$costs" ;;
 idle) quiet ;;     # how long it has held nothing: Linux's alone, as only rented machines are asked
 processes) processes "$2" ;;    # KEY: what runs in the turn's container (agentkit/machine_turn.py)
 *) exit 253 ;;

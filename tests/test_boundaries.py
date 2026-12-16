@@ -77,7 +77,7 @@ RULES = [
      "flags": (),
      "pattern": r"/proc/meminfo|/proc/loadavg|/sys/fs/cgroup|cgroup\.freeze|"
                 r"\b(cpu|memory|pids)\.(pressure|stat|max|high|current|events)\b|CGROUP_ROOT",
-     "names": r"/sys/fs/cgroup/memory\.events",
+     "names": r"/sys/fs/cgroup/(memory\.(events|peak|max)|cpu\.stat)",
      "home": ("agentkit/host.py", "tools/machine.sh"),
      "max": 0},
     # The boot, and the clocks and boot a key sets, have one reader: the boot a key sets is then
@@ -88,10 +88,10 @@ RULES = [
      "home": ("agentkit/pair_clock.py",),
      "max": 0},
     # A suite piece in the helper's VM or container has no host.py either: it counts its own
-    # cgroup's kills for memory, and reads nothing else of the host.
-    {"name": "a suite piece's kills for memory",
+    # cgroup's kills for memory and reads what it used, and reads nothing else of the host.
+    {"name": "a suite piece's own cgroup",
      "flags": (),
-     "pattern": r"/sys/fs/cgroup/memory\.events",
+     "pattern": r"/sys/fs/cgroup/(memory\.(events|peak|max)|cpu\.stat)",
      "home": ("tools/helper/piece.sh",),
      "max": 0},
     # A process's stat and statm fields have one reader: host.proc_stat names them, and

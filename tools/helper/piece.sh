@@ -46,6 +46,15 @@ set -- unshare --user --map-current-user --net --keep-caps sh -c \
 before=$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null | awk '/^oom_kill /')
 "$@" bash -c "$command"
 code=$?
+# What the box used, its checkout too, for ak to weigh pieces by (helper.finish): its own cgroup's
+# CPU microseconds, peak and limit bytes, in /out/cost, written whole under a name of its own,
+# readable whatever user the image runs as, then linked in, so it never overwrites nor writes
+# through what the command left there. Optional: missing files or tools leave none, say nothing
+# and change no exit.
+{ read -r field usec </sys/fs/cgroup/cpu.stat && [ "$field" = usage_usec ] &&
+    read -r peak </sys/fs/cgroup/memory.peak && read -r max </sys/fs/cgroup/memory.max &&
+    cost=$(mktemp /out/.cost.XXXXXX) && { printf '%s %s %s\n' "$usec" "$peak" "$max" >"$cost" &&
+    chmod 644 "$cost" && ln -T "$cost" /out/cost; rm -f "$cost"; }; } 2>/dev/null
 # The kernel killed a process for memory: the VM or container was too small for the piece, which
 # ak then runs here and gives a larger one next time (helper.short).
 [ "$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null | awk '/^oom_kill /')" \
