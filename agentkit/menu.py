@@ -8633,6 +8633,10 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     show_features(key, dry_run)    # read with the keys, on the screen the menu has
                     continue
                 if isinstance(key, tuple):
+                    if shown is not drawn:    # the digit wait read it on the previous config
+                        key = followed(key, usage_rows(was), usage_rows(cfg))
+                        if key is None:
+                            continue
                     cursor = key              # the meter, highlighted again back from it
                     # a save it refused, in a notice: this screen has no line under it for one
                     note = config_subscriptions(cfg, keyboard, key[1])
