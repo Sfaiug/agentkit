@@ -25,15 +25,17 @@ class MuseAge(Sandbox):
     def refresh(self, **meters):
         auth = self.root / ".muse-second/muse/auth.json"
         auth.parent.mkdir(parents=True)
+        auth.write_text("{}")
 
-        def login(key):
-            auth.write_text(json.dumps({"providers": {"meta": {"api_key": key}}}))
+        def credential():
+            clock.return_value += 10
+            return "first", None
 
-        login("first")
         started = time.time()
         frame = {"subscription": {"tier": "27681527378179523", **meters}}
         with patch.object(muse_usage, "AUTH", auth), \
                 patch.dict(os.environ, META_API_KEY="", AK_MUSE_URL="https://acme.test"), \
+                patch.object(muse_usage, "key_from_muse", side_effect=credential), \
                 patch.object(muse_usage, "left", return_value=30), \
                 patch.object(muse_usage.http.client, "HTTPSConnection") as connection, \
                 patch.object(time, "time", return_value=started) as clock:
@@ -42,23 +44,30 @@ class MuseAge(Sandbox):
 
             def stream():
                 clock.return_value += 5
-                login("replacement")
+                auth.write_text(json.dumps({"providers": {"meta": {"api_key": "replacement"}}}))
                 clock.return_value += 5
                 yield b"data: " + json.dumps(frame).encode()
 
             response.__iter__.side_effect = stream
             answer = muse_usage.cached()
+            finished = clock.return_value
             self.assertEqual(self.measured(answer), started)
             saved = self.cache.read_bytes()
-            clock.return_value = started + muse_usage.CACHE_TTL - 1
-            hit = muse_usage.cached()
-            connection.return_value.request.assert_called_once()
-            self.assertEqual(self.cache.read_bytes(), saved)
-        self.assertEqual(hit, answer)
-        self.assertNotIn("fetched_at", hit)
-        self.assertEqual(hit["plan"], "High Usage")
-        self.assertEqual(self.measured(hit), started)
-        return hit
+            # The lookup and stream must not eat into the cooldown after the response.
+            for at in (started + muse_usage.CACHE_TTL, finished + muse_usage.CACHE_TTL - 1):
+                clock.return_value = at
+                hit = muse_usage.cached()
+                connection.return_value.request.assert_called_once()
+                self.assertEqual(self.cache.read_bytes(), saved)
+                self.assertEqual(hit, answer)
+                self.assertEqual(self.measured(hit), started)
+            clock.return_value = finished + muse_usage.CACHE_TTL
+            muse_usage.cached()
+            self.assertEqual(connection.return_value.request.call_count, 2)
+        self.assertNotIn("fetched_at", answer)
+        self.assertNotIn("started_at", answer)
+        self.assertEqual(answer["plan"], "High Usage")
+        return answer
 
     def test_request_spanning_replacement(self):
         hit = self.refresh(window={"used_percent": 20, "resets_at": 20000})

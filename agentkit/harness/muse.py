@@ -344,8 +344,11 @@ def usage_extra(out, data, state_dir):
             if (cached.get("meters") == data.get("meters")
                     and cached.get("error") == data.get("error")
                     and cached.get("plan", no_frame) == data.get("plan", no_frame)):
-                out["fetched_at"] = (path.stat().st_mtime if filename == f"{stem}.json"
-                                     else usage._number(cached.get("fetched_at")))
+                if filename == f"{stem}.json":
+                    out["fetched_at"] = path.stat().st_mtime
+                else:
+                    started = cached.get("started_at", cached.get("fetched_at"))
+                    out["fetched_at"] = usage._number(started)
                 break
         except (OSError, ValueError, TypeError, AttributeError):
             pass

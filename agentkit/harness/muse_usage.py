@@ -285,13 +285,13 @@ def read(path):
         return {}
 
 
-def save(path, data, fetched_at=None):
+def save(path, data):
     # A private atomic file also prevents overlapping readers from seeing a partial result.
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=path.name + ".",
                                      delete=False) as fh:
         tmp = Path(fh.name)
         try:
-            json.dump({**data, "fetched_at": time.time() if fetched_at is None else fetched_at}, fh)
+            json.dump({**data, "fetched_at": time.time()}, fh)
             fh.close()
             tmp.replace(path)
         finally:
@@ -317,11 +317,12 @@ def cached():
         if (0 <= now - data.get("fetched_at", 0) < CACHE_TTL
                 and isinstance(data.get("meters"), list)):
             data.pop("fetched_at")
+            data.pop("started_at", None)
             return data
-        # A login can change while the request is in flight. Its answer keeps the claim's time.
-        save(cache, result(error="Muse usage probe did not complete within its budget"), now)
+        save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
-        save(cache, data, now)
+        # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
+        save(cache, {**data, "started_at": now})
         return data
 
 
