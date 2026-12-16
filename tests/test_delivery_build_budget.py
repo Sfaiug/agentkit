@@ -22,6 +22,8 @@ from fixtures.gitrig import Rig
 from agentkit import config, turns, worker
 
 SAID = "A first review takes at most"
+# what `hand_in.oversize` counts, not every added line
+COUNTED = "40 added lines, tests included, generated files and lines moved unchanged not counted"
 
 
 class DeliveryBuildBudget(unittest.TestCase):
@@ -48,7 +50,7 @@ class DeliveryBuildBudget(unittest.TestCase):
         for role, prompt in said:
             with self.subTest(role=role):
                 if role == "executor":
-                    for text in (f"{SAID} 40 added lines, tests included", "formatted as the project",
+                    for text in (f"{SAID} {COUNTED}", "formatted as the project",
                                  "`ak hand-in done` counts them before you finish",
                                  "drops no asked-for behaviour"):
                         self.assertIn(text, prompt)
@@ -89,7 +91,7 @@ class DeliveryBuildBudget(unittest.TestCase):
         self.assertEqual([session for session, _ in bodies], ["lost-sid", None])
         self.assertIn("Build the widgets.", bodies[1][1])
         for _session, body in bodies:
-            self.assertIn(f"{SAID} 40 added lines", body)
+            self.assertIn(f"{SAID} {COUNTED}", body)
 
 
 if __name__ == "__main__":

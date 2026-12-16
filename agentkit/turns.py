@@ -1138,8 +1138,9 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     # it writes: builders never told it reached the size gate at 511 and 1089 lines (Dec 2026)
     lines = (checks or {}).get("lines", "no limit")
     budget = "" if lines == "no limit" else (
-        f"A first review takes at most {lines} added lines, tests included, formatted as the "
-        "project formats code; `ak hand-in done` counts them before you finish. "
+        f"A first review takes at most {lines} added lines, tests included, generated files and "
+        "lines moved unchanged not counted, each formatted as the project formats code; "
+        "`ak hand-in done` counts them before you finish. "
         "A change drops no asked-for behaviour to fit.\n\n")
 
     def opened(text):
