@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config
+from agentkit import config, worker
 from agentkit.role_choices import FIELD
 
 
@@ -156,6 +156,44 @@ class InheritedEfforts(Sandbox):
         cfg = config.load()
         cfg["defaults"] = self.defaults
         self.refused(cfg)
+
+    def test_non_text_model_fields_are_refused_before_save_or_worker_startup(self):
+        self.home.write_text("max_runs = 3\n")
+        before = self.home.read_bytes()
+        for field in ("model", "effort", "exec_effort", "review_effort"):
+            with self.subTest(save=field):
+                cfg = config.load()
+                cfg["models"]["a"][field] = 42
+                cfg["defaults"][FIELD] = {"executor": {"a": ["high"]}}
+                with self.assertRaisesRegex(config.Error, rf"\[models\.a\]\.{field} must be text"):
+                    config.save(cfg)
+                self.assertEqual(self.home.read_bytes(), before)
+        with patch.object(config, "adapter", return_value=self.root / "unused"), \
+                patch.object(worker, "auth_ok", side_effect=AssertionError("checked auth")), \
+                patch.object(worker.hand_in, "start", side_effect=AssertionError("started turn")):
+            cases = [
+                ("harness", 42, r"\[models\.a\]\.harness must be text"),
+                ("model", 42, r"\[models\.a\]\.model must be text"),
+                ("model", 1 << 16000, r"\[models\.a\]\.model must be text"),
+                ("effort", 42, r"\[models\.a\]\.effort must be text"),
+                ("exec_effort", 42, r"\[models\.a\]\.exec_effort must be text"),
+                ("review_effort", 42, r"\[models\.a\]\.review_effort must be text"),
+                ("provider", 42, r"\[models\.a\]\.provider must be text"),
+            ]
+            for index, (field, value, message) in enumerate(cases):
+                with self.subTest(worker=field, value=type(value).__name__):
+                    cfg = config.load()
+                    cfg["models"]["a"][field] = value
+                    out = self.root / f"turn-{index}"
+                    with self.assertRaisesRegex(config.Error, message):
+                        worker.call(cfg, "a", "", self.root, out)
+                    self.assertFalse((out / "pending").exists())
+            cfg = config.load()
+            cfg["providers"]["acme"] = 1
+            out = self.root / "turn-scalar-provider"
+            with self.assertRaisesRegex(config.Error, r"\[models\.a\]\.provider='acme' has no"):
+                worker.call(cfg, "a", "", self.root, out)
+            self.assertFalse((out / "pending").exists())
 
 
 if __name__ == "__main__":

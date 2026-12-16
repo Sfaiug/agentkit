@@ -117,9 +117,7 @@ def _bindings(cfg):
             entry = config.model(cfg, name)
         except config.Error:
             continue
-        # model_id also returns None for malformed ids, which cannot stand for the harness default.
-        if isinstance(entry["model"], str):
-            bindings[name] = entry["provider"], entry["harness"], config.model_id(entry)
+        bindings[name] = entry["provider"], entry["harness"], config.model_id(entry)
     return bindings
 
 

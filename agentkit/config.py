@@ -1594,7 +1594,12 @@ def model(cfg, name):
     for field in ("harness", "model", "effort", "provider"):
         if not isinstance(entry, dict) or field not in entry:
             raise Error(f"~/.agentkit/config.toml: [models.{name}] is missing {field!r}")
-    if not isinstance(entry["provider"], str) or entry["provider"] not in cfg["providers"]:
+        if not isinstance(entry[field], str):
+            raise Error(f"~/.agentkit/config.toml: [models.{name}].{field} must be text")
+    for field in ("exec_effort", "review_effort"):
+        if field in entry and not isinstance(entry[field], str):
+            raise Error(f"~/.agentkit/config.toml: [models.{name}].{field} must be text")
+    if not isinstance(cfg["providers"].get(entry["provider"]), dict):
         raise Error(f"~/.agentkit/config.toml: [models.{name}].provider={entry['provider']!r} "
                     "has no [providers.*] entry")
     return entry
