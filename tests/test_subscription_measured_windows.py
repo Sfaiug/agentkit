@@ -90,19 +90,13 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.assertIs(logged_out["logged_in"], False)
         self.assertEqual([m["used"] for m in logged_out["meters"]], [96, 30])
         out_view = usage.display_reading(logged_out, NOW + 120)
-        self.assertEqual((out_view["meters"], out_view["logged_in"]), ([], False))
+        self.assertEqual(out_view["meters"], [])
+        self.assertIs(out_view["logged_in"], False)
         out_shown = self.rendered(logged_out, NOW + 120)
         self.assertNotIn("Acme: Alpha", out_shown)
         self.assertNotIn("weekly_scoped 70% left", out_shown)
-        # Per-model budget diagnostics remain visible when models' scheduler budgets differ.
-        split = self.roundtrip(self.ask([
-            self.meter("weekly_all", 20, WEEK, resets_at=NOW + WEEK / 2),
-            self.meter("weekly_scoped", 80, WEEK, resets_at=NOW + WEEK / 2, scope="Alpha"),
-        ], NOW))
-        split_429 = usage._kept(split, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60)
-        self.assertIn("budget: alpha 0.4 ahead; beta 1.6 slack", self.rendered(split_429, NOW + 60))
 
-        # A successful refresh returns new measurements immediately.
+        # A successful refresh directly over the failed disk record returns new meters at once.
         refreshed = self.roundtrip(usage._kept(
             logged_out, self.ask([
                 self.meter("weekly_all", 12), self.meter("weekly_scoped", 15, scope="Alpha"),
@@ -110,6 +104,13 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.assertEqual([m["used"] for m in usage.display_reading(refreshed, NOW + 180)["meters"]],
                          [12, 15])
         self.assertIn("Acme: Alpha 85% left", self.rendered(refreshed, NOW + 180))
+        # Per-model budget diagnostics remain visible when models' scheduler budgets differ.
+        split = self.roundtrip(self.ask([
+            self.meter("weekly_all", 20, WEEK, resets_at=NOW + WEEK / 2),
+            self.meter("weekly_scoped", 80, WEEK, resets_at=NOW + WEEK / 2, scope="Alpha"),
+        ], NOW))
+        split_429 = usage._kept(split, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60)
+        self.assertIn("budget: alpha 0.4 ahead; beta 1.6 slack", self.rendered(split_429, NOW + 60))
 
     def test_zero_percent_and_valid_meter_beside_malformed_sibling(self):
         rec = self.roundtrip(usage._kept({}, self.ask(
