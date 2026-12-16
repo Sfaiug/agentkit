@@ -109,7 +109,8 @@ class OpeningLogin(Sandbox):
                 ("running low", blind, {"meters": [meter(98)]}, "home"),
                 ("on credits", blind, {"meters": [meter(100)], "credits": 12}, "home")):
             with self.subTest(label):
-                self.assertEqual(self.tries({"home": home, "spare": spare})[0], first)
+                self.assertEqual(self.tries({"home": home, "spare": spare}),
+                                 ["spare", "home"] if first == "spare" else ["home", "spare"])
         self.cfg["providers"]["anthropic"]["accounts"] = ["alpha", "home", "spare"]
         stale_low = failed({"meters": [meter(99)]}, at=NOW - usage.PROBE_TRUSTED_FOR - 1)
         # of logins none can read home still leads, and one last read running low comes last
