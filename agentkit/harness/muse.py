@@ -336,14 +336,19 @@ def usage_extra(out, data, state_dir):
     from .. import usage   # here, not at the top: usage is what calls this
     account = data.get("account")
     stem = _stem(account if isinstance(account, str) else "")
+    no_frame = object()  # A frame with an unknown tier has an explicit null plan.
     for filename in (f"{stem}.json", f"{stem}-probe.json"):
         path = state_dir / filename
         try:
             cached = json.loads(path.read_text())
             if (cached.get("meters") == data.get("meters")
-                    and cached.get("error") == data.get("error")):
-                out["fetched_at"] = (path.stat().st_mtime if filename == f"{stem}.json"
-                                     else usage._number(cached.get("fetched_at")))
+                    and cached.get("error") == data.get("error")
+                    and cached.get("plan", no_frame) == data.get("plan", no_frame)):
+                if filename == f"{stem}.json":
+                    out["fetched_at"] = path.stat().st_mtime
+                else:
+                    started = cached.get("started_at", cached.get("fetched_at"))
+                    out["fetched_at"] = usage._number(started)
                 break
         except (OSError, ValueError, TypeError, AttributeError):
             pass

@@ -317,10 +317,12 @@ def cached():
         if (0 <= now - data.get("fetched_at", 0) < CACHE_TTL
                 and isinstance(data.get("meters"), list)):
             data.pop("fetched_at")
+            data.pop("started_at", None)
             return data
         save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
-        save(cache, data)
+        # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
+        save(cache, {**data, "started_at": now})
         return data
 
 
