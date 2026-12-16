@@ -26,7 +26,7 @@ class StaleQueueWakesOneWaiter(unittest.TestCase):
     def back(self, polls):
         """The runs that come back to count the queue `polls` polls after it was rewritten."""
         return [run_id for run_id in LINE
-                if not waiter.behind_first(self.queue, run_id, AT + polls * POLL, POLL)]
+                if not waiter.behind_first(self.queue, run_id, lambda: AT + polls * POLL, POLL)]
 
     def test_one_run_comes_back_a_poll_at_a_time(self):
         self.assertEqual(self.back(1.9), LINE[:1])     # rewritten in time: only its first polls
@@ -35,7 +35,7 @@ class StaleQueueWakesOneWaiter(unittest.TestCase):
         self.assertEqual(self.back(4), LINE)
 
     def test_a_run_the_queue_does_not_list_comes_back(self):
-        self.assertFalse(waiter.behind_first(self.queue, "20270115-0999-fix-web", AT, POLL))
+        self.assertFalse(waiter.behind_first(self.queue, "20270115-0999-fix-web", lambda: AT, POLL))
 
 
 if __name__ == "__main__":
