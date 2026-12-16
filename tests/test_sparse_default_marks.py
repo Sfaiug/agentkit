@@ -24,25 +24,31 @@ class SparseDefaultMarks(ChoiceFiles):
     def stored(self):
         return tomllib.loads(self.path.read_text())["defaults"]
 
+    def racing(self, write):
+        """Another writer's `write` lands once, right after the next config read, refused or not."""
+        read, writes = config._load, [write]
+
+        def then_write(*args, **kwargs):
+            try:
+                return read(*args, **kwargs)
+            finally:
+                while writes:
+                    writes.pop()()
+        return patch.object(config, "_load", side_effect=then_write)
+
     def save(self, edit, expected, cfg=None):
         config.save(self.cfg if cfg is None else cfg, edit)
         self.assertEqual((self.stored(), config.load()["defaults"]), (expected, expected))
 
     def test_clearing_an_empty_role_leaves_a_fresh_home_untouched(self):
-        fresh, read, writes = self.root / "fresh", config._load, [lambda: config.save({}, EXTRA)]
-
-        def then_another_first_save(*args, **kwargs):   # lands after the read this clear reports
-            cfg = read(*args, **kwargs)
-            while writes:
-                writes.pop()()
-            return cfg
+        fresh = self.root / "fresh"
         with patch.object(config, "HOME", fresh):
             self.assertEqual(set_choices("executor", {}), self.marks)
             self.assertFalse(fresh.exists())
             fresh.mkdir()
             self.assertEqual((set_choices("executor", {}), list(fresh.iterdir())), (self.marks, []))
             fresh.rmdir()
-            with patch.object(config, "_load", side_effect=then_another_first_save):
+            with self.racing(lambda: config.save({}, EXTRA)):     # a first save after this read
                 self.assertEqual(set_choices("executor", {}), self.marks)
             self.assertEqual(config.load()["defaults"], self.marks | EXTRA)
 
@@ -55,6 +61,8 @@ class SparseDefaultMarks(ChoiceFiles):
                     self.refused(set_choices, "orchestrator", {}, message=r"executor\.a")
                 self.assertEqual(set_choices("executor", A), self.team)
                 self.assertEqual(tomllib.loads((home / config.CONFIG_NAME).read_text())["defaults"], self.team)
+        with patch.object(config, "HOME", self.root / "raced"), self.racing(lambda: set_choices("executor", {})):
+            self.assertEqual(set_choices("executor", {}), dict(self.team, role_choices={"reviewer": B}))
 
     def test_clear_respects_a_reset_while_waiting_for_the_lock(self):
         self.write(self.marks | EXTRA)

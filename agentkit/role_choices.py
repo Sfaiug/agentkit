@@ -167,22 +167,19 @@ def set_choices(role, choices):
     defaults that result.  Clearing a role that holds none writes nothing."""
     _check_role(role)
 
-    def unchanged():    # the defaults one read gives, where this clears a role holding none
-        try:
-            defaults = config.load()["defaults"]
-        except config.Error:
-            table = config._load(check_defaults=False)["defaults"].get(FIELD)
-            if choices != {} or isinstance(table, dict) and table.get(role, {}) != {}:
-                return None     # save repairs the role this replaces, or refuses
-            raise   # clearing what is not there repairs nothing: load()'s refusal stands
-        return defaults if choices == {} and role not in defaults.get(FIELD, {}) else None
+    def cleared(cfg):   # cfg's defaults as load() gives them, where clearing changes nothing
+        table = cfg["defaults"].get(FIELD, {})
+        if choices == {} and isinstance(table, dict) and table.get(role, {}) == {}:
+            return checked(config._effective(cfg["defaults"], config.offered(cfg), "[defaults]"),
+                           "[defaults]")
 
+    # one read, as stored, decides and answers: this edit may repair the role it replaces
     if not config.HOME.exists():
-        if (defaults := unchanged()) is not None:
+        if (defaults := cleared(config._load(check_defaults=False))) is not None:
             return defaults     # no lock directory for a write that never comes
         config.ensure_dirs()
     with config._config_lock():     # another writer may have cleared it while this waited
-        if (defaults := unchanged()) is None:
-            config.save(config._load(check_defaults=False), {FIELD: {role: choices}})
+        if (defaults := cleared(cfg := config._load(check_defaults=False))) is None:
+            config.save(cfg, {FIELD: {role: choices}})
             defaults = config.load()["defaults"]
         return defaults
