@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.live_runs import LiveRuns
-from agentkit import config, job, record, run, staffing
+from agentkit import config, job, record, run, staffing, turns
 
 
 class JobDestination(LiveRuns):
@@ -65,6 +65,54 @@ class JobDestination(LiveRuns):
         self.assertEqual(step["state"], "blocked")
         self.assertIn(str(self.repo), step["findings"])
         self.assertIn(str(self.other), step["findings"])
+        self.assertEqual(record.run_dirs(), [])
+
+    def test_an_incomplete_save_while_models_are_busy_can_finish(self):
+        def drive(cfg, directory, *_args, **_kw):
+            with record.record(directory) as state:
+                state["state"] = "not_needed"
+
+        for mode in ("missing", "partial", "empty", "cycle"):
+            with self.subTest(mode=mode):
+                alias = self.root / mode
+                alias.symlink_to(self.repo)
+                self.queue(alias)
+                if mode == "cycle":
+                    alias.unlink()
+                    alias.symlink_to(alias)
+                elif mode == "missing":
+                    self.path.unlink()
+                else:
+                    self.path.write_text("---\n" if mode == "partial" else "")
+
+                def pick(*_args, **_kw):
+                    if not self.step.get("budget_wait"):
+                        if mode == "cycle":
+                            alias.unlink()
+                            alias.symlink_to(self.repo)
+                        self.write(alias, "Retry twice")
+                        raise turns.Exhausted("busy")
+
+                with patch.object(staffing, "collect_usage", return_value={}), \
+                        patch.object(staffing, "pick_models", side_effect=pick), \
+                        patch.object(staffing, "pair_refusal", return_value=None), \
+                        patch.object(job, "job_parked_pick", return_value=False), \
+                        patch.object(job, "JOB_PICKER_INTERVAL", 0), patch.object(job, "JOB_TICK", .01), \
+                        patch.object(job, "job_drive", side_effect=drive):
+                    self.assertEqual(job.run_job_loop(self.cfg, self.directory, self.saved), 0)
+                directory = config.RUNS / self.step["run_id"]
+                self.assertEqual(record.read_state(directory)["repo"], str(self.repo))
+                self.assertEqual((directory / "task.md").read_text(), self.path.read_text())
+
+    def test_a_cycle_cannot_be_queued_or_launched(self):
+        alias = self.root / "current"
+        alias.symlink_to(alias)
+        with self.assertRaises(config.Error):
+            self.queue(alias)
+        self.queue(self.repo)
+        self.write(alias)
+        with self.assertRaises(job.RefusedTask):
+            self.start()
         self.assertEqual(record.run_dirs(), [])
 
     def test_ordered_fetch_cannot_redirect_the_checked_text_or_its_policy(self):

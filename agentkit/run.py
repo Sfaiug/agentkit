@@ -86,7 +86,10 @@ def task_repo(meta, task_path, task_file=None):
     if meta.get("repo"):
         if meta["repo"].lower() == "none":
             return None
-        repo = repo_line(meta, task_path).resolve()
+        try:
+            repo = repo_line(meta, task_path).resolve()
+        except (RuntimeError, ValueError) as exc:  # symlink loop on Python 3.11 or an invalid path
+            raise config.Error(f"{task_path}: cannot resolve repo {meta['repo']}: {exc}") from exc
         if not (repo / ".git").exists():
             raise config.Error(f"{task_path}: repo {repo} is not a git repository")
         return repo

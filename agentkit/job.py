@@ -246,6 +246,13 @@ def _ours(path, *beside):
         retention.present(other) and not retention.safe(other) for other in beside)
 
 
+def job_source(path):
+    """The task text and what it asks for, from one complete read."""
+    text = path.read_text()
+    meta, body, title = taskfile.parse_task(path, text)
+    return text, meta, title, taskfile.done_when(body, path)
+
+
 def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
     """Build the job receipt before the first run starts; every change after saves it again."""
     if opts.get("--no-worktree"):
@@ -260,12 +267,7 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
         path = Path(raw).expanduser().resolve()
         if not path.is_file():
             raise config.Error(f"no such task file: {path}")
-        meta, body, title = taskfile.parse_task(path)
-        # reject malformed commands before allocating anything, as well as a task over the
-        # round budget or whose `repo:` names no home here, which nothing waives, and one
-        # that looks already under way in the same repository -- unless --anyway says to
-        # start beside it regardless, the way a single run does
-        cmds = taskfile.done_when(body, path)
+        _, meta, title, cmds = job_source(path)
         infos.append({"path": path, "meta": meta, "title": title,
                       "name": path.name, "cmds": cmds})
     seen = {}
@@ -812,11 +814,17 @@ def job_checkout(task, meta=None):
     if "repo" not in task:  # older jobs chose their checkout at launch
         return run.launch_checkout(path)
     saved = run.receipt_repo(task)
+    preview = meta is None
     try:
-        current = run.task_repo(meta if meta is not None else taskfile.parse_task(path)[0], path)
+        if preview:
+            _, meta, _, _ = job_source(path)
+        current = run.task_repo(meta, path)
     except gitcall.Stopped:
         raise
-    except (config.Error, OSError, ValueError) as exc:
+    except (config.Error, OSError, RuntimeError, ValueError) as exc:
+        # A save in progress gives no answer. Launch checks the file again before copying it.
+        if preview:
+            return saved
         raise RefusedTask(str(exc)) from exc
     if current != saved:
         raise RefusedTask(f"destination changed from {saved or 'scratch'} to {current or 'scratch'}. "
@@ -881,10 +889,9 @@ def job_start_task(cfg, job_dir, task, opts, log):
     if job_legacy_refusal(task):
         raise RefusedTask(job_legacy_refusal(task))
     task_path = Path(task["task_file"])
-    text = task_path.read_text()
-    meta, body, title = taskfile.parse_task(task_path, text)
+    text, meta, title, cmds = job_source(task_path)
     checkout = job_checkout(task, meta)
-    refusal = job_refusal(cfg, meta, taskfile.done_when(body, task_path), task_path, opts, checkout)
+    refusal = job_refusal(cfg, meta, cmds, task_path, opts, checkout)
     if refusal:
         raise RefusedTask(refusal)
     run.require_project_contract(checkout)
