@@ -65,7 +65,8 @@ def behind_first(queue, run_id, now, poll):
         at, waiting = float(saved["at"]), [str(run_id) for run_id in saved["queue"]]
     except (ValueError, KeyError, TypeError):
         return False
-    return run_id in waiting[1:] and 0 <= now - at < stale_after(waiting.index(run_id), poll)
+    # A refresh just before open can look future-dated against an earlier clock sample.
+    return run_id in waiting[1:] and 0 <= now() - at < stale_after(waiting.index(run_id), poll)
 
 
 def offset(queue, run_id, poll):
@@ -259,7 +260,7 @@ def main(argv):
         promoted = _sleep_poll(queue, run_id, poll, delay, place == 1)
         since = count(database, run_id, began, since)
         if (promoted
-                or not behind_first(queue, run_id, time.time(), poll)
+                or not behind_first(queue, run_id, time.time, poll)
                 or version and head(repo) not in ("", version)):
             os.environ[SLOT_WAIT_ENV] = f"{began} {since}"
             os.execv(launch[0], launch)

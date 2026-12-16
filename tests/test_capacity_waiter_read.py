@@ -58,8 +58,24 @@ class WaiterRead(unittest.TestCase):
             os.write(writer, held.encode())
 
     def reads(self, run_id=LINE[1]):
-        return (waiter.behind_first(self.queue, run_id, AT, POLL),
+        return (waiter.behind_first(self.queue, run_id, lambda: AT, POLL),
                 waiter.offset(self.queue, run_id, POLL))
+
+    def test_a_refresh_at_open_keeps_the_third_run_waiting(self):
+        self.write(USABLE)
+        replacement = self.queue.with_suffix(".tmp")
+        replacement.write_text(json.dumps({"at": AT + 0.001, "queue": LINE}))
+
+        def refresh(*args, real_open=open, **kwargs):
+            clock.return_value += 0.001
+            replacement.replace(self.queue)
+            return real_open(*args, **kwargs)
+
+        with patch.object(gate.time, "time", return_value=AT) as clock:
+            with patch("builtins.open", refresh):
+                self.assertTrue(gate.behind_first(LINE[2]))
+            clock.return_value = AT
+            self.assertFalse(gate.behind_first(LINE[2]))  # genuinely ahead of the clock
 
     def test_an_unusable_snapshot_is_read_as_none_until_a_usable_one_replaces_it(self):
         for name, unusable in (

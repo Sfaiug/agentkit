@@ -305,7 +305,7 @@ def behind_first(run_id):
 
     Such a run skips its poll: it reads no record and takes no lock.
     """
-    return waiter.behind_first(config.RUNS / ".slots.queue", run_id, time.time(), SLOT_POLL)
+    return waiter.behind_first(config.RUNS / ".slots.queue", run_id, time.time, SLOT_POLL)
 
 
 def _holders(state):
