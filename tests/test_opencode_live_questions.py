@@ -51,7 +51,7 @@ const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID
       const step = JSON.parse(line);
       Date.now = () => step.now * 1000;
       lists = { ...lists, ...step.lists };
-      if (step.release) held(step.release);
+      if (step.release) held?.(step.release);
       if (step.tick) void tick();
       if (step.event) yield step.event;
       await new Promise(setImmediate);
@@ -276,7 +276,7 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             self.assertEqual(step(release=[other])[:3], ("working", "", None))
             # A nested OpenCode inherits the receipt, never the claim.
             nested = subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "lists": {OTHER: [other]},
-                                    "tick": True}) + "\n", capture_output=True, text=True, timeout=30)
+                                    "release": [], "tick": True}) + "\n", capture_output=True, text=True, timeout=30)
             self.assertEqual(nested.stdout, "ok\n", nested.stderr)
             self.assertEqual(self.look(CLIPPED)["word"], "working")
 
