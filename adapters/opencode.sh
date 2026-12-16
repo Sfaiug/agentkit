@@ -661,7 +661,8 @@ except (ValueError, RecursionError):
         else
           $reading + {meters: ((try meters($p)) // [])}
             + (($p.planName | plan) // ($p.planCode | plan) // {})
-        end' <<<"$1" 2>/dev/null) || return
+        end
+      | if ($p.expired | type) == "boolean" then .expired = $p.expired else del(.expired) end' <<<"$1" 2>/dev/null) || return
     reading=$result
     jq -ce 'select(.none or (.meters | length > 0))' <<<"$reading" && exit 0
   }
