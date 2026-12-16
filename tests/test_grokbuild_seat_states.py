@@ -91,6 +91,11 @@ class SeatStates(GrokSandbox):
         for kind, state in (("held", "working"), ("", "at_prompt")):
             with self.subTest(kind=kind):
                 self.assertEqual(watch.hook_state("grokbuild", dict(stop, kind=kind))[0], state)
+        failed = dict(stop, event="StopFailure")
+        self.assertEqual(watch.hook_state("grokbuild", failed)[:2],
+                         ("working", "StopFailure/background"))
+        self.assertIn("StopFailure/background", watch.marked_events("grokbuild", "failed"))
+        self.assertIn("StopFailure/background", watch.marked_events("grokbuild", "background"))
 
     def test_the_draft_is_the_composer_s_own_text(self):
         # under the first Esc's own key hint, and under a slash command's dropdown, a picker

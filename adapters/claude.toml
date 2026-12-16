@@ -136,8 +136,15 @@ name = "Stop"
 state = "at_prompt"
 
 # A turn that fails on an API error, a spent usage limit among them, ends with StopFailure in
-# place of Stop (2.1.305): the turn is over, and `failed` has its look settle the seat's
-# account first (`watch.hook_look`).
+# place of Stop (2.1.305): the turn is over (or waiting on background work still in flight, as
+# Stop does), and `failed` has its look settle the seat's account first (`watch.hook_look`).
+[[hooks.event]]
+name = "StopFailure"
+state = "working"
+kinds = ["background"]
+background = true
+failed = true
+
 [[hooks.event]]
 name = "StopFailure"
 state = "at_prompt"

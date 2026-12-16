@@ -108,7 +108,15 @@ state = "at_prompt"
 name = "StopCancelled"
 state = "at_prompt"
 
-# `failed`: the turn ended on an error, so its look settles the seat's account first
+# `failed`: the turn ended on an error (with or without background work still in flight), so its
+# look settles the seat's account first
+[[hooks.event]]
+name = "StopFailure"
+state = "working"
+kinds = ["background"]
+background = true
+failed = true
+
 [[hooks.event]]
 name = "StopFailure"
 state = "at_prompt"
