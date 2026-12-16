@@ -351,7 +351,7 @@ with tempfile.TemporaryDirectory(prefix=".ak-test-usage-fresh-", dir=config.REPO
     paid = stack.enter_context(patch.object(muse_usage, "fresh", side_effect=lambda:
         muse_usage.result([meter("weekly", 100)])))
     probe_cache = config.STATE / "usage-meta-probe.json"
-    muse_usage.save(probe_cache, muse_usage.result([meter("weekly", 40)]))
+    muse_usage.save(probe_cache, muse_usage.result([meter("weekly", 40)], measured_at=now[0]))
     probe_before = probe_cache.read_bytes()
     cache = config.STATE / "usage.json"
     cache.write_text(json.dumps({"fetched_at": now[0] - 8 * 3600, "providers": {

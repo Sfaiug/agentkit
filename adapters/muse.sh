@@ -365,10 +365,11 @@ usage)
     if [ -n "$mtime" ] && jq -e --argjson now "$now" --argjson age "$((now - mtime))" \
         '[.meters[]? | select((.resets_at // 0) > $now and (.window_secs // 0) > $age)] | length > 0' \
         "$QUOTA" >/dev/null 2>&1; then
-      # an account's answer names it, so the record it came from is the one that dates it
-      jq -c --argjson now "$now" --argjson age "$((now - mtime))" --arg account "$ACCOUNT" \
+      # Its time, taken before these bytes: a refusal recorded in between is dated older, never
+      # newer, and no date the turn wrote into its report stands.
+      jq -c --argjson now "$now" --argjson age "$((now - mtime))" --argjson at "$mtime" \
         '.meters |= map(select((.resets_at // 0) > $now and (.window_secs // 0) > $age))
-         | if $account == "" then . else .account = $account end' "$QUOTA"
+         | .measured_at = $at' "$QUOTA"
       exit 0
     fi
     # Past its window the record would be read straight back by the probe helper below,

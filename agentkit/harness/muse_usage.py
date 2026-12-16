@@ -272,7 +272,8 @@ def fresh():
 
 
 def result(meters=None, error=None, **said):
-    """What the probe prints; `said` is what else its answer said: a frame's `plan`."""
+    """What the probe prints; `said` is what else its answer said: a frame's `plan`, and
+    `measured_at`, when what it read was read."""
     return {"provider": "meta", "meters": meters or [],
             "error": "unknown: " + error if error else None, **said}
 
@@ -309,20 +310,24 @@ def cached():
     with (state / f"{STEM}-probe.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = time.time()
-        recorded = read(state / f"{STEM}.json")
-        meters = [m for m in recorded.get("meters", []) if m.get("resets_at", 0) > now]
+        quota = state / f"{STEM}.json"
+        try:
+            # Its time before its bytes: a refusal recorded in between is dated older, never newer.
+            recorded_at = quota.stat().st_mtime
+        except OSError:
+            recorded_at = None
+        meters = [m for m in read(quota).get("meters", []) if m.get("resets_at", 0) > now]
         if meters:
-            return result(meters)
+            return result(meters, measured_at=recorded_at)
         data = read(cache)
         if (0 <= now - data.get("fetched_at", 0) < CACHE_TTL
                 and isinstance(data.get("meters"), list)):
             data.pop("fetched_at")
-            data.pop("started_at", None)
             return data
         save(cache, result(error="Muse usage probe did not complete within its budget"))
-        data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        save(cache, {**data, "started_at": now})
+        data = {**fresh(), "measured_at": now}
+        save(cache, data)
         return data
 
 
@@ -334,5 +339,4 @@ if __name__ == "__main__":
         data = cached()
     except Exception:
         data = result(error="Muse usage probe failed")
-    # an account's answer names it, so agentkit/harness/muse.py dates it from its own files
-    print(json.dumps({**data, "account": ACCOUNT} if ACCOUNT else data))
+    print(json.dumps(data))

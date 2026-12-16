@@ -326,32 +326,14 @@ def record_turn(out, state_dir, account):
 
 
 def usage_extra(out, data, state_dir):
-    """Muse's adapter strips its probe timestamp.
+    """Muse's adapter answers from its cache and its quota record, so the ask's time is not its
+    age: the answer says when it was measured, and one that does not stays unmeasured.
 
-    Match the source before carrying its age into the snapshot; an unidentifiable response must
-    not look newly measured.  `out["fetched_at"]` is already None -- `[usage] strips_timestamp`
-    -- so a response nothing here recognises stays unmeasured.  An account's response names it,
-    and is matched against that account's files alone.
+    `out["fetched_at"]` is already None -- `[usage] strips_timestamp`.  The date travels in the
+    answer itself, as files read after it may already hold a newer one.
     """
     from .. import usage   # here, not at the top: usage is what calls this
-    account = data.get("account")
-    stem = _stem(account if isinstance(account, str) else "")
-    no_frame = object()  # A frame with an unknown tier has an explicit null plan.
-    for filename in (f"{stem}.json", f"{stem}-probe.json"):
-        path = state_dir / filename
-        try:
-            cached = json.loads(path.read_text())
-            if (cached.get("meters") == data.get("meters")
-                    and cached.get("error") == data.get("error")
-                    and cached.get("plan", no_frame) == data.get("plan", no_frame)):
-                if filename == f"{stem}.json":
-                    out["fetched_at"] = path.stat().st_mtime
-                else:
-                    started = cached.get("started_at", cached.get("fetched_at"))
-                    out["fetched_at"] = usage._number(started)
-                break
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+    out["fetched_at"] = usage._number(data.get("measured_at"))
 
 
 def usage_recorded(state_dir, now):
