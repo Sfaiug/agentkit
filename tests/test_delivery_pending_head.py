@@ -28,13 +28,15 @@ class PendingHead(HealthAfterMerge):
             return self.views.pop(0) if self.views else (None, "no view queued")
         return super().github(cwd, *args, **_kw)
 
-    def pending(self, health="exit 0", deployed="exit 0", delivery=True, target="origin/main"):
+    def pending(self, health="exit 0", deployed="exit 0", delivery=True, target="origin/main",
+                name="run-a", age=600, pr=PR, recorded=False):
         """A merged receipt without `merge_sha`, recording `delivery_sha` unless legacy."""
         sha = self.declare(health, deployed)
-        directory = self.merged(sha)
+        directory = self.merged(sha, name=name, age=age)
         with record.record(directory) as current:
             current.pop("merge_sha")
-            current["target"] = target
+            current.update(pr=pr, target=target,
+                           **(watch.merge_record(self.repo, sha) if recorded else {}))
             if delivery:
                 current["delivery_sha"] = sha
         return directory, sha
@@ -44,18 +46,16 @@ class PendingHead(HealthAfterMerge):
                 "headRefOid": head, "baseRefName": base}, ""
 
     def assert_unconfirmed(self, directory):
-        st = record.read_state(directory)
-        row = history.get(directory.name)
+        st, row = record.read_state(directory), history.get(directory.name)
         for key in ("merge_sha", "live_at", "deployed_at", "deployed_passed", "health_failures"):
             self.assertNotIn(key, st)
-        self.assertIsNone(row["merge_sha"])
-        self.assertIsNone(row["live_at"])
-        self.assertEqual(row["broke_after_merge"], "")
+        self.assertEqual((row["merge_sha"], row["live_at"], row["broke_after_merge"]), (None, None, ""))
 
     def test_after_merge_sha_reads_matching_unconfirmed_legacy_and_confirmed(self):
         delivery, merged, other = "a" * 40, "b" * 40, "c" * 40
         state = {"pr": PR, "delivery_sha": delivery, "target": "origin/main"}
-        self.views = [self.match(merged, delivery)]
+        good = self.match(merged, delivery)[0]
+        self.views = [(good, "")]
         self.assertEqual(watch.after_merge_sha(PR, state, self.logs.append), merged)
         self.assertEqual(self.api.call_args.args[1:], FULL_FIELDS)
 
@@ -64,25 +64,17 @@ class PendingHead(HealthAfterMerge):
             ("wrong target", self.match(merged, delivery, base="release")),
             ("open", self.match(merged, delivery, state="OPEN")),
             ("closed", self.match(merged, delivery, state="CLOSED")),
-            ("null commit", ({"mergeCommit": None, "state": "MERGED",
-                              "headRefOid": delivery, "baseRefName": "main"}, "")),
+            ("null commit", ({**good, "mergeCommit": None}, "")),
             ("empty commit", self.match("   ", delivery)),
             ("symbolic ref", self.match("HEAD", delivery)),
             ("abbreviated oid", self.match(merged[:12], delivery)),
-            ("missing state", ({"mergeCommit": {"oid": merged},
-                                "headRefOid": delivery, "baseRefName": "main"}, "")),
-            ("missing head", ({"mergeCommit": {"oid": merged}, "state": "MERGED",
-                               "baseRefName": "main"}, "")),
-            ("missing base", ({"mergeCommit": {"oid": merged}, "state": "MERGED",
-                               "headRefOid": delivery}, "")),
-            ("missing commit", ({"state": "MERGED", "headRefOid": delivery,
-                                 "baseRefName": "main"}, "")),
+            ("null oid", self.match("0" * 40, delivery)),
+            *((f"missing {field}", ({k: v for k, v in good.items() if k != field}, ""))
+              for field in ("state", "headRefOid", "baseRefName", "mergeCommit")),
             ("gh error", (None, "GitHub unavailable")),
             ("non-dict", (["bad"], "")),
-            ("bad commit shape", ({"mergeCommit": merged, "state": "MERGED",
-                                   "headRefOid": delivery, "baseRefName": "main"}, "")),
-            ("non-str oid", ({"mergeCommit": {"oid": 7}, "state": "MERGED",
-                              "headRefOid": delivery, "baseRefName": "main"}, "")),
+            ("bad commit shape", ({**good, "mergeCommit": merged}, "")),
+            ("non-str oid", ({**good, "mergeCommit": {"oid": 7}}, "")),
         ]
         for label, reply in bad:
             with self.subTest(label=label):
@@ -120,28 +112,29 @@ class PendingHead(HealthAfterMerge):
             self.match(other_merge, delivery, state="OPEN"),
             self.match("HEAD", delivery),
             self.match(real_merge[:12], delivery),
+            self.match("0" * 40, delivery),
             self.match(real_merge, delivery),
         ]
-        for offset in (0, 60, 120, 180, 240, 300):
+        for offset in (0, 60, 120, 180, 240, 300, 360):
             self.tick(NOW + offset)
             self.probes.assert_not_called()
             self.assert_unconfirmed(directory)
             self.assertEqual(self.lines, [])
             self.launch.assert_not_called()
-        self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 6)
+        self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 7)
 
-        self.tick(NOW + 360)
+        self.tick(NOW + 420)
         st = record.read_state(directory)
         row = history.get(directory.name)
         self.assertEqual((st["merge_sha"], st["live_at"], st["deployed_at"], st["deployed_passed"]),
-                         (real_merge, NOW + 360, NOW + 360, True))
-        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + 360))
+                         (real_merge, NOW + 420, NOW + 420, True))
+        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + 420))
         self.assertEqual([call.args[1:3] for call in self.probes.call_args_list],
                          [(real_merge, "exit 0"), (real_merge, "exit 0")])
-        self.assertEqual(self.api.call_count, 7)
+        self.assertEqual(self.api.call_count, 8)
 
-        self.tick(NOW + 420)
-        self.assertEqual(self.api.call_count, 7)   # confirmed merge_sha needs no extra remote call
+        self.tick(NOW + 480)
+        self.assertEqual(self.api.call_count, 8)   # confirmed merge_sha needs no extra remote call
 
     def test_dry_run_respects_pending_and_matching_deliveries(self):
         directory, delivery = self.pending(deployed=None)
@@ -160,43 +153,66 @@ class PendingHead(HealthAfterMerge):
         self.assertTrue(any("would check" in line for line in self.logs), self.logs)
 
     def test_unconfirmed_revision_earns_no_handback_or_rollback(self):
-        directory, delivery = self.pending(health="exit 1", deployed="exit 0")
-        with record.record(directory) as current:
-            current.update(watch.merge_record(self.repo, delivery))
+        directory, delivery = self.pending(health="exit 1", deployed="exit 0", recorded=True)
         (self.repo / "other.txt").write_text("other revision\n")
         self.git("add", "other.txt")
         other_merge = self.declare("exit 1", "exit 0")
-        self.views = [
-            self.match(other_merge, "9" * 40),
-            self.match(other_merge, "9" * 40),
-            self.match(other_merge, delivery, base="release"),
-            self.match(other_merge, delivery, base="release"),
-        ]
+        self.views = [self.match(other_merge, "9" * 40)] * 2 + [self.match(other_merge, delivery, base="release")] * 2
         for offset in (0, 151, 302, watch.AFTER_MERGE_WINDOW + 1):
             self.tick(NOW + offset)
         self.probes.assert_not_called()
         self.launch.assert_not_called()
-        self.assertEqual(self.lines, [])
-        self.assertEqual(self.state["after_merge"], {})
+        self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.assert_unconfirmed(directory)
 
     def test_unconfirmed_newer_release_does_not_suppress_confirmed_main_handback(self):
-        old = self.declare("exit 1")
-        self.merged(old, age=watch.AFTER_MERGE_WINDOW - 1)
-        head = self.declare("echo health unavailable; exit 1", "exit 1")
-        pending = self.merged(head, name="run-b", age=watch.AFTER_MERGE_WINDOW - 2)
+        self.merged(self.declare("exit 1"), age=watch.AFTER_MERGE_WINDOW - 1)
+        pending, head = self.pending(health="echo health unavailable; exit 1", deployed="exit 1",
+                                     name="run-b", age=watch.AFTER_MERGE_WINDOW - 2, pr=PR[:-1] + "8", recorded=True)
         self.git("commit", "--allow-empty", "-qm", "Merge to release")
-        release = self.git("rev-parse", "HEAD")
-        with record.record(pending) as current:
-            current.pop("merge_sha")
-            current.update(pr=PR[:-1] + "8", delivery_sha=head, **watch.merge_record(self.repo, head))
-        self.views = [self.match(release, head, base="release")] * 3
+        self.views = [self.match(self.git("rev-parse", "HEAD"), head, base="release")] * 5
         for elapsed in (0, 1, 2, 60, watch.AFTER_MERGE_WINDOW + 5):
             self.tick(NOW + elapsed)
         self.assertEqual((len(self.lines), history.get("run-a")["broke_after_merge"]), (1, "health"))
         self.assertIn(PR, self.lines[0][1])
-        self.assertEqual(self.api.call_count, 2)   # unconfirmed delivery let go past its window
         self.assert_unconfirmed(pending)
+
+    def test_late_confirmation_opens_deployment_window(self):
+        directory, head = self.pending(age=watch.AFTER_MERGE_WINDOW - 1, recorded=True)
+        self.git("commit", "--allow-empty", "-qm", "Merge queued delivery")
+        merged = self.git("rev-parse", "HEAD")
+        self.views = [({"state": "OPEN", "headRefOid": head, "baseRefName": "main",
+                        "mergeCommit": None}, ""), self.match(merged, head)]
+        for offset in (0, 60, 120):
+            self.tick(NOW + offset)
+            if offset == 0:
+                self.probes.assert_not_called()
+        st, row = record.read_state(directory), history.get(directory.name)
+        self.assertEqual((self.api.call_count, st["merge_sha"], st["deployed_at"], st["live_at"],
+                          row["merge_sha"], row["live_at"]),
+                         (2, merged, NOW + 60, NOW + 120, merged, NOW + 120))
+
+    def test_lookup_timeout_waits_and_keeps_active_episode(self):
+        for newer_health, notified_first in (("exit 0", False), ("echo outage; exit 1", True)):
+            with self.subTest(notified_first=notified_first):
+                self.setUp()
+                old = self.merged(self.declare("echo older; exit 1"), age=watch.AFTER_MERGE_WINDOW - 1)
+                self.tick(NOW)
+                if notified_first:
+                    self.tick(NOW + 1)
+                new, head = self.pending(health=newer_health, deployed=None, name="run-b",
+                                         age=-2 if notified_first else 0, pr=PR[:-1] + "8", recorded=True)
+                self.git("commit", "--allow-empty", "-qm", "Merge queued delivery")
+                self.views = [(None, "gh timed out"), self.match(self.git("rev-parse", "HEAD"), head)]
+                t = NOW + (2 if notified_first else 1)
+                self.tick(t)
+                self.tick(t + 60)
+                if notified_first:
+                    self.tick(t + watch.AFTER_MERGE_WINDOW)
+                    self.assertEqual((len(self.lines), history.get(new.name)["broke_after_merge"]), (1, ""))
+                else:
+                    self.assertEqual(record.read_state(new)["live_at"], t + 60)
+                    self.assertEqual((self.lines, history.get(old.name)["broke_after_merge"]), ([], ""))
 
     def test_follower_shared_read_waits_for_exact_match_before_probing(self):
         directory, delivery = self.pending(health="exit 0", deployed=None)

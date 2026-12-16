@@ -9958,11 +9958,11 @@ def after_merge_target(run_state):
     return target.removeprefix("origin/") or "main"
 
 
-def after_merge_sha(pr_url, run_state, log):
+def after_merge_sha(pr_url, run_state, log, *, verdict=None):
     """The merge commit to follow: the record's own, else the PR's on GitHub, else None.
 
-    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a full commit OID when
-    GitHub reports `MERGED` for that exact head and `after_merge_target`. A `gh` that cannot
+    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a full nonzero commit OID
+    when GitHub reports `MERGED` for that exact head and `after_merge_target`. A `gh` that cannot
     confirm costs this tick for this run, never a notice: the next tick asks again.
     """
     if sha := run_record.merge_sha(run_state):
@@ -9975,12 +9975,21 @@ def after_merge_sha(pr_url, run_state, log):
     if isinstance(data, dict) and isinstance(data.get("mergeCommit"), dict):
         oid = data["mergeCommit"].get("oid")
     if delivery:
-        if (isinstance(oid, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
-                and data.get("state") == "MERGED"
-                and data.get("headRefOid") == delivery
-                and data.get("baseRefName") == after_merge_target(run_state)):
-            return oid
-        if not why and isinstance(data, dict):
+        if isinstance(data, dict) and not why:
+            state, head, base = data.get("state"), data.get("headRefOid"), data.get("baseRefName")
+            target = after_merge_target(run_state)
+            if (state == "MERGED" and head == delivery and base == target
+                    and isinstance(oid, str)
+                    and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
+                    and oid.strip("0")):
+                return oid
+            if verdict is not None:
+                if state == "OPEN":
+                    verdict.append("pending")
+                elif state == "CLOSED" or (state == "MERGED" and (
+                        isinstance(head, str) and head.strip() and head != delivery
+                        or isinstance(base, str) and base.strip() and base != target)):
+                    verdict.append("ignored")
             return None
     elif isinstance(oid, str) and oid.strip():
         return oid.strip()
@@ -10206,9 +10215,7 @@ def after_merge_checks(state, dry_run, log, now=None):
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
         if (not after_merge_window(st, now) and "output" not in (st.get("health") or {})
-                and not st.get("live_at")
-                and not (st.get("deployed") and (run_record.merge_sha(st)
-                                                 or not run_record.text(st, "delivery_sha")))):
+                and not st.get("live_at") and not st.get("deployed")):
             continue
         pr_url = st.get("pr")
         if not isinstance(pr_url, str) or not pr_url:
@@ -10240,13 +10247,11 @@ def after_merge_checks(state, dry_run, log, now=None):
                 statuses.append((finished, name, run_dir, st, st.get("merge_sha"), pr_url,
                                  "passed", None, None))
                 continue
-            sha = after_merge_sha(pr_url, st, log)
+            verdict = []
+            sha = after_merge_sha(pr_url, st, log, verdict=verdict)
             if sha is None:
-                # An unconfirmed pending delivery has not merged onto target, so it must not
-                # block an older confirmed failure notice as an unreadable newer merge.
-                if not run_record.text(st, "delivery_sha"):
-                    statuses.append((finished, name, run_dir, st, None, pr_url,
-                                     "unknown", None, None))
+                statuses.append((finished, name, run_dir, st, None, pr_url,
+                                 verdict[0] if verdict else "unknown", None, None))
                 continue
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
