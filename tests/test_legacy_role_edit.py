@@ -1,0 +1,87 @@
+"""A partial edit of the default roles on a config.toml that still holds legacy [tiers] keeps the
+team those tiers meant, and writes it by the names seats took, in a real file under a throwaway
+HOME. Offline."""
+
+import json
+import re
+import tomllib
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config
+from agentkit.role_choices import FIELD, marked
+
+
+def _model(name):
+    return {"harness": "echo", "model": f"acme-{name}", "effort": "high", "provider": "acme"}
+
+
+class LegacyRoleEdit(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.path = config.HOME / config.CONFIG_NAME
+        # only the kept listing answers: a live one would ask a harness
+        self.stack.enter_context(patch.object(config, "catalog", side_effect=AssertionError))
+        kept = config._kept("echo") / f"{config.DEFAULT_ACCOUNT}.json"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps({"models": [
+            {"id": f"acme-{name}", "efforts": ["high"]} for name in ("one", "two", "three")]}))
+
+    def write_tiers(self, a, b, names=("one", "two", "three")):
+        self.path.write_text(config.dump({
+            "models": {name: _model(name) for name in names}, "providers": {"acme": {}},
+            "tiers": {"A": a, "B": b, "pace_margin": 7}}))
+
+    def assert_saved(self, want):
+        """The file holds `want` and the margin where the tiers were, and reads back as it."""
+        saved = tomllib.loads(self.path.read_text())
+        self.assertNotIn("tiers", saved)
+        self.assertEqual((saved["pace_margin"], saved["defaults"]), (7, want))
+        reopened = config.load()
+        self.assertEqual((reopened["pace_margin"], reopened["defaults"]), (7, want))
+
+    def reintroduce(self, *names):
+        saved = tomllib.loads(self.path.read_text())
+        saved["models"].update({name: _model(name) for name in names})
+        self.path.write_text(config.dump(saved))
+
+    def test_changing_reviewers_keeps_the_legacy_orchestrator_and_builders(self):
+        for b, builders in ((["two", "three"], ["two"]),
+                            (["three"], ["one"]),           # the first model, as load reads it
+                            (["removed", "two", "three"], ["two"])):
+            self.write_tiers(["three"], b)
+            config.save(config.load(), {"reviewers": ["one"]})
+            want = {"orchestrator": "three", "workers": builders, "reviewers": ["one"]}
+            self.assert_saved(want)
+            self.reintroduce("removed")
+            self.assertEqual(config.load()["defaults"], want)
+
+    def test_a_caller_holding_only_settings_takes_the_team_from_the_file(self):
+        for a, b, orchestrator, builder in ((["two"], ["two"], "two", "one"),
+                                            (["former"], ["removed"], "one", "one"),  # none offered
+                                            (["former"], ["removed", "two"], "one", "two")):
+            self.write_tiers(a, b, names=("one", "two"))
+            choice = {"executor": {builder: ["high"]}}
+            config.save({"max_runs": 3}, {FIELD: choice})
+            want = {"orchestrator": orchestrator, "workers": [builder], FIELD: choice}
+            self.assert_saved(want)
+            self.reintroduce("former", "removed")    # a retired name never comes back
+            reopened = config.load()
+            self.assertEqual(reopened["defaults"], want)
+            self.assertEqual(marked(reopened, reopened["defaults"], "executor"), choice["executor"])
+
+    def test_malformed_tiers_are_still_refused_where_they_are_written(self):
+        where = f"^{re.escape(str(self.path))}: \\[defaults\\]"
+        for a, b in (([1], ["two"]), (["one"], ["two", "two"])):
+            self.write_tiers(a, b)
+            before = self.path.read_bytes()
+            for refused in (config.load,
+                            lambda: config.save({"max_runs": 3}, {FIELD: {"executor": {}}})):
+                with self.assertRaisesRegex(config.Error, where):
+                    refused()
+            self.assertEqual(self.path.read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
