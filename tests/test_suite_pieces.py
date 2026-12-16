@@ -377,29 +377,20 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(self.flaky, ["a"])
         self.assertIn("original failure", text)
 
-    def test_interruption_or_missing_coverage_leaves_the_ordinary_repeat_due(self):
+    def test_an_inconclusive_early_attempt_leaves_the_ordinary_repeat_due(self):
         launch = BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")
-        for repeat, exit_code in ((-15, -15), (143, 143), (126, 126), ("wrong", 0),
-                                  (launch, None), ("silence", None)):
-            with self.subTest(repeat=repeat):
+        for repeat, exits in ((-15, [-15]), (143, [143]), (126, [126]), ("wrong", [0]),
+                              (launch, [None]), ("silence", [None]), (gate.SUITE_BUSY, [])):
+            with self.subTest(repeat=repeat), patch.object(gate, "busy_turn", return_value=0) as busy:
                 code, text = self.local_split(repeat)
+                self.assertEqual(busy.call_count, int(repeat == gate.SUITE_BUSY))
                 self.assertEqual(self.calls[2], "alone")
                 self.assertEqual(self.calls[-2:], ["alone", "1/4"])
-                self.assertEqual(self.raw["1/4"], [1, exit_code, 0, 0])
+                self.assertEqual(self.raw["1/4"], [1, *exits, 0, 0])
                 self.assertEqual(code, 0, text)
                 self.assertEqual(self.confirmed, {})
                 self.assertEqual(self.flaky, ["a"])
                 self.assertIn("original failure", text)
-
-    def test_busy_gives_back_the_turn_before_the_ordinary_repeat(self):
-        with patch.object(gate, "busy_turn", return_value=0) as busy:
-            code, text = self.local_split(gate.SUITE_BUSY)
-        busy.assert_called_once()
-        self.assertEqual(self.calls[2], "alone")
-        self.assertEqual(self.calls[-2:], ["alone", "1/4"])
-        self.assertEqual(self.raw["1/4"], [1, 0, 0])
-        self.assertEqual(self.flaky, ["a"])
-        self.assertEqual(code, 0, text)
 
     def test_only_one_repeat_gets_a_turn_ahead_of_waiting_pieces(self):
         # Another suite holds the second turn for the entire split.

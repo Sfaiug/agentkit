@@ -91,9 +91,10 @@ class ASuiteReturnsTurnsItHasNoPieceFor(unittest.TestCase):
 
     def test_a_red_piece_reruns_its_tests_on_the_turn_the_suite_keeps_after_the_others_end(self):
         self.start(RED)
-        self.release(1, 2, 3)
+        # Fail piece 1 once no waiting piece can lend its turn to an early retry.
+        self.release(2, 3, 4)
         self.until(lambda: len(self.started()) == 6, "every piece started")
-        self.release(4, 5)
+        self.release(1, 5)
         held = []
 
         def taken():
@@ -101,7 +102,7 @@ class ASuiteReturnsTurnsItHasNoPieceFor(unittest.TestCase):
                 held.append(turn)
             self.assertLess(len(held), 3, "the suite kept no turn for its reruns")
             return len(held)
-        self.until(lambda: taken() == 2, "the turns of pieces 4/6 and 5/6 given back")
+        self.until(lambda: taken() == 2, "the turns of pieces 1/6 and 5/6 given back")
         self.assertNotIn(("alone", ""), self.line.runs(), "piece 1/6's tests reran before 6/6 ended")
         self.release(6)
         self.until(lambda: taken() and ("alone", "") in self.line.runs(),
