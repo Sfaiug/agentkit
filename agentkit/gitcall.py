@@ -8,6 +8,7 @@ The run's child environment, depth and logger live here too, as every leaf start
 """
 
 import codecs
+import errno
 import fcntl
 import hashlib
 import json
@@ -620,7 +621,23 @@ def reviewer_checkout(wt, out_dir, log):
                     if entry.is_dir(follow_symlinks=False):
                         copy_files(Path(entry.path), target)
                     elif entry.is_file(follow_symlinks=False) or entry.is_symlink():
-                        shutil.copy2(entry.path, target, follow_symlinks=False)
+                        try:
+                            shutil.copy2(entry.path, target, follow_symlinks=False)
+                        except OSError:
+                            # Remove any partial bytes written before copy2 failed; retry once
+                            # on a transient unlink error and never swallow a leftover partial file.
+                            for attempt in range(2):
+                                try:
+                                    target.unlink(missing_ok=True)
+                                    break
+                                except OSError as exc:
+                                    if exc.errno in (errno.ENAMETOOLONG, errno.ENOTDIR):
+                                        break
+                                    if attempt:
+                                        raise config.Error(
+                                            f"could not remove partial review file {target}: {exc}"
+                                        ) from exc
+                            raise
                     else:
                         log(f"WARN skipped {entry.path} in review checkout: not a regular file or link")
                 except FileNotFoundError:
