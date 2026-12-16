@@ -86,12 +86,12 @@ class HelperCost(unittest.TestCase):
         self.assertEqual(self.piece("2-4", "echo red >&2; exit 1"), (1, "", "red\n", ["cost"]))
         oom = 'echo "oom_kill 1" >"$CGROUP/memory.events"'
         self.assertEqual(self.piece("3-4", oom),
-                         (254, "", "ak helper: the VM ran out of memory\n", []))
+                         (254, "", "ak helper: the VM ran out of memory\n", ["cost"]))
         # the record's own writer killed for memory is no kill of the piece's
         self.assertEqual(self.piece("4-4", dd=f'{oom}; kill -KILL $$'), (0, "", "", []))
         self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").read_text(), LINE)
         self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").stat().st_mode & 0o777, 0o644)
-        self.assertEqual(helper.finish(self.away), {"1/4": USED, "2/4": USED})
+        self.assertEqual(helper.finish(self.away), {"1/4": USED, "2/4": USED, "3/4": USED})
         self.assertFalse((self.root / "k1").exists())
 
     def test_a_box_without_its_own_bounded_readings_counts_nothing(self):
@@ -137,8 +137,9 @@ class HelperCost(unittest.TestCase):
         (self.out("2-5") / "cost").symlink_to(self.root / "k1/ak-k1-1-9.out/cost")
         (self.out("3-5") / "cost").mkdir()
         (self.out("1-2", name="k2") / "cost").write_text(LINE)    # another suite's, in this one
-        (self.out("1-2", key="k2") / "cost").write_text(LINE)     # and in its own
+        (self.out("1-2", key="k2") / "cost").write_text("1 2 3\n")    # and in its own, linked
         (self.root / "k1/ak-k1-4-5.out").symlink_to(self.root / "k2/ak-k2-1-2.out")
+        (self.root / "k1/ak-k1-1-9.out.cost").symlink_to(self.root / "k2/ak-k2-1-2.out")
         remote, replies = helper._remote, []
 
         def told(*args, **kwargs):
@@ -155,7 +156,8 @@ class HelperCost(unittest.TestCase):
             "1-3 657713178 589156352 4294967296", "2-3 657713178 6878662656 6878658560",
             "4-3 0 589156352 6878658560"]))
         self.assertFalse((self.root / "k1").exists())
-        self.assertTrue((self.root / "k2/ak-k2-1-2.out/cost").exists())
+        self.assertEqual(os.listdir(self.root / "k2/ak-k2-1-2.out"), ["cost"])
+        self.assertEqual((self.root / "k2/ak-k2-1-2.out/cost").read_text(), "1 2 3\n")
 
     def test_a_reply_that_failed_is_cut_or_names_a_shard_twice_counts_nothing_of_it(self):
         (self.out("2-2") / "cost").write_text(LINE)
