@@ -10,7 +10,7 @@ import tty
 import unittest
 from unittest.mock import Mock, patch
 
-from fixtures.seats import LINE, NOW, REPO, SEAT, Seats
+from fixtures.seats import LINE, NOW, REPO, SEAT, Seats, reads_cursor
 from agentkit import config, orch, watch
 
 
@@ -44,7 +44,7 @@ class UnreadPane(Seats):
         if args[-1] == "#{pane_id}\t#{pane_pid}":
             return 1, ""      # no pane named: keys go to the seat's current one
         self.assertEqual(args[args.index("-t") + 1], f"={self.seat['name']}:")
-        if args[-1] == "#{cursor_y}" or args[0] == "capture-pane":
+        if reads_cursor(args) or args[0] == "capture-pane":
             return super().tmux(*args, **kwargs)
         if args[0] == "display-message":
             self.assertEqual(args, ("display-message", "-p", "-t",

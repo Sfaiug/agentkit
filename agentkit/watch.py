@@ -4644,13 +4644,36 @@ def pane_unread(session):
     return False
 
 
+def pane_cursor(session):
+    """That seat's pane and its terminal cursor as tmux holds them at one moment: `(rows, shown,
+    row)` -- the pane's rows, split where tmux ends one and none else, whether the cursor shows,
+    and the row of those it is on -- or None where tmux does not give both.  One request, as
+    two would let a terminal resized between them put the cursor of one screen on the rows of
+    another.  A framed record of the cursor and the pane's height comes before the rows and
+    again after them, every row between kept in its place, blank ones at either end too: a
+    hook tmux runs between a sequence's commands can print or resize, and then the records
+    differ or the rows number other than that height; and one record alone, read off an end,
+    takes a row where tmux leaves it blank."""
+    pane, record = _pane(session), "<cursor #{cursor_flag} #{cursor_y} #{pane_height}>"
+    said = ("display-message", "-p", "-t", pane, record)
+    rc, out = orch.tmux_out(*said, ";", "capture-pane", "-p", "-t", pane, ";", *said,
+                            socket=orch.seat_socket(session), rows=True)
+    first, *rows = out.split("\n")
+    read = re.fullmatch(r"<cursor ([01]) ([0-9]+) ([0-9]+)>", first)
+    if not (rc == 0 and read and rows[-1:] == [first]
+            and int(read[2]) < int(read[3]) == len(rows) - 1):    # a row on the pane, all its rows
+        return None
+    return rows[:-1], read[1] == "1", int(read[2])
+
+
 def off_composer(session):
     """Is that seat's terminal cursor outside its composer's box, of a harness keeping it there
     while keys go there (`[screen] cursor`): one opening a dialog moves it into the dialog, and
     a key sent then goes into the dialog's search, Enter picking one of its rows.  The box is
-    the bottom run of rows its `composer` pattern names, read off the same pane as the cursor;
+    the bottom run of rows its `composer` pattern names, read with the cursor (`pane_cursor`);
     a dialog drawn inside that box itself, in a pane too short for it to clear the box, is not
-    told apart.  A cursor or pane that cannot be read is outside."""
+    told apart.  A cursor or pane that cannot be read is outside, and so is a hidden cursor,
+    which shows no field taking keys, wherever it stands."""
     try:
         harness = seat_model(config.load(), session["name"])[0]
         chrome = screen(harness) if harness else {}
@@ -4658,16 +4681,14 @@ def off_composer(session):
         return False
     if not chrome.get("cursor") or not chrome["composer"]:
         return False
-    server, pane = orch.seat_socket(session), _pane(session)
-    rc, at = orch.tmux_out("display-message", "-p", "-t", pane, "#{cursor_y}", socket=server)
-    code, shown = orch.tmux_out("capture-pane", "-p", "-t", pane, socket=server, rows=True)
-    box = [chrome["composer"].fullmatch(row.strip()) is not None for row in shown.splitlines()]
-    if rc != 0 or code != 0 or not at.isdigit() or True not in box:
+    rows, shown, at = pane_cursor(session) or ([], False, 0)
+    box = [chrome["composer"].fullmatch(row.strip()) is not None for row in rows]
+    if not shown or True not in box:
         return True
     top = bottom = max(row for row, inside in enumerate(box) if inside)
     while top and box[top - 1]:
         top -= 1
-    return not top <= int(at) <= bottom
+    return not top <= at <= bottom
 
 
 def _send_enter(session, log):

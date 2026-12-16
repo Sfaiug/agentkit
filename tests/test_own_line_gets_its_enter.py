@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import REPO, Sandbox
-from fixtures.seats import cursor_row
+from fixtures.seats import cursor_read, reads_cursor
 from fixtures.tick import only_passes
 from agentkit import config, orch, watch
 
@@ -72,8 +72,8 @@ class OwnLineGetsItsEnter(Sandbox):
         self.pane = self.base.replace(empty, row.format(line)) if line else self.base
 
     def tmux(self, *args, **kwargs):
-        if args[-1] == "#{cursor_y}":
-            return 0, cursor_row(self.pane)
+        if reads_cursor(args):
+            return 0, cursor_read(self.pane)
         if args[0] == "capture-pane":
             return 0, self.pane
         self.assertEqual(args, ("send-keys", "-t", f"={SEAT}:", "Enter"))
