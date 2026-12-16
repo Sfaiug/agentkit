@@ -27,12 +27,13 @@ class FlakeOrigin(LanderFixture, unittest.TestCase):
             f"Tree `{second}` / `{c}`:\n- group.log",
             f"Tree `{second}` / `{a}`:\n- group.log",
         ])
-        for phrase in ("5 times within a week", "3 distinct tests across 2 candidate trees for origin/release",
+        for phrase in ("5 times within a week", "3 distinct tests across 2 observed trees",
+                       "can test origin/release directly or check candidates for it",
                        "may share unmerged changes", "cannot tell you what landed",
                        "whether the whole group passed or what caused the failures",
                        "Compare what passed alone with what failed in context",
                        "One passing repeat doesn't rule out a flake",
-                       "compare the candidate trees with origin/release",
+                       "compare the observed trees with origin/release",
                        "the fix belongs with that change", "Never adjust a healthy test",
                        "Never make them retry, skip them or loosen what they assert"):
             self.assertIn(phrase, task)
