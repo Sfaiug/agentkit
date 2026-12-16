@@ -2520,10 +2520,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     try:
                         result = attempt(shard, tests, turn=turn, speculative=True)
                         # Irreversible: the piece is red whatever its siblings end in, so this
-                        # landing check cannot pass and no piece waiting starts; a round's check
-                        # runs them all, for its fixer to see every failure.
+                        # landing check cannot pass and no piece waiting starts, its confirmed
+                        # tests kept whatever stops its later goes; a round's check runs them
+                        # all, for its fixer to see every failure.  Not once the suite's cgroup
+                        # ran out of memory: a runner may name a test the kernel killed.
                         if (blamed and result and result[0] and ran_to_end(result[0])
-                                and not cancel.is_set()):
+                                and not cancel.is_set() and measure.oom() <= measure.ooms):
+                            if confirmed is not None:
+                                confirmed[shard] = result[3]
                             pieces_left.stop()
                         return result
                     finally:

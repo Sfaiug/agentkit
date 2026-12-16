@@ -8,6 +8,7 @@ from contextlib import ExitStack
 import errno
 import fcntl
 from io import BytesIO
+import itertools
 import json
 import os
 from pathlib import Path
@@ -400,9 +401,54 @@ class SuitePieces(unittest.TestCase):
             with self.subTest(repeat=repeat), patch.object(gate, "busy_turn", return_value=0):
                 self.assertEqual(self.local_split(repeat, blamed=True)[0], 0)
                 self.assertEqual(self.calls[2], "alone")
-        # beside the target's own known red no early go runs, so its red waits for every piece
-        code, text = self.local_split(known=["other"], blamed=True)
+        # beside the target's own known red, failing again here, no early go runs
+        code, text = self.local_split(known=["a"], blamed=True)
         self.assertEqual((code, self.confirmed, self.calls[2]), (1, {"1/4": ["a"]}, "3/4"), text)
+        # nor stops its siblings once the suite's cgroup ran out of memory
+        ran_out = itertools.chain([0], itertools.repeat(1))     # past the suite's start
+        with patch.object(gate._SuiteMeasure, "oom", side_effect=ran_out):
+            code, text = self.local_split(blamed=True)
+        self.assertEqual((code, self.confirmed, self.calls[2]), (1, {"1/4": ["a"]}, "alone"), text)
+
+    def test_a_landing_check_keeps_the_red_that_started_no_more_pieces_past_a_later_stop(self):
+        # 2/4 hits the ceiling once 1/4's early go, failing again alone, started no more pieces:
+        # the red stays confirmed, though the ceiling ends the goes that would have kept it
+        slots = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(2)]
+        hold, stop = gate._GateHold(ExitStack(), slots), gate._Pieces.stop
+        sibling, closed = threading.Event(), threading.Event()
+        started, pieces, confirmed = [], {}, {}
+
+        def close(queue):
+            stop(queue)
+            closed.set()
+
+        def boxed(*_args, env, only, ran, failed, on_timeout, **_kw):
+            shard = "alone" if only else env["AK_SHARD"]
+            started.append(shard)
+            if shard == "2/4":
+                sibling.set()
+                self.assertTrue(closed.wait(10))
+                on_timeout("ceiling", 101)
+                return worker.TIMEOUT, "", True
+            if shard == "1/4":
+                self.assertTrue(sibling.wait(10))
+            if shard not in ("1/4", "alone"):
+                return 0, "", False
+            ran.append("a")
+            failed.append("a")
+            return 1, "", False
+
+        with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
+                patch.object(gate._Pieces, "stop", close), \
+                patch.object(host, "cpu_room", return_value=0), \
+                patch.object(worker, "boxed", boxed):
+            code, text, killed = gate.run_suite(
+                SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
+                pieces=pieces, confirmed=confirmed, blamed=True)
+        self.assertEqual((code, killed, sorted(started)), (1, True, ["1/4", "2/4", "alone"]))
+        self.assertEqual((pieces, confirmed), ({"1/4": 1, "2/4": None}, {"1/4": ["a"]}))
+        self.assertIn("not started, AK_SHARD=1/4's failed tests having failed again alone: "
+                      "AK_SHARD=3/4 AK_SHARD=4/4", text)
 
     def test_only_one_repeat_gets_a_turn_ahead_of_waiting_pieces(self):
         # Another suite holds the second turn for the entire split.
