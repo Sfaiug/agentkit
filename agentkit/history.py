@@ -1689,19 +1689,21 @@ def task_files(run_ids):
         with contextlib.closing(_connect(readonly=True)) as db:
             db.execute("BEGIN")  # One snapshot even when the selection needs several queries.
             limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
-            db.text_factory = bytes  # Decode each row strictly before JSON can guess its encoding.
+            # Read the stored bytes before SQLite can turn malformed UTF-16 into another path.
+            encoding = db.execute("PRAGMA encoding").fetchone()[0]
             for start in range(0, len(ids), limit):
                 batch = ids[start:start + limit]
                 for run, raw in db.execute(
-                        "SELECT run_id, task_files FROM runs WHERE typeof(task_files)='text' "
+                        "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
+                        "WHERE typeof(task_files)='text' "
                         f"AND run_id IN ({','.join('?' * len(batch))})", batch):
                     try:
-                        paths = json.loads(raw.decode())
+                        paths = json.loads(raw.decode(encoding))
                     except (ValueError, RecursionError):
                         continue
                     if isinstance(paths, list) and all(
                             isinstance(p, str) and p and "\0" not in p for p in paths):
-                        yield run.decode(), paths
+                        yield run, paths
     except (OSError, sqlite3.Error):
         return
 

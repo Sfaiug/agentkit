@@ -79,6 +79,22 @@ class CombinedEvidence(unittest.TestCase):
         check.assert_called_once()
         connect.assert_called_once_with(readonly=True)
 
+    def test_invalid_utf16_cannot_turn_into_a_different_path(self):
+        for encoding in ("UTF-16le", "UTF-16be"):
+            path = self.root / encoding
+            with self.subTest(encoding=encoding), patch.object(history, "path", return_value=path):
+                valid = {"daily": ["summary.py", "\U00020462.py"], "weekly": ["summary.py"]}
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute(f"PRAGMA encoding='{encoding}'")
+                    db.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, task_files TEXT)")
+                    db.executemany("INSERT INTO runs VALUES (?, ?)", [
+                        (run, json.dumps(paths, ensure_ascii=False))
+                        for run, paths in {**valid, "damaged": ["Ab.py"]}.items()])
+                # Damage stored text directly so SQLite cannot repair it on insertion.
+                broken = "\ud841b.py".encode(encoding, "surrogatepass")
+                path.write_bytes(path.read_bytes().replace("Ab.py".encode(encoding), broken))
+                self.assertEqual(dict(history.task_files([*valid, "damaged"])), valid)
+
     def test_selection_larger_than_sqlite_variable_limit(self):
         names = [f"run-{n}" for n in range(1000)]
         with closing(history._connect()) as db, db:
