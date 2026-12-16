@@ -7646,7 +7646,9 @@ def apply_defaults(cfg, back, clock=None):
         means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                  f"{labels[lead]} at {effort}." if restarts
                  else "No session restarts.")
-        question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means
+        # Snapshots can share a label, and a config edit can reuse a model key.
+        destination = (lead, config.worker_model(cfg, lead), effort) if restarts else None
+        question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means, destination
         return question
 
     here, top, page_clock = ("all",), 0, motion.Clock(page=True)
@@ -7667,7 +7669,7 @@ def apply_defaults(cfg, back, clock=None):
             keys = terminal.keys("esc back", space="mark", enter=asked and asked[0])
             over = []
             if asked:
-                _, prompt, meaning = asked
+                _, prompt, meaning, _ = asked
                 width = terminal.layout_width() - 2
                 over = [*("  " + line for line in terminal.wrap(prompt, width)),
                         *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
