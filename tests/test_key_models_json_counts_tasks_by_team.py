@@ -188,8 +188,8 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             ("fix-api", 1, "medium", "PASS", 0),           # first review passed
             ("fix-docs", 1, "medium", "FAIL", 2),          # first failed, second passed; text
             ("fix-docs", 2, "high", "PASS", "two"),        # blocking counts no issues
-            ("fix-legacy", None, None, "FAIL", 5),         # no round: counts nothing, keeps
-            ("fix-legacy", 1, "high", "PASS", 0),          # unrecorded reviewer effort
+            ("fix-legacy", None, None, "FAIL", 5),         # no round: counts nothing
+            ("fix-legacy", 1, "high", "PASS", 0),          # first review at high
             ("write-cache", 1, "medium", "FAIL", 3),       # relaunch's reviews join its team
             ("finish-cache", 1, "high", "FAIL", 1),
             ("finish-cache", 2, "high", "PASS", 0),
@@ -199,7 +199,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertCountEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("max", 2, 2, 2, 2.0, 1, 3, 2),
-            team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort=None),
+            team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort="high"),
             team("low", 1, 0, 1, 2.0, 0, 3, 4, broke=1)])
 
     def test_each_team_s_disputed_and_taken_back_issues(self):

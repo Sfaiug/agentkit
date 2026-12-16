@@ -265,8 +265,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     supplies the reviewer's effort and, where it recorded either, both harness and model.
     Each crew holds just the names and efforts.  Each team and crew counts its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
-    whose first run's first review (first written of its lowest round) was round 1 with verdict
-    `PASS` (`first_pass`), live tasks with a positive `landing_breaks` on any run (`broke`),
+    whose first run's first review (first written of its lowest positive round) passed in
+    round 1 (`first_pass`), live tasks with a positive `landing_breaks` on any run (`broke`),
     the `reviews` rows with a round above zero over every run of them
     (`reviews`), their non-negative `blocking` summed (`issues`), the `findings` rows of those
     runs whose `outcome` is a text (`disputed`) and of them those `conceded` or `dropped`
@@ -325,15 +325,14 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         task, spent = _judged(runs, "task", since, until)
         if not task:
             continue
-        by_run = [[row for row in reviewed.get(run["run_id"], ()) if _whole(row.get("round"), 1)]
+        by_run = [[row for row in reviewed.get(run["run_id"], ()) if history.numbered_review(row)]
                   for run in task]
-        first_review = min(by_run[0], key=lambda row: row["round"], default=None)
         first = task[0].copy()
         review = first_reviews.get(first["run_id"], {})
         if review:
             first["reviewer_effort"] = review.get("effort")
             harness, model = recorded(review.get("harness")), recorded(review.get("model"))
-            if _whole(review.get("round"), 1) and (harness or model):
+            if harness or model:
                 first.update(reviewer_harness=harness, reviewer_model=model)
         named = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
                  for role in ROLES}
@@ -360,13 +359,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         broke = live and any(map(history.broke_at_landing, task))
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
-        issues = first_review and first_review.get("blocking")
+        issues = review.get("blocking")
         went, extra = _rounds(task, by_run)
         share = _share(wrote, first, "orchestrator")
         for team in both:
             team["first_run"] += first_merged
-            team["first_pass"] += bool(first_review and first_review["round"] == 1
-                                       and first_review.get("verdict") == "PASS")
+            team["first_pass"] += review.get("round") == 1 and review.get("verdict") == "PASS"
             team["broke"] += broke
             team["reviews"] += sum(map(len, by_run))
             team["issues"] += sum(row["blocking"] for rows in by_run for row in rows

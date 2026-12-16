@@ -1250,10 +1250,14 @@ def reviewed_runs(harness, model):
         return {}
 
 
+def numbered_review(row):
+    return type(row.get("round")) is int and row["round"] > 0
+
+
 def _reviews_read():
     """({run_id: [dict(row), ...]}, {run_id: dict(row)}, {run_id: (disputed, taken_back)}) from
     one transaction of `reviews` and `findings`: each run's review rows in the order written,
-    the first row SQLite's `ORDER BY round, rowid` picks, and its answered disputes
+    the first written of its lowest positive round, and its answered disputes
     (`findings` rows whose `outcome` is a text, and of them those `conceded` or `dropped`);
     ({}, {}, {}) where the database cannot answer, and no disputes where `findings` cannot be
     read."""
@@ -1263,16 +1267,15 @@ def _reviews_read():
             connection = _connect(readonly=True)
             try:
                 connection.execute("BEGIN")     # one snapshot for reviews and findings
-                cursor = connection.execute(
-                    "SELECT ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY round, rowid), "
-                    "reviews.* FROM reviews ORDER BY rowid")
-                columns = [column[0] for column in cursor.description[1:]]
+                connection.row_factory = sqlite3.Row
                 by_run, first = {}, {}
-                for rank, *values in cursor:
-                    row = dict(zip(columns, values))
-                    if rank == 1:
-                        first[row["run_id"]] = row
-                    by_run.setdefault(row["run_id"], []).append(row)
+                for values in connection.execute("SELECT * FROM reviews ORDER BY rowid"):
+                    row = dict(values)
+                    run_id = row["run_id"]
+                    by_run.setdefault(run_id, []).append(row)
+                    if numbered_review(row) and (
+                            run_id not in first or row["round"] < first[run_id]["round"]):
+                        first[run_id] = row
                 try:
                     disputes = {run_id: (disputed, taken_back)
                                 for run_id, disputed, taken_back in connection.execute(
