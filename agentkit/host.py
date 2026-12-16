@@ -573,7 +573,7 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
     When both distinct slices come from the cgroup hierarchy under `cgroup_path`, walks
     named components from that root toward `cpu_dir` without following links inside it,
     taking the minimum of every `cpu.max` and narrower `cpuset.cpus.effective`, bounded
-    by `cpus` (preserving an explicit quota at host capacity while a full-host mask alone
+    by `cpus` (preserving an explicit `cpu.max` at host CPUs while a full-host mask alone
     stays uncapped).  Parent components are rejected before walking; unrelated directories
     keep the two-slice `cpu.max` behavior.
     """
@@ -610,9 +610,9 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
                     break
                 os.close(dir_fd)
                 dir_fd = next_fd
-            quota = _parse_cpu_max(_read_cgroup_file(dir_fd, "cpu.max"))
-            if quota is not None:
-                limits.append(quota)
+            cpu_max = _parse_cpu_max(_read_cgroup_file(dir_fd, "cpu.max"))
+            if cpu_max is not None:
+                limits.append(cpu_max)
             mask = _parse_cpuset_effective(_read_cgroup_file(dir_fd, "cpuset.cpus.effective"))
             if mask is not None and mask < cpus:
                 limits.append(mask)
