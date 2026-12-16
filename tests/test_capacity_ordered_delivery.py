@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.clock import Clock
 from fixtures.live_runs import LiveRuns
-from agentkit import config, job, record, staffing
+from agentkit import config, host, job, record, staffing
 
 BOUND = 60      # seconds a wait may take before the test fails; nothing waits it out
 FIXTURE = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
@@ -71,7 +71,7 @@ class OrderedDelivery(LiveRuns):
         self.git(self.upstream, *FIXTURE, "commit", "-qm", f"Add {name}")
         self.git(self.upstream, "push", "-q", "origin", "HEAD:main")
         with record.record(directory) as state:
-            state.update(state="pass", merged=True, finished_at=time.time(),
+            state.update(state="pass", verdict="PASS", merged=True, finished_at=time.time(),
                          **self.ending.get(name, {}))
         self.trailing.get(name, lambda: None)()
         self.order.append(f"{name} ended")
@@ -133,9 +133,22 @@ class OrderedDelivery(LiveRuns):
     def test_only_a_live_runs_record_of_its_own_merge_lets_the_next_task_start(self):
         live, gone = threading.current_thread(), threading.Thread(target=lambda: None)
         owner = record.process_owner()
-        good = {"job_id": "job-acme", "state": "pass", "merged": True, "finished_at": 2000.0,
-                **owner}
+        good = {"job_id": "job-acme", "state": "pass", "verdict": "PASS", "merged": True,
+                "merge_failed": False, "finished_at": 2000.0, "policy": {"rounds": 3}, **owner}
         identity = owner["process_identity"]
+        other_boot = {"process_identity": {**identity, "boot": "other-boot"}}
+        in_part = {"process_identity": {key: identity[key] for key in ("boot", "ticks")}}
+
+        def ahead(name, task, saved, thread):
+            directory = config.RUNS / name
+            directory.mkdir()
+            if saved is not None:
+                (directory / "run.json").write_text(saved if isinstance(saved, str) else
+                                                    json.dumps({**good, "run_id": name, **saved}))
+            task = {"name": "a.md", "state": "running", "run_id": name, "started_at": 1000.0,
+                    **task}
+            return job.job_merged_ahead(config.JOBS / "job-acme", task, thread)
+
         cases = [("its live run's merge", {}, {}, live),
                  ("no worker", {}, {}, None), ("a worker that ended", {}, {}, gone),
                  ("a task not running", {"state": "queued"}, {}, live),
@@ -165,18 +178,25 @@ class OrderedDelivery(LiveRuns):
                      **identity, "ticks": identity["ticks"] + 1}}, live),
                  ("no identity", {}, {"process_identity": None}, live),
                  ("an empty identity", {}, {"process_identity": {}}, live),
-                 ("an identity in words", {}, {"process_identity": "boot"}, live)]
+                 ("an identity in words", {}, {"process_identity": "boot"}, live),
+                 ("another boot's process", {}, other_boot, live),
+                 ("an identity in part", {}, in_part, live),
+                 ("a pid past any process", {}, {"pid": 10**60}, live),
+                 ("a pid of none", {}, {"pid": 0}, live),
+                 ("no verdict", {}, {"verdict": None}, live),
+                 ("a failing verdict", {}, {"verdict": "FAIL"}, live),
+                 ("a merge that failed", {}, {"merge_failed": True}, live),
+                 ("a policy that is true", {}, {"policy": True}, live),
+                 ("a policy its reader cannot rename", {}, {"policy": ["rounds"]}, live),
+                 ("a policy in words", {}, {"policy": "fast"}, live)]
         for n, (why, task, saved, thread) in enumerate(cases):
             with self.subTest(why):
-                directory = config.RUNS / f"fix-api-{n}"
-                directory.mkdir()
-                if saved is not None:
-                    (directory / "run.json").write_text(saved if isinstance(saved, str) else
-                                                        json.dumps({**good, "run_id": directory.name,
-                                                                    **saved}))
-                task = {"name": "a.md", "state": "running", "run_id": directory.name,
-                        "started_at": 1000.0, **task}
-                self.assertIs(job.job_merged_ahead(config.JOBS / "job-acme", task, thread), not n)
+                self.assertIs(ahead(f"fix-api-{n}", task, saved, thread), not n)
+        # a process whose identity cannot be read proves no match, whatever the record names
+        with patch.object(host, "process_identity", return_value=None):
+            for n, saved in enumerate(({}, other_boot, in_part)):
+                with self.subTest("an unreadable identity", saved=saved):
+                    self.assertIs(ahead(f"fix-api-unread-{n}", {}, saved, live), False)
 
 
 if __name__ == "__main__":

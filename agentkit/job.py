@@ -1382,22 +1382,29 @@ def job_waiting(seat):
 
 def job_merged_ahead(job_dir, task, thread):
     """Whether an ordered job's next task may start while `task` still runs: its worker `thread`
-    lives in this job, and its run's own record says that run of this job ended a pass merged
-    after the task started, written by the live process it names.  A merge is never taken back,
-    so the run's plan checks and follow-ups go on beside the next task and its worker settles it
-    as ever; whatever else the record says, malformed included, is a no."""
+    lives in this job, and its run's own record says that run of this job ended a merged PASS
+    after the task started, written by the process it names, whose whole identity reads the same
+    now.  A merge is never taken back, so the run's plan checks and follow-ups go on beside the
+    next task and its worker settles it as ever; whatever else the record says, malformed
+    included, is a no, and so is an identity unread: recovery may count that process live
+    (`record.process_active`), an early start may not."""
     run_id = task.get("run_id")
     if task.get("state") != "running" or not (thread and thread.is_alive() and run_id):
         return False
-    state = record.read_state(config.RUNS / run_id, shared=True) or {}
+    try:
+        state = record.read_state(config.RUNS / run_id, shared=True) or {}
+    except (TypeError, AttributeError):     # a policy `config.rename_policy` cannot rename
+        return False
     started, finished = task.get("started_at"), state.get("finished_at")
-    owner = state.get("process_identity")
+    pid, owner = state.get("pid"), state.get("process_identity")
     return (state.get("job_id") == Path(job_dir).name and state.get("run_id") == run_id
-            and state.get("state") == "pass" and state.get("merged") is True
+            and state.get("state") == "pass" and state.get("verdict") == "PASS"
+            and state.get("merged") is True and not state.get("merge_failed")
+            and isinstance(state.get("policy", {}), dict)
             and {type(started), type(finished)} <= {int, float}
             and 0 < started < finished < math.inf
-            and type(state.get("pid")) is int and isinstance(owner, dict) and bool(owner)
-            and record.process_active(state))
+            and type(pid) is int and pid > 0 and owner is not None
+            and owner == host.process_identity(pid))
 
 
 def job_admission(job_dir, job, now=None):
