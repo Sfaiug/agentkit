@@ -171,7 +171,10 @@ def set_choices(role, choices):
         try:
             defaults = config.load()["defaults"]
         except config.Error:
-            return None     # save repairs or refuses what load() refuses
+            table = config._load(check_defaults=False)["defaults"].get(FIELD)
+            if choices != {} or isinstance(table, dict) and table.get(role, {}) != {}:
+                return None     # save repairs the role this replaces, or refuses
+            raise   # clearing what is not there repairs nothing: load()'s refusal stands
         return defaults if choices == {} and role not in defaults.get(FIELD, {}) else None
 
     if not config.HOME.exists():
@@ -180,6 +183,6 @@ def set_choices(role, choices):
         config.ensure_dirs()
     with config._config_lock():     # another writer may have cleared it while this waited
         if (defaults := unchanged()) is None:
-            config.save({}, {FIELD: {role: choices}})     # over the config load() reads
+            config.save(config._load(check_defaults=False), {FIELD: {role: choices}})
             defaults = config.load()["defaults"]
         return defaults

@@ -46,6 +46,16 @@ class SparseDefaultMarks(ChoiceFiles):
                 self.assertEqual(set_choices("executor", {}), self.marks)
             self.assertEqual(config.load()["defaults"], self.marks | EXTRA)
 
+    def test_an_empty_clear_refuses_a_broken_role_untouched_and_replacing_it_repairs(self):
+        broken = dict(self.team, role_choices={**self.team[FIELD], "executor": {"a": ["high", "high"]}})
+        self.shipped.write_text(config.dump(dict(self.cfg, defaults=broken)))
+        for home in (self.root / "fresh", config.HOME):     # a first save either way
+            with patch.object(config, "HOME", home):
+                with patch.object(config, "ensure_dirs", side_effect=AssertionError):   # no folders
+                    self.refused(set_choices, "orchestrator", {}, message=r"executor\.a")
+                self.assertEqual(set_choices("executor", A), self.team)
+                self.assertEqual(tomllib.loads((home / config.CONFIG_NAME).read_text())["defaults"], self.team)
+
     def test_clear_respects_a_reset_while_waiting_for_the_lock(self):
         self.write(self.marks | EXTRA)
         with patch.object(config.fcntl, "flock", side_effect=lambda *_: self.path.unlink()):
