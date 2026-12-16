@@ -86,9 +86,11 @@ def paid_home(case, settings, runs, reviews, paid, model="bolt-3"):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class FirstIssuesTable(unittest.TestCase):
-    def test_at_120_cells_the_totals_fit_beside_the_marks_and_the_bars_do_not(self):
+    def test_at_120_cells_a_mark_drops_the_bars_and_raising_past_it_brings_them_back(self):
         term = open_at(self, 6, size=(120, 40))
         term.wait(drawn(marked(unbarred(TABLE), AT, 3, 4), (f"{HEADING} · last 30 days",)))
+        term.keys("Right", "Right", "Right")      # 6 to 9: past every row's issues
+        term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
 
     def test_a_row_of_19_tasks_shows_its_own_numbers_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and alone paid: the usage is its own; 9 stays a row of its own

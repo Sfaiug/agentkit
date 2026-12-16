@@ -30,7 +30,8 @@ SAID = (f"{HEADING} · last 30 days",)
 
 def opened(case, threshold):
     """The page at `threshold`, 115 cells keeping the columns beside a mark and `in all`, and
-    never the bars, so that no mark moves a number."""
+    never the bars, so that no mark moves a number; at 120 a mark drops the bars
+    (tests/test_key_limits_first_issues_table.py)."""
     return open_at(case, threshold, rows=ROWS, paid="fix-api-7-0", size=(115, 40))
 
 
