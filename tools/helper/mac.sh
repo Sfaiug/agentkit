@@ -413,7 +413,8 @@ finish)    # `lent` first, in a moment: a replacement under way must not write a
   # new folder of finish's own, where no piece writes and nothing waits at its name, so nothing a
   # piece still runs turns it into a pipe or link once checked; its whole content one line of
   # digits and spaces within 64 bytes, said once the tree went, as before or nothing.
-  locked "$ROOT/lent.lock" rm -f "$ROOT/$2/lent"
+  forget_lent() { [ -L "$1" ] || rm -f "$1/lent"; }
+  locked "$ROOT/lent.lock" forget_lent "$ROOT/$2"
   costs= nl=$'\n'
   [ ! -L "$ROOT/$2" ] && taken=$(mktemp -d "$ROOT/$2/.costs.XXXXXX" 2>/dev/null) &&
     for cost in "$ROOT/$2/ak-$2-"*.out/cost; do

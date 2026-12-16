@@ -204,9 +204,11 @@ class HelperCost(unittest.TestCase):
         self.assertFalse((self.root / "k1").exists())
         self.assertEqual(helper.finish(self.away), {})
         (self.out("2-2", key="k2", name="k1") / "cost").write_text(LINE)
+        (self.root / "k2/lent").write_bytes(b"fixture\0")
         (self.root / "k1").symlink_to(self.root / "k2")
         self.assertEqual(helper.finish(self.away), {})
         self.assertEqual(sorted(os.listdir(self.root)), ["k2", "lent.lock"])
+        self.assertEqual((self.root / "k2/lent").read_bytes(), b"fixture\0")
         # a tree that would not go says so, and nothing it held
         (self.out("1-1") / "cost").write_text(LINE)
         (self.tmp / "rm").write_text(
