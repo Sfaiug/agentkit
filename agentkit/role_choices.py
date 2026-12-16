@@ -163,6 +163,19 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
 
 
 def set_choices(role, choices):
-    """Replace one role's choices for new seats, an empty table clearing them."""
+    """Replace one role's choices for new seats, an empty table clearing them, and return the
+    defaults that result.  Clearing a role that holds none writes nothing."""
     _check_role(role)
-    config.save(config.load(), {FIELD: {role: choices}})
+
+    def unchanged(cfg):
+        table = cfg["defaults"].get(FIELD, {})
+        return choices == {} and isinstance(table, dict) and table.get(role, {}) == {}
+
+    # read unchecked: this edit may repair the role a stored pair breaks
+    if not config.HOME.exists() and unchanged(config._load(check_defaults=False)):
+        return config.load()["defaults"]    # no lock directory for a write that never comes
+    config.ensure_dirs()
+    with config._config_lock():     # another writer may have cleared it while this waited
+        if not unchanged(cfg := config._load(check_defaults=False)):
+            config.save(cfg, {FIELD: {role: choices}})
+        return config.load()["defaults"]
