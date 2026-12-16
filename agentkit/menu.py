@@ -141,7 +141,7 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import carried, done_check, live_sync, logins, look, machines, money, open_runs, parsed
-from . import popup_swap, pty_relay, record, releases, size_table, standby, takers, warm
+from . import popup_swap, pty_relay, record, releases, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -6194,7 +6194,7 @@ def _same_value(was, now):
 
 
 @terminal.clicks_its_own
-def config_page(name, page, move=True, ask=None):
+def config_page(name, page, move=True):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
     or with a note of the row's own after, said instead of the page's while the row is pointed,
     and lines of its own after that, drawn under the rows, ↓ and ↑ paging them as a tall row's
@@ -6229,14 +6229,12 @@ def config_page(name, page, move=True, ask=None):
     Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list, as does a draw
     whose `page()` read config.toml again (_reread).  What a call
     returns is said under the rows, over the note, until the next key.  A row with no label is
-    drawn indented under the one above (page_body).
-    `ask(False)` gives (Enter's word, question, meaning) or None.  Enter confirms only if
-    `ask(True)` matches the question and meaning shown in full above the rows."""
+    drawn indented under the one above (page_body)."""
     with _HubWake() as hub:
-        return _config_page(name, page, move, ask, hub)
+        return _config_page(name, page, move, hub)
 
 
-def _config_page(name, page, move, ask, hub):
+def _config_page(name, page, move, hub):
     """config_page's page, drawn again, its rows asked anew, on `hub`'s word."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     flash = None                      # row identity (`who`) whose field just saved a new value
@@ -6322,13 +6320,11 @@ def _config_page(name, page, move, ask, hub):
         # an open list comes up under its row as the line under the menu's highlighted row does
         moves += [(line, ("opened",), opened[0], motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 3]
-        asked = ask and ask(False)
         # a click on what a mark's line draws acts as Space does (matrix_key's `marks`); a row
         # with no act takes no pointer or click (a cell over no column keeps it the row's for
         # paging while terminal.under reads it as nothing)
         places = {line: (row, [(1, terminal.layout_width(), 0)] if does(row)[0]
-                         else cells if does(row)[1] or len(row) == 2 and (
-                             kind(rows[row[1]][2]) == "step" or asked)
+                         else cells if does(row)[1] or len(row) == 2 and kind(rows[row[1]][2]) == "step"
                          else [(1, 0, None)])
                   for line, (row, cells) in places.items()}
         # the pointed row's lines under the rows, its own: ↓ and ↑ turn their pages before they
@@ -6342,18 +6338,7 @@ def _config_page(name, page, move, ask, hub):
                   for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
         below = note_lines("\n".join(filter(None, (said, note))))
-        keys = terminal.keys("esc back", space=space, enter=enter or (asked and asked[0]), move=move)
-        over = []
-        if asked:
-            _, question, meaning = asked
-            width = terminal.layout_width() - 2
-            over = [*("  " + line for line in terminal.wrap(question, width)),
-                    *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
-            # matrix_page always shows at least one row.  Never answer a question scrolled off.
-            fits = page_room(below, keys, over) >= 0
-            if not fits:
-                keys = terminal.keys("esc back", space=space, enter=enter, move=move)
-                over = over[:max(0, page_room(below, keys) - 2)] + ["  Enlarge the terminal to confirm."]
+        keys = terminal.keys("esc back", space=space, enter=enter, move=move)
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
@@ -6364,7 +6349,7 @@ def _config_page(name, page, move, ask, hub):
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing, placed=None if opened else placed,
-                                        over=over, wake=hub.fd)
+                                        wake=hub.fd)
         # a row arriving off the page is not kept to come up late on a later draw (a resize)
         if clock.up is not None:
             clock.touched = {key: since for key, since in clock.touched.items()
@@ -6380,9 +6365,6 @@ def _config_page(name, page, move, ask, hub):
             if not opened:
                 return
             here, opened = ("row", opened[0]), None
-        elif act == "enter" and not enter and asked:
-            if ask(True) == asked and fits and terminal.as_drawn():
-                return True
         elif (act in ("left", "right") and len(here) == 2 and kind(rows[here[1]][2]) == "step"
               and not terminal.unseen()):      # unseen, it only brings the highlight back
             _, near, take = rows[here[1]][2]
@@ -7555,11 +7537,12 @@ def defaults_saved(cfg, selected, changed, before):
     return note
 
 
+@terminal.clicks_its_own
 def apply_defaults(cfg, back, clock=None):
     """`a` on a fresh window's `c`: every listed seat with a record but the weekly audit's takes
     [defaults]'s executors and reviewers, what new seats continue with in place of its own
     (config.new_session), and the entries' efforts for the models it then runs,
-    if ticked when Enter answers the question above the rows (config_page), which names each
+    if ticked when Enter answers the question above the rows, which names each
     ticked seat that restarts.  One not running [defaults]'s orchestrator
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
     way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
@@ -7589,12 +7572,15 @@ def apply_defaults(cfg, back, clock=None):
                 if (now := named(name, records)) in records
                 and seat_token(records[now]) == seat_token(was)]
 
-    listed, closed = None, {}
+    listed, closed, labels = None, {}, None
 
     def read_live(enter=False):
         """Read records after the listing to follow a seat renamed between the two."""
-        nonlocal cfg, listed, closed
-        cfg = _reread(cfg)
+        nonlocal cfg, listed, closed, labels
+        now = _reread(cfg)
+        if now is not cfg or labels is None:
+            labels = session_rosters.model_labels(now)
+        cfg = now
         records = config.session_records()
         stopped = {name for name in records if watch.seat_stopped_at(name)}
         missing = set(records)
@@ -7628,41 +7614,10 @@ def apply_defaults(cfg, back, clock=None):
 
     def sessions(names):
         return f"{len(names)} session{'s' * (len(names) != 1)}"
-    # The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions
-    # except certain ones", for when "I have no usage remaining for one provider, but other
-    # providers are still running with usage in sessions, I want to keep them the same, but
-    # change the others."  Of two designs they picked every session ticked as the page opens,
-    # grouped by the model it runs now, the ones to keep unticked: each seat under the
-    # orchestrator its selection names, `-` where its record reads none, named as the main
-    # screen names it; a model's line ticked while its every seat is, Space there unticking
-    # them all, else ticking them all.  On 13 Dec 2026 the owner picked "Enter applies at once":
-    # the list itself is the confirmation.
-    seats, kept = {}, {}          # {name: record} of those listed, and of those unticked
-    full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
 
-    def flip(names):
-        if kept.keys().isdisjoint(names):
-            kept.update((name, seats[name]) for name in names)
-        else:
-            for name in names:
-                kept.pop(name, None)
-
-    def row(label, key, names, word):     # `key`: a seat may share its name with a model
-        return ((label, key), [(full, "accent") if kept.keys().isdisjoint(names)
-                               else (empty, "dim"), (word, None)], ("mark", lambda: flip(names)))
-
-    def page():       # config.toml and the seats read again: the warm server's word draws it too
-        nonlocal seats, kept
-        seats, records = read_live()
-        kept = dict(same(kept.items(), records))
-        by = {}                   # {orchestrator: its seats}
-        for name in seats:
-            by.setdefault((selection_of(cfg, name) or {}).get("orchestrator"), []).append(name)
-        return [line for model, names in by.items() for line in (
-            row("-" if model is None else config.model_name(cfg, model), ("model", model), names,
-                sessions(names)),
-            *(row(None, ("seat", name), [name], name) for name in names))], ""
-
+    # Start with every session ticked. Keep exclusions by seat so a rename carries them
+    # along and a new seat that takes an old name starts ticked.
+    kept = {}
     previous, question, moves = None, None, {}
 
     def ask(enter):
@@ -7684,15 +7639,64 @@ def apply_defaults(cfg, back, clock=None):
         restarts = [name for name, moving in moves.items()
                     if moving and not orch.switch_lines(cfg, name, lead, effort)]
         means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                 f"{config.model_name(cfg, lead)} at {effort}." if restarts
+                 f"{labels[lead]} at {effort}." if restarts
                  else "No session restarts.")
         question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means
         return question
-    confirmed = config_page("current sessions", page, ask=ask)
-    if not seats:       # none as it opened, or all gone since
-        return {"no session to apply them to": []}
-    if not confirmed:
-        return {}
+
+    here, top, page_clock = ("all",), 0, motion.Clock(page=True)
+    with _HubWake() as hub:
+        while True:
+            seats, records = read_live()
+            if not seats:
+                return {"no session to apply them to": []}
+            kept = dict(same(kept.items(), records))
+            if here[0] == "session":
+                here = ("session", named(here[1], records))
+            selections = config.session_selections(cfg, seats)
+            body, places, targets = session_rosters.render(
+                cfg, selections, seats.keys() - kept.keys(), labels=labels, at=None if terminal.away() else here)
+            if here not in targets:
+                here = targets[0]
+                continue
+            asked = ask(False)
+            keys = terminal.keys("esc back", space="mark", enter=asked and asked[0])
+            over = []
+            if asked:
+                _, prompt, meaning = asked
+                width = terminal.layout_width() - 2
+                over = [*("  " + line for line in terminal.wrap(prompt, width)),
+                        *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
+                # Never answer a question scrolled off the screen.
+                if page_room([], keys, over) < 0:
+                    asked = None
+                    keys = terminal.keys("esc back", space="mark", enter=None)
+                    over = over[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
+            act, here, _, top = matrix_key("config · current sessions", body, places, targets,
+                                           here, top, "", keys, clock=page_clock, over=over, wake=hub.fd)
+            if act == "back":
+                return {}
+            if act is None:
+                hub.drain()
+            if act == "enter" and asked and ask(True) == asked and terminal.as_drawn():
+                break
+            if act in ("left", "right"):
+                here = session_rosters.adjacent(places, here, 1 if act == "right" else -1)
+            elif act == "space":
+                if here[0] == "all":
+                    names = seats
+                elif here[0] == "session":
+                    names = [here[1]]
+                else:
+                    names = {n for n, rec in selections.items() if session_rosters.group_key(cfg, rec) == here[1]}
+                if here[0] == "only":
+                    kept = {n: seats[n] for n in seats if n not in names}
+                elif kept.keys().isdisjoint(names):
+                    kept.update((n, seats[n]) for n in names)
+                else:
+                    for n in names:
+                        kept.pop(n, None)
+
     defaults, (lead, effort) = cfg["defaults"], leads()
     runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
     taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}

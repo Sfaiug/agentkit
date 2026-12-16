@@ -55,8 +55,8 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
 
     def test_a_seat_unticked_keeps_its_own(self):
         self.opened(LATER)
-        self.term.keys("Down", "Down", "Space")         # acme-web's row
-        self.term.wait(lambda screen: "›   □ acme-web" in lines(screen)
+        self.term.keys("Down", "Down", "Down", "Down", "Space")         # acme-web's row
+        self.term.wait(lambda screen: "■ acme-api› □ acme-web" in screen
                        and "⏎ apply to 1" in key_line(screen))
         self.applied({"acme-api": LATER, "acme-web": OWN})
         self.assertEqual(self.records()["acme-web"], self.before["acme-web"])

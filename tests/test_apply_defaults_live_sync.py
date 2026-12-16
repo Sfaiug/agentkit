@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
+from test_session_rosters import _spans
 from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
 
 
@@ -46,16 +47,16 @@ class ApplyLive(Sandbox):
             config.session_records().items(), key=lambda item: item[1]["created"])]
 
     def apply(self, *keys):
-        """The page opened, each key given as (what happens first, act, optional row).
-        Each draw's rows as text, `›` leading the highlight's; what `a` says; the seats changed."""
+        """Each draw's session and Only buttons, what `a` says and the seats changed."""
         drawn, keys = [], iter(keys)
 
         def matrix_key(_title, body, places, _rows, here, top, *_a, **_kw):
-            drawn.append(["›" * (places[at][0] == here) + " ".join(
-                terminal.plain(text).replace("›", "").split()) for at, text in enumerate(body)])
-            before, act, text = (*next(keys, (None, "back", None)), None)[:3]
-            if text:
-                here = next(places[at][0] for at, line in enumerate(body) if text in line)
+            drawn.append(["›" * (target == here) + terminal.plain(body[row], True)[lo - 1:hi]
+                          for row, lo, hi, _, target in _spans(places) if target[0] in ("only", "session")])
+            before, act, name = (*next(keys, (None, "back", None)), None)[:3]
+            if name:
+                here = ("session", name)
+                self.assertIn(here, _rows)
             if before:
                 before()
             return act, here, None, top
@@ -76,10 +77,10 @@ class ApplyLive(Sandbox):
             cfg = config.load()             # new seats' orchestrator is now the old one
             cfg["defaults"].update(orchestrator=self.old)
             config.save(cfg, cfg["defaults"])
-        drawn, said, taken = self.apply((moves, None, f"■ {self.old}"), (None, "enter"))
+        drawn, said, taken = self.apply((moves, None, self.old), (None, "enter"))
         self.assertEqual(drawn, [
-            [f"›{old} ■ 3 sessions", "■ alpha", f"■ {self.old}", "■ gamma"],
-            [f"{new} ■ 2 sessions", f"›■ {self.old}", "■ delta", f"{old} ■ 1 session", "■ gamma"]])
+            [f"Only {old}", "■ alpha", f"■ {self.old}", "■ gamma"],
+            [f"Only {new}", f"›■ {self.old}", "■ delta", f"Only {old}", "■ gamma"]])
         self.assertEqual((said, taken), ({}, {self.old, "delta", "gamma"}))
         self.assertEqual([call.args[1:3] for call in self.switch.call_args_list],
                          [(self.old, self.old), ("delta", self.old)])

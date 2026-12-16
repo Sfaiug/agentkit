@@ -2564,6 +2564,17 @@ def _as_read(cfg, name, data):
     return own_efforts(cfg["models"], name, _validate_session(cfg, name, data, prune=True))
 
 
+def session_selections(cfg, records):
+    """Read the listed records without reopening a name another seat may have taken."""
+    selections = {}
+    for name, record in records.items():
+        try:
+            selections[name] = _as_read(cfg, name, record)
+        except Error:
+            selections[name] = None
+    return selections
+
+
 def rename_session(old, new):
     """Move the selection to its new name and leave a pointer at the old one."""
     target, _ = followed_session(new)
