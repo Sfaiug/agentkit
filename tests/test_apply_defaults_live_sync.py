@@ -91,13 +91,14 @@ class ApplyLive(Sandbox):
     def test_enter_confirms_the_restart_destination_even_when_snapshots_share_a_label(self):
         orch.switch_lines.return_value = []
 
-        def default(name, date):
+        def default(name, date, label="Nova 7.1 Édition"):
             cfg = config.load()
-            cfg["models"][name] = {**cfg["models"]["fable"], "model": f"claude-nova-7-1-{date}"}
-            self.assertEqual(config.model_name(cfg, name), "Nova 7.1")
+            cfg["models"][name] = {**cfg["models"]["fable"], "model": f"claude-nova-7-1-{date}",
+                                   "label": label}
+            self.assertEqual(config.model_name(cfg, name), label)
             config.save(cfg, {**cfg["defaults"], "orchestrator": name})
 
-        default("early", "20251101")
+        default("early", "20251101", "Nova\u200b 7.1 E\u0301dition")
         drawn, _, taken = self.apply((lambda: default("early", "20251102"), None),
                                      (lambda: default("late", "20251201"), "enter"),
                                      (lambda: default("late", "20251202"), "enter"),
@@ -107,7 +108,9 @@ class ApplyLive(Sandbox):
         self.assertIn("claude-nova-7-1-20251201", self.prompts[2])
         self.assertIn("claude-nova-7-1-20251202", self.prompts[3])
         self.assertEqual(taken, {"alpha", "beta", "gamma"})
-        self.assertEqual([call.args[2] for call in self.switch.call_args_list], ["late"] * 3)
+        switched = [(call.args[2], config.worker_model(call.args[0], call.args[2])[1])
+                    for call in self.switch.call_args_list]
+        self.assertEqual(switched, [("late", "claude-nova-7-1-20251202")] * 3)
 
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
         def meanwhile():
