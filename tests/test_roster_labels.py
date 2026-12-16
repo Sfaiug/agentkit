@@ -22,13 +22,16 @@ class RosterLabels(unittest.TestCase):
             for width in (40, 100):
                 with self.subTest(names=names, width=width):
                     lines, places, _ = session_rosters.render(cfg, seats, seats, labels=names, width=width)
-                    parts = {}
+                    parts = {"group": {}, "only": {}}
                     for row, lo, hi, _, target in _spans(places):
-                        if target[0] in ("group", "only"):
-                            parts.setdefault(target, []).append(terminal.columns(lines[row], lo, hi))
-                    for kind in ("group", "only"):
-                        buttons = {key: normalize("NFC", terminal.plain(" ".join(parts[kind, ("model", key)])))
-                                   for key in names}
+                        if target[0] in parts:
+                            kind, (source, key) = target
+                            self.assertEqual(source, "model")
+                            parts[kind].setdefault(key, []).append(terminal.columns(lines[row], lo, hi))
+                    for kind, by_model in parts.items():
+                        buttons = {key: normalize("NFC", terminal.plain(" ".join(text)))
+                                   for key, text in by_model.items()}
+                        self.assertEqual(buttons.keys(), names.keys())
                         self.assertEqual(len(set(buttons.values())), len(names), buttons)
                         if names == aliases and kind == "only":
                             self.assertEqual(buttons, {n: f"Only Fable [{n}]" for n in seats})
