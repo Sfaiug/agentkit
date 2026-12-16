@@ -176,12 +176,12 @@ class HelperCost(unittest.TestCase):
         self.assertFalse((self.root / "k1").exists())
 
     def test_a_record_that_turns_into_a_pipe_once_checked_is_skipped_and_the_tree_goes(self):
-        cost = self.out("1-2") / "cost"
-        cost.write_text(LINE)
-        hook = self.tmp / "hook.bash"    # a piece still ending swaps it for a pipe once checked
-        hook.write_text('function [ { builtin [ "$@" || return; builtin [ "$*" != "! -L $COST ]" ]'
-                        ' || { rm "$COST" && mkfifo "$COST"; }; }\n')
-        with patch.dict(os.environ, {"BASH_ENV": str(hook), "COST": str(cost)}):
+        (self.out("1-2") / "cost").write_text(LINE)
+        # a piece still ending swaps it for a pipe between the checks and the move
+        (self.tmp / "mv").write_text(
+            f'#!/bin/bash\nrm "$1" && mkfifo "$1" && exec {shutil.which("mv")} "$@"\n')
+        (self.tmp / "mv").chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}):
             self.assertEqual(helper.finish(self.away), {})
         self.assertFalse((self.root / "k1").exists())
 
