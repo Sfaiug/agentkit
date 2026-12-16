@@ -278,14 +278,14 @@ def slot_queue():
     waited there, the waits there of the last firsts let in, admitted turns and remaining
     waiters by seat, when the last run went in) as the last poll left them."""
     try:
-        saved = json.loads((config.RUNS / ".slots.queue").read_text())
+        saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
         return (float(saved["at"]), int(saved["running"]),
                 [str(run_id) for run_id in saved["queue"]], float(saved.get("since") or 0),
                 [float(wait) for wait in saved.get("took") or []],
                 {tuple(turn[:-2]): (int(turn[-2]), tuple(turn[-1]))
                  for turn in saved.get("turns", []) if len(turn) == 7},
                 float(saved.get("last_in") or 0))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return 0.0, 0, [], 0.0, [], {}, 0.0
 
 
