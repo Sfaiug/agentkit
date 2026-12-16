@@ -76,7 +76,8 @@ class WaiterRead(unittest.TestCase):
         for name, at, entry, took in (
                 ("ordinary", AT, 0, 0), ("entry past int's digits", AT, HUGE, 0),
                 ("took past int's digits", AT, 0, HUGE), ("stamp past a float", 10**340, 0, 0),
-                ("stamp past int's digits", HUGE, 0, 0)):
+                ("stamp past int's digits", HUGE, 0, 0), ("stamp a word", '"soon"', 0, 0),
+                ("stamp null", "null", 0, 0)):
             with self.subTest(name):
                 self.write(f'{{"at": {at}, "queue": [{ids}, 12, null, {entry}], "took": [{took}]}}')
                 self.assertEqual([self.reads(run_id) for run_id in LINE],     # 3 entries more
