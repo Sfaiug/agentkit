@@ -418,7 +418,8 @@ class HistoryTests(unittest.TestCase):
         with patch.object(config, "RUNS", self.home / "runs"):
             rows = history.ended_runs(10, 20)
         self.assertCountEqual([row["run_id"] for row in rows], ["first", "last"])
-        self.assertEqual(next(row for row in rows if row["run_id"] == "last"), history.get("last"))
+        self.assertEqual(next(row for row in rows if row["run_id"] == "last"),     # never approved
+                         {**history.get("last"), **dict.fromkeys(history.MEASURES)})
         self.assertEqual(history.path().read_bytes(), before)
 
     def test_suite_runs_are_never_recorded_and_old_ones_never_counted(self):

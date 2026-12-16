@@ -56,6 +56,9 @@ class InFlight(approval.Approving):
         self.assertEqual((verdict, first, reviews), ("FAIL", (approved_at, self.head), 0))
         self.assertEqual((self.first(), head), (first, self.head))
         self.assertEqual(measured(now)[:2], ([], [now - approved_at]))
+        # a measurement, never part of the run's status
+        self.assertEqual(set(history.get("fix-api")) & {"first_approved_at", "first_approved_head"},
+                         set())
 
     def test_a_run_stopped_in_its_tests_is_timed_from_that_approval_until_it_is_live(self):
         with self.assertRaises(Stopped):
@@ -110,7 +113,7 @@ class InFlight(approval.Approving):
                        "VALUES ('add-cache', 'reviewer', 1, ?)", (self.head,))
         verdict, approved_at, _ = self.review(approval.PASS)
         self.assertEqual((verdict, self.first()), ("PASS", (approved_at, self.head)))
-        self.assertIsNone(history.get("add-cache")["first_approved_at"])
+        self.assertEqual(self.first("add-cache"), (None, None))
         self.assertEqual(measured(approved_at + 2)[:2], ([2], [2]))
 
     def test_a_run_history_does_not_keep_gains_no_row(self):

@@ -9,7 +9,7 @@ FAIL.  A review whose PASS never stood has none; each review keeps its own.  In-
 faked, ak's clock counting reads.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 import shutil
@@ -120,10 +120,11 @@ class Approving(unittest.TestCase):
         self.assertEqual(row["verdict"], verdict)
         return verdict, row["approved_at"], row["reviewed_head_sha"]
 
-    def first(self):
+    def first(self, run_id="fix-api"):
         """The run's first approval: (first_approved_at, first_approved_head)."""
-        row = history.get("fix-api")
-        return row["first_approved_at"], row["first_approved_head"]
+        with closing(history._connect(readonly=True)) as db:
+            return db.execute("SELECT first_approved_at, first_approved_head FROM runs "
+                              "WHERE run_id = ?", (run_id,)).fetchone()
 
 
 class DeliveryApproval(Approving):
