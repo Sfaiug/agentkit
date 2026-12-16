@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import sys
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -190,6 +191,18 @@ class ConfigLabelFolding(Sandbox):
                     lines, places = self._draw(uni_cfg, selected, 40, utf8)
                     self.assertEqual(len(model_lines(lines, places, "fable51")), expect)
                     self.assertEqual(len(model_lines(lines, places, "fable52")), expect)
+        # An NFD alias cutting to a different prefix must not mask a collision between distinct versions.
+        ko_cfg = copy.deepcopy(cfg)
+        ko_cfg["models"] = {
+            "fable51": dict(fable, model="acme-ko-5-1", label="한국어 5.1"),
+            "alias": dict(fable, model="acme-ko-5-1", label=unicodedata.normalize("NFD", "한국어 5.1")),
+            "fable52": dict(fable, model="acme-ko-5-2", label="한국어 5.2"),
+        }
+        for utf8 in (True, False):
+            with self.subTest(korean_alias=True, utf8=utf8):
+                lines, places = self._draw(ko_cfg, selected, 40, utf8)
+                for key in ("fable51", "alias", "fable52"):
+                    self.assertEqual(len(model_lines(lines, places, key)), 4)
 
     def test_wide_initial_glyph_folds_at_2_cells_and_fits_inline_at_3_cells(self):
         cfg = copy.deepcopy(self.cfg)

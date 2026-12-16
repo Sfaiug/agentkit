@@ -4333,13 +4333,17 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     if inline < 1:
         folded = True
     elif inline < label:
-        short = [model_label(cfg, name, inline) for name in names]
-        # Normalize to NFC so canonically equivalent spellings compare by displayed text.
-        same = lambda items: {unicodedata.normalize("NFC", item) for item in items}
-        # Fold when cutting leaves only `…` (including wide first glyphs) or makes distinct names identical.
-        folded = (any(shown != whole and terminal.cells(shown) <= 1
-                      for whole, shown in zip(full, short))
-                  or len(same(short)) < len(same(full)))
+        # Fold when cutting leaves only `…` (including wide first glyphs) or maps distinct names
+        # (compared in NFC) to the same shortened label.
+        seen, folded = {}, False
+        for name, whole in zip(names, full):
+            shown = model_label(cfg, name, inline)
+            key = unicodedata.normalize("NFC", shown)
+            whole_nfc = unicodedata.normalize("NFC", whole)
+            if ((shown != whole and terminal.cells(shown) <= 1)
+                    or seen.setdefault(key, whole_nfc) != whole_nfc):
+                folded = True
+                break
     else:
         folded = False
     label = min(label, max(1, room - 2 - (0 if folded else roles)))
