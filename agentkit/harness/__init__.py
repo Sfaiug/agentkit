@@ -778,16 +778,6 @@ class Harness:
         if hook:
             hook(launched, payload, pid)
 
-    def side(self, payload):
-        """Whether that hook's event, its JSON as handed over, is a side conversation's beside
-        the seat's own, which says nothing of the seat (`looker.take`): by default none is, and
-        only a harness that can say reads it."""
-        hook = self._hook("side")
-        try:
-            return bool(hook) and hook(json.loads(payload))
-        except ValueError:
-            return False
-
     def follow_prompt(self, launched, payload, pid, owner, after_news):
         """Recover a missed session change after this prompt's usual output, or follow its owner."""
         if recover := self._hook("recover_prompt"):

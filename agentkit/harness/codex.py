@@ -879,13 +879,12 @@ def launched(name, cwd, conversation):
 
 
 def side(event):
-    """Is that hook's event a side chat's, beside the seat's own conversation?  Codex 0.177.4
-    names the rollout of each thread it keeps (`transcript_path`), and as JSON null none for an
-    ephemeral side chat: never a thread the seat owns (`proven`), it starts, ends, asks or
-    answers nothing of the seat's and is judged against no plan of its.  A payload lacking the
-    field, an older Codex's, is the seat's.  The looker asks it of each event hooks/seat-state.sh
-    hands over (`Harness.side`), where every seat's hooks come, those launched before it too."""
-    return isinstance(event, dict) and event.get("transcript_path", "") is None
+    """Is that hook's event a side chat's, beside the seat's own conversation, by the rule
+    adapters/codex.side.jq gives the seat's shell hooks?  Such a chat is never a thread the seat
+    owns (`proven`): it starts, ends, asks or answers nothing of the seat's and is judged against
+    no plan of its."""
+    return (bool(os.environ.get(CAPTURE_ENV)) and isinstance(event, dict)
+            and event.get("transcript_path", "") is None)
 
 
 def capture(path, event):

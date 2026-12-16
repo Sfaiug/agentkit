@@ -9,6 +9,7 @@ in a disposable Home, judged by what they print and leave under ~/.agentkit.
 """
 
 import json
+import shlex
 import sys
 import unittest
 import uuid
@@ -89,6 +90,21 @@ class CodexSideChat(unittest.TestCase):
                    ("UserPromptSubmit", {"prompt": "Blue"}),
                    ("Stop", {"last_assistant_message": "Blue it is.", "stop_hook_active": False}))
         self.assertEqual(self.pending(), str([ASKED]))
+
+    def test_a_seat_launched_long_ago_hears_none_whatever_its_config_says_now(self):
+        # an older launch ran both Stop scripts itself, and its model has left the config since
+        settings = self.hooks.settings
+        settings["hooks"]["Stop"] = [{"hooks": [
+            {"type": "command", "command": shlex.join(["bash", str(ROOT / "hooks" / script)]),
+             "timeout": 600} for script in ("seat-state.sh", "orchestrator-stop.sh")]}]
+        self.hooks.file.write_text(json.dumps(settings))
+        akconfig.write(self.home, ["opus"])
+        self.fire("UserPromptSubmit", THREAD, prompt="Carry on with the plan.")
+        self.aside(("UserPromptSubmit", {"prompt": "What is 2 + 2?"}),
+                   *[("Stop", {"last_assistant_message": "4", "stop_hook_active": n > 0})
+                     for n in range(3)], ("Interrupt", {}))
+        judged = self.fire("Stop", THREAD, last_assistant_message="Done.", stop_hook_active=False)
+        self.assertEqual([said["decision"] for said in judged.said], ["block"])
 
 
 if __name__ == "__main__":
