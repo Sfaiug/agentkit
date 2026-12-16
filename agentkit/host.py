@@ -513,10 +513,10 @@ def _slice_cpu_quota(cgroup):
         parts = (cgroup / "cpu.max").read_text().split()
         if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
             return None
-        quota, period = int(parts[0]), int(parts[1])
-        if quota <= 0 or period <= 0:
+        allow, period = int(parts[0]), int(parts[1])
+        if allow <= 0 or period <= 0:
             return None
-        cores = quota / period
+        cores = allow / period
         return cores if math.isfinite(cores) and cores > 0 else None
     except (OSError, ValueError, ZeroDivisionError, OverflowError):
         return None
@@ -524,7 +524,7 @@ def _slice_cpu_quota(cgroup):
 
 def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
     """This process's tightest finite positive CPU ceiling in cores, or None: its affinity
-    mask count when available and every finite positive `cpu.max` quota from its unified
+    mask count when available and every finite positive `cpu.max` cap from its unified
     cgroup up through the cgroup root."""
     limits = []
     try:
@@ -539,9 +539,9 @@ def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
         root = cgroup_path(cgroup_root=cgroup_root)
         current = cgroup_path(relative, cgroup_root=cgroup_root)
         while True:
-            quota = _slice_cpu_quota(current)
-            if quota is not None:
-                limits.append(quota)
+            cap = _slice_cpu_quota(current)
+            if cap is not None:
+                limits.append(cap)
             if current == root:
                 break
             current = current.parent
