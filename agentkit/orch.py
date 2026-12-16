@@ -271,17 +271,6 @@ def for_seat(name, **told):
         put(before)
 
 
-def _standing(cfg, model, reading):
-    """How one login's `reading` ranks for `model` in `account_order`, lowest first: spent,
-    on credits, running low, its room unknown, and that room negated.  A login with room for
-    `model` is none of the first three."""
-    providers = {config.model(cfg, model)["provider"]: reading}
-    amount, unknown = usage.model_budget(cfg, model, providers)
-    return (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
-            usage.on_credits(cfg, model, providers),
-            bool(usage.model_low(cfg, model, providers)), unknown is not None, -amount)
-
-
 def account_order(cfg, model, readings, first=None):
     """Rank the configured subscriptions by this seat's model, never another model's cap.
 
@@ -292,17 +281,29 @@ def account_order(cfg, model, readings, first=None):
     running low (`usage.model_low`) only after every one that is not.  Its room and running
     low are past the part of its week held for another model's cap, but it is spent only as
     read (`usage.unheld`): a seat spends that part where every login runs low, waiting on none.
+    A login leading on a failed refresh that left no window to trust for `model`
+    (`usage.failed_without_window`) goes after every one with room whose reading is
+    `usage.trusted_for` it: it leads on being home alone, which had put a home answering a
+    429 with no meter before a spare with room.
     """
     provider = config.model(cfg, model)["provider"]
 
     def rank(account):
-        return _standing(cfg, model, readings[account])
+        providers = {provider: readings[account]}
+        amount, unknown = usage.model_budget(cfg, model, providers)
+        return (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
+                usage.on_credits(cfg, model, providers),
+                bool(usage.model_low(cfg, model, providers)), unknown is not None, -amount)
     accounts = config.accounts(cfg, provider) or list(readings)
     ordered = sorted((a for a in accounts if a in readings), key=rank)
     if first is None:
         first = (cfg["providers"].get(provider) or {}).get("seat_account", config.DEFAULT_ACCOUNT)
     if first in ordered and not any(rank(first)[:3]):
         ordered = [first, *(a for a in ordered if a != first)]
+    now = time.time()
+    if ordered and usage.failed_without_window(cfg, model, readings[ordered[0]], now):
+        ordered.sort(key=lambda a: any(rank(a)[:3])
+                     or not usage.trusted_for(cfg, model, readings[a], now))
     return ordered
 
 
@@ -5726,20 +5727,14 @@ def opening_account(cfg, model, providers, prompting):
     login passes, a login a turn of it reads as spent (`usage.model_exhausted`) after the rest,
     and None for a provider that lists no accounts.  So a new seat, as a worker turn, leaves
     the part of a week held for another model's cap even for credits; a seat already open
-    spends it before them.  A home whose failed refresh left no window to trust for `model`
-    (`usage.failed_without_window`) opens after every login with room for it whose reading
-    is `usage.trusted_for` it: being home is all its lead was, which had opened a new seat on
-    a home answering a 429 with no meter past a spare with room."""
+    spends it before them."""
     provider = config.model(cfg, model)["provider"]
     accounts = config.accounts(cfg, provider)
     if not accounts:
         return None
     readings = providers.get(provider, {}).get("accounts") or {}
-    order, now = account_order(cfg, model, readings), time.time()
-    if order and usage.failed_without_window(cfg, model, readings[order[0]], now):
-        order.sort(key=lambda a: any(_standing(cfg, model, readings[a])[:3])
-                   or not usage.trusted_for(cfg, model, readings[a], now))
-    order.sort(key=lambda a: usage.model_exhausted(cfg, model, {provider: readings[a]})[0])
+    order = sorted(account_order(cfg, model, readings), key=lambda a: usage.model_exhausted(
+        cfg, model, {provider: readings[a]})[0])
     harness = harness_plugin(config.model(cfg, model)["harness"])
     account = next((a for a in [*order, *(a for a in accounts if a not in order)]
                     if harness.seat_auth(a, provider)[0] is True), None)
