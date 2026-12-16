@@ -87,7 +87,7 @@ EVENTS_AUTH_ERROR = """\
 """
 
 
-class OpenCode(unittest.TestCase):
+class OpenCodeFixture(unittest.TestCase):
     def setUp(self):
         for d in (os.environ.get("TMPDIR", ""), tempfile.gettempdir(), "/tmp", "/var/tmp", str(REPO)):
             if d.startswith("/") and len(d) < 3500 and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d):
@@ -237,6 +237,8 @@ cat "$dir/bridge-eval"
                 ("compensation", 5.0, reset, 2592000),
                 ("month", 34.8, mend, mend - start)]
 
+
+class OpenCode(OpenCodeFixture):
     def pane(self, kind):
         return (FIXTURES / f"opencode-{kind}-pane.txt").read_text()
 

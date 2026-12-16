@@ -565,7 +565,7 @@ usage)
   # against the live API's own answers and the bundle it serves.)
   # Three sources are tried in order -- the shared browser's login, the mimo
   # CLI, the provider key against the same two calls -- and the first
-  # meter-shaped answer wins.  Only when every source was tried and none
+  # meter or confirmed plan expiry wins.  Only when every source was tried and none
   # answered does the verb fall to none with the reason, naming each source
   # and what it said, so [usage] none keeps the logged-in provider neutral
   # instead of unknown like a failed probe.  The caller's probe timeout
@@ -577,44 +577,52 @@ usage)
   HOST="platform.xiaomimimo.com"
   notes=""; login_missing=0
   note() { notes="${notes:+$notes; }$1"; }
-  # tokenplan_meters <usage-body> <detail-body>: the console's two answers as one
-  # meter list, or nothing when either is not a code-0 answer with items.  The
-  # plan window is a calendar month whose start the API never names, so plan and
-  # compensation reset at the period end on a nominal 30 days, while the month
-  # counter resets at month end on the month's own length (UTC; the period end
-  # when the month cannot be computed).
-  tokenplan_meters() {
-    TZ=UTC jq -c -n --argjson u "$1" --argjson t "$2" '
-      ($u | select(.code == 0) | .data) as $d
-      | ($t | select(.code == 0) | .data) as $p
-      | select($d != null and $p != null)
-      | ((($p.currentPeriodEnd // "") | sub(" "; "T") | . + "Z")
+  # Expiry settles the whole reading before any dates are considered: the
+  # month counter can outlive the plan.  Only that verdict clears a cached plan.
+  tokenplan() {
+    TZ=UTC jq -cne --argjson u "$1" --argjson t "$2" '
+      def plan:
+        strings | select(test("^[[:print:]]+\\z")) | gsub("^\\s+|\\s+$"; "")
+        | select(length > 0 and ascii_downcase != "unknown") | {plan:.};
+      # The API never names the period start, so only the month counter
+      # has an exact window. Plan and compensation use a nominal 30 days.
+      def meters($d; $p):
+        ((($p.currentPeriodEnd // "") | sub(" "; "T") | . + "Z")
          | try fromdateiso8601 catch null) as $r
-      | select(($r | type) == "number" and $r > 0)
-      | (try (now | gmtime | .[0:2] as [$y,$m0] | ($m0 + 1) as $mo
-             | (if $mo == 12 then [$y+1,1] else [$y,$mo+1] end) as [$ny,$nm]
-             | {e: ("\($ny)-\($nm)-01" | strptime("%Y-%m-%d") | mktime),
-                s: ("\($y)-\($mo)-01" | strptime("%Y-%m-%d") | mktime)})
-           catch null
-         | select(. != null and .e > .s and .e > 0)) as $m
-      | [(($d.usage.items // []) + ($d.monthUsage.items // []))[]]
-      | map(select((.name | type) == "string" and (.percent | type) == "number")
-            | {name: (.name | sub("_total_token$"; "")),
-               used: (((.percent * 1000 | round) / 10)
-                      | if . < 0 then 0 elif . > 100 then 100 else . end)}
-            | .resets_at = (if .name == "month" and $m != null then $m.e
-                            else ($r | floor) end)
-            | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
-                              else 2592000 end))
-      | select(length > 0)' 2>/dev/null || true
+        | select(($r | type) == "number" and $r > 0)
+        | (try (now | gmtime | .[0:2] as [$y,$m0] | ($m0 + 1) as $mo
+               | (if $mo == 12 then [$y+1,1] else [$y,$mo+1] end) as [$ny,$nm]
+               | {e: ("\($ny)-\($nm)-01" | strptime("%Y-%m-%d") | mktime),
+                  s: ("\($y)-\($mo)-01" | strptime("%Y-%m-%d") | mktime)})
+             catch null
+           | select(. != null and .e > .s and .e > 0)) as $m
+        | [(($d.usage.items // []) + ($d.monthUsage.items // []))[]]
+        | map(select((.name | type) == "string" and (.percent | type) == "number")
+              | {name: (.name | sub("_total_token$"; "")),
+                 used: (((.percent * 1000 | round) / 10)
+                        | if . < 0 then 0 elif . > 100 then 100 else . end)}
+              | .resets_at = (if .name == "month" and $m != null then $m.e
+                              else ($r | floor) end)
+              | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
+                                else 2592000 end))
+        | select(length > 0);
+      ($u | select(.code == 0) | .data | objects) as $d
+      | ($t | select(.code == 0) | .data | objects) as $p
+      | {provider:"mimo", error:null}
+        + if $p.expired == true then
+            {meters:[], plan:null, none:"no meter: MiMo plan expired"}
+          else
+            {meters: meters($d; $p)}
+            + (($p.planName | plan) // ($p.planCode | plan) // {})
+          end' 2>/dev/null
   }
   # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
   # nothing of the key lands on disk or in curl's argv and the second call still reads it
   # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`
   # for settings such as proxies while overriding verbose/trace and, where curl supports it,
   # `--libcurl` diagnostics).
-  # Prints one line: `meters <json>` when both answers parse, else `expired`,
-  # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
+  # Prints the reading as JSON when both answers parse, else `expired`,
+  # `unreachable`, `http <code> <call>` or nothing.  Nothing of the
   # credentials is ever printed, only the outcome.  The detail call runs only
   # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
@@ -626,8 +634,10 @@ usage)
       if [ "$rc" -eq 2 ] && [ "${flags[1]:-}" = --libcurl ] \
           && ! curl -q --libcurl /dev/null --version >/dev/null 2>&1; then
         flags=(--no-verbose)
-        probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null) || true
+        probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null)
+        rc=$?
       fi
+      [ "$rc" -eq 0 ] || probe_out=""
     }
     probe_call "$API/tokenPlan/usage" "$1"
     uresp=$probe_out
@@ -642,8 +652,7 @@ usage)
     dresp=$probe_out
     dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
     [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
-    meters=$(tokenplan_meters "$ubody" "$dbody")
-    if [ -n "$meters" ]; then printf 'meters %s\n' "$meters"; else printf 'nometers\n'; fi
+    tokenplan "$ubody" "$dbody"
   }
   # First the shared browser's login, replaying the plan page's own calls as its
   # own fetch in a tab on the console page.  Chromium keeps its cookie values
@@ -666,10 +675,9 @@ usage)
     [ "$left" -gt 0 ] || return 1
     BRIDGE_SESSION="$SESS" ${bexec:+$bexec $left} "$BRIDGE_VENV" "$BRIDGE_PY" eval "$1" 2>/dev/null
   }
-  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) { return {http: r.status, json: false}; } return {http: r.status, json: true, code: j.code, data: j.data}; }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.data, detail: d.data, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
+  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) { return {http: r.status, json: false}; } return {http: r.status, json: true, code: j.code, data: j.data}; }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.data, detail: d.data, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
   fetch_payload() {  # [by]: one fetch round in the remembered tab, as JSON or empty
-    out=$(bridge_eval "$JS" "${1:-}" || true)
-    payload=$(printf '%s' "$out" | jq -r . 2>/dev/null || true)
+    payload=$(bridge_eval "$JS" "${1:-}" | jq -r . 2>/dev/null) || payload=""
     case "$payload" in '{'*) ;; *) payload="";; esac
   }
   if [ ! -x "$BRIDGE_VENV" ] || [ ! -f "$BRIDGE_PY" ]; then
@@ -713,14 +721,10 @@ usage)
       done
       [ "$SECONDS" -lt 20 ] && { fetch_payload 20; renewed=1; }
     fi
-    if [ -n "$payload" ] && [ "$(printf '%s' "$payload" | jq -r '.ok // false' 2>/dev/null)" = true ]; then
+    if [ -n "$payload" ] && printf '%s' "$payload" | jq -e '.ok == true' >/dev/null 2>&1; then
       u=$(printf '%s' "$payload" | jq -c '{code:0,data:.usage}' 2>/dev/null || true)
       t=$(printf '%s' "$payload" | jq -c '{code:0,data:.detail}' 2>/dev/null || true)
-      meters=$(tokenplan_meters "$u" "$t")
-      if [ -n "$meters" ]; then
-        printf '{"provider":"mimo","meters":%s,"error":null}\n' "$meters"
-        exit 0
-      fi
+      tokenplan "$u" "$t" && exit 0
       note "browser session answered no usage items"
     elif [ -z "$payload" ]; then
       note "browser bridge unreachable"
@@ -787,9 +791,7 @@ usage)
     else
       out=$(plan_probe "Authorization: Bearer $key")
       case "$out" in
-        meters\ *)
-          printf '{"provider":"mimo","meters":%s,"error":null}\n' "${out#meters }"
-          exit 0 ;;
+        '{'*) printf '%s\n' "$out"; exit 0 ;;
         expired) note "provider key refused (HTTP 401)" ;;
         unreachable) note "console API unreachable from the provider key" ;;
         http*)
