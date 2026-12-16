@@ -183,5 +183,18 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             self.assertEqual(read["identitiesonly"], ["yes"])
 
 
+    def test_custom_mirror_origin_shows_site_join_url(self):
+        self.home.fake("git", (
+            '#!/bin/sh\n'
+            'case " $* " in *" remote get-url origin "*) echo https://agorsy.com/agentkit.git; exit;; esac\n'
+            f'exec {shlex.quote(shutil.which("git", path=os.pathsep.join(SYSTEM)))} "$@"\n'
+        ))
+        line, url, key = self.opened()
+        self.assertEqual(url, "https://agorsy.com/join")
+        self.assertIn("curl -fsSL https://agorsy.com/join | sudo bash -s --", line)
+        self.assertRegex(key, r"^ssh-ed25519 \S+")
+        self.leave()
+
+
 if __name__ == "__main__":
     unittest.main()

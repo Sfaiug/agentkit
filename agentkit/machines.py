@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import time
+import urllib.parse
 
 from . import config, gitcall, readings
 
@@ -270,13 +271,23 @@ def public_key():
 
 def join_line():
     """The line that makes a new Linux machine or Mac one ak reaches by its key, over Tailscale:
-    tools/join.sh as this install's origin has it on its default branch, so a fork's is its own,
-    or on GitHub's name for that branch where the clone has none."""
-    origin = gitcall.git(config.REPO, "remote", "get-url", "origin", check=False)
-    branch = gitcall.git(config.REPO, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD",
-                         check=False).removeprefix("origin/") or "HEAD"
-    url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/{branch}/"
-           "tools/join.sh")
+    `<site>/join` for a site mirror origin (`https://<host>/agentkit.git`), else tools/join.sh as
+    this install's origin has it on its default branch, so a fork's is its own, or on GitHub's
+    name for that branch where the clone has none."""
+    origin = gitcall.git(config.REPO, "remote", "get-url", "origin", check=False).strip()
+    parsed = urllib.parse.urlsplit(origin)
+    if (parsed.scheme in ("http", "https") and parsed.hostname
+            and parsed.hostname.lower() != "github.com"
+            and parsed.path.rstrip("/") in ("/agentkit.git", "/agentkit")
+            and not parsed.query and not parsed.fragment
+            and parsed.username is None and parsed.password is None):
+        url = f"{parsed.scheme}://{parsed.netloc}/join"
+    else:
+        branch = gitcall.git(config.REPO, "symbolic-ref", "-q", "--short",
+                             "refs/remotes/origin/HEAD",
+                             check=False).removeprefix("origin/") or "HEAD"
+        url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/{branch}/"
+               "tools/join.sh")
     return f"curl -fsSL {shlex.quote(url)} | sudo bash -s -- {shlex.quote(public_key())} tailscale"
 
 
