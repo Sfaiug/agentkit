@@ -97,21 +97,6 @@ def _checks_mark():
     return row[0] if row and type(row[0]) is int else None
 
 
-def _all_zero_marks(marks):
-    if isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set)):
-        return False
-    seen = False
-    for mark in marks:
-        if type(mark) is not int or mark != 0:
-            return False
-        seen = True
-    return seen
-
-
-def _encode_maintenance(report):
-    return json.dumps(report, allow_nan=False) if isinstance(report, dict) else None
-
-
 def _record_maintenance(db, payload, row, stack, head, started, finished, after, through):
     line, run_id, tree, members, size = stack
     where = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND head_sha IS ? "
@@ -119,15 +104,19 @@ def _record_maintenance(db, payload, row, stack, head, started, finished, after,
              "AND started_at=? AND finished_at=? AND outcome='pass' "
              "AND after_check=? AND through_check=? AND after_check<=through_check")
     args = (row, line, run_id, tree, head, members, size, started, finished, after, through)
+    added = False
     if "maintenance" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
-        if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
-            return
-        # Begin explicitly so a failed first write rolls back the additive column too.
+        # Acquire the write lock before checking and migrating so a first report is atomic.
         if not db.in_transaction:
-            db.execute("BEGIN")
-        db.execute("ALTER TABLE landing_decisions ADD COLUMN maintenance TEXT")
-    db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
-               (payload, *args))
+            db.execute("BEGIN IMMEDIATE")
+        if "maintenance" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
+            if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
+                return
+            db.execute("ALTER TABLE landing_decisions ADD COLUMN maintenance TEXT")
+            added = True
+    if not db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
+                      (payload, *args)).rowcount and added:
+        db.rollback()
 
 
 def _start(line, run_id, tree, batch, decision, head=None):
@@ -185,19 +174,35 @@ def check(directory, state, identity, decision, batch, *, collect=False):
     finally:
         if row:
             finished = time.time()
+            all_zero = False
             # A stopped command leaves a None mark even if its deadline expired
             # before it started. An empty command list returns with no marks.
-            if result.outcome != "short" and not all(map(gate.ran_to_end, result.marks)):
-                result.outcome = None
+            if result.outcome != "short":
+                marks = result.marks
+                if normal and after is not None:
+                    valid = seen = False
+                    with suppress(Exception):
+                        valid = not isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set))
+                    for mark in marks:
+                        seen = True
+                        if not gate.ran_to_end(mark):
+                            result.outcome = None
+                            valid = False
+                            break
+                        valid = valid and type(mark) is int and mark == 0
+                    all_zero = valid and seen
+                elif not all(map(gate.ran_to_end, marks)):
+                    result.outcome = None
             updated = history._write(lambda db: db.execute(
                 "UPDATE landing_decisions SET finished_at=?, outcome=?, "
                 "through_check=(SELECT COALESCE(MAX(rowid), 0) FROM checks) WHERE rowid=?",
                 (finished, result.outcome, row)).rowcount)
-            if updated == 1 and normal and after is not None and result.outcome == "pass":
+            if updated == 1 and normal and after is not None:
                 with suppress(Exception):
-                    if _all_zero_marks(result.marks):
-                        payload = _encode_maintenance(getattr(result, "maintenance", None))
-                        if payload is not None:
+                    if all_zero and result.outcome == "pass":
+                        report = getattr(result, "maintenance", None)
+                        if isinstance(report, dict):
+                            payload = json.dumps(report, allow_nan=False)
                             through = _checks_mark()
                             if through is not None and after <= through:
                                 history._write(lambda db: _record_maintenance(
