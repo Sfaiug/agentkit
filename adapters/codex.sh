@@ -211,8 +211,9 @@ usage)
     | map(select(.w != null and .w.used_percent != null and .w.reset_at != null)
           | {name, used:.w.used_percent, resets_at:.w.reset_at,
              window_secs:(.w.limit_window_seconds // 604800)}) }
-    # The login can still name the previous plan after a tier change.
-    + ((.plan_type | strings | select(. != "unknown" and test("^[a-z][a-z0-9_]*\\z")) | {plan:.}) // {})
+    # The login can still name the previous plan after a tier change; explicit null clears it.
+    + (if has("plan_type") and .plan_type == null then {plan:null}
+       else (.plan_type | strings | select(. != "unknown" and test("^[a-z][a-z0-9_]*\\z")) | {plan:.}) // {} end)
     # Bought credits answer turns once the windows are spent; ak reads them as usage left
     + ([.credits | objects | select(.has_credits == true and .overage_limit_reached == false)
         | {credits:(.balance | tonumber?)}] | first // {})' <<<"$body" \
