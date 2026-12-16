@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -39,14 +40,26 @@ def stale_after(place, poll):
     return (1 + place) * poll
 
 
+def _load(queue):
+    """The JSON in `queue`, or None: missing, unreadable, malformed, too deep or no regular file,
+    opened without blocking, as a FIFO in its place would hang the waiter or a device never end."""
+    try:
+        with open(queue, encoding="utf-8",
+                  opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as file:
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return json.load(file)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
 def behind_first(queue, run_id, now, poll):
     """Whether the queue file still has this run waiting behind its first, who alone can be
     admitted, and not yet stale for it (`stale_after`)."""
     try:
-        with open(queue, encoding="utf-8") as file:
-            saved = json.load(file)
+        saved = _load(queue)
         at, waiting = float(saved["at"]), [str(run_id) for run_id in saved["queue"]]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OverflowError):
         return False
     return run_id in waiting[1:] and 0 <= now - at < stale_after(waiting.index(run_id), poll)
 
@@ -55,10 +68,9 @@ def offset(queue, run_id, poll):
     """How far into each interval on the clock the run polls, its place's share of the line: runs
     at different places in it poll at different moments.  None when the queue does not list it."""
     try:
-        with open(queue, encoding="utf-8") as file:
-            waiting = list(map(str, json.load(file)["queue"]))
+        waiting = list(map(str, _load(queue)["queue"]))
         return poll * waiting.index(run_id) / len(waiting)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return None
 
 
