@@ -315,7 +315,8 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
         if plan_lines:
             taken = run.claimed_plan_lines(seat)
             for info in infos:
-                if not (line := run.claim_plan_line(seat, info["path"], info["cmds"], taken)):
+                if not (line := run.claim_plan_line(seat, info["path"], info["cmds"], taken,
+                                                    repo=info["checkout"])):
                     raise config.Error(run.missing_plan_line(info["path"]))
                 plan_lines[info["path"]] = line
         return write_job(infos, seat, opts, parallel, plan_lines)
