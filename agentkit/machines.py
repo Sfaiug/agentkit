@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import posixpath
+import re
 import shlex
 import signal
 import socket
@@ -290,6 +291,20 @@ def _mirror_join_url(origin):
     return f"https://{netloc}/join"
 
 
+_SHELL_UNSAFE = re.compile(r"[^\w@+:,./-]", re.ASCII)
+
+
+def _shell_quote(word):
+    """Quote `word` identically for sh, bash, zsh and fish (fish interprets \\\\ and \\' inside
+    single quotes, so keep both outside them)."""
+    if not word:
+        return "''"
+    if not _SHELL_UNSAFE.search(word):
+        return word
+    return "".join(f"\\{part}" if part in ("'", "\\") else f"'{part}'"
+                   for part in re.split(r"(['\\])", word) if part)
+
+
 def join_line():
     """The line that makes a new Linux machine or Mac one ak reaches by its key, over Tailscale:
     `<site>/join` for a site mirror origin (`https://<host>/agentkit.git`), else tools/join.sh as
@@ -310,8 +325,8 @@ def join_line():
     # Capture before piping inside /bin/sh -c so a failed download exits non-zero without running
     # sudo bash, while the outer command pastes cleanly into bash, zsh and fish.
     return (f"/bin/sh -c 's=$(curl -fsSL {proto}\"$1\") && printf \"%s\\n\" \"$s\""
-            f" | sudo bash -s -- \"$2\" tailscale' _ {shlex.quote(url)}"
-            f" {shlex.quote(public_key())}")
+            f" | sudo bash -s -- \"$2\" tailscale' _ {_shell_quote(url)}"
+            f" {_shell_quote(public_key())}")
 
 
 def _probe(name, *options):
