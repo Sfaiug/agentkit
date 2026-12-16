@@ -189,6 +189,22 @@ function recorded(stop) {
   }
 }
 
+// All tabs report their ends. Use the same conversation as the question reader:
+// the launch receipt can lag the seat record or be missing entirely.
+function otherSession(sessionID) {
+  const seat = process.env.AGENTKIT_SESSION;
+  if (!seat) return false;
+  const repo = fileURLToPath(new URL("../../", import.meta.url));
+  return spawnSync("python3", ["-I", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+from agentkit import config
+from agentkit.harness import opencode
+owned = opencode.conversation(config.resolved_record(sys.argv[2]) or {})
+sys.exit(0 if owned and owned != sys.argv[3] else 1)
+`, repo, seat, sessionID], { stdio: "ignore", timeout: 5000 }).status === 0;
+}
+
 // The fact one harness event becomes, or null when the seat does not report it.  With a `said`
 // map (one per setup, keyed by sessionID), the plugin remembers each session's last
 // `session.text.ended` text from `session.execution.started` to its end (dropped on start and
@@ -227,6 +243,7 @@ export function seatFact(event, said) {
   if (end && typeof data.sessionID === "string") {
     const answer = said?.get(data.sessionID);
     said?.delete(data.sessionID);
+    if (otherSession(data.sessionID)) return null;
     // Reject every Unicode/Python whitespace (e.g. U+0085 NEL, missed by `.trim()`), and replace
     // lone UTF-16 surrogates so JSON.stringify never emits invalid escapes that jq rejects.
     return end === "Stop" && typeof answer === "string"

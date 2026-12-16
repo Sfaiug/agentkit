@@ -96,6 +96,7 @@ at_prompt = "hooks"
 [[hooks.event]]
 name = "UserPromptSubmit"
 state = "working"
+queued = true
 
 # hooks/seat-state.sh writes down a Stop or StopFailure handing over background work as
 # claude.toml says (`lifecycle.stop_fact`): one of kind `background` is the turn going on, as
@@ -139,6 +140,13 @@ interrupt = true
 name = "PermissionRequest"
 state = "asking"
 
+# A running question in opencode.db survives a queued prompt and a stale spinner.
+# Submission and dismissal both change the part's status (opencode.card).
+[[hooks.event]]
+name = "Question"
+state = "asking"
+current = true
+
 # The end-of-turn rule -- a turn ends with a question, a done, or a run to wait on -- needs a
 # blocking end-of-turn hook to enforce itself, and OpenCode's plugin API has none: its events
 # observe but do not admit a block decision.  `nudge` asks the `ak watch` tick to apply the
@@ -157,6 +165,9 @@ widest = 120
 # model line reads `Build auto · mimo-v2.6-pro MiMo · high`.  The dialog that replaces it is
 # chrome too; the asking rule below matches first, so it never reads as a prompt.
 composer = '[┃╹].*'
+# A finished or fresh tab shows the ordinary mode/model bar and bottom border in
+# place of the question. A clipped dialog can share its left edge alone.
+card_hidden = '^┃ +[\w-]+(?: [\w-]+)* · \S.*\n╹▀+(?:\n[^┃╹\n].*)*\Z'
 # Ctrl-X then E hands the composer to $VISUAL, ak's editor (2.0.32), in one write: it drops a
 # Ctrl-X typed alone while it opens a new session
 editor = ["C-x", "e"]
@@ -198,12 +209,12 @@ state = "asking"
 lines = 10
 all = ["permission required", "allow once", "enter confirm"]
 
-# `esc interrupt` is 2.0.13's own wording -- no `to`, unlike Claude, Codex and Muse.
+# The spinner starts the footer (2.0.13 and 2.4.6). Its hint alone can be
+# transcript text or even part of the workspace path in the idle footer.
 [[rule]]
 id = "working.interrupt"
 state = "working"
-lines = 8
-any = ["esc interrupt"]
+newest = '^[⬝■]+ +esc interrupt\b'
 
 # No prompt.draft or prompt.suggestion rule: the generic draft machinery reads a `❯›⟩` mark
 # and SGR faint, and this composer is a `┃` box whose placeholder is grey (`38;2;128;128;128`)
@@ -213,7 +224,6 @@ id = "prompt.composer"
 state = "at_prompt"
 lines = 8
 at_composer = true
-none = ["esc interrupt"]
 
 # 2.0.13 renders every failed turn as `Error: ` plus the provider's message (captured for an
 # expired key and, against a loopback 429, for a spent window), and its headless event for one

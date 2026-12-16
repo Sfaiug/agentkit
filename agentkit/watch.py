@@ -1176,6 +1176,7 @@ def screen(harness):
     block = data.get("screen") if isinstance(data.get("screen"), dict) else {}
     footer = "|".join(f"(?:{part})" for part in block.get("footer") or ())
     built = {"composer": _pattern(block.get("composer"), path),
+             "card_hidden": _pattern(block.get("card_hidden"), path, re.M),
              "footer": _pattern(f"(?:{footer})$" if footer else None, path, re.I),
              "ruled": bool(block.get("ruled")),
              "boxed": bool(block.get("boxed")),
@@ -2091,9 +2092,14 @@ def seat_fact(name, harness, record=None):
         card = orch.harness_plugin(harness).card(record, record.get("cwd"))
     except OSError:
         return fact
+    if not card:
+        return fact
     standing = _stamp(fact.get("at"))
-    return ({"session": name, **card} if card and (standing is None or card["at"] > standing)
-            else fact)
+    if (standing is None or card["at"] > standing
+            or hook_state(harness, card)[1] in marked_events(harness, "current")
+            and hook_state(harness, fact)[1] in marked_events(harness, "queued")):
+        return {"session": name, **card}
+    return fact
 
 
 def follow_model(cfg, name, asked=None):
@@ -2635,7 +2641,17 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     matched, line = screen_rule(harness, pane)
     seen, rule = (matched["state"], matched["id"]) if matched else (None, "")
     answerable = bool(matched and matched["answer"])
-    if hooked == "asking" and seen not in (None, "asking") and authority.get("working") == "hooks":
+    # A current card is still open. Only positive evidence of another view hides it.
+    if hooked == "asking" and event in marked_events(harness, "current") and not answerable:
+        hidden = screen(harness)["card_hidden"]
+        rows = "\n".join(_plain_lines(pane_tail(pane)))
+        was_hidden = (previous.get("hooked_event") == event and previous.get("hooked_at") == when
+                      and previous.get("hooked") == "working")
+        if (not rows and was_hidden) or (seen != "working" and hidden and hidden.search(rows)):
+            hooked, spoken = "working", "its question is open in another view"
+        else:
+            seen = None
+    elif hooked == "asking" and seen not in (None, "asking") and authority.get("working") == "hooks":
         hooked, spoken = "working", "its question was answered; the turn that asked it runs on"
     # Esc ends a turn with no Stop, a question's turn too: the dialog goes with it.
     stopped = hooked in ("working", "asking") and interrupted is not None and interrupted >= when
