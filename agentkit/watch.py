@@ -2644,7 +2644,10 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     # A current card is still open. Only positive evidence of another view hides it.
     if hooked == "asking" and event in marked_events(harness, "current") and not answerable:
         hidden = screen(harness)["card_hidden"]
-        if seen != "working" and hidden and hidden.search("\n".join(_plain_lines(pane_tail(pane)))):
+        rows = "\n".join(_plain_lines(pane_tail(pane)))
+        was_hidden = (previous.get("hooked_event") == event and previous.get("hooked_at") == when
+                      and previous.get("hooked") == "working")
+        if (not rows and was_hidden) or (seen != "working" and hidden and hidden.search(rows)):
             hooked, spoken = "working", "its question is open in another view"
         else:
             seen = None

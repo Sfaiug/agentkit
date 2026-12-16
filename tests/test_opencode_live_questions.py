@@ -137,33 +137,40 @@ class OpencodeLiveQuestions(Sandbox):
         finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")
         for composer in (finished, PROMPT, QUOTED_DRAFT):
-            self.assertEqual(self.look(composer)["word"], "working")
+            for pane in (composer, "", "  "):
+                self.assertEqual(self.look(pane)["word"], "working")
             self.assertEqual(self.card_pass(), [])
             self.assertEqual(config.session_record(SEAT)["conversation"], SESSION)
             self.assertEqual(receipt.read_text(), SESSION)
             self.assertEqual(self.look(CLIPPED)["word"], "needs you")
         self.assertEqual(self.look(QUOTED_DRAFT + CLIPPED)["word"], "needs you")
 
-    def test_only_a_stop_in_the_prompted_session_ends_the_question(self):
-        env = opencode.launched(SEAT, self.root, SESSION)
+    def test_only_the_recorded_conversation_can_end_the_question(self):
+        (self.root / ".agentkit").mkdir()
+        (self.root / ".agentkit/state").symlink_to(config.STATE, target_is_directory=True)
+        env = dict(os.environ, **opencode.launched(SEAT, self.root, SESSION), AGENTKIT_SESSION=SEAT, TMUX="")
+        receipt = opencode.path_for(config.session_record(SEAT)) / "session"
         self.write_db(OPEN)
-        self.write_hook("UserPromptSubmit")
-        self.assertEqual(self.look(CLIPPED, advance=6)["word"], "needs you")
         driver = """
+import {execFileSync} from "node:child_process";
 const {seatFact} = await import(process.argv[1]);
-console.log(JSON.stringify(process.argv.slice(2).map(sessionID =>
-  seatFact({type: "session.execution.succeeded", data: {sessionID}}))));
+const [hook, sessionID, end] = process.argv.slice(2);
+const fact = seatFact({type: "session.execution." + end, data: {sessionID}});
+if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
 """
-        command = ["node", "--input-type=module", "-e", driver, REPO / "hooks/opencode-seat/index.js"]
-        stops = subprocess.check_output([*command, OTHER, SESSION], env={**os.environ, **env})
-        for stop, word in zip(json.loads(stops), ("needs you", "idle"), strict=True):
-            if stop:
-                self.write_hook(stop["hook_event_name"])
-            self.assertEqual(self.look(CLIPPED)["word"], word)
-        # A missing receipt cannot establish that the Stop belongs to another tab.
-        (opencode.path_for(config.session_record(SEAT)) / "session").unlink()
-        self.assertEqual(json.loads(subprocess.check_output([*command, SESSION], env={**os.environ, **env})),
-                         [{"hook_event_name": "Stop", "session_id": SESSION}])
+        command = ["node", "--input-type=module", "-e", driver,
+                   REPO / "hooks/opencode-seat/index.js", REPO / "hooks/seat-state.sh"]
+        for saved, end in ((SESSION, "succeeded"), (None, "succeeded"), (OTHER, "interrupted")):
+            with self.subTest(receipt=saved, end=end):
+                if saved:
+                    receipt.write_text(saved)
+                else:
+                    receipt.unlink()
+                self.write_hook("UserPromptSubmit")
+                self.assertEqual(self.look(CLIPPED, advance=6)["word"], "needs you")
+                for sid, event, word in ((OTHER, "succeeded", "needs you"), (SESSION, end, "idle")):
+                    subprocess.run([*command, sid, event], env=env, check=True)
+                    self.assertEqual(self.look(CLIPPED)["word"], word)
 
     def test_inline_parts_without_session_part_table_read_needs_you(self):
         self.write_hook("UserPromptSubmit", at=10_000.0)

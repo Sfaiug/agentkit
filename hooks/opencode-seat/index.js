@@ -83,16 +83,6 @@ export function refusal() {
   }
 }
 
-function promptedSession() {
-  if (!RECEIPT) return null;
-  try {
-    const id = readFileSync(join(RECEIPT, "session"), "utf8").trim();
-    return /^ses_[0-9A-Za-z]+$/.test(id) ? id : null;
-  } catch {
-    return null;
-  }
-}
-
 // The plugin owns the API connection, so naming never types into a composer. The receipt
 // pairs a request generation with the prompted session: a late reply or an earlier use of
 // the same name cannot confirm a newer request. Polling also catches ak renames at idle.
@@ -111,8 +101,9 @@ function titleSync(ctx) {
     try {
       const request = readFileSync(join(RECEIPT, "title-request.json"), "utf8");
       const { title, id } = JSON.parse(request);
-      const sessionID = promptedSession();
-      if (typeof title !== "string" || !title.trim() || typeof id !== "string" || !sessionID) return;
+      const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
+      if (typeof title !== "string" || !title.trim() || typeof id !== "string"
+        || !/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
       if (!verify && confirmed(title, id, sessionID)) return;
       let info = await ctx.session.get({ sessionID });
       if (info?.id !== sessionID || info.parentID != null) return;
@@ -122,7 +113,7 @@ function titleSync(ctx) {
         info = await ctx.session.get({ sessionID });
       }
       if (info?.id !== sessionID || info.title !== title || info.parentID != null
-        || promptedSession() !== sessionID
+        || readFileSync(join(RECEIPT, "session"), "utf8").trim() !== sessionID
         || readFileSync(join(RECEIPT, "title-request.json"), "utf8") !== request) return;
       if (confirmed(title, id, sessionID)) return;
       const next = join(RECEIPT, "title-applied.next");
@@ -198,6 +189,21 @@ function recorded(stop) {
   }
 }
 
+// All tabs report their ends. Use the same conversation as the question reader:
+// the launch receipt can lag the seat record or be missing entirely.
+function otherSession(sessionID) {
+  const seat = process.env.AGENTKIT_SESSION;
+  if (!seat) return false;
+  return spawnSync("python3", ["-c", `
+import sys
+from agentkit import config
+from agentkit.harness import opencode
+owned = opencode.conversation(config.resolved_record(sys.argv[1]) or {})
+sys.exit(0 if owned and owned != sys.argv[2] else 1)
+`, seat, sessionID], { cwd: fileURLToPath(new URL("../../", import.meta.url)),
+    stdio: "ignore", timeout: 5000 }).status === 0;
+}
+
 // The fact one harness event becomes, or null when the seat does not report it.  With a `said`
 // map (one per setup, keyed by sessionID), the plugin remembers each session's last
 // `session.text.ended` text from `session.execution.started` to its end (dropped on start and
@@ -236,9 +242,7 @@ export function seatFact(event, said) {
   if (end && typeof data.sessionID === "string") {
     const answer = said?.get(data.sessionID);
     said?.delete(data.sessionID);
-    // The stream includes other tabs. Only a known different session rules out this end.
-    const prompted = promptedSession();
-    if (prompted && prompted !== data.sessionID) return null;
+    if (otherSession(data.sessionID)) return null;
     // Reject every Unicode/Python whitespace (e.g. U+0085 NEL, missed by `.trim()`), and replace
     // lone UTF-16 surrogates so JSON.stringify never emits invalid escapes that jq rejects.
     return end === "Stop" && typeof answer === "string"
