@@ -781,7 +781,7 @@ def _stored_defaults(source, fallback=None):
     return source.get("defaults", fallback)
 
 
-def _load(check_choices=True):
+def _load(check_defaults=True):
     path = HOME / CONFIG_NAME
     home = _read_toml(path)
     _policy_in(path, home or {})    # the home file's, whichever file answers for the models
@@ -837,8 +837,8 @@ def _load(check_choices=True):
     # [defaults] may name a model removed since by hand: passed over here, as a default nobody
     # named is, and the first model takes a place it empties, so a seat can still start with
     # Enter.
-    _effective(defaults, names, f"{path}: [defaults]")
-    if check_choices:
+    if check_defaults:      # else as stored, for a save to mend
+        _effective(defaults, names, f"{path}: [defaults]")
         cfg["defaults"] = role_choices.checked(defaults, f"{path}: [defaults]")
     hosts = provider_hosts()
     for name, entry in cfg["providers"].items():
@@ -1567,7 +1567,7 @@ def save(cfg, defaults=None):
             if choices_only:
                 explicit = defaults[field]
             if "models" not in cfg or (choices_only and path.exists()):  # else `cfg` is written
-                cfg = _load(check_choices=False)
+                cfg = _load(check_defaults=held is None)    # those held are checked once edited
             base = cfg.get("defaults", {}) if held is None else held
             if not isinstance(base, dict):
                 raise Error(f"cannot write {CONFIG_NAME}: [defaults] is not a table")
@@ -1605,7 +1605,7 @@ def save(cfg, defaults=None):
             defaults = passed_over(defaults, cfg)
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
         try:
-            before = _load(check_choices=False)     # a save may mend what load() refuses
+            before = _load(check_defaults=False)    # a save may mend what load() refuses
         except Error:
             before = None       # no entries readable: no seat had efforts off them to keep
         for name in session_records() if before else ():

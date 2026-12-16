@@ -1,6 +1,6 @@
-"""A partial edit of the default roles on a config.toml that still holds legacy [tiers] keeps the
-team those tiers meant, and writes it by the names seats took, in a real file under a throwaway
-HOME. Offline."""
+"""A partial edit of the default roles keeps the team the file means, legacy [tiers] written by
+the names seats took, whatever config the caller holds, in a real file under a throwaway HOME.
+Offline."""
 
 import json
 import re
@@ -92,16 +92,28 @@ class LegacyRoleEdit(Sandbox):
             self.assertEqual(reopened["defaults"], want)
             self.assertEqual(marked(reopened, reopened["defaults"], "executor"), choice["executor"])
 
-    def test_malformed_tiers_are_still_refused_where_they_are_written(self):
-        where = f"^{re.escape(str(self.path))}: \\[defaults\\]"
-        for a, b in (([1], ["two"]), (["one"], ["two", "two"])):
+    def test_malformed_tiers_are_still_refused(self):
+        for a, b, field in (([1], ["two"], "orchestrator"), (["one"], ["two", "two"], "workers")):
             self.write_tiers(a, b)
             before = self.path.read_bytes()
-            for refused in (config.load,
-                            lambda: config.save({"max_runs": 3}, {FIELD: {"executor": {}}})):
-                with self.assertRaisesRegex(config.Error, where):
-                    refused()
+            with self.assertRaisesRegex(config.Error, f"^{re.escape(str(self.path))}: "):
+                config.load()
+            with self.assertRaisesRegex(config.Error, f"\\[defaults\\]\\.{field}"):
+                config.save({"max_runs": 3}, {FIELD: {"executor": {}}})
             self.assertEqual(self.path.read_bytes(), before)
+
+    def test_an_edit_mends_the_malformed_mark_it_replaces_whoever_calls(self):
+        wanted = {"orchestrator": "one", "workers": ["two"], "reviewers": ["one"],
+                  "continue_with": {"workers": ["one"]}}
+        self.write(defaults=wanted)
+        full = config.load()
+        for field, malformed in (("orchestrator", 7), ("workers", [False]),
+                                 ("reviewers", ["one", "one"]), ("continue_with", 7)):
+            for caller in (full, {"max_runs": 3}):
+                self.write(defaults={**wanted, field: malformed})
+                config.save(caller, {field: wanted[field]})
+                self.assertEqual((tomllib.loads(self.path.read_text())["defaults"],
+                                  config.load()["defaults"]), (wanted, wanted))
 
 
 if __name__ == "__main__":
