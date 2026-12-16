@@ -92,12 +92,66 @@ class RecordStamp(Sandbox):
         self.assertIs(self.read(opens=0), new)
 
     def test_failed_fstat_preserves_the_read_without_guessing_a_stamp(self):
-        with patch.object(os, "fstat", side_effect=OSError):
+        for effect in (OSError, [self.path.stat(), OSError]):
+            parsed.forget(self.path, record._state)
+            with patch.object(os, "fstat", side_effect=effect):
+                state = self.read()
+            self.assertEqual(state, self.old)
+            self.assertIsNone(parsed.kept(self.path, record._state))
+            self.assertIsNone(parsed.written(self.path, record._state, state))
+        self.check_stamp(self.read(), self.path.stat())
+
+    def test_in_place_rewrite_cannot_cache_old_bytes_under_new_stamp(self):
+        real_stat = os.stat
+        old_info = self.path.stat()
+        now = [old_info.st_ctime_ns + 10**9]
+        real_parse, rewritten = record._parsed, []
+
+        def rewrite_in_place(payload, mtime_ns):
+            self.path.write_text(json.dumps(payload))
+            os.utime(self.path, ns=(old_info.st_atime_ns, mtime_ns))
+            return real_stat(self.path)
+
+        def parse_after_rewrite(text):
+            if not rewritten:
+                new_info = rewrite_in_place(self.new, old_info.st_mtime_ns + 10**9)
+                self.assertEqual(new_info.st_ino, old_info.st_ino)
+                rewritten.append(new_info)
+                now[0] = new_info.st_ctime_ns + 10**9
+            return real_parse(text)
+
+        with patch.object(parsed, "FRESH", 10**9), \
+                patch.object(parsed.time, "time_ns", side_effect=lambda: now[0]), \
+                patch.object(record, "_parsed", parse_after_rewrite):
             state = self.read()
         self.assertEqual(state, self.old)
+        self.check_stamp(state, old_info)
+        self.assertIsNone(parsed.current(self.path, record._state))
+        self.assertEqual(self.read(), self.new)
+
+        # A file still fresh when opened cannot become mature by pausing during parsing.
+        parsed.forget(self.path, record._state)
+        fresh_info = self.path.stat()
+        now[0] = fresh_info.st_ctime_ns
+
+        def advance_during_parse(text):
+            now[0] = fresh_info.st_ctime_ns + 10**9
+            return real_parse(text)
+
+        with patch.object(parsed, "FRESH", 10**9), \
+                patch.object(parsed.time, "time_ns", side_effect=lambda: now[0]), \
+                patch.object(record, "_parsed", advance_during_parse):
+            state = self.read()
+        self.assertEqual(state, self.new)
         self.assertIsNone(parsed.kept(self.path, record._state))
-        self.assertIsNone(parsed.written(self.path, record._state, state))
-        self.check_stamp(self.read(), self.path.stat())
+
+        # A rewrite detected between the pre- and post-read fstats is never cached.
+        before = self.path.stat()
+        after = os.stat_result(before, {"st_mtime_ns": before.st_mtime_ns + 1})
+        with patch.object(os, "fstat", side_effect=[before, after]):
+            state = self.read()
+        self.assertEqual(state, self.new)
+        self.assertIsNone(parsed.kept(self.path, record._state))
 
     def test_a_fresh_replacement_is_read_again_even_if_the_original_was_old(self):
         info = self.path.stat()
