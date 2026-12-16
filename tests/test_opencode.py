@@ -144,8 +144,9 @@ done
 name=$(printf '%s' "$url" | sed 's|.*/api/v1/||; s|/|_|g')
 resp="$dir/resp-$name"
 [ -f "$resp" ] || { printf '\\n000\\n'; exit 0; }
-code=$(sed -n '1p' "$resp"); body=$(sed -n '2,$p' "$resp")
-printf '%s\\n%s\\n' "$body" "$code"
+# Stream the body unchanged. Shell variables discard NUL bytes.
+sed -n '2,$p' "$resp"
+sed -n '1p' "$resp"
 """
 
     # A fake bridge venv python beside the fake curl: it records its argv and
