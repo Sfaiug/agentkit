@@ -9961,17 +9961,29 @@ def after_merge_target(run_state):
 def after_merge_sha(pr_url, run_state, log):
     """The merge commit to follow: the record's own, else the PR's on GitHub, else None.
 
-    A `gh` that cannot say costs this tick for this run, never a notice: the next tick
-    asks again.
+    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a merge commit when
+    GitHub reports `MERGED` for that exact head and `after_merge_target`. A `gh` that cannot
+    confirm costs this tick for this run, never a notice: the next tick asks again.
     """
     if sha := run_record.merge_sha(run_state):
         return sha
-    data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", "mergeCommit")
+    delivery = run_record.text(run_state, "delivery_sha")
+    delivery = delivery.strip() if delivery else None
+    fields = "mergeCommit,state,headRefOid,baseRefName" if delivery else "mergeCommit"
+    data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", fields)
     oid = None
     if isinstance(data, dict) and isinstance(data.get("mergeCommit"), dict):
         oid = data["mergeCommit"].get("oid")
-    if isinstance(oid, str) and oid.strip():
-        return oid.strip()
+    oid = oid.strip() if isinstance(oid, str) and oid.strip() else None
+    if delivery:
+        if (oid and data.get("state") == "MERGED"
+                and data.get("headRefOid") == delivery
+                and data.get("baseRefName") == after_merge_target(run_state)):
+            return oid
+        if not why and isinstance(data, dict):
+            return None
+    elif oid:
+        return oid
     log(f"WARN {pr_url}: cannot read its merge commit: {' '.join((why or '').split())[:160]}")
     return None
 

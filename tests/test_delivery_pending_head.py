@@ -1,0 +1,216 @@
+"""An unconfirmed delivery cannot earn live proof, handback, or rollback from another PR revision.
+
+Offline: `HealthAfterMerge` with temporary Git, history, fake seats, and `fixtures.clock.Clock`.
+"""
+
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+from fixtures.clock import Clock
+from test_health_after_merge import NOW, PR, HealthAfterMerge
+from agentkit import history, record, watch
+
+FULL_FIELDS = ("pr", "view", PR, "--json", "mergeCommit,state,headRefOid,baseRefName")
+LEGACY_FIELDS = ("pr", "view", PR, "--json", "mergeCommit")
+
+
+class PendingHead(HealthAfterMerge):
+    def setUp(self):
+        super().setUp()
+        self.views = []
+
+    def github(self, cwd, *args, **_kw):
+        if args[:2] == ("pr", "view"):
+            return self.views.pop(0) if self.views else (None, "no view queued")
+        return super().github(cwd, *args, **_kw)
+
+    def pending(self, health="exit 0", deployed="exit 0", delivery=True, target="origin/main"):
+        """A merged receipt without `merge_sha`, recording `delivery_sha` unless legacy."""
+        sha = self.declare(health, deployed)
+        directory = self.merged(sha)
+        with record.record(directory) as current:
+            current.pop("merge_sha")
+            current["target"] = target
+            if delivery:
+                current["delivery_sha"] = sha
+        return directory, sha
+
+    def match(self, oid, head, base="main", state="MERGED"):
+        return {"mergeCommit": {"oid": oid}, "state": state,
+                "headRefOid": head, "baseRefName": base}, ""
+
+    def assert_unconfirmed(self, directory):
+        st = record.read_state(directory)
+        row = history.get(directory.name)
+        for key in ("merge_sha", "live_at", "deployed_at", "deployed_passed", "health_failures"):
+            self.assertNotIn(key, st)
+        self.assertIsNone(row["merge_sha"])
+        self.assertIsNone(row["live_at"])
+        self.assertEqual(row["broke_after_merge"], "")
+
+    def test_after_merge_sha_reads_matching_unconfirmed_legacy_and_confirmed(self):
+        delivery, merged, other = "a" * 40, "b" * 40, "c" * 40
+        state = {"pr": PR, "delivery_sha": delivery, "target": "origin/main"}
+        self.views = [self.match(merged, delivery)]
+        self.assertEqual(watch.after_merge_sha(PR, state, self.logs.append), merged)
+        self.assertEqual(self.api.call_args.args[1:], FULL_FIELDS)
+
+        bad = [
+            ("changed head", self.match(merged, other)),
+            ("wrong target", self.match(merged, delivery, base="release")),
+            ("open", self.match(merged, delivery, state="OPEN")),
+            ("closed", self.match(merged, delivery, state="CLOSED")),
+            ("null commit", ({"mergeCommit": None, "state": "MERGED",
+                              "headRefOid": delivery, "baseRefName": "main"}, "")),
+            ("empty commit", self.match("   ", delivery)),
+            ("missing state", ({"mergeCommit": {"oid": merged},
+                                "headRefOid": delivery, "baseRefName": "main"}, "")),
+            ("missing head", ({"mergeCommit": {"oid": merged}, "state": "MERGED",
+                               "baseRefName": "main"}, "")),
+            ("missing base", ({"mergeCommit": {"oid": merged}, "state": "MERGED",
+                               "headRefOid": delivery}, "")),
+            ("missing commit", ({"state": "MERGED", "headRefOid": delivery,
+                                 "baseRefName": "main"}, "")),
+            ("gh error", (None, "GitHub unavailable")),
+            ("non-dict", (["bad"], "")),
+            ("bad commit shape", ({"mergeCommit": merged, "state": "MERGED",
+                                   "headRefOid": delivery, "baseRefName": "main"}, "")),
+            ("non-str oid", ({"mergeCommit": {"oid": 7}, "state": "MERGED",
+                              "headRefOid": delivery, "baseRefName": "main"}, "")),
+        ]
+        for label, reply in bad:
+            with self.subTest(label=label):
+                self.api.reset_mock()
+                self.views = [reply]
+                self.assertIsNone(watch.after_merge_sha(PR, state, self.logs.append))
+                self.assertEqual(self.api.call_count, 1)
+                self.assertEqual(self.api.call_args.args[1:], FULL_FIELDS)
+
+        self.api.reset_mock()
+        release = {**state, "target": "origin/release"}
+        self.views = [self.match(merged, delivery, base="main"),
+                      self.match(merged, delivery, base="release")]
+        self.assertIsNone(watch.after_merge_sha(PR, release, self.logs.append))
+        self.assertEqual(watch.after_merge_sha(PR, release, self.logs.append), merged)
+
+        self.api.reset_mock()
+        self.views = [({"mergeCommit": {"oid": merged}}, "")]
+        self.assertEqual(watch.after_merge_sha(PR, {"pr": PR}, self.logs.append), merged)
+        self.assertEqual(self.api.call_args.args[1:], LEGACY_FIELDS)
+
+        self.api.reset_mock()
+        confirmed = {**state, "merge_sha": merged}
+        self.assertEqual(watch.after_merge_sha(PR, confirmed, self.logs.append), merged)
+        self.api.assert_not_called()
+
+    def test_tick_withholds_unconfirmed_revisions_until_exact_match(self):
+        directory, delivery = self.pending()
+        other_merge, real_merge = "1" * 40, "2" * 40
+        self.views = [
+            self.match(other_merge, "9" * 40),
+            self.match(other_merge, delivery, base="release"),
+            ({"mergeCommit": {"oid": other_merge}, "state": "MERGED",
+              "headRefOid": delivery}, ""),
+            self.match(other_merge, delivery, state="OPEN"),
+            self.match(real_merge, delivery),
+        ]
+        for offset in (0, 60, 120, 180):
+            self.tick(NOW + offset)
+            self.probes.assert_not_called()
+            self.assert_unconfirmed(directory)
+            self.assertEqual(self.lines, [])
+            self.launch.assert_not_called()
+        self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 4)
+
+        self.tick(NOW + 240)
+        st = record.read_state(directory)
+        row = history.get(directory.name)
+        self.assertEqual((st["merge_sha"], st["live_at"], st["deployed_at"], st["deployed_passed"]),
+                         (real_merge, NOW + 240, NOW + 240, True))
+        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + 240))
+        self.assertEqual([call.args[1:3] for call in self.probes.call_args_list],
+                         [(real_merge, "exit 0"), (real_merge, "exit 0")])
+        self.assertEqual(self.api.call_count, 5)
+
+        self.tick(NOW + 300)
+        self.assertEqual(self.api.call_count, 5)   # confirmed merge_sha needs no extra remote call
+
+    def test_dry_run_respects_pending_and_matching_deliveries(self):
+        directory, delivery = self.pending(deployed=None)
+        before = record.read_state(directory)
+        self.views = [self.match("1" * 40, "9" * 40), self.match("2" * 40, delivery)]
+        self.tick(dry_run=True)
+        self.probes.assert_not_called()
+        self.assertEqual(record.read_state(directory), before)
+        self.assert_unconfirmed(directory)
+        self.assertFalse(any("would check" in line for line in self.logs), self.logs)
+
+        self.tick(NOW + 60, dry_run=True)
+        self.probes.assert_not_called()
+        self.assertEqual(record.read_state(directory), before)
+        self.assert_unconfirmed(directory)
+        self.assertTrue(any("would check" in line for line in self.logs), self.logs)
+
+    def test_unconfirmed_revision_earns_no_handback_or_rollback(self):
+        directory, delivery = self.pending(health="exit 1", deployed="exit 0")
+        with record.record(directory) as current:
+            current.update(watch.merge_record(self.repo, delivery))
+        (self.repo / "other.txt").write_text("other revision\n")
+        self.git("add", "other.txt")
+        other_merge = self.declare("exit 1", "exit 0")
+        self.views = [
+            self.match(other_merge, "9" * 40),
+            self.match(other_merge, "9" * 40),
+            self.match(other_merge, delivery, base="release"),
+            self.match(other_merge, delivery, base="release"),
+        ]
+        for offset in (0, 151, 302, watch.AFTER_MERGE_WINDOW + 1):
+            self.tick(NOW + offset)
+        self.probes.assert_not_called()
+        self.launch.assert_not_called()
+        self.assertEqual(self.lines, [])
+        self.assertEqual(self.state["after_merge"], {})
+        self.assert_unconfirmed(directory)
+
+    def test_follower_shared_read_waits_for_exact_match_before_probing(self):
+        directory, delivery = self.pending(health="exit 0", deployed=None)
+        with record.record(directory) as current:
+            current.update(health={"command": "exit 0"}, finished_at=NOW)
+        real_merge, slept = "2" * 40, []
+        self.views = [self.match("1" * 40, "9" * 40), self.match(real_merge, delivery)]
+        clock = Clock(lambda seconds: (slept.append(seconds), setattr(self, "now", self.now + seconds)))
+        clock.time = lambda: self.now
+        with patch.object(watch, "time", clock):
+            self.assertEqual(watch.follow_live(directory), 0)
+        self.assertEqual(slept, [watch.LIVE_INTERVAL])
+        self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 2)
+        self.assertEqual(self.probes.call_count, 1)
+        self.assertEqual(self.probes.call_args.args[1], real_merge)
+        st = record.read_state(directory)
+        row = history.get(directory.name)
+        self.assertEqual((st["merge_sha"], st["live_at"]), (real_merge, NOW + watch.LIVE_INTERVAL))
+        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + watch.LIVE_INTERVAL))
+
+    def test_legacy_receipt_without_delivery_sha_retains_old_lookup(self):
+        directory, sha = self.pending(health="exit 0", deployed=None, delivery=False)
+        self.views = [({"mergeCommit": {"oid": sha}}, "")]
+        self.tick()
+        self.assertEqual(self.api.call_args.args[1:], LEGACY_FIELDS)
+        self.assertEqual(self.probes.call_count, 1)
+        self.assertEqual(record.read_state(directory)["merge_sha"], sha)
+        self.assertEqual(record.read_state(directory)["live_at"], NOW)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW)
+
+
+def load_tests(loader, tests, pattern):
+    """Only this file's own cases: `HealthAfterMerge`'s run from their own file."""
+    return unittest.TestSuite(PendingHead(name) for name in loader.getTestCaseNames(PendingHead)
+                              if name in vars(PendingHead))
+
+
+if __name__ == "__main__":
+    unittest.main()
