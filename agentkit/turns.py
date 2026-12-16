@@ -1134,11 +1134,18 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     places = [place for place in [run_dir / REGRESSION.parent]
               if role in ("executor", "fixer") and place.is_dir()]
     note = shell_foreground_note()
+    # the number `ak hand-in done` refuses a first build above (`hand_in.oversize`), said before
+    # it writes: builders never told it reached the size gate at 511 and 1089 lines (Dec 2026)
+    lines = (checks or {}).get("lines", "no limit")
+    budget = "" if lines == "no limit" else (
+        f"A first review takes at most {lines} added lines, tests included, formatted as the "
+        "project formats code; `ak hand-in done` counts them before you finish. "
+        "A change drops no asked-for behaviour to fit.\n\n")
 
     def opened(text):
         # the executor and fixer bodies already carry the note in the context header; the
         # reviewer body is built from the task text, so it gets it here, said once either way
-        return text if note in text else f"{note}\n\n{text}"
+        return budget + (text if note in text else f"{note}\n\n{text}")
     body = opened(body)
     entry = config.model(cfg, name)
     # Mark only the worker child; the loop's orphaned-orchestrator fallback may still speak.
