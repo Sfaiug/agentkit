@@ -656,12 +656,13 @@ except (ValueError, RecursionError):
               | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
                                 else 2592000 end));
       (.detail | strings | fromjson | .data | objects) as $p
-      | if $p.expired == true then
+      | (if $p.expired == true then
           $reading + {plan:null, meters:[], none:"no meter: MiMo plan expired"}
         else
           $reading + {meters: ((try meters($p)) // [])}
             + (($p.planName | plan) // ($p.planCode | plan) // {})
-        end' <<<"$1" 2>/dev/null) || return
+        end)
+        + (if ($p.expired | type) == "boolean" then {expired:$p.expired} else {} end)' <<<"$1" 2>/dev/null) || return
     reading=$result
     jq -ce 'select(.none or (.meters | length > 0))' <<<"$reading" && exit 0
   }
