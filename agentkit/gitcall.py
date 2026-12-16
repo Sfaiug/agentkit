@@ -610,8 +610,8 @@ def reviewer_checkout(wt, out_dir, log):
     checkout.parent.mkdir(parents=True, exist_ok=True)
 
     def copy_files(source, destination):
-        destination.mkdir(exist_ok=True)
         with os.scandir(source) as entries:
+            destination.mkdir(exist_ok=True)
             for entry in entries:
                 if source == wt and (entry.name == ".git" or entry.name.startswith(SANDBOX_PREFIX)):
                     continue
@@ -620,7 +620,12 @@ def reviewer_checkout(wt, out_dir, log):
                     if entry.is_dir(follow_symlinks=False):
                         copy_files(Path(entry.path), target)
                     elif entry.is_file(follow_symlinks=False) or entry.is_symlink():
-                        shutil.copy2(entry.path, target, follow_symlinks=False)
+                        try:
+                            shutil.copy2(entry.path, target, follow_symlinks=False)
+                        except OSError:
+                            # Remove any partial bytes written before copy2 failed.
+                            target.unlink(missing_ok=True)
+                            raise
                     else:
                         log(f"WARN skipped {entry.path} in review checkout: not a regular file or link")
                 except FileNotFoundError:
