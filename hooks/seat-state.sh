@@ -103,6 +103,15 @@ seat_state() {
       "${BASH_SOURCE[0]%/*}/../agentkit/looker.py" "$seat" "$owner" "$event" "$kind" "$pid"
     return 0
   elif [[ $event != Stop && $bg = false ]]; then
+    # A failed turn's own words and type are read from its payload, exact, as no shell word holds
+    # a NUL or a trailing newline (`looker.record`): handed over where an owner's words go, which
+    # it has none of and which a looker from before reads nothing from, across a checkout swap.
+    # A sub-agent's failure is not the seat's turn's: no words of it are the seat's.
+    if [[ $event = StopFailure && $sub = true ]]; then
+      text=''
+    elif [[ $event = StopFailure ]]; then
+      said=$payload
+    fi
     printf '%s\0%s' "$said" "$text" | /usr/bin/env python3 \
       "${BASH_SOURCE[0]%/*}/../agentkit/looker.py" "$seat" "$owner" "$event" "$kind"
     return 0
