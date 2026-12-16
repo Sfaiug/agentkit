@@ -39,6 +39,7 @@ import os, subprocess, time
 if "CLOCK" in os.environ:
     time.time = lambda: float(os.environ["CLOCK"])
 if os.environ.get("INTERLEAVE_CMD"):
+    from pathlib import Path
     from agentkit import config
     orig = config.record_hook_fact
     def wrapped(name, fact, *args, **kwargs):
@@ -46,8 +47,16 @@ if os.environ.get("INTERLEAVE_CMD"):
         if cmd:
             env = {k: v for k, v in os.environ.items() if k != "INTERLEAVE_CMD"}
             env["CLOCK"] = os.environ["INTERLEAVE_CLOCK"]
-            subprocess.run(["sh", "-c", cmd], input=os.environ["INTERLEAVE_JSON"],
-                           text=True, env=env, capture_output=True, check=True)
+            bad = Path.home() / ".agentkit/config.toml" if os.environ.get("BREAK_CONFIG") else None
+            saved = bad.read_bytes() if bad else None
+            try:
+                if bad:
+                    bad.write_text("[models")
+                subprocess.run(["sh", "-c", cmd], input=os.environ["INTERLEAVE_JSON"],
+                               text=True, env=env, capture_output=True, check=True)
+            finally:
+                if bad:
+                    bad.write_bytes(saved)
         return orig(name, fact, *args, **kwargs)
     config.record_hook_fact = wrapped
 """
@@ -225,6 +234,16 @@ class SubscriptionChildParent(unittest.TestCase):
                                   fact.get("error"), fact.get("holds"), fact.get("child")),
                                  ("StopFailure", "", 2001.0, "", None, None, True))
                 self.assertEqual(self.cut_off(seat), (None, None))
+        seat = self.seat()
+        self.fire("StopFailure", working, seat, env={"PYTHONPATH": self.pypath, "CLOCK": "1999.0"})
+        inherited = self.fire("UserPromptSubmit", PROMPT, seat, env={
+            "PYTHONPATH": self.pypath, "CLOCK": "2000.0", "INTERLEAVE_CMD": self.fail_cmd,
+            "INTERLEAVE_CLOCK": "2001.0", "BREAK_CONFIG": "1",
+            "INTERLEAVE_JSON": json.dumps({"hook_event_name": "StopFailure", "agent_id": "a1"}),
+        })
+        self.assertEqual((inherited["event"], inherited["at"], inherited.get("holds"),
+                          inherited.get("child"), self.cut_off(seat)[0]),
+                         ("UserPromptSubmit", 2000.0, ["subagent"], None, "turn"))
 
         prev = self.home.root / "prev"
         shutil.copytree(ROOT / "hooks", prev / "hooks")

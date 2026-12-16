@@ -3133,14 +3133,12 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
         except Error:
             standing = None
         standing = standing if isinstance(standing, dict) else {}
-        incoming_child, standing_child = bool(fact.get("child")), bool(standing.get("child"))
-        if incoming_child and not fact.get("holds") and standing and not standing_child:
+        if fact.get("child") is True and standing and not standing.get("child"):
             return
-        if not incoming_child and standing_child and not standing.get("holds"):
-            standing = {}
-        at = standing.get("at")
+        parent_over_blank = not fact.get("child") and standing.get("child") is True
+        at = None if parent_over_blank else standing.get("at")
         if (isinstance(at, (int, float)) and not isinstance(at, bool) and at > fact["at"]
-                or keep(standing)):
+                or keep({} if parent_over_blank else standing)):
             return
         from . import lifecycle     # here: it reads this module's paths
         _write_json(path, lifecycle.carried(standing, fact), prepare=False)
