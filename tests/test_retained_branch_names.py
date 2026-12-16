@@ -5,6 +5,7 @@ no record whole doing it: in-process, counting the records it opens and those it
 
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -78,15 +79,73 @@ class RetainedBranchNames(unittest.TestCase):
 
     def test_a_record_that_failed_to_read_is_read_again(self):
         mine = self.receipt("mine", "ak/fix-api")
-        read = Path.read_text
+        opening = Path.open
 
         def failing(path, *args, **kwargs):
             if path == mine:
                 raise OSError(errno.EIO, "temporary read failure")
-            return read(path, *args, **kwargs)
+            return opening(path, *args, **kwargs)
 
-        with patch.object(Path, "read_text", failing):
+        with patch.object(Path, "open", failing):
             self.assertEqual(record.branches(self.repo), set())
+        self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
+
+    def test_a_symlink_switch_stamps_the_opened_target_not_the_initial_stat(self):
+        run = config.RUNS / "fix-api"
+        run.mkdir()
+        first, second = run / "a.json", run / "b.json"
+        first.write_text(json.dumps({"repo": str(self.repo), "branch": "ak/fix-api",
+                                     "state": "pass"}))
+        second.write_text(json.dumps({"repo": str(self.repo), "branch": "ak/fix-api-2",
+                                      "state": "pass"}))
+        path = run / "run.json"
+        path.symlink_to(first)
+        self.addCleanup(parsed.forget, path, record._named)
+
+        def switch(target):
+            link = run / "run.link"
+            link.symlink_to(target)
+            link.replace(path)
+
+        real_open = Path.open
+
+        def switch_before_open(name, *args, **kwargs):
+            if name != path:
+                return real_open(name, *args, **kwargs)
+            switch(second)
+            try:
+                return real_open(name, *args, **kwargs)
+            finally:
+                switch(first)
+
+        with patch.object(Path, "open", switch_before_open):
+            self.assertEqual(record.branches(self.repo), {"ak/fix-api-2"})
+        self.assertEqual(path.resolve(), first)
+        self.assertEqual(parsed.kept(path, record._named)[0], parsed._stamp(second.stat()))
+        self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
+        with parses() as names:
+            self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
+        self.assertEqual(names, [])
+
+        # A switch after open keeps the opened target's stamp, so the next scan sees the new one.
+        parsed.forget(path, record._named)
+
+        def switch_after_open(name, *args, **kwargs):
+            source = real_open(name, *args, **kwargs)
+            if name == path:
+                switch(second)
+            return source
+
+        with patch.object(Path, "open", switch_after_open):
+            self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
+        self.assertEqual(parsed.kept(path, record._named)[0], parsed._stamp(first.stat()))
+        self.assertEqual(record.branches(self.repo), {"ak/fix-api-2"})
+
+    def test_invalid_utf8_record_is_skipped_without_failing_the_scan(self):
+        self.receipt("mine", "ak/fix-api")
+        corrupt = config.RUNS / "corrupt"
+        corrupt.mkdir()
+        (corrupt / "run.json").write_bytes(b"\xff\xfe")
         self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
 
     def test_a_record_kept_whole_answers_for_itself_only_while_unchanged(self):

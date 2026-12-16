@@ -188,13 +188,12 @@ def runs():
     return look.once("runs", runs_now)
 
 
-def _named(path):
+def _named(text):
     """What `branches` keeps of a record: its repository and branch, None for one that does not
-    parse; taken from the record this process keeps whole while its file is unchanged.  A failed
-    read raises: kept, it would hide a record that reads again unchanged."""
-    whole = parsed.current(path, _state)
+    parse.  A failed read raises before reaching this: kept, it would hide a record that reads
+    again unchanged."""
     try:
-        state = _state(path) if whole is None else whole
+        state = _parsed(text)
     except (ValueError, RecursionError):
         return None
     return None if state is None else (state.get("repo"), state.get("branch"))
@@ -206,14 +205,19 @@ def branches(repo):
 
     `parsed` keeps each record read only as those two, one that does not parse as none, so a cold
     look parses one record at a time and keeps none whole, and a look again opens only the records
-    changed since.  A record that cannot be read is skipped, and read again by the next look.
+    changed since, stamped from the file opened.  A record that cannot be read is skipped, and read
+    again by the next look.
     """
     repo, taken = str(repo), set()
     for directory in run_dirs():
-        try:
-            held = parsed.read(directory / "run.json", _named)
-        except OSError:
-            continue
+        path = directory / "run.json"
+        if (whole := parsed.current(path, _state)) is not None:
+            held = whole.get("repo"), whole.get("branch")
+        else:
+            try:
+                held = parsed.read(path, _named, from_text=_named)
+            except (OSError, UnicodeDecodeError):
+                continue
         if held is not None and held[0] == repo:
             taken.add(held[1])
     return taken
