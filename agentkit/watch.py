@@ -9961,7 +9961,7 @@ def after_merge_target(run_state):
 def after_merge_sha(pr_url, run_state, log):
     """The merge commit to follow: the record's own, else the PR's on GitHub, else None.
 
-    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a merge commit when
+    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a full commit OID when
     GitHub reports `MERGED` for that exact head and `after_merge_target`. A `gh` that cannot
     confirm costs this tick for this run, never a notice: the next tick asks again.
     """
@@ -9974,16 +9974,16 @@ def after_merge_sha(pr_url, run_state, log):
     oid = None
     if isinstance(data, dict) and isinstance(data.get("mergeCommit"), dict):
         oid = data["mergeCommit"].get("oid")
-    oid = oid.strip() if isinstance(oid, str) and oid.strip() else None
     if delivery:
-        if (oid and data.get("state") == "MERGED"
+        if (isinstance(oid, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
+                and data.get("state") == "MERGED"
                 and data.get("headRefOid") == delivery
                 and data.get("baseRefName") == after_merge_target(run_state)):
             return oid
         if not why and isinstance(data, dict):
             return None
-    elif oid:
-        return oid
+    elif isinstance(oid, str) and oid.strip():
+        return oid.strip()
     log(f"WARN {pr_url}: cannot read its merge commit: {' '.join((why or '').split())[:160]}")
     return None
 
@@ -10206,7 +10206,9 @@ def after_merge_checks(state, dry_run, log, now=None):
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
         if (not after_merge_window(st, now) and "output" not in (st.get("health") or {})
-                and not st.get("live_at") and not st.get("deployed")):
+                and not st.get("live_at")
+                and not (st.get("deployed") and (run_record.merge_sha(st)
+                                                 or not run_record.text(st, "delivery_sha")))):
             continue
         pr_url = st.get("pr")
         if not isinstance(pr_url, str) or not pr_url:
@@ -10240,8 +10242,11 @@ def after_merge_checks(state, dry_run, log, now=None):
                 continue
             sha = after_merge_sha(pr_url, st, log)
             if sha is None:
-                statuses.append((finished, name, run_dir, st, None, pr_url,
-                                 "unknown", None, None))
+                # An unconfirmed pending delivery has not merged onto target, so it must not
+                # block an older confirmed failure notice as an unreadable newer merge.
+                if not run_record.text(st, "delivery_sha"):
+                    statuses.append((finished, name, run_dir, st, None, pr_url,
+                                     "unknown", None, None))
                 continue
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,

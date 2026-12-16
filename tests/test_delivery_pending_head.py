@@ -67,6 +67,8 @@ class PendingHead(HealthAfterMerge):
             ("null commit", ({"mergeCommit": None, "state": "MERGED",
                               "headRefOid": delivery, "baseRefName": "main"}, "")),
             ("empty commit", self.match("   ", delivery)),
+            ("symbolic ref", self.match("HEAD", delivery)),
+            ("abbreviated oid", self.match(merged[:12], delivery)),
             ("missing state", ({"mergeCommit": {"oid": merged},
                                 "headRefOid": delivery, "baseRefName": "main"}, "")),
             ("missing head", ({"mergeCommit": {"oid": merged}, "state": "MERGED",
@@ -116,28 +118,30 @@ class PendingHead(HealthAfterMerge):
             ({"mergeCommit": {"oid": other_merge}, "state": "MERGED",
               "headRefOid": delivery}, ""),
             self.match(other_merge, delivery, state="OPEN"),
+            self.match("HEAD", delivery),
+            self.match(real_merge[:12], delivery),
             self.match(real_merge, delivery),
         ]
-        for offset in (0, 60, 120, 180):
+        for offset in (0, 60, 120, 180, 240, 300):
             self.tick(NOW + offset)
             self.probes.assert_not_called()
             self.assert_unconfirmed(directory)
             self.assertEqual(self.lines, [])
             self.launch.assert_not_called()
-        self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 4)
+        self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 6)
 
-        self.tick(NOW + 240)
+        self.tick(NOW + 360)
         st = record.read_state(directory)
         row = history.get(directory.name)
         self.assertEqual((st["merge_sha"], st["live_at"], st["deployed_at"], st["deployed_passed"]),
-                         (real_merge, NOW + 240, NOW + 240, True))
-        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + 240))
+                         (real_merge, NOW + 360, NOW + 360, True))
+        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + 360))
         self.assertEqual([call.args[1:3] for call in self.probes.call_args_list],
                          [(real_merge, "exit 0"), (real_merge, "exit 0")])
-        self.assertEqual(self.api.call_count, 5)
+        self.assertEqual(self.api.call_count, 7)
 
-        self.tick(NOW + 300)
-        self.assertEqual(self.api.call_count, 5)   # confirmed merge_sha needs no extra remote call
+        self.tick(NOW + 420)
+        self.assertEqual(self.api.call_count, 7)   # confirmed merge_sha needs no extra remote call
 
     def test_dry_run_respects_pending_and_matching_deliveries(self):
         directory, delivery = self.pending(deployed=None)
@@ -175,6 +179,24 @@ class PendingHead(HealthAfterMerge):
         self.assertEqual(self.lines, [])
         self.assertEqual(self.state["after_merge"], {})
         self.assert_unconfirmed(directory)
+
+    def test_unconfirmed_newer_release_does_not_suppress_confirmed_main_handback(self):
+        old = self.declare("exit 1")
+        self.merged(old, age=watch.AFTER_MERGE_WINDOW - 1)
+        head = self.declare("echo health unavailable; exit 1", "exit 1")
+        pending = self.merged(head, name="run-b", age=watch.AFTER_MERGE_WINDOW - 2)
+        self.git("commit", "--allow-empty", "-qm", "Merge to release")
+        release = self.git("rev-parse", "HEAD")
+        with record.record(pending) as current:
+            current.pop("merge_sha")
+            current.update(pr=PR[:-1] + "8", delivery_sha=head, **watch.merge_record(self.repo, head))
+        self.views = [self.match(release, head, base="release")] * 3
+        for elapsed in (0, 1, 2, 60, watch.AFTER_MERGE_WINDOW + 5):
+            self.tick(NOW + elapsed)
+        self.assertEqual((len(self.lines), history.get("run-a")["broke_after_merge"]), (1, "health"))
+        self.assertIn(PR, self.lines[0][1])
+        self.assertEqual(self.api.call_count, 2)   # unconfirmed delivery let go past its window
+        self.assert_unconfirmed(pending)
 
     def test_follower_shared_read_waits_for_exact_match_before_probing(self):
         directory, delivery = self.pending(health="exit 0", deployed=None)
