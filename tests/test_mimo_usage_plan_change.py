@@ -17,7 +17,8 @@ class PlanChange(OpenCodeFixture):
         super().setUp()
         self.write_config("tp-dummy")
         self.fake_curl()
-        self.answer("tokenPlan_usage", 200, (FIXTURES / "mimo-tokenplan-usage.json").read_text())
+        self.usage = (FIXTURES / "mimo-tokenplan-usage.json").read_text()
+        self.answer("tokenPlan_usage", 200, self.usage)
         self.cli = self.bin / "mimo"
         self.cli.write_text("#!/bin/sh\nexit 1\n")
         self.cli.chmod(0o755)
@@ -41,19 +42,35 @@ class PlanChange(OpenCodeFixture):
         return self.bridge_payload()
 
     def test_browser_reports_a_change_then_expiry_even_with_a_month_meter(self):
-        payload = self.browser()
-        self.bridge_answer(payload)
+        # Run the tab's actual fetch expression so decoding starts with response bytes.
+        self.FAKE_VENV = self.FAKE_VENV.replace('cat "$dir/bridge-eval"', 'exec node "$dir/eval.cjs" "$3"')
+        detail = {"code": 0, "data": self.browser()["detail"]}
+        root = self.home / "fake"
+        (root / "eval.cjs").write_text("""
+const fs = require("node:fs");
+global.location = {host: "platform.xiaomimimo.com"};
+global.fetch = async path => new Response(fs.readFileSync(__dirname + "/" + path.split("/").at(-1)));
+eval(process.argv[2]).then(value => console.log(JSON.stringify(value)));
+""")
+        usage = self.usage.replace('"limit":10000000', '"limit":1e309')
+        self.assertIn("1e309", usage)
+        (root / "usage").write_text(usage)
+        body = root / "detail"
+        body.write_text(json.dumps(detail))
         first = self.reading()
         self.assertEqual(first["plan"], "Standard")
-        self.assertIn("month", [m["name"] for m in first["meters"]])
-        payload["detail"]["planName"] = "Pro Plus"
-        self.bridge_answer(payload)
+        self.assertEqual([m["name"] for m in first["meters"]], ["plan", "compensation", "month"])
+        detail["data"]["planName"] = "Pro Plus"
+        body.write_text(json.dumps(detail))
         self.assertEqual(self.reading(), {**first, "plan": "Pro Plus"})
-        payload["detail"]["expired"] = True
-        self.bridge_answer(payload)
+        detail["data"]["expired"] = True
+        body.write_text(json.dumps(detail))
         self.assert_expired(self.reading())
         self.assertEqual(self.asked_urls(), [])
         self.assertEqual(len(self.asked_bridge()), 3)
+        (root / "usage").write_text(self.usage)
+        body.write_bytes(body.read_bytes().replace(b"Pro Plus", b"M\xedMo"))
+        self.assertNotIn("plan", self.reading())
 
     def test_a_failed_or_malformed_browser_answer_cannot_clear_the_plan(self):
         payload = self.browser()
@@ -78,8 +95,7 @@ class PlanChange(OpenCodeFixture):
         payload = self.bridge_payload()
         for route in ("key", "browser"):
             if route == "browser":
-                self.fake_bridge()
-                self.preselect_tab()
+                self.browser()
                 self.answer("tokenPlan_usage", 401)
             for usage, detail in (
                 ({"usage": {"items": []}}, payload["detail"]),

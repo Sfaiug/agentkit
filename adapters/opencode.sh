@@ -591,21 +591,17 @@ def unique(pairs):
         raise ValueError("duplicate JSON field")
     return obj
 
-def decode(text):
-    return json.loads(text, object_pairs_hook=unique, parse_float=Decimal, parse_constant=int)
-
 def successful(text):
-    # Check before converting to float: a small nonzero code can round to zero.
-    if not isinstance(text, str):
-        return None
+    # Check the code exactly, then pass the original JSON through. Even an
+    # unused limit can be too large to re-encode as a float.
     try:
-        reply = decode(text)
-    except (ValueError, RecursionError, InvalidOperation):
+        reply = json.loads(text, object_pairs_hook=unique, parse_constant=int,
+                           parse_int=Decimal, parse_float=Decimal)
+    except (TypeError, ValueError, RecursionError, InvalidOperation):
         return None
-    if isinstance(reply, dict):
-        code = reply.get("code")
-        if type(code) in (int, Decimal) and code == 0:
-            return reply.get("data")
+    code = reply.get("code") if isinstance(reply, dict) else None
+    if isinstance(code, Decimal) and code.is_zero():
+        return text
 
 raw = sys.stdin.buffer.read()
 try:
@@ -616,14 +612,15 @@ try:
             sys.exit()
         data = successful(raw.decode())
     else:
-        data = decode(raw.decode())
+        bridge = json.JSONDecoder(object_pairs_hook=unique, parse_constant=int)
+        data = bridge.decode(raw.decode())
         if isinstance(data, str):
-            data = decode(data)
+            data = bridge.decode(data)
         if isinstance(data, dict) and data.get("ok") is True:
             for field in ("usage", "detail"):
                 data[field] = successful(data.get(field))
-    print(json.dumps(data if isinstance(data, dict) else None, default=float, allow_nan=False))
-except (ValueError, RecursionError, InvalidOperation):
+    print(json.dumps(data, allow_nan=False))
+except (ValueError, RecursionError):
     print("null")
 ' "$1"
   }
@@ -632,14 +629,14 @@ except (ValueError, RecursionError, InvalidOperation):
   reading='{"provider":"mimo","meters":[],"error":null}'
   tokenplan() {
     local result
-    result=$(TZ=UTC jq -ce --argjson u "$1" --argjson t "$2" '
+    result=$(TZ=UTC jq -ce --argjson reading "$reading" '
       def plan:
         strings | select(test("^[[:print:]]+\\z") and test("[^\\s\\p{Default_Ignorable_Code_Point}\\p{M}]"))
         | gsub("^\\s+|\\s+$"; "") | select(ascii_downcase != "unknown") | {plan:.};
       # The API never names the period start, so only the month counter
       # has an exact window. Plan and compensation use a nominal 30 days.
       def meters($p):
-        ($u | objects) as $d
+        (.usage | fromjson | .data | objects) as $d
         | ((($p.currentPeriodEnd // "") | sub(" "; "T") | . + "Z")
            | try fromdateiso8601 catch null) as $r
         | select(($r | type) == "number" and $r > 0)
@@ -658,13 +655,13 @@ except (ValueError, RecursionError, InvalidOperation):
                               else ($r | floor) end)
               | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
                                 else 2592000 end));
-      ($t | objects) as $p
+      (.detail | strings | fromjson | .data | objects) as $p
       | if $p.expired == true then
-          . + {plan:null, meters:[], none:"no meter: MiMo plan expired"}
+          $reading + {plan:null, meters:[], none:"no meter: MiMo plan expired"}
         else
-          . + {meters: ((try meters($p)) // [])}
+          $reading + {meters: ((try meters($p)) // [])}
             + (($p.planName | plan) // ($p.planCode | plan) // {})
-        end' <<<"$reading" 2>/dev/null) || return
+        end' <<<"$1" 2>/dev/null) || return
     reading=$result
     jq -ce 'select(.none or (.meters | length > 0))' <<<"$reading" && exit 0
   }
@@ -697,7 +694,7 @@ except (ValueError, RecursionError, InvalidOperation):
       esac
       [ "$call" != usage ] || ubody=$body
     done
-    tokenplan "$ubody" "$body"
+    tokenplan "{\"usage\":$ubody,\"detail\":$body}"
     note "provider key answered no usage items"
   }
   # First the shared browser's login, replaying the plan page's own calls as its
@@ -721,7 +718,7 @@ except (ValueError, RecursionError, InvalidOperation):
     [ "$left" -gt 0 ] || return 1
     BRIDGE_SESSION="$SESS" ${bexec:+$bexec $left} "$BRIDGE_VENV" "$BRIDGE_PY" eval "$1" 2>/dev/null
   }
-  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) { return {http: r.status, json: false}; } return {http: r.status, json: true, code: j.code, body: t}; }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.body, detail: d.body, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
+  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); try { const body = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await r.arrayBuffer()); return {http: r.status, json: true, code: JSON.parse(body).code, body}; } catch (e) { return {http: r.status, json: false}; } }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.body, detail: d.body, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
   fetch_payload() {  # [by]: one fetch round in the remembered tab, as JSON or empty
     payload=$(bridge_eval "$JS" "${1:-}" | response_json bridge) || payload=""
     case "$payload" in '{'*) ;; *) payload="";; esac
@@ -768,9 +765,7 @@ except (ValueError, RecursionError, InvalidOperation):
       [ "$SECONDS" -lt 20 ] && { fetch_payload 20; renewed=1; }
     fi
     if [ -n "$payload" ] && printf '%s' "$payload" | jq -e '.ok == true' >/dev/null 2>&1; then
-      u=$(printf '%s' "$payload" | jq -c '.usage' 2>/dev/null || true)
-      t=$(printf '%s' "$payload" | jq -c '.detail' 2>/dev/null || true)
-      tokenplan "$u" "$t"
+      tokenplan "$payload"
       note "browser session answered no usage items"
     elif [ -z "$payload" ]; then
       note "browser bridge unreachable"
