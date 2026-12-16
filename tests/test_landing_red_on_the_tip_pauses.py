@@ -377,6 +377,30 @@ class RedOnTheTip(unittest.TestCase):
         # piece 1 fails each go, yet beside a killed piece it is not named the red one
         self.killed("exit 1")
 
+    def test_a_red_that_stopped_its_check_asks_the_tip_its_tests_then_the_suite_whole(self):
+        # The landing check started no piece past 1/4's test failing again alone, then 2/4 was
+        # killed beside it (`gate.run_suite`'s `blamed`): that test, not on the tip, says nothing
+        # there, and the suite whole finds the target's own red.
+        self.declare(NAMING)
+        self.member(**{"test_new.sh": "exit 1\n"})
+        self.advance(**{"test_target.sh": "exit 1\n"})
+        gate_run = self.gate_run
+
+        def stopped(cmds, cwd, log_path, *args, **kw):
+            if kw["checked"][2] != "landing":
+                return gate_run(cmds, cwd, log_path, *args, **kw)
+            kw["marks"].extend([0, None])
+            kw["pieces"][cmds[-1]] = {"1/4": 1, "2/4": None}
+            kw["confirmed"][cmds[-1]] = {"1/4": ["test_new.sh"]}
+            return False, "not started: AK_SHARD=3/4 AK_SHARD=4/4"
+        self.gate_run = stopped
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        self.assertEqual([(kw["shard"], kw["only"]) for _, _, kw in self.checks
+                          if kw["checked"][2] == "tip"], [("1/4", ["test_new.sh"]), (None, None)])
+        self.assertIsNotNone(self.red())
+        self.wake.assert_not_called()
+
     def test_a_target_suite_that_changes_its_checkout_blames_no_member(self):
         self.declare("printf more >> base.txt")
         self.member()

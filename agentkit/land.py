@@ -422,7 +422,7 @@ def _clear_left():
 
 
 def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
-               tests=None, over=(), behind=False):
+               tests=None, over=(), behind=False, cut=False):
     """Run the red `piece` of `suite` ("" for the suite whole) on `scratch`, the target's tip
     alone, for the member in `directory`: True when it passes there, so the red is the
     member's own, the piece then in `green`, what the tip passed on this pass.  Where
@@ -448,7 +448,9 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     there in nothing else, the red is the member's own, and the entry stays as it is; cut off
     confirming nothing (`red_part`'s `interrupted`), it answers nothing, the entry stays too and
     no stack's red is kept, but tests the tip named as not there (`absent`) failed on the member
-    alone, its own."""
+    alone, its own.  The suite whole decides too for a red `cut` off beside a piece killed
+    confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
+    that named no piece."""
     path = directory / "target-probe.log"
     again, absent = None, []
     if tests:
@@ -463,8 +465,9 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
         if behind and not again and (absent or not over):
             return True
     if not again:       # a repeat needs no piece to say the tip is red
-        # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s
-        piece = "" if over else piece
+        # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s,
+        # or that one cut off is no outage's
+        piece = "" if over or cut else piece
         ok, probe, red = _check(directory, state, scratch, [suite], path, log,
                                 shard=piece or None, kind="tip", over=over)
         if "over" in red:
@@ -957,7 +960,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     anything else has them all `excused`; that red, or one `short`, is `interrupted` where a piece
     its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
     none: what the checks found then may be the host's, so it gets no `parts`, no later pass
-    keeps it and the bare tip answers it afresh (`_check_members`)."""
+    keeps it and the bare tip answers it afresh (`_check_members`).  So is a red its tests
+    confirmed alone beside a piece killed confirming none where the check, sure of that red,
+    started no more pieces, which left no exit (`gate.run_suite`'s `blamed`)."""
     from . import gate
     if ok or not marks:
         return {}
@@ -976,10 +981,11 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if not reds and any(code != 0 for code in codes.values()):
             landed += [test for tests in named.values() for test in tests]
             continue
+        killed = any(code is None and not named.get(share) for share, code in codes.items())
+        stopped = reds and own[reds[0]] and len(codes) < int(reds[0].split("/")[1])
         cut = {"interrupted": True} if over and any(
             not named.get(share) and not gate.ran_to_end(code) for share, code in codes.items()
-        ) else {}
-        killed = any(code is None and not named.get(share) for share, code in codes.items())
+        ) or killed and stopped else {}
         piece = reds[0] if reds and (not killed or cut and own[reds[0]]) else ""
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
             return {"command": cmd, "piece": piece, "short": True, **cut}
@@ -1718,7 +1724,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         _put_back(scratch, tip)
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream,
                                           target_tree, suite, piece, log, tip_green, tests,
-                                          excused):
+                                          excused, cut=fix.get("interrupted")):
                             target_red = True
                             return
                     if "fix" in answer:

@@ -57,7 +57,8 @@ class ALinesNamedTestsTakeNoTurn(unittest.TestCase):
         return line, waiting
 
     def test_named_tests_go_at_once(self):
-        line, waiting = self.land({"t/bad.sh": "test ! -f bad.txt\n", "t/hold.sh": HOLD},
+        # held first: no piece starts after a red its named tests confirm alone
+        line, waiting = self.land({"t/bad.sh": "test ! -f bad.txt\n", "t/a-hold.sh": HOLD},
                                   {"bad.txt": "x\n"})
         # every go of the tests it named, the one confirming the red and the narrowing's at least,
         # went before the lander waited: only the rebuilt stack's whole check did
