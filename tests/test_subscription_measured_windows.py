@@ -17,9 +17,7 @@ from unittest.mock import patch
 from fixtures.sandbox import Sandbox
 from agentkit import config, terminal, usage
 
-NOW = 10000
-WEEK = 604800
-SESSION = usage.SESSION_SECS
+NOW, WEEK, SESSION = 10000, 604800, usage.SESSION_SECS
 
 
 class SubscriptionMeasuredWindows(Sandbox):
@@ -45,7 +43,8 @@ class SubscriptionMeasuredWindows(Sandbox):
         return {"name": name, "used": used, "window_secs": window,
                 "resets_at": (NOW + window) if resets_at is None else resets_at, **extra}
 
-    def ask(self, payload, now, *, auth_ok=(True, "")):
+    def ask(self, meters, now, *, error=None, auth_ok=(True, ""), **extra):
+        payload = {"meters": meters, "error": error, **extra}
         proc = subprocess.CompletedProcess(["fake.sh", "usage"], 0, json.dumps(payload), "")
         with patch.object(config, "run_adapter", return_value=proc), \
                 patch.object(usage.worker, "auth_ok", return_value=auth_ok):
@@ -63,10 +62,8 @@ class SubscriptionMeasuredWindows(Sandbox):
             return usage.render(self.cfg, flagged, [])
 
     def test_probe_failure_and_logout_hide_retained_windows_until_refresh(self):
-        first = self.roundtrip(self.ask({"meters": [
-            self.meter("weekly_all", 96),
-            self.meter("weekly_scoped", 30, scope="Alpha"),
-        ], "error": None}, NOW))
+        first = self.roundtrip(self.ask(
+            [self.meter("weekly_all", 96), self.meter("weekly_scoped", 30, scope="Alpha")], NOW))
         self.assertEqual([m["used"] for m in usage.display_reading(first, NOW)["meters"]], [96, 30])
         shown = self.rendered(first, NOW)
         self.assertIn("Acme: Alpha 70% left", shown)
@@ -74,15 +71,13 @@ class SubscriptionMeasuredWindows(Sandbox):
 
         # 429 keeps the old 4%-left week for scheduling, but hides all display windows.
         failed = self.roundtrip(usage._kept(
-            first, self.ask({"meters": [], "error": "unknown: HTTP 429 from api.acme.test"}, NOW + 60),
-            NOW + 60))
+            first, self.ask([], NOW + 60, error="unknown: HTTP 429 from api.acme.test"), NOW + 60))
         snap = copy.deepcopy(failed)
         view = usage.display_reading(failed, NOW + 60)
         self.assertEqual(failed, snap)
         self.assertEqual([m["used"] for m in failed["meters"]], [96, 30])
         self.assertIsNone(usage.provider_budget(failed, NOW + 60)[1])
-        self.assertEqual(view["meters"], [])
-        self.assertEqual(usage.as_of(view, NOW + 3600), "")
+        self.assertEqual((view["meters"], usage.as_of(view, NOW + 3600)), ([], ""))
         failed_shown = self.rendered(failed, NOW + 60)
         self.assertNotIn("Acme: Alpha", failed_shown)
         self.assertNotIn("weekly_scoped 70% left", failed_shown)
@@ -90,33 +85,35 @@ class SubscriptionMeasuredWindows(Sandbox):
         # Confirmed logout keeps scheduler meters and yields no display windows.
         logged_out = self.roundtrip(usage._kept(
             failed,
-            self.ask({"meters": [], "error": "unknown: HTTP 401 expired"}, NOW + 120,
-                     auth_ok=(False, "logged out")),
+            self.ask([], NOW + 120, error="unknown: HTTP 401 expired", auth_ok=(False, "logged out")),
             NOW + 120))
         self.assertIs(logged_out["logged_in"], False)
         self.assertEqual([m["used"] for m in logged_out["meters"]], [96, 30])
         out_view = usage.display_reading(logged_out, NOW + 120)
-        self.assertEqual(out_view["meters"], [])
-        self.assertIs(out_view["logged_in"], False)
+        self.assertEqual((out_view["meters"], out_view["logged_in"]), ([], False))
         out_shown = self.rendered(logged_out, NOW + 120)
         self.assertNotIn("Acme: Alpha", out_shown)
         self.assertNotIn("weekly_scoped 70% left", out_shown)
+        # Per-model budget diagnostics remain visible when models' scheduler budgets differ.
+        split = self.roundtrip(self.ask([
+            self.meter("weekly_all", 20, WEEK, resets_at=NOW + WEEK / 2),
+            self.meter("weekly_scoped", 80, WEEK, resets_at=NOW + WEEK / 2, scope="Alpha"),
+        ], NOW))
+        split_429 = usage._kept(split, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60)
+        self.assertIn("budget: alpha 0.4 ahead; beta 1.6 slack", self.rendered(split_429, NOW + 60))
 
         # A successful refresh returns new measurements immediately.
         refreshed = self.roundtrip(usage._kept(
-            logged_out, self.ask({"meters": [
-                self.meter("weekly_all", 12),
-                self.meter("weekly_scoped", 15, scope="Alpha"),
-            ], "error": None}, NOW + 180), NOW + 180))
+            logged_out, self.ask([
+                self.meter("weekly_all", 12), self.meter("weekly_scoped", 15, scope="Alpha"),
+            ], NOW + 180), NOW + 180))
         self.assertEqual([m["used"] for m in usage.display_reading(refreshed, NOW + 180)["meters"]],
                          [12, 15])
         self.assertIn("Acme: Alpha 85% left", self.rendered(refreshed, NOW + 180))
 
     def test_zero_percent_and_valid_meter_beside_malformed_sibling(self):
-        rec = self.roundtrip(usage._kept({}, self.ask({"meters": [
-            self.meter("weekly_all", 0),
-            {"name": "broken", "used": "not-a-number"},
-        ], "error": None}, NOW), NOW))
+        rec = self.roundtrip(usage._kept({}, self.ask(
+            [self.meter("weekly_all", 0), {"name": "broken", "used": "not-a-number"}], NOW), NOW))
         snap = copy.deepcopy(rec)
         view = usage.display_reading(rec, NOW)
         self.assertEqual(rec, snap)
@@ -125,53 +122,45 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.assertEqual(usage._taken(view), NOW)
 
     def test_beside_session_age_cache_age_rollover_and_replacement(self):
-        cached = self.roundtrip(self.ask({"meters": [
+        cached = self.roundtrip(self.ask([
             self.meter("weekly_all", 40, WEEK, resets_at=NOW + WEEK),
             self.meter("session", 20, SESSION, resets_at=NOW + 3600),
-        ], "error": None}, NOW))
+        ], NOW))
+        spent_session = [self.meter("session", 100, SESSION, resets_at=NOW + 3600)]
 
         # Normal adapter: spent session measured 40m later shows its own time, not the old week's.
         at = NOW + 2400
-        merged = self.roundtrip(usage._kept(cached, self.ask({"meters": [
-            self.meter("session", 100, SESSION, resets_at=NOW + 3600),
-        ], "error": None}, at), at))
+        merged = self.roundtrip(usage._kept(cached, self.ask(spent_session, at), at))
         snap = copy.deepcopy(merged)
         view = usage.display_reading(merged, at)
-        view["meters"][0]["used"] = 0
-        view["fetched_at"] = 0
+        view["meters"][0]["used"], view["fetched_at"] = 0, 0
         self.assertEqual(merged, snap)
         view = usage.display_reading(merged, at)
         self.assertEqual([m["name"] for m in merged["meters"]], ["session", "weekly_all"])
         self.assertIsNone(usage.provider_budget(merged, at)[1])
         self.assertEqual([(m["name"], m["used"]) for m in view["meters"]], [("session", 100)])
-        self.assertEqual(usage._taken(view), at)
-        self.assertEqual(usage.as_of(view, at), "")
+        self.assertEqual((usage._taken(view), usage.as_of(view, at)), (at, ""))
 
         # Adapter cache age: strips_timestamp plugin stamps fetched_at with earlier cache time.
         self.plugin.usage["strips_timestamp"] = True
         self.plugin.usage_extra = lambda out, data, state: out.__setitem__(
             "fetched_at", usage._number(data.get("measured_at")))
         cached_at = NOW + 500
-        aged = self.roundtrip(usage._kept(cached, self.ask({"meters": [
-            self.meter("session", 100, SESSION, resets_at=NOW + 3600),
-        ], "measured_at": cached_at, "error": None}, at), at))
+        aged = self.roundtrip(usage._kept(cached, self.ask(spent_session, at, measured_at=cached_at), at))
         aged_view = usage.display_reading(aged, at)
         self.assertEqual([m["name"] for m in aged_view["meters"]], ["session"])
-        self.assertEqual(usage._taken(aged_view), cached_at)
         expected_as_of = time.strftime("as of %H:%M", time.gmtime(cached_at))
-        self.assertEqual(usage.as_of(aged_view, at), expected_as_of)
+        self.assertEqual((usage._taken(aged_view), usage.as_of(aged_view, at)),
+                         (cached_at, expected_as_of))
         aged_shown = terminal.plain(self.rendered(aged, at))
         self.assertIn(f"note: Acme {expected_as_of}", aged_shown)
         self.assertNotIn("weekly_scoped", aged_shown)
 
         # Undated adapter cache stays undated instead of inheriting the retained week's age.
-        undated = self.roundtrip(usage._kept(cached, self.ask({"meters": [
-            self.meter("session", 100, SESSION, resets_at=NOW + 3600),
-        ], "error": None}, at), at))
+        undated = self.roundtrip(usage._kept(cached, self.ask(spent_session, at), at))
         undated_view = usage.display_reading(undated, at)
         self.assertEqual([m["name"] for m in undated_view["meters"]], ["session"])
-        self.assertIsNone(usage._taken(undated_view))
-        self.assertEqual(usage.as_of(undated_view, at), "")
+        self.assertEqual((usage._taken(undated_view), usage.as_of(undated_view, at)), (None, ""))
 
         # Once the spent session rolls over, _without_past keeps the week for scheduling,
         # while display_reading still hides it across a disk round trip.
@@ -180,35 +169,37 @@ class SubscriptionMeasuredWindows(Sandbox):
         rolled = self.roundtrip(usage._without_past(merged, after_reset, "the cache"))
         self.assertEqual([m["name"] for m in rolled["meters"]], ["weekly_all"])
         self.assertEqual(usage.display_reading(rolled, after_reset)["meters"], [])
+        self.assertIn(time.strftime("note: Acme as of %H:%M", time.gmtime(NOW)),
+                      terminal.plain(self.rendered(rolled, after_reset)))
 
         # A later real measurement replaces a retained week, both beside a live session and after.
         self.plugin.usage["strips_timestamp"] = False
-        swap = self.roundtrip(usage._kept(merged, self.ask({"meters": [
-            self.meter("weekly_all", 100, WEEK, resets_at=NOW + WEEK),
-        ], "error": None}, at + 60), at + 60))
+        swap = self.roundtrip(usage._kept(
+            merged, self.ask([self.meter("weekly_all", 100, WEEK, resets_at=NOW + WEEK)], at + 60),
+            at + 60))
         swap_view = usage.display_reading(swap, at + 60)
         self.assertEqual([(m["name"], m["used"]) for m in swap_view["meters"]], [("weekly_all", 100)])
         self.assertEqual(usage._taken(swap_view), at + 60)
         for used, probe_at in ((100, after_reset + 60), (55, after_reset + 120)):
-            replaced = self.roundtrip(usage._kept(rolled, self.ask({"meters": [
-                self.meter("weekly_all", used, WEEK, resets_at=NOW + WEEK),
-            ], "error": None}, probe_at), probe_at))
+            replaced = self.roundtrip(usage._kept(
+                rolled, self.ask([self.meter("weekly_all", used, WEEK, resets_at=NOW + WEEK)], probe_at),
+                probe_at))
             rep_view = usage.display_reading(replaced, probe_at)
             self.assertEqual([(m["name"], m["used"]) for m in rep_view["meters"]],
                              [("weekly_all", used)])
             self.assertEqual(usage._taken(rep_view), probe_at)
 
     def test_colliding_names_across_scopes_and_render_scoped_notes(self):
-        cached = self.roundtrip(self.ask({"meters": [
+        cached = self.roundtrip(self.ask([
             self.meter("weekly_all", 30, WEEK, resets_at=NOW + WEEK),
             self.meter("cap", 20, WEEK, resets_at=NOW + WEEK, scope="Alpha"),
             self.meter("cap", 25, WEEK, resets_at=NOW + WEEK, scope="Gamma"),
-        ], "error": None}, NOW))
+        ], NOW))
         at = NOW + 120
-        merged = self.roundtrip(usage._kept(cached, self.ask({"meters": [
+        merged = self.roundtrip(usage._kept(cached, self.ask([
             self.meter("cap", 100, SESSION, resets_at=NOW + 3600, scope="Alpha"),
             self.meter("cap", 100, SESSION, resets_at=NOW + 3600, scope="Beta"),
-        ], "error": None}, at), at))
+        ], at), at))
         view = usage.display_reading(merged, at)
         self.assertEqual([(m["name"], m["scope"], m["used"]) for m in view["meters"]],
                          [("cap", "Alpha", 100), ("cap", "Beta", 100)])
@@ -221,14 +212,12 @@ class SubscriptionMeasuredWindows(Sandbox):
         # After those session caps roll over, none of the retained weekly caps leak into render.
         rolled = self.roundtrip(usage._without_past(merged, NOW + 3601, "the cache"))
         after_shown = self.rendered(rolled, NOW + 3601)
-        self.assertNotIn("Acme: Alpha", after_shown)
-        self.assertNotIn("Acme: Beta", after_shown)
-        self.assertNotIn("Acme: Gamma", after_shown)
+        for scope in ("Alpha", "Beta", "Gamma"):
+            self.assertNotIn(f"Acme: {scope}", after_shown)
 
     def test_recorded_turn_refusal_leaves_probe_week_unretained(self):
-        probed = self.roundtrip(self.ask({"meters": [
-            self.meter("weekly_all", 64, WEEK, resets_at=NOW + WEEK),
-        ], "error": None}, NOW))
+        probed = self.roundtrip(self.ask(
+            [self.meter("weekly_all", 64, WEEK, resets_at=NOW + WEEK)], NOW))
         self.plugin.usage_recorded = lambda state, at: [
             self.meter("quota", 100, SESSION, resets_at=NOW + 120)]
         usage._store(self.cfg, {"acme": probed}, NOW + 60)

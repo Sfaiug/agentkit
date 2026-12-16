@@ -2764,16 +2764,18 @@ def render(cfg, providers, order, *, repo=None):
                     for part in wrapped:
                         lines.append(" " * pad_width + part)
     for name, prov in providers.items():
-        split = _split_week(cfg, name, display_reading(prov, now))
+        split = _split_week(cfg, name, prov)
         if split is None:
             continue
-        scoped, gap = split["scoped"], split["gap"]
+        shown_split = _split_week(cfg, name, display_reading(prov, now))
+        if shown_split is not None:
+            scoped, gap = shown_split["scoped"], shown_split["gap"]
+            # the same polarity as the column; the gap stays in points of the week spent
+            lines += [f"{config.provider_name(cfg, name)}: "
+                      f"weekly_all {_pct(_left(shown_split['all_used']))} left, "
+                      f"{scoped['name']} {_pct(_left(scoped['used']))} left, gap {gap:g}"]
         models = [(n, e) for n, e in config.model_entries(cfg).items()
                   if e.get("provider") == name]
-        # the same polarity as the column; the gap stays in points of the week spent
-        lines += [f"{config.provider_name(cfg, name)}: "
-                  f"weekly_all {_pct(_left(split['all_used']))} left, "
-                  f"{scoped['name']} {_pct(_left(scoped['used']))} left, gap {gap:g}"]
         budgets = [(n, model_budget(cfg, n, providers, now)) for n, _ in models]
         if len({value for _, value in budgets}) > 1:
             lines.append("  budget: " + "; ".join(f"{n} {_budget_label(*value)}"
@@ -2791,7 +2793,8 @@ def render(cfg, providers, order, *, repo=None):
     # own words -- while a meter of it remains; a probe the endpoint would not answer says
     # nothing about that at all
     for name, _, prov, _ in _accounts(cfg, providers):
-        shown = display_reading(prov, now) if "measured_at" in prov else prov
+        view = display_reading(prov, now)
+        shown = view if ("measured_at" in prov and view["meters"]) else prov
         note = as_of(shown, now)
         meters = shown.get("meters") or []
         if note and any(not _past(meter, now) for meter in meters):
