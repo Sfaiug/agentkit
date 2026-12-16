@@ -31,15 +31,19 @@ class OpeningLogin(Sandbox):
         self.stack.enter_context(patch.object(time, "time", return_value=NOW))
         self.cfg["providers"]["anthropic"].update(accounts=["home", "spare"], seat_account="home")
 
-    def order(self, readings, model="opus"):
-        return orch.account_order(self.cfg, model, readings)
-
-    def opens(self, readings, signed_in=None, model="opus"):
-        signed_in = readings if signed_in is None else signed_in
+    def opens(self, readings, signed_in, model="opus"):
         plugin = SimpleNamespace(seat_auth=lambda account, *_a: (account in signed_in, "fixture"))
         with patch.object(orch, "harness_plugin", return_value=plugin):
             return orch.opening_account(self.cfg, model, {"anthropic": {"accounts": readings}},
                                         False)
+
+    def tries(self, readings, model="opus"):
+        """The logins a new seat of `model` opens on, in order: each with those before it
+        signed out."""
+        tried = []
+        while len(tried) < len(readings):
+            tried.append(self.opens(readings, set(readings) - set(tried), model))
+        return tried
 
     def test_a_home_refreshed_to_an_error_and_no_meter_opens_a_new_seat_on_the_spare(self):
         spare = {"meters": [meter(20)]}
@@ -47,16 +51,14 @@ class OpeningLogin(Sandbox):
             with self.subTest(code):
                 home = {**failed({}, code), "exhausted_until": NOW - 10}   # its refusal is over
                 readings = {"home": home, "spare": spare}
-                self.assertEqual(self.order(readings), ["spare", "home"])
-                self.assertEqual(self.opens(readings), "spare")
-                # the spare signed out: home is the login there is
-                self.assertEqual(self.opens(readings, signed_in={"home"}), "home")
+                self.assertEqual(self.tries(readings), ["spare", "home"])
+                # a seat already open there keeps its order: moving one is not this step's
+                self.assertEqual(orch.account_order(self.cfg, "opus", readings, "home"),
+                                 ["home", "spare"])
         # read again, with less room than the spare and a logged_in no probe has asked since
         back = {**usage._kept(home, {"meters": [meter(60)], "error": None}, NOW),
                 "logged_in": False}
-        readings = {"home": back, "spare": spare}
-        self.assertEqual(self.order(readings), ["home", "spare"])
-        self.assertEqual(self.opens(readings), "home")
+        self.assertEqual(self.tries({"home": back, "spare": spare}), ["home", "spare"])
 
     def test_only_a_failure_without_a_trusted_window_for_the_model_gives_up_home(self):
         week, fable_cap = {"meters": [meter(30)]}, meter(30, "weekly_scoped", scope="Fable")
@@ -78,34 +80,30 @@ class OpeningLogin(Sandbox):
         for label, (home, blind) in cases.items():
             with self.subTest(label):
                 self.assertIs(usage.failed_without_window(self.cfg, "opus", home, NOW), blind)
-                readings = {"home": home, "spare": spare}
-                order = ["spare", "home"] if blind else ["home", "spare"]
-                self.assertEqual(self.order(readings), order)
-                self.assertEqual(self.opens(readings), order[0])
+                self.assertEqual(self.tries({"home": home, "spare": spare}),
+                                 ["spare", "home"] if blind else ["home", "spare"])
         # Fable's own cap is a window of Fable's: its seat stays home
-        readings = {"home": cases["only another model's cap"][0], "spare": spare}
-        self.assertFalse(usage.failed_without_window(self.cfg, "fable", readings["home"], NOW))
-        self.assertEqual(self.opens(readings, model="fable"), "home")
+        home = cases["only another model's cap"][0]
+        self.assertFalse(usage.failed_without_window(self.cfg, "fable", home, NOW))
+        self.assertEqual(self.tries({"home": home, "spare": spare}, "fable"), ["home", "spare"])
 
-    def test_home_still_leads_unread_logins_and_low_and_credits_still_trail(self):
-        self.cfg["providers"]["anthropic"]["accounts"] = ["alpha", "home", "spare"]
+    def test_an_unread_home_gives_way_only_to_a_login_read_with_room(self):
         blind, room = failed({}), {"meters": [meter(20)]}
+        for label, spare in {
+                "untouched": {}, "only Fable's cap": {"meters": [
+                    meter(20, "weekly_scoped", scope="Fable")]},
+                "its week rolled over": {"meters": [meter(20, resets=NOW - 5)]},
+                "running low": {"meters": [meter(98)]},
+                "on credits": {"meters": [meter(100)], "credits": 12}}.items():
+            with self.subTest(label):
+                self.assertEqual(self.tries({"home": blind, "spare": spare}), ["home", "spare"])
+        self.cfg["providers"]["anthropic"]["accounts"] = ["alpha", "home", "spare"]
         stale_low = failed({"meters": [meter(99)]}, at=NOW - usage.PROBE_TRUSTED_FOR - 1)
-        for readings, order, signed_in, opened in (
-                # no login read: home still leads, a readable spare signed out opens none
-                ({"alpha": blind, "home": blind, "spare": room},
-                 ["spare", "home", "alpha"], {"alpha", "home"}, "home"),
-                # of two unread, the one last read running low comes last
-                ({"alpha": stale_low, "home": room, "spare": blind},
-                 ["home", "spare", "alpha"], {"alpha", "spare"}, "spare"),
-                # running low and on credits rank after an unread home, as after any with room
-                ({"alpha": {"meters": [meter(98)]}, "home": blind,
-                  "spare": {"meters": [meter(100)], "credits": 12}},
-                 ["home", "alpha", "spare"], None, "home")):
-            with self.subTest(order):
-                self.assertEqual(self.order(readings), order)
-                self.assertEqual(self.opens(readings, signed_in), opened)
-
+        # of logins none can read home still leads, and one last read running low comes last
+        self.assertEqual(self.tries({"alpha": blind, "home": blind, "spare": room}),
+                         ["spare", "home", "alpha"])
+        self.assertEqual(self.tries({"alpha": stale_low, "home": room, "spare": blind}),
+                         ["home", "spare", "alpha"])
 
 if __name__ == "__main__":
     unittest.main()
