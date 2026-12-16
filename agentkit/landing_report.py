@@ -1,8 +1,8 @@
-"""One landing line's last 24h of full checks, non-full decisions and narrow landing retries.
+"""One landing line's last 24h of checks, non-full decisions, retries and per-run delivery times.
 
 Hides local line resolution (`deliver.merge_lock_path` on `origin`'s URL and local symbolic
 `refs/remotes/origin/HEAD`, never fetching, writing refs or guessing `main`), the single
-read-only snapshot of `landing_decisions` and narrow landing `retries`, and width-bounded
+read-only snapshot of decisions, retries and delivery intervals, and width-bounded
 formatting.  Each `decision='check'` counts once; batch coverage uses `batch_size` alone;
 unfinished starts lack an outcome without implying live execution; malformed data stays unknown.
 
@@ -15,7 +15,7 @@ chosen).  A command, test name or pass/fail text never selects or classifies a c
 from contextlib import closing
 import math, sqlite3, time
 from statistics import median
-from . import config, deliver, gitcall, history, terminal
+from . import config, deliver, delivery_intervals, delivery_latency, gitcall, history, terminal
 
 WINDOW = 86400
 
@@ -78,12 +78,33 @@ def _duration(seconds):
             return f"{q}{unit} {r}{sub}" if r else f"{q}{unit}"
 
 
-def _timing(values, total):
-    if not (ranked := sorted(values)):
+def _durations(pairs):
+    return [end - start for start, end in pairs if _clock_ok(start) and _clock_ok(end) and end >= start]
+
+
+def _timing(values, total, stats=("median", "p90")):
+    summary = delivery_latency.summary(values)
+    if not all(_num(summary[key]) for key in stats):
         return f"unknown (n=0/{total})"
-    med, p90 = median(ranked), ranked[-(-90 * len(ranked) // 100) - 1]
-    return (f"median {_duration(med)}, p90 {_duration(p90)} ({_samples(len(ranked), total)})"
-            if _num(med) and _num(p90) else f"unknown (n=0/{total})")
+    times = ", ".join(f"{key} {_duration(summary[key])}" for key in stats)
+    return f"{times} ({_samples(summary['count'], total)})"
+
+
+def _delivery_rows(runs):
+    total = len(runs)
+    missing = sum(run["live_at"] is None for run in runs)
+    rows = [("covered runs", f"{total} distinct {'run' if total == 1 else 'runs'}, {missing} without a recorded live time"),
+            ("per run", "Final passing full check (pass or over). Intervals overlap.")]
+    for label, start, end in (
+            ("first timed approval → recorded live", "first_approved_at", "live_at"),
+            ("last timed approval → check start", "last_approved_at", "check_started_at"),
+            ("check end → observed merge", "check_finished_at", "merge_observed_at"),
+            ("observed merge → recorded live", "merge_observed_at", "live_at"),
+            ("check end → recorded live", "check_finished_at", "live_at")):
+        values = _durations((run[start], run[end]) for run in runs)
+        timing = _timing(values, total, ("median", "p90", "p95", "max")) if values else _samples(0, total)
+        rows.append((label, timing))
+    return rows
 
 
 def local_line(repo):
@@ -100,10 +121,11 @@ def local_line(repo):
 
 
 def snapshot(db, line, since, now):
-    """One line's recorded landing decisions and completed-check retries in `[since, now]` on
+    """One line's decisions, retries and covered runs in `[since, now]` on
     the caller's snapshot connection, or None where no rows match or the table cannot be read."""
     if not isinstance(line, str) or not line or not _num(since) or not _num(now) or since > now:
         return None
+    window = line, since, now
     try:
         line.encode("utf-8")
         rows = db.execute(
@@ -115,7 +137,7 @@ def snapshot(db, line, since, now):
             "FROM landing_decisions d WHERE d.line=?1 AND d.decision IN ('check','probe','narrow','hold') "
             "AND ((typeof(d.finished_at) IN ('integer','real') AND d.finished_at BETWEEN ?2 AND ?3) "
             "OR (typeof(d.started_at) IN ('integer','real') AND d.started_at BETWEEN ?2 AND ?3))",
-            (line, since, now)).fetchall()
+            window).fetchall()
     except (UnicodeEncodeError, sqlite3.Error, MemoryError):
         return None
     outcomes, other = {"pass": 0, "fail": 0, "over": 0}, {"probe": 0, "narrow": 0, "hold": 0}
@@ -139,10 +161,17 @@ def snapshot(db, line, since, now):
     completed = sum(outcomes.values())
     if not (completed or shorts or no_outcome or unknown_end or any(other.values())):
         return None
-    pairs = retries(db, (line, since, now)) if completed else None
-    retry_info = None if pairs is None else (len(pairs), [s - r for r, s in pairs if _clock_ok(r) and _clock_ok(s) and s >= r])
+    pairs = retries(db, window) if completed else None
+    retry_info = None if pairs is None else (len(pairs), _durations(pairs))
+    runs = []
+    if outcomes["pass"] or outcomes["over"]:
+        try:
+            runs = delivery_intervals.samples(db, *window)
+        except (sqlite3.Error, MemoryError):
+            pass
     return {"completed": completed, "outcomes": outcomes, "short": shorts, "no_outcome": no_outcome,
-            "unknown_end": unknown_end, "elapsed": elapsed, "batches": batches, "retries": retry_info, "other": other}
+            "unknown_end": unknown_end, "elapsed": elapsed, "batches": batches, "retries": retry_info,
+            "other": other, "runs": runs}
 
 
 def render(repo, room, now=None):
@@ -152,7 +181,7 @@ def render(repo, room, now=None):
     target, line, now = *found, (time.time() if now is None else now)
     try:
         with closing(history._connect(readonly=True)) as db:
-            db.execute("BEGIN")     # one snapshot for landing_decisions and its retries
+            db.execute("BEGIN")     # one snapshot for decisions, retries and delivery times
             report = snapshot(db, line, now - WINDOW, now)
     except (OSError, sqlite3.Error):
         return []
@@ -177,6 +206,14 @@ def render(repo, room, now=None):
         rows.append(("other", ", ".join(other)))
     shown = target if terminal.plain(target) == target else ascii(target).replace(" ", "\\x20")
     lines = [terminal.styled(line, "bold") for line in terminal.wrap(f"Landing (last 24h) {shown}", room)]
+    lines += _table(rows, room)
+    if report["runs"]:
+        lines += _table(_delivery_rows(report["runs"]), room)
+    return lines
+
+
+def _table(rows, room):
+    lines = []
     label_w = max(terminal.cells(label) for label, _ in rows)
     value_w = max(1, room - label_w - 2)
     for label, value in rows:
