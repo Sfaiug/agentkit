@@ -69,12 +69,20 @@ class PlanChange(unittest.TestCase):
                 else:
                     self.assertNotIn("plan", data)
 
+    def _assert_populated(self, data):
+        self.assertIsNone(data["error"])
+        self.assertEqual([(m["name"], m["used"], m["window_secs"]) for m in data["meters"]],
+                         [("primary_window", 42, 18000), ("secondary_window", 17, 604800)])
+        self.assertEqual([m["resets_at"] for m in data["meters"]], [4102444800, 4102531200])
+        self.assertEqual(data["credits"], 12.5)
+
     def test_null_clears_the_plan_while_omission_keeps_it(self):
         home = self._usage_home()
         cached = self._run_usage(home, {"plan_type": "promax", "rate_limit": METERS,
                                         "credits": CREDITS})
         cached["fetched_at"] = 1000
         self.assertEqual(cached["plan"], "promax")
+        self._assert_populated(cached)
 
         for label, body, http_code, curl_exit in (
             ("omitted", {"rate_limit": METERS, "credits": CREDITS}, "200", 0),
@@ -95,20 +103,18 @@ class PlanChange(unittest.TestCase):
                 kept = usage._kept(cached, fresh, 1060)
                 self.assertEqual(kept["plan"], "promax")
                 if label == "omitted":
-                    self.assertEqual(kept["credits"], 12.5)
-                    self.assertEqual([m["used"] for m in kept["meters"]], [42, 17])
+                    self._assert_populated(fresh)
+                    self._assert_populated(kept)
 
         cleared = self._run_usage(home, {"plan_type": None, "rate_limit": METERS,
                                          "credits": CREDITS})
         self.assertIn("plan", cleared)
         self.assertIsNone(cleared["plan"])
-        self.assertEqual(cleared["credits"], 12.5)
-        self.assertEqual([m["used"] for m in cleared["meters"]], [42, 17])
+        self._assert_populated(cleared)
         kept = usage._kept(cached, cleared, 1060)
         self.assertIn("plan", kept)
         self.assertIsNone(kept["plan"])
-        self.assertEqual(kept["credits"], 12.5)
-        self.assertEqual([m["used"] for m in kept["meters"]], [42, 17])
+        self._assert_populated(kept)
 
     def test_an_explicitly_free_plan_costs_nothing(self):
         manifest = tomllib.loads((REPO / "adapters/codex.toml").read_text())
