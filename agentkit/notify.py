@@ -1047,11 +1047,11 @@ def retry_pending(dry_run=False, log=print):
             session = config.resolve_session(event["session"]) if event["session"] else None
             with session_lock(session) if session else nullcontext(session) as session, outbox_lock():
                 event = _read_event(path.stem)
-                if (session and event.get("episode") and event["kind"] == "needs"
-                        and watch.session_state(session)["word"] == "working"):
-                    continue    # its question stands through independent work: the stop sends it
                 if _dropped(event, session, log):
                     continue
+                if (session and event.get("episode") and event["kind"] == "needs"
+                        and watch.session_state(session)["word"] != "needs you"):
+                    continue    # no longer needing you (working, or a result awaiting delivery)
                 _attempt(event, session=session)
                 _remember_retry(event, session)
         except (OSError, ValueError, config.Error) as exc:

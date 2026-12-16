@@ -1,11 +1,11 @@
-"""A seat at its prompt that ak still has a line to type into is working, never the owner's.
+"""A seat at its prompt with queued news never pages the owner, and stays idle until delivery.
 
 A seat ended its turn on `ak wait`; the run it waited on merged, and the tick could not type the
 end of the wait in, because the owner's unsent text held the composer.  With its plan still
 owing lines, the ladder's bottom read the seat as stopped with work open and paged the owner,
-who was at that seat typing (19 Oct 2026).  The line ak owes the seat -- its wait's end or a run's
-ending nobody heard -- is what moves it next, without the owner.  Offline: a temporary HOME, no
-tmux.
+who was at that seat typing (19 Oct 2026).  A queued wait or run ending awaits delivery at a quiet
+prompt as `idle` (never `needs you` and never `working`), while an active revive (`owed_lines`)
+stays `working`.  Offline: a temporary HOME, no tmux.
 """
 
 from pathlib import Path
@@ -35,19 +35,24 @@ class NewsOwedIsWorking(Sandbox):
                                     token_out=None, previous={})
         return found["word"], found["reason"], found.get("unsent", "")
 
-    def test_a_wait_over_and_not_yet_told_is_working(self):
+    def test_a_wait_over_and_not_yet_told_is_idle_not_needs_you(self):
         watch.seat_write(SEAT, wait={"on": "r7", "kind": "run", "at": 9000,
                                      "over": "run r7 ended PASS, merged"})
         self.assertEqual(self.decide(), (
-            "working", "telling it its wait on r7 is over", "and add these posts"))
-        self.assertEqual(self.decide(PROMPT)[0], "working")
+            "idle", "waiting to deliver end of wait on r7", "and add these posts"))
+        self.assertEqual(self.decide(PROMPT)[0], "idle")
 
-    def test_an_ending_nobody_heard_is_working(self):
+    def test_an_ending_nobody_heard_is_idle_not_needs_you(self):
         merged = {"run_id": "r7", "launched_session": SEAT, "state": "pass", "verdict": "PASS",
                   "merged": True, "handback_pending": True, "started_at": 8000,
                   "finished_at": 9500}
         self.assertEqual(self.decide(records=[(Path("r7"), merged)]),
-                         ("working", "telling it how run r7 ended", "and add these posts"))
+                         ("idle", "waiting to deliver run r7 result", "and add these posts"))
+
+    def test_an_active_revive_line_stays_working(self):
+        watch.owe_line(SEAT, None, {"line": "run r7 ended PASS, merged"})
+        self.assertEqual(self.decide(PROMPT),
+                         ("working", "telling it what it missed while it was gone", ""))
 
     def test_a_screen_nobody_can_read_keeps_the_owners_word(self):
         watch.seat_write(SEAT, wait={"on": "r7", "kind": "run", "at": 9000,
