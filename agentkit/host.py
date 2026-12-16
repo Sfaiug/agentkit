@@ -3,6 +3,7 @@ which loads none either."""
 
 import functools
 import json
+import math
 import os
 import re
 import shutil
@@ -502,7 +503,7 @@ def _slice_cpu_stat(slice_dir):
 
 
 def _slice_cpu_quota(cgroup):
-    """The cgroup's CPU quota in cores, or None when it sets none.
+    """The cgroup's finite positive CPU quota in cores, or None when it sets none.
 
     `max` sets none.
     """
@@ -510,11 +511,41 @@ def _slice_cpu_quota(cgroup):
         return None
     try:
         parts = (cgroup / "cpu.max").read_text().split()
-        if len(parts) != 2 or parts[0] == "max":
+        if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
             return None
-        return int(parts[0]) / int(parts[1])
-    except (OSError, ValueError, ZeroDivisionError):
+        allow, period = int(parts[0]), int(parts[1])
+        if allow <= 0 or period <= 0:
+            return None
+        cores = allow / period
+        return cores if math.isfinite(cores) and cores > 0 else None
+    except (OSError, ValueError, ZeroDivisionError, OverflowError):
         return None
+
+
+def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
+    """This process's tightest finite positive CPU ceiling in cores, or None: its affinity
+    mask count when available and every finite positive `cpu.max` cap from its unified
+    cgroup up through the cgroup root."""
+    limits = []
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, TypeError, ValueError):
+        affinity = 0
+    if affinity > 0:
+        limits.append(affinity)
+    relative = process_cgroup(cgroup_file=cgroup_file)
+    if (relative and relative.startswith("/") and "\0" not in relative
+            and {".", ".."}.isdisjoint(relative.split("/"))):
+        root = cgroup_path(cgroup_root=cgroup_root)
+        current = cgroup_path(relative, cgroup_root=cgroup_root)
+        while True:
+            cap = _slice_cpu_quota(current)
+            if cap is not None:
+                limits.append(cap)
+            if current == root:
+                break
+            current = current.parent
+    return min(limits, default=None)
 
 
 def _cpu_usec(path, stalled="full"):
@@ -930,7 +961,7 @@ def _wsl_host_drive():
 
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
-                  cpu_dir=None, pressure_window=None, all_limits=False):
+                  cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -938,7 +969,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     ran on and waited for (`_building`); memory and CPU used outside the containing slice still
     read `slice_dir`, so sibling CPU is reclaimable.
     `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup;
-    `all_limits` includes hard memory caps and enclosing groups.
+    `all_limits` includes hard memory caps and enclosing groups;
+    `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling.
     """
     if source is not None:
         readings = source() if callable(source) else source
@@ -1038,6 +1070,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         if own is not None:
             paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
         readings["cpu_pressure"] = _cpu_pressure(paths, pressure_window)
+    if caller_cpu_limit:
+        readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
     return readings
 
 
