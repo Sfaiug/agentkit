@@ -3,10 +3,11 @@ rows), the owner's asks of 24 Nov 2026: under `executor_lines` tasks by size (`l
 `orchestrator_lines` own changes by size (`own_lines`), under `rescope_findings` tasks by the
 issues their first review found (`issues`), under `review_rounds` and `extra_rounds` tasks by the
 review rounds and extra rounds they went through.  Each gives its rows, hour columns and marks
-to `_drawn`, which writes each number once.  `usage` across all three roles gives the amount and
-share of one login's week on its plan, the share alone where a plan has no price, `-` with no
-points.  Rows use fixed columns where they fit, with the same `merged` bar as `your runs`
-where that fits too.  Otherwise every row folds with its numbers named.
+to `_drawn`, which writes each number once; the rescoping table also the share merged in its
+first run, as that limit decides whether a run goes on.  `usage` across all three roles gives
+the amount and share of one login's week on its plan, the share alone where a plan has no
+price, `-` with no points.  Rows use fixed columns where they fit, with the same `merged` bar as
+`your runs` where that fits too.  Otherwise every row folds with its numbers named.
 """
 
 from fractions import Fraction
@@ -52,7 +53,7 @@ def issues(first_issues, limit, width, paid):
              "at or over" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
     return _drawn(f"{PER_TASK}, by first-review issues", "issues",
-                  "tasks", HOUR_COLUMNS, rows, width, paid)
+                  "tasks", HOUR_COLUMNS, rows, width, paid, (("in first run", "first_run"),))
 
 
 def rounds(went, limit, width, paid):
@@ -73,20 +74,22 @@ def _by_rounds(what, went, limit, width, paid):
                   "tasks", HOUR_COLUMNS, rows, width, paid)
 
 
-def _drawn(heading, name, counted, hours, rows, width, paid):
+def _drawn(heading, name, counted, hours, rows, width, paid, shares=()):
     """The lines of `rows`, each `(label, row, per, mark)`, at `paid` (`money.month`'s) held on
     `width` cells: `heading`, ending `· none yet` with no row, then a row of each under its
     `name`, its `counted` (`tasks`, `changes`), its numbers for every `per` (`_shown`), as fixed
-    columns with two-space gutters, `merged`'s bar after it, where every row fits with the
+    columns with two-space gutters, `merged`'s bar after it, then each of `shares`, `(column,
+    part)` pairs, as `part`'s whole percent of `counted`, where every row fits with the
     bar, else without it, else each folded: its label, count and mark, then, indented, each
     number it shows after its column's name."""
     tail = "last 30 days" if rows else "none yet"
     head = ["", *(f"  {part}" for part in terminal.wrap(f"{heading} · {tail}", width - 2))]
     if not rows:
         return head
-    columns = (name, counted, own.MERGED, "", *hours.values(), "usage")    # "": the bar's
+    columns = (name, counted, own.MERGED, "",    # "": the bar's
+               *dict(shares), *hours.values(), "usage")
     amounts = own.UsageAmounts(paid)
-    rows = [_shown(entry, counted, hours, amounts) for entry in rows]
+    rows = [_shown(entry, counted, shares, hours, amounts) for entry in rows]
     note = amounts.note(width, indent="  ")
     # a short width drops the bar first (as `your runs` does), a table with none reserving none
     unbarred = [col for col in columns if col]
@@ -109,7 +112,7 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
     return [*head, "", *folded, *note]
 
 
-def _shown(entry, counted, hours, amounts):
+def _shown(entry, counted, shares, hours, amounts):
     """Label, count, numbers by column and mark for one row of `_drawn`, however few it counts:
     `merged`'s likely range says how little a few tell (the owner, 1 Dec 2026). With merges,
     a missing or negative hour hides the figures. With no merges, show each known total."""
@@ -119,7 +122,8 @@ def _shown(entry, counted, hours, amounts):
         per = 1
         mark = f"{mark}  in all".lstrip()
     shown = {own.MERGED: own.likely("live", counted)(row, amounts),
-             "": own.range_bar(row["live"], count)}
+             "": own.range_bar(row["live"], count),
+             **{col: own.share(part, counted)(row, amounts) for col, part in shares}}
     for part, col in hours.items():
         hour = row["hours"][part]
         if hour is None or hour < 0:
