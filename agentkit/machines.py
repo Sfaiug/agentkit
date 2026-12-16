@@ -10,11 +10,13 @@ from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import posixpath
 import shlex
 import signal
 import socket
 import subprocess
 import time
+import urllib.parse
 
 from . import config, gitcall, readings
 
@@ -268,16 +270,44 @@ def public_key():
     return key.with_name(f"{KEY}.pub").read_text().strip()
 
 
+def _mirror_join_url(origin):
+    """`<site>/join` when `origin` is an HTTPS site mirror of agentkit, else None."""
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (parsed.scheme != "https" or not parsed.hostname
+            or parsed.hostname.rstrip(".").lower() == "github.com"
+            or parsed.query or parsed.fragment):
+        return None
+    # Collapse duplicate/dot segments and percent-encoding the same way an HTTP mirror does.
+    path = posixpath.normpath("/" + urllib.parse.unquote(parsed.path).lstrip("/"))
+    if path not in ("/agentkit.git", "/agentkit"):
+        return None
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"https://{netloc}/join"
+
+
 def join_line():
     """The line that makes a new Linux machine or Mac one ak reaches by its key, over Tailscale:
-    tools/join.sh as this install's origin has it on its default branch, so a fork's is its own,
-    or on GitHub's name for that branch where the clone has none."""
-    origin = gitcall.git(config.REPO, "remote", "get-url", "origin", check=False)
-    branch = gitcall.git(config.REPO, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD",
-                         check=False).removeprefix("origin/") or "HEAD"
-    url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/{branch}/"
-           "tools/join.sh")
-    return f"curl -fsSL {shlex.quote(url)} | sudo bash -s -- {shlex.quote(public_key())} tailscale"
+    `<site>/join` for a site mirror origin (`https://<host>/agentkit.git`), else tools/join.sh as
+    this install's origin has it on its default branch, so a fork's is its own, or on GitHub's
+    name for that branch where the clone has none."""
+    origin = gitcall.git(config.REPO, "remote", "get-url", "origin", check=False).strip()
+    mirror = _mirror_join_url(origin)
+    if mirror is not None:
+        # Keep custom-mirror redirects on HTTPS (a reverse proxy may advertise http://).
+        fetch = f"curl -fsSL --proto '=https' {shlex.quote(mirror)}"
+    else:
+        branch = gitcall.git(config.REPO, "symbolic-ref", "-q", "--short",
+                             "refs/remotes/origin/HEAD",
+                             check=False).removeprefix("origin/") or "HEAD"
+        url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/{branch}/"
+               "tools/join.sh")
+        fetch = f"curl -fsSL {shlex.quote(url)}"
+    return f"{fetch} | sudo bash -s -- {shlex.quote(public_key())} tailscale"
 
 
 def _probe(name, *options):

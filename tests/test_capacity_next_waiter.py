@@ -1,0 +1,233 @@
+"""The second lightweight waiter checks the queue up to four times per poll to notice promotion
+early without losing a full poll per run, keeping longer lines, normal polls and accounting
+unchanged.  Offline: injected clocks, temporary queue and history files, no real-time assertions."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import config, history, waiter
+
+BASE = 990.0    # divisible by both 6 and 30, so BASE + offset starts a full poll sleep
+LAUNCH = (sys.executable, str(REPO / "bin" / "ak"), "run", "task.md")
+
+
+class Replaced(Exception):
+    """The pid-preserving exec back into the regular launch."""
+
+
+class FakeClock:
+    def __init__(self, start, on_sleep):
+        self.wall, self.mono, self.sleeps, self._on_sleep = start, start, [], on_sleep
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self._on_sleep(self, seconds)
+
+    def advance(self, seconds):
+        self.wall, self.mono = self.wall + seconds, self.mono + seconds
+
+
+class NextLightweightWaiter(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-next-waiter-", dir=REPO)
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(lambda: [waiter._KEPT.popitem()[1].close() for _ in range(len(waiter._KEPT))])
+        self.root = Path(tmp.name)
+        self.queue, self.db = self.root / ".slots.queue", self.root / "history.db"
+        self.enterContext(patch.object(config, "HOME", self.root))
+        self.enterContext(patch.dict(os.environ, {}))
+
+    def write_queue(self, at, line):
+        self.queue.write_text(json.dumps({"at": at, "queue": line}), encoding="utf-8")
+
+    def pair(self, tag, start):
+        run_id = f"20990101-0001-acme-{tag}"
+        history.start_run(run_id, repo="acme", started_at=start)
+        return run_id, ["20990101-0000-acme-a", run_id]
+
+    def run_waiter(self, run_id, poll, clock, *, began=BASE, since=BASE, version="",
+                   launch=LAUNCH, head_fn=None):
+        os.environ[waiter.SLOT_WAIT_ENV] = f"{began} {since}"
+        execs = []
+        def fake_execv(path, argv):
+            execs.append((path, list(argv), os.environ[waiter.SLOT_WAIT_ENV]))
+            raise Replaced
+        with patch.multiple(waiter.time, sleep=clock.sleep, time=lambda: clock.wall, monotonic=lambda: clock.mono), \
+                patch.object(waiter.os, "execv", side_effect=fake_execv), \
+                patch.object(waiter, "head", side_effect=head_fn or (lambda _: "")), \
+                self.assertRaises(Replaced):
+            waiter.main([str(self.queue), str(self.db), run_id, str(poll), str(self.root), version, *launch])
+        return execs
+
+    def test_second_waiter_notices_promotion_faster_than_full_poll(self):
+        line = [f"20990101-00{n:02d}-acme-fix" for n in range(11)]
+        for interval, promote_after, probes, stamp_type in ((6.0, 0.72, 1, float), (30.0, 14.0, 3, int)):
+            with self.subTest(poll=interval):
+                sub_line = [f"{r}-{int(interval)}" for r in line]
+                run_id, start = sub_line[1], BASE + interval / len(sub_line)
+                history.start_run(run_id, repo="acme", started_at=BASE)
+                self.write_queue(start, sub_line)
+                promoted_at = start + promote_after
+                clock, heads = FakeClock(start, lambda c, s: (
+                    c.advance(s),
+                    c.mono >= promoted_at and self.write_queue(stamp_type(promoted_at), sub_line[1:]))), []
+                execs = self.run_waiter(run_id, interval, clock, began=BASE, since=start, version="oldrev",
+                                        head_fn=lambda _: heads.append(clock.mono) or "oldrev")
+                waited = probes * (interval / 5)
+                self.assertAlmostEqual(clock.mono, start + waited, places=6)
+                self.assertEqual((clock.sleeps, heads), ([interval / 5] * probes, []))
+                self.assertAlmostEqual(history.get(run_id)["slot_wait_seconds"], waited, places=6)
+                self.assertEqual(execs, [(LAUNCH[0], list(LAUNCH), f"{BASE} {clock.mono}")])
+
+    def test_bounded_cheap_probes_for_short_and_long_lines(self):
+        for size in (2, 12):
+            line = [f"20990101-00{n:02d}-acme-line{size}" for n in range(size)]
+            for idx in range(1, size):
+                with self.subTest(size=size, place=idx):
+                    run_id, start = line[idx], BASE + 30.0 * idx / size
+                    self.write_queue(start, line)
+                    counts, heads, connects = [], [], []
+                    clock = FakeClock(start, lambda clk, s: (clk.advance(s), self.write_queue(clk.wall, line)))
+                    with patch("builtins.open", wraps=open) as opened, \
+                            patch.object(waiter, "count", side_effect=lambda *a: counts.append(clock.mono) or clock.mono), \
+                            patch.object(waiter, "connect", side_effect=lambda *a: connects.append(a)):
+                        self.run_waiter(run_id, 30.0, clock, began=start, since=start, version="oldrev",
+                                        head_fn=lambda _: (heads.append(clock.mono), "newrev")[1])
+                    self.assertAlmostEqual(clock.mono, start + 30.0, places=6)
+                    self.assertEqual((counts, heads, connects, clock.sleeps),
+                                     ([start + 30.0], [start + 30.0], [], [6.0] * 5 if idx == 1 else [30.0]))
+                    self.assertEqual([os.fspath(c.args[0]) for c in opened.call_args_list],
+                                     [str(self.queue)] * (6 if idx == 1 else 2))
+
+    def test_no_early_return_for_invalid_stale_missing_or_reordered_queue(self):
+        start, put = BASE + 5.0, lambda text: self.queue.write_text(text, encoding="utf-8")
+        cases = (
+            ("missing", lambda c, r, l: self.queue.unlink(missing_ok=True), True),
+            ("unreadable", lambda c, r, l: self.queue.is_dir() or (self.queue.unlink(missing_ok=True), self.queue.mkdir()), True),
+            ("malformed-json", lambda c, r, l: put("{bad"), True),
+            ("non-dict", lambda c, r, l: put("[]"), True),
+            ("non-list-queue", lambda c, r, l: put(json.dumps({"at": c.wall, "queue": r})), True),
+            ("non-str-item", lambda c, r, l: put(json.dumps({"at": c.wall, "queue": [123]})), True),
+            ("malformed-stamp", lambda c, r, l: put(json.dumps({"at": "soon", "queue": [r]})), True),
+            ("string-num-stamp", lambda c, r, l: put(json.dumps({"at": str(c.wall), "queue": [r]})), True),
+            ("null-stamp", lambda c, r, l: put(json.dumps({"at": None, "queue": [r]})), True),
+            ("bool-stamp", lambda c, r, l: put(json.dumps({"at": True, "queue": [r]})), True),
+            ("nan-stamp", lambda c, r, l: put(f'{{"at": NaN, "queue": ["{r}"]}}'), True),
+            ("huge-int-stamp", lambda c, r, l: put(f'{{"at": {10**340}, "queue": ["{r}"]}}'), True),
+            ("digit-limit-stamp", lambda c, r, l: put(f'{{"at": {"9" * 4301}, "queue": ["{r}"]}}'), True),
+            ("too-deep", lambda c, r, l: put('{"at": 1, "queue": ' + "[" * 2000 + "]" * 2000 + "}"), True),
+            ("duplicate-ids", lambda c, r, l: self.write_queue(c.wall, [r, r]), False),
+            ("empty-id", lambda c, r, l: self.write_queue(c.wall, [r, ""]), True),
+            ("repeated-at", lambda c, r, l: put(f'{{"at": {c.wall + 100}, "queue": ["{r}"], "at": {c.wall}}}'), True),
+            ("repeated-queue", lambda c, r, l: put(f'{{"at": {c.wall}, "queue": {json.dumps(l)}, "queue": ["{r}"]}}'), True),
+            ("repeated-nested", lambda c, r, l: put(f'{{"at": {c.wall}, "queue": ["{r}"], "x": {{"a": 1, "a": 2}}}}'), True),
+            ("nan-elsewhere", lambda c, r, l: put(f'{{"at": {c.wall}, "queue": ["{r}"], "took": [NaN, -Infinity]}}'), True),
+            ("missing-membership", lambda c, r, l: self.write_queue(c.wall, [l[0], l[2]]), True),
+            ("stale-boundary", lambda c, r, l: self.write_queue(c.wall - 30.0, [r]), True),
+            ("future-stamp", lambda c, r, l: self.write_queue(c.wall + 0.5, [r]), True),
+            ("moved-back", lambda c, r, l: self.write_queue(c.wall, [l[0], l[2], r]), False),
+        )
+        for name, mutate, wakes_at_poll in cases:
+            with self.subTest(case=name):
+                self.queue.rmdir() if self.queue.is_dir() else self.queue.unlink(missing_ok=True)
+                run_id, base = self.pair(name, start)
+                line = [*base, "20990101-0002-acme-c"]
+                self.write_queue(10**340, line + ["", 12, line[0]])  # damage elsewhere: still second
+                counts, real_count = [], waiter.count
+                clock = FakeClock(start, lambda clk, s, fn=mutate, r=run_id, l=line: (clk.advance(s), fn(clk, r, l)))
+                with patch.object(waiter, "count", side_effect=lambda *a: (counts.append(clock.mono), real_count(*a))[1]):
+                    execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start,
+                                            version="" if wakes_at_poll else "old",
+                                            head_fn=lambda _: "new" if clock.mono >= start + 30.0 else "old")
+                self.assertEqual((counts, clock.mono, clock.sleeps, execs[0][2], history.get(run_id)["slot_wait_seconds"]),
+                                 ([start + 30.0], start + 30.0, [6.0] * 5, f"{start} {start + 30.0}", 30.0))
+
+    def test_late_wake_and_clock_shifts_keep_ordinary_deadline(self):
+        start = BASE + 15.0  # full 30s delay -> deadline BASE + 45.0
+
+        run_id, line = self.pair("late", start)
+        self.write_queue(start, line)
+        clock = FakeClock(start, lambda c, s: (c.advance(19.0 if len(c.sleeps) == 1 else s), self.write_queue(c.wall, line)))
+        execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start, version="old", head_fn=lambda _: "new")
+        self.assertEqual((clock.mono, clock.sleeps, execs[0][2], history.get(run_id)["slot_wait_seconds"]),
+                         (start + 30.0, [6.0, 6.0, 5.0], f"{start} {start + 30.0}", 30.0))
+
+        # Oversleep while still second: no extra queue read, wakes on first normal Git check, counts 35s.
+        run_id, line = self.pair("oversleep", start)
+        self.write_queue(start, line)
+        clock, heads = FakeClock(start, lambda c, s: (c.advance(35.0 if len(c.sleeps) == 1 else s), self.write_queue(c.wall, line))), []
+        with patch("builtins.open", wraps=open) as opened:
+            execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start, version="old",
+                                    head_fn=lambda _: heads.append(clock.mono) or "new")
+        self.assertEqual((clock.mono, clock.sleeps, heads, execs[0][2], history.get(run_id)["slot_wait_seconds"],
+                          [os.fspath(c.args[0]) for c in opened.call_args_list]),
+                         (start + 35.0, [6.0], [start + 35.0], f"{start} {start + 35.0}", 35.0, [str(self.queue)] * 2))
+
+        # Waking right at the ordinary deadline takes no quick look either.
+        run_id, line = self.pair("at-deadline", start)
+        self.write_queue(start, line)
+        clock = FakeClock(start, lambda c, s: (c.advance(30.0 if len(c.sleeps) == 1 else s), self.write_queue(c.wall, [run_id])))
+        with patch("builtins.open", wraps=open) as opened:
+            self.run_waiter(run_id, 30.0, clock, began=start, since=start)
+        self.assertEqual((clock.mono, clock.sleeps, [os.fspath(c.args[0]) for c in opened.call_args_list]),
+                         (start + 30.0, [6.0], [str(self.queue)] * 2))
+
+        # A quick read outlasting the scheduled poll, the line moving back meanwhile: that poll decides.
+        run_id, line = self.pair("overrun", start)
+        self.write_queue(start, line)
+        clock, heads = FakeClock(start, lambda c, s: (c.advance(s), self.write_queue(c.wall, [run_id]))), []
+        def overrun(path, *a, real_open=open, **kw):
+            file = real_open(path, *a, **kw)
+            if os.fspath(path) == str(self.queue) and clock.sleeps and clock.mono < start + 30.0:
+                clock.advance(25.0)
+                (moved := self.root / "moved").write_text(json.dumps({"at": clock.wall, "queue": line}))
+                moved.replace(self.queue)
+            return file
+        with patch("builtins.open", side_effect=overrun):
+            self.run_waiter(run_id, 30.0, clock, began=start, since=start, version="old",
+                            head_fn=lambda _: heads.append(clock.mono) or "new")
+        self.assertEqual((heads, history.get(run_id)["slot_wait_seconds"]), ([start + 31.0], 31.0))
+
+        for shift in (-60.0, 60.0):
+            with self.subTest(wall_shift=shift):
+                run_id, line = self.pair(f"shift{int(shift)}", start)
+                self.write_queue(start, line)
+                clock, real_open = FakeClock(start, lambda c, s: (c.advance(s), self.write_queue(c.wall, [run_id]))), open
+                with patch("builtins.open", side_effect=lambda p, *a, d=shift, **kw: (
+                        os.fspath(p) == str(self.queue) and setattr(clock, "wall", clock.wall + d),
+                        real_open(p, *a, **kw))[1]):
+                    self.run_waiter(run_id, 30.0, clock, began=start, since=start)
+                self.assertEqual((clock.mono, clock.sleeps), (start + 30.0, [6.0] * 5))
+
+    def test_busy_history_on_early_promotion_preserves_uncounted_since(self):
+        start, (run_id, line) = BASE + 15.0, self.pair("busy", BASE + 15.0)
+        self.write_queue(start, line)
+        clock = FakeClock(start, lambda c, s: (c.advance(s), self.write_queue(c.wall, [run_id])))
+        with waiter.writing(self.db):   # another writer: flock refuses this process's other opens too
+            execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start)
+        self.assertEqual((clock.mono, execs[0][2], history.get(run_id)["slot_wait_seconds"]),
+                         (start + 6.0, f"{start} {start}", 0.0))
+
+    def test_standalone_isolated_waiter_wakes_in_same_process(self):
+        (run_id, _), report = self.pair("proc", BASE), self.root / "exec.json"
+        self.write_queue(0.0, [run_id])
+        probe = (f"import json, os, sys; open({str(report)!r}, 'w').write(json.dumps("
+                 "{'pid': os.getpid(), 'argv': sys.argv[1:], 'wait': os.environ.get('AK_SLOT_WAIT')}))")
+        proc = subprocess.Popen([sys.executable, "-I", "-S", waiter.__file__, str(self.queue), str(self.db), run_id,
+                                 "0.02", str(self.root), "", sys.executable, "-I", "-S", "-c", probe, "flag", "val"],
+                                env={**os.environ, waiter.SLOT_WAIT_ENV: f"{BASE} 0.0"})
+        self.assertEqual(proc.wait(30), 0)
+        seen = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual((seen["pid"], seen["argv"], len(seen["wait"].split())), (proc.pid, ["flag", "val"], 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

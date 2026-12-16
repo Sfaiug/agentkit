@@ -272,7 +272,8 @@ def fresh():
 
 
 def result(meters=None, error=None, **said):
-    """What the probe prints; `said` is what else its answer said: a frame's `plan`."""
+    """What the probe prints; `said` is what else its answer said: a frame's `plan`, and
+    `measured_at`, when what it read was read."""
     return {"provider": "meta", "meters": meters or [],
             "error": "unknown: " + error if error else None, **said}
 
@@ -283,6 +284,14 @@ def read(path):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def written(path):
+    """When `path` was last written, in nanoseconds, or None where it is not there."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 def save(path, data):
@@ -309,21 +318,25 @@ def cached():
     with (state / f"{STEM}-probe.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = time.time()
-        recorded = read(state / f"{STEM}.json")
-        meters = [m for m in recorded.get("meters", []) if m.get("resets_at", 0) > now]
+        quota = state / f"{STEM}.json"
+        before = written(quota)
+        meters = [m for m in read(quota).get("meters", []) if m.get("resets_at", 0) > now]
         if meters:
-            return result(meters)
+            # Dated by the record these meters came from, so one rewritten meanwhile has no age.
+            stable = before is not None and before == written(quota)
+            return result(meters, measured_at=before / 10**9 if stable else None)
         data = read(cache)
         if (0 <= now - data.get("fetched_at", 0) < CACHE_TTL
                 and isinstance(data.get("meters"), list)):
-            data.pop("fetched_at")
-            data.pop("started_at", None)
+            fetched = data.pop("fetched_at")
+            # Dated from its request's start, or where it was saved without one, from its save.
+            data.setdefault("measured_at", data.pop("started_at", fetched))
             return data
         save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
         save(cache, {**data, "started_at": now})
-        return data
+        return {**data, "measured_at": now}
 
 
 if __name__ == "__main__":
@@ -334,5 +347,4 @@ if __name__ == "__main__":
         data = cached()
     except Exception:
         data = result(error="Muse usage probe failed")
-    # an account's answer names it, so agentkit/harness/muse.py dates it from its own files
-    print(json.dumps({**data, "account": ACCOUNT} if ACCOUNT else data))
+    print(json.dumps(data))

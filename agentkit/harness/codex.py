@@ -878,12 +878,22 @@ def launched(name, cwd, conversation):
     return {RECEIPT_ENV: str(prepare(name, cwd, conversation))}
 
 
+def side(event):
+    """Is that hook's event a side chat's, beside the seat's own conversation, by the rule
+    adapters/codex.side.jq gives the seat's shell hooks?  Such a chat is never a thread the seat
+    owns (`proven`): it starts, ends, asks or answers nothing of the seat's and is judged against
+    no plan of its."""
+    return (bool(os.environ.get(CAPTURE_ENV)) and isinstance(event, dict)
+            and event.get("transcript_path", "") is None)
+
+
 def capture(path, event):
     """Record harness input, never an invented id: the launch's first start of a thread of the
     owner's (`proven`).  A start of one not the owner's, as a subagent's, is not that, so the
     owner's next is.  A later start neither replaces it nor makes it doubtful: it moves the seat
     only through `follow`, which proves the hook came from the seat's own Codex."""
-    if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
+    if (not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart"
+            or side(event)):
         return
     try:
         # In-place under a lock: unlinking on stop wins even if this hook is already running.
@@ -1104,7 +1114,7 @@ def ask(event):
     plan still refuses unnecessary questions; recording failure asks the model to retry."""
     if not isinstance(event, dict) or not re.fullmatch(QUESTIONS, str(event.get("tool_name"))):
         return None
-    if os.environ.get("AK_RUN_ROLE") == "worker" or not config.current_session():
+    if side(event) or os.environ.get("AK_RUN_ROLE") == "worker" or not config.current_session():
         return None
     from .. import notify, stop
     try:
@@ -1384,10 +1394,12 @@ def main(argv, launch=None):
             print(json.dumps(answer))
         else:
             # the call goes up, so the seat asks: written down only now, as a refused one asks
-            # nothing; stdout is Codex's to read the decision from, and nothing else
+            # nothing; stdout is Codex's to read the decision from, and nothing else.  The
+            # script, and the look it leaves running, hold what this hook was handed, as one
+            # Codex runs itself does: whoever ran the hook can wait for all of it.
             try:
                 subprocess.run(["bash", str(config.REPO / SEAT_STATE)], input=payload, text=True,
-                               stdout=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, close_fds=False)
             except OSError:
                 pass
         return 0
@@ -1395,7 +1407,8 @@ def main(argv, launch=None):
         payload = sys.stdin.read()
         try:
             if answered(json.loads(payload)):
-                subprocess.run(["bash", str(config.REPO / SEAT_STATE)], input=payload, text=True)
+                subprocess.run(["bash", str(config.REPO / SEAT_STATE)], input=payload, text=True,
+                               close_fds=False)
         except (OSError, ValueError, config.Error):
             pass
         return 0

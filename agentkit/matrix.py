@@ -13,7 +13,7 @@ import json
 import sys
 import time
 
-from . import command_help, config, rates, record, terminal
+from . import command_help, config, rates, record, role_choices, terminal
 
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
@@ -69,18 +69,20 @@ def share(runs, in_round_1):
 
 
 def team_now(cfg, record):
-    """{role (ledger.ROLES): {(harness, model, name, effort): whether drawn in use}}: the models seat
-    `record`, or [defaults], holds for each role in the order held, each the model its name runs
-    (`own.model_of`) at the effort a run launched now records (`config.run_efforts`), None for none
-    (`config.launched_effort`), drawn in use (own.by_role) where it records one."""
-    from . import own
-    marks = config.run_efforts(cfg, record)
-    return {role: {(*own.model_of({"name": name}, cfg), effort): effort is not None
-                   for name in names
-                   for effort in [config.launched_effort(marks, name, role)]}
-            for role, names in (("orchestrator", [record["orchestrator"]]),
-                                ("executor", record["workers"]),
-                                ("reviewer", record.get("reviewers", record["workers"])))}
+    """Each role's marked models and efforts in order, keyed as history counts them.
+    A blank legacy effort keeps its row at None without drawing it in use."""
+    from . import ledger, own
+    # A moved seat can outlive the model it would go back to.
+    if record.get("back_to") and record["back_to"] not in config.offered(cfg):
+        record = {**record, "back_to": None}
+    team = {role: {} for role in ledger.ROLES}
+    for role, marks in team.items():
+        for name, efforts in role_choices.marked(cfg, record, role).items():
+            model = own.model_of({"name": name}, cfg)
+            for word in efforts:
+                effort = ledger.recorded(word)
+                marks[(*model, effort)] = effort is not None
+    return team
 
 
 def _printed(value):
@@ -165,10 +167,11 @@ def main(argv):
         raise config.Error(f"usage: ak models [--json]  (got {argv!r})")
     cfg = config.load()
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
-    from . import own
+    from . import menu, own
+    now, marked = menu.team_over(cfg, seat)
     runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
     as_json = "--json" in flags
-    mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg, all_rows=as_json)
+    mine = own.by_role(own_teams, marked, worked, cfg, now, all_rows=as_json)
     if not as_json:
         print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
         return 0

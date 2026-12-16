@@ -1,0 +1,97 @@
+"""A first build is told, before it writes, the added lines its `ak hand-in done` counts to.
+
+Black-box through AK_BIN and fakeadapter, reading the prompt each harness was handed: with
+`executor_lines = 40` the executor's says 40 and the fixer's and reviewers' no number, nor does
+an executor's under `no limit` or in a scratch workspace.  In-process, an interrupted first build
+whose session is gone starts fresh told the same number.
+"""
+
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path[:0] = [str(TESTS), str(TESTS.parent)]
+from fixtures import akconfig, fakeadapter, taskfile
+from fixtures.akbin import Home
+from fixtures.gitrig import Rig
+from agentkit import config, turns, worker
+
+SAID = "A first review takes at most"
+# the count is the hand-in's own (`hand_in.oversize`), whatever it leaves out
+COUNTED = "40 added lines as `ak hand-in done` counts them before you finish, tests included"
+
+
+class DeliveryBuildBudget(unittest.TestCase):
+    def prompts(self, limit, repo=True, claude="work", codex="pass"):
+        """Every turn's (role, prompt), once a run under `executor_lines = limit` has passed."""
+        home = Home()
+        self.addCleanup(home.close)
+        akconfig.write(home, ["opus", "astra"], settings={"executor_lines": limit})
+        fakes = fakeadapter.install(home, claude=claude, codex=codex)
+        task = taskfile.write(home, Rig(home, "widgets").path if repo else "none")
+        done = home.ak("run", str(task), "--no-merge", timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        return [(turn["role"], Path(turn["argv"][3]).read_text())
+                for fake in fakes.values() for turn in fake.runs()]
+
+    def test_the_executor_alone_is_told_the_configured_number(self):
+        fixed = {"write": {"fixed.txt": "x\n"}, "commit": "fix", "final": "## Summary\nfixed",
+                 "hand_in": [["done"]]}
+        finding = {"final": "Found one.", "hand_in": [
+            ["finding", "retry.txt:1", "not fixed", "the fixture says so", "--run", "test -f fixed.txt"],
+            ["done"]]}
+        said = self.prompts(40, claude=["work", fixed], codex=[finding, "pass"])
+        self.assertEqual(sorted(role for role, _ in said), ["executor", "fixer", "reviewer", "reviewer"])
+        for role, prompt in said:
+            with self.subTest(role=role):
+                if role == "executor":
+                    for text in (f"{SAID} {COUNTED}", "formatted as the project",
+                                 "drops no asked-for behaviour"):
+                        self.assertIn(text, prompt)
+                else:
+                    self.assertNotIn(SAID, prompt)
+
+    def test_no_limit_and_scratch_say_no_number(self):
+        for limit, repo in (("no limit", True), (40, False)):
+            with self.subTest(limit=limit, repo=repo):
+                said = self.prompts(limit, repo)
+                self.assertIn("executor", [role for role, _ in said])
+                for _role, prompt in said:
+                    self.assertNotIn(SAID, prompt)
+
+    def test_an_interrupted_first_build_that_starts_fresh_is_told_it_too(self):
+        tmp = tempfile.TemporaryDirectory(prefix="ak-build-budget-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
+            stack.enter_context(patch.object(config, key, root / key.lower()))
+        stack.enter_context(patch.dict(os.environ, {
+            "HOME": str(root), "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AGENTKIT_RUN": ""}))
+        config.ensure_dirs()
+        bodies = []
+
+        def call(_cfg, _model, body, _workspace, out, _role, session, **_kw):
+            bodies.append((session, body))
+            out.mkdir(parents=True, exist_ok=True)
+            # the conversation the host ended is gone: its resume exits at once, saying nothing
+            return (1, "", None, False) if session else (0, "## Summary\nbuilt", "fresh-sid", False)
+
+        with patch.object(worker, "call", side_effect=call):
+            turns.call_retrying(config.load(), "opus", turns.host_ended_prompt({}), root,
+                                root / "run/round-1/executor", "executor", "lost-sid", lambda _line: None,
+                                fresh_body="Build the widgets.", checks={"lines": 40})
+        self.assertEqual([session for session, _ in bodies], ["lost-sid", None])
+        self.assertIn("Build the widgets.", bodies[1][1])
+        for _session, body in bodies:
+            self.assertIn(f"{SAID} {COUNTED}", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

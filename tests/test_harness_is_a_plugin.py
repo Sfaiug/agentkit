@@ -315,11 +315,13 @@ class UsageCalls(Fixture):
         self.assertEqual(self.asked, asked)
 
     def test_v5al_a_stripped_timestamp_is_dated_by_its_own_plugin(self):
-        cached = config.STATE / "usage-meta.json"
-        cached.write_text(self.meters)
-        out = usage._probe(self.cfg, "meta", 10000)
-        self.assertEqual(out["fetched_at"], cached.stat().st_mtime)
-        cached.write_text(json.dumps({"meters": [], "error": None}))
+        # Muse's answer says when it was measured, and its plugin dates it by that alone ...
+        undated = self.meters
+        self.meters = json.dumps({**json.loads(undated), "measured_at": 9000})
+        self.assertEqual(usage._probe(self.cfg, "meta", 10000)["fetched_at"], 9000)
+        # ... so one that does not say is not dated by a file holding the same reading
+        self.meters = undated
+        (config.STATE / "usage-meta.json").write_text(undated)
         self.assertIsNone(usage._probe(self.cfg, "meta", 10000)["fetched_at"])
         # an adapter that dates its own answer keeps it: nothing here strips a timestamp
         self.assertNotIn("fetched_at", usage._probe(self.cfg, "test", 10000))

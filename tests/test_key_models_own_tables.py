@@ -331,21 +331,21 @@ class ModelsOwnTables(unittest.TestCase):
                 f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
                 "", *NOTE])
 
-    def test_a_team_reviewed_by_none_counts_its_tasks_that_ran_without_review(self):
-        # a reviewed task beside an unreviewed one: reviewers = [] counts only the one without
+    def test_no_marked_reviewer_counts_tasks_with_and_without_review(self):
         with home_of([("alone", 1, 1, {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}),
                       ("reviewed", 1, 1, {})],
                      lambda run_id, *_: [] if run_id.startswith("fix-alone-") else
                      [(run_id, 1, "medium")]) as home:
+            self.assertEqual(self.own(WIDE, home)[0], "Your team now: 1 task")
             path = akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"])
             # the fixture leaves an empty list out, which reads as reviewers = workers
             path.write_text(path.read_text().replace("[defaults]\n",
                                                      "[defaults]\nreviewers = []\n"))
             shown = self.own(WIDE, home)
         self.assertEqual(shown[:7], [
-            "Your team now: 1 task", "",
-            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      1", "",
-            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}1"])
+            "Your team now: 2 tasks", "",
+            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      2", "",
+            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}2"])
 
     def test_a_builder_s_two_priced_plans_read_their_money_and_shares_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points;

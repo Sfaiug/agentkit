@@ -14,7 +14,7 @@ set -u
 
 main() {
   umask 077
-  local seat payload
+  local seat payload side
   seat=${AGENTKIT_SESSION:-}
   [[ -n $seat ]] || return 0
   [[ ${AK_RUN_ROLE:-} != worker ]] || return 0
@@ -26,6 +26,10 @@ main() {
   then
     return 0
   fi
+  # ... nor is a side conversation's, by the rule hooks/seat-state.sh reads it with
+  for side in "${BASH_SOURCE[0]%/*}"/../adapters/*.side.jq; do
+    /usr/bin/env jq -e -f "$side" <<<"$payload" >/dev/null 2>&1 && return 0
+  done
   # The hook's own JSON goes on stdin, where the harness put it.  A turn that moved a lot of
   # tool output ends in a payload no argument list and no environment would carry -- Linux
   # refuses a single one past 128 KB -- and a hook that cannot be handed the turn it is judging

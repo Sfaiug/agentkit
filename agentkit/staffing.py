@@ -123,9 +123,9 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), *
     before any rule reads the list, so none of them keeps another out.
 
     A reviewer's pick given `writers` hands `usage.pick_order` the lab rule, run on the
-    pick's own unspent candidates and their `reads` before payg ones are left out: among the
-    candidates not running low, or among all of them where every one runs low, where one
-    shares no lab with any writer, only such ones stay.  The owner, 18 Nov 2026: "same
+    pick's own unspent candidates and their `reads` before payg ones are left out.  Among
+    those with the lowest `usage.model_low` score, if any share no lab with any writer,
+    only those independent reviewers stay.  The owner, 18 Nov 2026: "same
     provider or model for both roles should still be allowed if only picked, but if multiple
     picked then from different."  A subscription of a writer's lab therefore keeps no payg
     reviewer of another lab out, and a spent reviewer is no candidate so own-lab reviewers
@@ -141,10 +141,10 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), *
     rule = None
     if role == "reviewer" and (writers := known(cfg, writers)):
         def rule(candidates, reads):
-            roomy = [name for name in candidates
-                     if not usage.model_low(cfg, name, reads[name])] or candidates
-            far = [name for name in roomy
-                   if all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
+            low = {name: usage.model_low(cfg, name, reads[name]) for name in candidates}
+            least = min(low.values(), default=0)
+            far = [name for name in candidates if low[name] == least
+                   and all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
             if not far:
                 return candidates
             why = f"a reviewer of another lab than {', '.join(writers)} is marked: {', '.join(far)}"
@@ -392,24 +392,24 @@ def known(cfg, names):
 
 
 def running_low(cfg, order):
-    """The names of a `ready_order` pick running low (`usage.model_low`) on the readings it
-    picked them on; none of a list that carries no readings.  Every reviewer ranking puts
-    these behind the rest before it weighs labs (`reviewer_order`, `best_pair`).  The owner,
+    """How low each name runs on the pick's own readings (`usage.model_low`).  Zero for
+    a name with no reading or one that isn't running low, higher the less it has left.
+    Reviewers with lower scores come first, before labs break ties.  The owner,
     24 Nov 2026: "when 1% remaining, pick the other, unless the other also 1%"."""
     from . import usage  # here, not at the top: usage imports staffing
     reads = getattr(order, "reads", {})
-    return {name for name in reads if name in order and usage.model_low(cfg, name, reads[name])}
+    return {name: usage.model_low(cfg, name, reads[name]) if name in reads else 0
+            for name in order or ()}
 
 
 def reviewer_order(cfg, writers, order):
-    """Put reviewers `running_low` behind the rest, then rank by each one's worst `pair_tier`
-    beside the writers. Keep the draw order within a lab, writers included. `writers` is the
+    """Rank reviewers by how low they run, then by each one's worst `pair_tier` beside
+    the writers. Keep the draw order for ties, writers included. `writers` is the
     model that wrote the work or every model that wrote part of it, such as a PR's
     orchestrator and the fixer its fix was handed to."""
-    names, low = known(cfg, writers), running_low(cfg, order)
-    tiered = [((name in low, max((pair_tier(cfg, each, name) for each in names), default=0)), name)
-              for name in known(cfg, order)]
-    return [name for _, name in sorted(tiered, key=lambda each: each[0])]
+    names, low = known(cfg, order), running_low(cfg, order)
+    tiers = _writer_floors(cfg, names, writers)
+    return sorted(names, key=lambda name: (low[name], tiers[name]))
 
 
 def better_reviewer(cfg, reviewers, writers, than):
@@ -500,8 +500,8 @@ def pair_tier(cfg, executor, reviewer):
 
 def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None):
     """Take the first executor in draw order that forms a pair. The owner, 11 Dec 2026:
-    "50/50 draw wins". For that executor, prefer a reviewer not `running_low`, then another
-    lab (`pair_tier`). Reviewer draw order breaks ties, even for the executor's own model.
+    "50/50 draw wins". For that executor, rank reviewers by how low they run, then prefer
+    another lab (`pair_tier`). Reviewer draw order breaks ties, even for the executor's own model.
 
     A replacement builder's reviewer also reviews the work of earlier `writers`. Rank
     reviewers by their worst tier beside all writers and the builder, then by their tier
@@ -510,7 +510,7 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None)
     Return None if no pair forms. When a resume supplies its saved pair (`than`), return
     the drawn pair only if its own `pair_tier` improves on the saved pair's.
     """
-    earlier, low = known(cfg, writers), running_low(cfg, reviewers or ())
+    earlier, low = known(cfg, writers), running_low(cfg, reviewers)
     for executor in executors or ():
         best, key = None, None
         for reviewer in reviewers or ():
@@ -521,8 +521,9 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None)
                                       for writer in (executor, *earlier)):
                 continue
             tier = max([own, *(pair_tier(cfg, one, reviewer) for one in earlier)])
-            if key is None or (reviewer in low, tier, own) < key:
-                key, best = (reviewer in low, tier, own), reviewer
+            rank = low[reviewer], tier, own
+            if key is None or rank < key:
+                key, best = rank, reviewer
         if key is not None:
             if than is not None and ((bar := pair_tier(cfg, *than)) is None or key[2] >= bar):
                 return None

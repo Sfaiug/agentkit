@@ -17,7 +17,7 @@ CREATE INDEX checks_run_id ON checks(run_id);
 CREATE TABLE test_reds (run_id TEXT, round INTEGER, kind TEXT, tree TEXT, test TEXT, flaky INTEGER, at REAL);"""
 
 
-class LandingReport(unittest.TestCase):
+class LandingFixture(unittest.TestCase):
     def setUp(self):
         self.home = self.enterContext(Home())
         self.rig = Rig(self.home)
@@ -52,6 +52,8 @@ class LandingReport(unittest.TestCase):
         db.execute("INSERT INTO landing_decisions VALUES (?, ?, 'tree', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (line, run, head, members, batch, decision, start, end, outcome, after, through))
 
+
+class LandingReport(LandingFixture):
     def test_shared_batch_interleaving_other_branch_nested_widths_and_readonly(self):
         self.rig.git("checkout", "-q", "-b", "release"); self.rig.git("push", "-q", "-u", "origin", "release")
         self.rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")

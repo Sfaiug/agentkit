@@ -28,6 +28,8 @@ SLOT_WAIT_ENV = "AK_SLOT_WAIT"
 # How far history.db's WAL grows before the tick moves it into the database (`checkpoint`), and
 # what a commit beginning it anew cuts its file back to: a file past it holds that much unmoved.
 WAL_MAX = 4 * 1024 * 1024
+# Only the second waiter takes up to PROBE_PARTS - 1 quick looks per poll, bounding added reads.
+PROBE_PARTS = 5
 _KEPT = {}      # the history.db this process writes -> its connection there (`_keep`)
 
 
@@ -40,7 +42,7 @@ def stale_after(place, poll):
     return (1 + place) * poll
 
 
-def _load(queue):
+def _load(queue, parse_int=str, **strict):
     """The JSON in `queue`, or None: missing, unreadable, malformed, too deep or no regular file,
     opened without blocking, as a FIFO in its place would hang the waiter or a device never end.
     Its integers stay their digits: one past a float's range or int's digit limit fails only the
@@ -49,7 +51,7 @@ def _load(queue):
         with open(queue, encoding="utf-8",
                   opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as file:
             if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                return json.load(file, parse_int=str)
+                return json.load(file, parse_int=parse_int, **strict)
     except (OSError, ValueError, RecursionError):
         pass
     return None
@@ -69,11 +71,54 @@ def behind_first(queue, run_id, now, poll):
 def offset(queue, run_id, poll):
     """How far into each interval on the clock the run polls, its place's share of the line: runs
     at different places in it poll at different moments.  None when the queue does not list it."""
+    return _position(queue, run_id, poll)[0]
+
+
+def _position(queue, run_id, poll):
     try:
         waiting = list(map(str, _load(queue)["queue"]))
-        return poll * waiting.index(run_id) / len(waiting)
+        return poll * waiting.index(run_id) / len(waiting), waiting.index(run_id)
     except (ValueError, KeyError, TypeError):
-        return None
+        return None, None
+
+
+def _strict(pairs):
+    """A JSON object as a dict, refusing a repeated key, of which json would keep the last."""
+    if len(result := dict(pairs)) < len(pairs):
+        raise ValueError("a repeated key")
+    return result
+
+
+def _promoted(queue, run_id, poll):
+    """Whether `queue` positively shows this run first: strict JSON whose ids are distinct
+    nonempty strings, this run's first, under a number stamp fresh by the clock after the read."""
+    # int() refuses NaN and Infinity, tokens json takes though JSON has none.
+    saved = _load(queue, parse_int=None, parse_constant=int, object_pairs_hook=_strict)
+    try:
+        at, waiting = saved["at"], saved["queue"]
+        return (type(at) in (int, float) and 0 <= time.time() - at < stale_after(0, poll)
+                and isinstance(waiting, list) and waiting[:1] == [run_id]
+                and all(isinstance(each, str) and each for each in waiting)
+                and len(set(waiting)) == len(waiting))
+    except (KeyError, TypeError, OverflowError):
+        return False
+
+
+def _sleep_poll(queue, run_id, poll, delay, second):
+    """Sleep `delay` until the scheduled poll; when second at that read, take up to four quick
+    looks spaced one fifth of `poll` apart, and return True once one finds it `_promoted`."""
+    step, deadline = poll / PROBE_PARTS, time.monotonic() + delay
+    for _ in range(PROBE_PARTS - 1 if second else 0):
+        if deadline - time.monotonic() <= step:
+            break
+        time.sleep(step)
+        # Woken or done reading past the scheduled poll, it leaves the queue to that poll.
+        if (time.monotonic() < deadline and _promoted(queue, run_id, poll)
+                and time.monotonic() < deadline):
+            return True
+    if (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(remaining)
+    return False
 
 
 def head(repo, env=None):
@@ -209,10 +254,12 @@ def main(argv):
     while True:
         # Polled from when each came back, the waiters one install move brought back together
         # all saw the next at one poll: 62 came back within five seconds, 1.7 G (29 Oct 2026).
-        at = offset(queue, run_id, poll)
-        time.sleep(poll if at is None else poll - (time.time() - at) % poll)
+        at, place = _position(queue, run_id, poll)
+        delay = poll if at is None else poll - (time.time() - at) % poll
+        promoted = _sleep_poll(queue, run_id, poll, delay, place == 1)
         since = count(database, run_id, began, since)
-        if (not behind_first(queue, run_id, time.time(), poll)
+        if (promoted
+                or not behind_first(queue, run_id, time.time(), poll)
                 or version and head(repo) not in ("", version)):
             os.environ[SLOT_WAIT_ENV] = f"{began} {since}"
             os.execv(launch[0], launch)

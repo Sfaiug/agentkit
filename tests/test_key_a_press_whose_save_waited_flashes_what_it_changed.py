@@ -81,10 +81,21 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
     def on_currency(self):
         """Money opened from `c` at rest, coming up on the held clock: the screen as it stands
         part way, and Currency's row."""
-        self.move, self.reached = ("j",) * 30 + ("k",), lambda rows: any(
-            plain(row).startswith("› Money") for row in rows)
-        self.opened()
-        self.page, self.move, self.reached = "config_money", (*self.move, "Enter"), lambda rows: any(
+        self.move = ()
+        rest = self.opened()
+        # Walk down one row at a time so `› Money` is reached with no queued keys left behind:
+        # overshooting past it onto `Your runs` and stepping back with `k` lets `shows` match
+        # `› Money` on the way down while `k` still lands after `settled()` advances the clock,
+        # stranding the highlight's glow on the held clock.
+        steps = 0
+        while not any(plain(row).startswith("› Money") for row in rest):
+            at = row_of(rest, "›")
+            self.term.keys("j")
+            steps += 1
+            rest = self.shows(lambda rows: any(
+                n != at and plain(row).startswith("›") for n, row in enumerate(rows)))
+        self.settled()
+        self.page, self.move, self.reached = "config_money", ("j",) * steps + ("Enter",), lambda rows: any(
             plain(row).startswith("› Currency") for row in rows)
         self.term.keys("Enter")
         was = None

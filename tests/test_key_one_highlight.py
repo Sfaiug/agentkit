@@ -22,6 +22,7 @@ clicks are typed as the SGR reports a terminal sends.
 This test fails against `/bin/false`.
 """
 
+import struct
 import sys
 from pathlib import Path
 import time
@@ -520,7 +521,14 @@ class OneHighlight(unittest.TestCase):
         self.rest(lambda shown: starts(shown, "› × Restart"))
 
     def test_in_sixteen_colours_a_seat_has_its_mark_alone(self):
-        self.assertEqual(grounds(self.main(TERM="xterm-16color")), {None})
+        # Some hosts lack xterm-16color, so ak would fall back to xterm-256color.
+        # A minimal terminfo entry (term(5)): only the 14th number, colors, is set.
+        terminfo = self.home.root / "terminfo"
+        (terminfo / "x").mkdir(parents=True)
+        entry = struct.pack("<6h14s14h", 0o432, 14, 0, 14, 0, 0, b"xterm-16color", *([-1] * 13), 16)
+        (terminfo / "x/xterm-16color").write_bytes(entry)
+        shown = self.main(TERM="xterm-16color", TERMINFO=terminfo, COLORTERM="")
+        self.assertEqual(grounds(shown), {None})
 
 
 if __name__ == "__main__":

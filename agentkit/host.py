@@ -502,6 +502,57 @@ def _slice_cpu_stat(slice_dir):
     return counters
 
 
+def _parse_cpu_max(text):
+    """Finite positive CPU quota in cores from `cpu.max` text, or None (`max` sets none)."""
+    match = re.fullmatch(r"([0-9]+) ([0-9]+)\n?", text) if text else None
+    if not match:
+        return None
+    try:
+        allow, period = int(match[1]), int(match[2])
+        cores = allow / period if allow > 0 and period > 0 else 0.0
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+    return cores if math.isfinite(cores) and cores > 0 else None
+
+
+def _parse_cpuset_effective(text):
+    """CPU count from ascending ASCII decimal ranges in `cpuset.cpus.effective`, or None."""
+    body = text[:-1] if text and text.endswith("\n") else (text or "")
+    if not body or not body.isascii():
+        return None
+    total, prev = 0, -1
+    try:
+        for item in body.split(","):
+            bounds = item.split("-")
+            if len(bounds) not in (1, 2) or not all(part.isdigit() for part in bounds):
+                return None
+            start, end = int(bounds[0]), int(bounds[-1])
+            if start <= prev or end < start:
+                return None
+            total, prev = total + end - start + 1, end
+    except ValueError:
+        return None
+    return total
+
+
+def _read_cgroup_file(dir_fd, name):
+    """Read a regular control file under `dir_fd` without following links."""
+    fd = -1
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+                     dir_fd=dir_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8", errors="strict", newline="") as file:
+            fd = -1
+            return file.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _slice_cpu_quota(cgroup):
     """The cgroup's finite positive CPU quota in cores, or None when it sets none.
 
@@ -520,6 +571,66 @@ def _slice_cpu_quota(cgroup):
         return cores if math.isfinite(cores) and cores > 0 else None
     except (OSError, ValueError, ZeroDivisionError, OverflowError):
         return None
+
+
+def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
+    """Tightest finite positive CPU limit on the runs cgroup path, or None.
+
+    Walks named components from `cgroup_path` toward `cpu_dir` without following links inside
+    it, taking every `cpu.max` and narrower `cpuset.cpus.effective`, bounded by `cpus` (keeping
+    an explicit `cpu.max` at host CPUs).  Rejects parent components; unrelated directories keep
+    the two-slice `cpu.max` behavior.
+    """
+    if slice_dir is None or cpu_dir is None:
+        return _slice_cpu_quota(cpu_dir)
+    slice_path, cpu_path = Path(slice_dir), Path(cpu_dir)
+    if cpu_path.absolute() == slice_path.absolute():
+        return _slice_cpu_quota(cpu_path)
+    root = cgroup_path("", cgroup_root)
+    bases = [root, root.absolute()]
+    norm_root = Path(os.path.abspath(root))
+    try:
+        if norm_root not in bases and os.path.samefile(root, norm_root):
+            bases.append(norm_root)
+    except OSError:
+        pass
+    slice_rel, cpu_rel = (next((c.relative_to(b) for c in (p, p.absolute())
+                                for b in bases if c.is_relative_to(b)), None)
+                          for p in (slice_path, cpu_path))
+    if slice_rel is not None and cpu_rel is not None:
+        if any(p in ("", ".", "..") or "/" in p or "\0" in p
+               for p in (*slice_rel.parts, *cpu_rel.parts)):
+            return None
+        if slice_rel == cpu_rel:
+            return _slice_cpu_quota(cpu_path)
+    if (slice_rel is None or cpu_rel is None
+            or cpu_rel.parts[:len(slice_rel.parts)] != slice_rel.parts):
+        return min((q for q in (_slice_cpu_quota(cpu_path), _slice_cpu_quota(slice_path))
+                    if q is not None), default=None)
+    dir_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        dir_fd = os.open(root, dir_flags)
+    except OSError:
+        return None
+    limits = []
+    try:
+        for part in (None, *cpu_rel.parts):
+            if part is not None:
+                try:
+                    next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+                except OSError:
+                    break
+                os.close(dir_fd)
+                dir_fd = next_fd
+            cpu_max = _parse_cpu_max(_read_cgroup_file(dir_fd, "cpu.max"))
+            if cpu_max is not None:
+                limits.append(cpu_max)
+            mask = _parse_cpuset_effective(_read_cgroup_file(dir_fd, "cpuset.cpus.effective"))
+            if mask is not None and mask < cpus:
+                limits.append(mask)
+    finally:
+        os.close(dir_fd)
+    return min(min(limits), cpus) if limits else None
 
 
 def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
@@ -1015,10 +1126,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         readings["unit_memory_raw_mb"] = raw
         readings["unit_memory_name"] = name
     try:
-        cpu_quota = _slice_cpu_quota(cpu_dir)
-        parent_cpu_quota = _slice_cpu_quota(slice_dir) if cpu_dir != slice_dir else None
-        if parent_cpu_quota is not None:
-            cpu_quota = min(cpu_quota, parent_cpu_quota) if cpu_quota is not None else parent_cpu_quota
+        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, readings["cpus"])
     except Exception:
         cpu_quota = None
     cpu_used = outside = None

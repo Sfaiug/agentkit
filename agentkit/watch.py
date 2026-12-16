@@ -3221,10 +3221,12 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       rests, `idle`, and one gone on its own needs them while it owes work, else is `done`
       where its plan is finished;
     * otherwise it is at its prompt with nothing running: the owner's again where a watcher's
-      alert or a question on its screen says so, or where something of its own is still theirs
-      (`still_owed`: work its plan owes, a question kept back), a line owed being working until
-      the tick has sent it back (`goes_back`); with nothing asked or owed it
-      is `done` where its plan is finished and no run of its own sits undecided, else `idle`.
+      alert or a question on its screen says so; `working` for an active revive (`owed_lines`),
+      or `idle` while a completed wait or run ending awaits delivery at a quiet prompt; then
+      where something of its own is still theirs (`still_owed`: work its plan owes, a question
+      kept back), a line owed being working until the tick has sent it back (`goes_back`); with
+      nothing asked or owed it is `done` where its plan is finished and no run of its own sits
+      undecided, else `idle`.
 
     An ended run is its orchestrator's business: the run hands its ending back to the seat
     that launched it, so no reason ever names a run or sends him to one -- unless the
@@ -3644,27 +3646,33 @@ def goes_back(name, harness, found, session, stalls):
     return marks.get("stop_nudged") != stop_episode(harness, _stamp(marks.get("turn_began")), said)
 
 
-def news_owed(name, mine, read=True):
-    """What ak still has to type into that seat, as its reason, or None: a line `revive` owes it
-    (`tell_owed`), the end of its `ak wait` not yet told (`wait_over`), or an ending of its own
-    runs nobody has heard that is the seat's to decide (`handback.owes_ending`, less a routine
-    one, which is never typed, and one riding on its next prompt, `handback.ending_rides`).
-    Only the first while no rule or hook `read` its screen: the harness of a seat just reopened
-    is still drawing its prompt.  A move's line (`switch`) is none of them: it tells the seat
-    nothing, and waits only for a prompt that takes it (`takes_line`)."""
-    marks = seat_read(name)
+def _news_owed(name, mine, read=True, marks=None):
+    """(word, reason) for a line ak still has to type into that seat, or (None, None): a line
+    `revive` owes it (`tell_owed`, non-switch `owed_lines`) is active recovery (`working`), even
+    while no rule or hook `read` its screen (a reopened harness is still drawing its prompt).
+    The end of its `ak wait` not yet told (`wait_over`) or an ending of its own runs nobody has
+    heard that is the seat's to decide (`handback.owes_ending`, less a routine one and one riding
+    on its next prompt, `handback.ending_rides`) is a queued result waiting on a quiet prompt
+    (`idle`), once a rule or hook `read` the screen.  A move's line (`switch`) is none of them:
+    it tells the seat nothing, and waits only for a prompt that takes it (`takes_line`)."""
+    marks = seat_read(name) if marks is None else marks
     if any(not owed.get("switch") for owed in marks.get("owed_lines") or ()):
-        return "telling it what it missed while it was gone"
+        return "working", "telling it what it missed while it was gone"
     if not read:
-        return None
+        return None, None
     wait = marks.get("wait")
     if isinstance(wait, dict) and wait.get("over") and not wait.get("told"):
-        return f"telling it its wait on {wait.get('on')} is over"
+        return "idle", f"waiting to deliver end of wait on {wait.get('on')}"
     for run_dir, state in mine:
         if (handback.owes_ending(state) and not handback.routine_ending(state)
                 and not handback.ending_rides(state)):
-            return f"telling it how run {run_dir.name} ended"
-    return None
+            return "idle", f"waiting to deliver run {run_dir.name} result"
+    return None, None
+
+
+def news_owed(name, mine, read=True):
+    """What ak still has to type into that seat, as its reason, or None (`_news_owed`)."""
+    return _news_owed(name, mine, read)[1]
 
 
 def own_runs(name, records):
@@ -3857,7 +3865,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # be when there is no more usage from the provider to continue."
     if (waiting and waiting.get("until") and not waiting.get("continue")
             and work_live(name, census)
-            and not news_owed(name, mine, bool(found.get("authority")))):
+            and not _news_owed(name, mine, bool(found.get("authority")), record)[1]):
         waiting = None
     if harness and not gone and found.get("state") == "asking":
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
@@ -3952,9 +3960,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
 
     def telling():
         """5. ak still has a line to type into it at its next quiet prompt"""
-        reason = (news_owed(name, mine, bool(found.get("authority")))
-                  if not gone and found.get("state") in ("at_prompt", "draft") else None)
-        return reason and {"word": "working", "reason": reason, "since": found.get("began")}
+        if gone or found.get("state") not in ("at_prompt", "draft"):
+            return None
+        word, reason = _news_owed(name, mine, bool(found.get("authority")), record)
+        return reason and {"word": word, "reason": reason, "since": found.get("began")}
 
     # 2. a run of its own is unfinished and resumes itself: the seat is working.
     going = [(run_dir, state) for run_dir, state in mine if resumes_itself(state, at)]
@@ -3984,7 +3993,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                   else " · ".join(parts))
         return {"word": "working", "reason": reason, "since": min(starts) if starts else None}
     # 2a. ... or it ended its turn on `ak wait`, and what it named is not over yet
-    wait = waiting_on(name)
+    wait = waiting_on(name, None if gone else record)
     if wait and not usage():
         return {"word": "working", "reason": f"waiting on {wait['on']}", "since": wait["at"]}
     # 2b. a turn is in flight: the seat is working, parked run or not.  Only a seat
@@ -4095,8 +4104,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": asked, "since": found.get("began")}
     # ... or ak still has a line to type into it, at its next quiet prompt: that line moves it,
     # not the owner, who was paged `stopped with work open` while the line waited behind
-    # their own unsent text (19 Oct 2026).  `classify` offers `at_prompt` with no `authority`
-    # for a screen nobody can read, which takes no line yet (`news_owed`).
+    # their own unsent text (19 Oct 2026).  An active revive (`owed_lines`) is `working`, while a
+    # completed wait or run ending awaiting delivery at a quiet prompt leaves the seat `idle` until
+    # it goes in.  `classify` offers `at_prompt` with no `authority` for a screen nobody can read,
+    # which takes no line yet (`_news_owed`).
     if moving := telling():
         return moving
     # Nothing running, asked or owed: a plan whose every line is proven is done, which ak reads
@@ -4143,7 +4154,7 @@ def too_long(line):
     return None
 
 
-def waiting_on(name):
+def waiting_on(name, marks=None):
     """That seat's own `ak wait`, while the pull request, run or job it names is not over, or
     the date it names has not come; else None.
 
@@ -4154,7 +4165,7 @@ def waiting_on(name):
     tick's `stop_nudge` cost no network and decide the same.  A wait marked over counts for
     nothing afterwards, and only a new `ak wait` is a new wait.
     """
-    wait = seat_read(name).get("wait")
+    wait = (seat_read(name) if marks is None else marks).get("wait")
     if (not isinstance(wait, dict) or wait.get("over") or wait.get("kind") not in WAIT_KINDS
             or not isinstance(wait.get("on"), str)):
         return None
@@ -9947,19 +9958,52 @@ def after_merge_target(run_state):
     return target.removeprefix("origin/") or "main"
 
 
-def after_merge_sha(pr_url, run_state, log):
+def _full_oid(value):
+    return (isinstance(value, str)
+            and bool(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value))
+            and bool(value.strip("0")))
+
+
+def _branch_name(value):
+    if (not isinstance(value, str) or not value or value == "HEAD"
+            or value.startswith(("-", "/")) or value.endswith(("/", "."))
+            or "//" in value or ".." in value or "@{" in value
+            or any(ord(c) <= 0x20 or ord(c) == 0x7f or c in "~^:?*[\\" for c in value)):
+        return False
+    return not any(part.startswith(".") or part.endswith(".lock") for part in value.split("/"))
+
+
+def after_merge_sha(pr_url, run_state, log, *, verdict=None):
     """The merge commit to follow: the record's own, else the PR's on GitHub, else None.
 
-    A `gh` that cannot say costs this tick for this run, never a notice: the next tick
-    asks again.
+    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a full nonzero commit OID
+    when GitHub reports `MERGED` for that exact head and `after_merge_target`. A `gh` that cannot
+    confirm costs this tick for this run, never a notice: the next tick asks again.
     """
     if sha := run_record.merge_sha(run_state):
         return sha
-    data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", "mergeCommit")
+    delivery = run_record.text(run_state, "delivery_sha")
+    delivery = delivery.strip() if delivery else None
+    fields = "mergeCommit,state,headRefOid,baseRefName" if delivery else "mergeCommit"
+    data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", fields)
     oid = None
     if isinstance(data, dict) and isinstance(data.get("mergeCommit"), dict):
         oid = data["mergeCommit"].get("oid")
-    if isinstance(oid, str) and oid.strip():
+    if delivery:
+        if isinstance(data, dict) and not why:
+            state, head, base = data.get("state"), data.get("headRefOid"), data.get("baseRefName")
+            target = after_merge_target(run_state)
+            if state == "MERGED" and head == delivery and base == target and _full_oid(oid):
+                return oid
+            if verdict is not None:
+                if state == "OPEN":
+                    verdict.append("pending")
+                elif state == "CLOSED" or (
+                        state == "MERGED" and _full_oid(head) and _branch_name(base)
+                        and (head != delivery or base != target)):
+                    verdict.append("ignored")
+            return None
+    elif isinstance(oid, str) and oid.strip():
         return oid.strip()
     log(f"WARN {pr_url}: cannot read its merge commit: {' '.join((why or '').split())[:160]}")
     return None
@@ -10215,10 +10259,11 @@ def after_merge_checks(state, dry_run, log, now=None):
                 statuses.append((finished, name, run_dir, st, st.get("merge_sha"), pr_url,
                                  "passed", None, None))
                 continue
-            sha = after_merge_sha(pr_url, st, log)
+            verdict = []
+            sha = after_merge_sha(pr_url, st, log, verdict=verdict)
             if sha is None:
                 statuses.append((finished, name, run_dir, st, None, pr_url,
-                                 "unknown", None, None))
+                                 verdict[0] if verdict else "unknown", None, None))
                 continue
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
@@ -10367,11 +10412,10 @@ def after_merge_checks(state, dry_run, log, now=None):
         close_health()
 
 
-def runs_health():
+def runs_health(runs, now):
     """The runs started in the last day: how many ended, how many are going, and each lost by
     name -- a dead loop (`dead_loop`) the tick's pass has had a tick to resume; then the endings
     owed, however old; and whether any is lost."""
-    now = time.time()
     try:
         tick = load_state()["tick"]
         took = tick["ended_at"] - tick["started_at"]
@@ -10380,7 +10424,7 @@ def runs_health():
     grace = max(180, 2 * took)   # cron's three-minute interval is the floor
     started = ended = 0
     owed, lost = [], []
-    for run_dir, state in run_record.runs():
+    for run_dir, state in runs:
         finished = state.get("finished_at")
         dated = isinstance(finished, (int, float)) and not isinstance(finished, bool)
         if handback.owes_ending(state):
@@ -10403,13 +10447,13 @@ def runs_health():
     return line, bool(lost)
 
 
-def gates_health():
+def gates_health(runs):
     """Gate use from the ledger, with live waits taking precedence over their last poll."""
     from . import gate
     now, holding = time.time(), set()
     last = history.gate_holds()
     behind = gate.slot_queue()[2][1:]
-    for _, state in run_record.runs():
+    for _, state in runs:
         if not run_record.process_active(state):
             continue
         if state.get("state") == "queued" and state.get("slot_waiting"):
@@ -10461,9 +10505,12 @@ def doctor(argv):
     print(orch.slice_line())
     tick, hung = tick_health()
     print(f"tick  {tick}", flush=True)
-    runs, stuck = runs_health()
+    from . import closed_runs
+    now = time.time()
+    recent = closed_runs.pending(now - 86400, remember=True)
+    runs, stuck = runs_health(recent, now)
     print(f"runs  {runs}", flush=True)
-    print(f"gates  {gates_health()}", flush=True)
+    print(f"gates  {gates_health(recent)}", flush=True)
     from . import night_review
     print(night_review.doctor_line(), flush=True)
     from . import machines

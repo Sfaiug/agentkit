@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import config
 from agentkit.harness.codex import (SEAT_STATE, STOP_RULE, Client, claimed, conversation,
                                     drop_closed_seat, first_prompt, in_flight, main, pairing_home,
-                                    remote_home, seat_conversations)
+                                    remote_home, seat_conversations, side)
 
 
 CONVERSATIONS = ("sessions", "archived_sessions")
@@ -383,10 +383,12 @@ def launch(cmd, receipt):
 def stop_hook():
     """This seat's Stop, handed on with the background work it holds (`in_flight`), read from
     the seat's own app server, which runs this hook.  Where the server cannot say, the Stop goes
-    on as it came: unread work is no evidence of none."""
+    on as it came: unread work is no evidence of none.  A side chat's goes nowhere (`side`)."""
     payload = sys.stdin.read()
     try:
         event = json.loads(payload)
+        if side(event):
+            return 0
         with (Path(os.environ["CODEX_HOME"]) / "connection.json").open() as fh:
             client = Client(json.load(fh)["socket"])
         try:
@@ -396,8 +398,9 @@ def stop_hook():
             client.close()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
         pass
-    for script in (SEAT_STATE, STOP_RULE):
-        subprocess.run(["bash", str(config.REPO / script)], input=payload, text=True)
+    for script in (SEAT_STATE, STOP_RULE):     # holding what this hook was handed, as `main`'s
+        subprocess.run(["bash", str(config.REPO / script)], input=payload, text=True,
+                       close_fds=False)
     return 0
 
 

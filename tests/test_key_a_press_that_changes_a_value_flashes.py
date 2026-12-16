@@ -12,7 +12,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
@@ -69,14 +69,23 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
             time.sleep(0.05)
 
     def settled(self, term=None, name=None):
-        """The screen at rest, the clock 10 s on: the page named whole, every highlight landed,
-        and so again."""
+        """Two identical views of the complete page with every highlight at rest."""
         self.at(self.now + 10)
         name = name or (f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
                         if self.page else "agentkit · config")
+
+        def rested(rows):
+            if name not in plain(rows[0]):
+                return False
+            if grounds(rows) <= {None, BLACK, SELECTION}:
+                return True
+            # The last key on the way past Money to Your runs and back can start
+            # another glow after the first tick.
+            self.at(self.now + 1)
+            return False
+
         was = None
-        while (rows := self.shows(lambda rows: name in plain(rows[0])
-                                  and grounds(rows) <= {None, BLACK, SELECTION}, term)) != was:
+        while (rows := self.shows(rested, term)) != was:
             was = time.sleep(0.2) or rows
         return rows
 
@@ -150,6 +159,23 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
             with patch.object(time, "sleep", return_value=None):
                 got = self.settled(term)
         self.assertEqual(grounds(got), {None, BLACK, SELECTION})
+
+    def test_settled_advances_a_highlight_started_after_its_first_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.page, self.clock = None, Path(tmp) / "clock"
+            self.at(1000)
+            ticks = []
+
+            def screen(**kwargs):
+                ticks.append(self.now)
+                self.assertLessEqual(len(ticks), 4, "highlight left on a held clock")
+                colour = COMES if self.now == ticks[0] else SELECTION
+                return f"agentkit · config   03:00\n\x1b[{colour}m› Money\x1b[0m\n"
+
+            with patch.object(time, "sleep", return_value=None):
+                got = self.settled(Mock(screen=screen))
+            self.assertIn(SELECTION, grounds(got))
+            self.assertEqual(ticks[-2], ticks[-1])
 
 
 if __name__ == "__main__":

@@ -130,17 +130,17 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import config, lifecycle, watch
-row, seat, at = sys.argv[2:]
+row, seat, at, sub = sys.argv[2:]
 payload = json.load(sys.stdin)
 failed = payload.get("hook_event_name") == "StopFailure"
 if not failed and not watch.stop_enforced(watch.seat_model(config.load(), row)[0]):
     sys.exit(1)
 try:
-    config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
+    config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at), sub=sub == "true"))
 except Exception:
     if failed:
         raise
-' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload" && {
+' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" "$sub" <<<"$payload" && {
       look "$seat"
       [[ $event != Stop ]] || unpark "$seat" "$payload"
     }
@@ -164,11 +164,16 @@ config.record_hook_fact(row, {"session": seat, "event": event, "kind": kind,
 
 main() {
   umask 077
-  local payload=$1 jq event owner=true said='' sub=false seat=${AGENTKIT_SESSION:-}
+  local payload=$1 jq event owner=true said='' sub=false side seat=${AGENTKIT_SESSION:-}
   [[ ${AK_RUN_ROLE:-} != worker ]] || return 0
   # The seat's name is one component of a path here as it is everywhere else.
   case "$seat" in */*|.|..|"") return 0 ;; esac
   jq=$(command -v jq) || return 0
+  # An event its harness's adapter says is a side conversation's, beside the seat's own, is
+  # none of the seat's to hear (adapters/*.side.jq).
+  for side in "${BASH_SOURCE[0]%/*}"/../adapters/*.side.jq; do
+    "$jq" -e -f "$side" <<<"$payload" >/dev/null 2>&1 && return 0
+  done
   event=$("$jq" -r '.hook_event_name // "Stop"' <<<"$payload" 2>/dev/null) || event=Stop
   "$jq" -e -f "${BASH_SOURCE[0]%/*}/sub-agent.jq" <<<"$payload" >/dev/null 2>&1 && sub=true
   # A sub-agent's own turn is not the seat's: written down, it would be a turn that never ends,
