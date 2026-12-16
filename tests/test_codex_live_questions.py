@@ -288,29 +288,27 @@ class CodexLiveQuestions(Sandbox):
             for non_delivered in ("disabled", "pending"):
                 mode[0] = non_delivered
                 episode(PANES["queued"])
-                self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")),
-                                 ("working", None))
+                self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")), ("working", None))
             mode[0] = "delivered"
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, True)))
 
             # Multiple card gaps and intermediate words produce no duplicate or extra event.
-            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]),
-                             ("working", [id1a, id1b]))
+            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]), ("working", [id1a, id1b]))
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
             watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
             self.assertEqual(step(PANES["worked-on"]), "out of usage")
             watch.seat_write(SEAT, usage_wait=None)
-            expanded = lambda n: [WORKING, f"\x1b[2m  1 of {n}\x1b[0m", *OPEN[1:], HINT + "   shift+← next question"]
+            expanded = lambda n, *body: [WORKING, f"\x1b[2m  1 of {n}\x1b[0m", *(body or OPEN[1:]), HINT + "   shift+← next question"]
             self.assertEqual((episode(expanded(2)), counts()), ("needs you", (3, 3, False)))
-            # A 3rd un-ID'd question in the expanded queue alerts.
+            # A 3rd un-ID'd question alerts even if title text contains `1 of 2`.
             watch.keep(SEAT, "Which legacy option?")
-            self.assertEqual((step(expanded(3)), counts()), ("needs you", (4, 4, True)))
+            self.assertEqual((step(expanded(3, "\x1b[36m  Check page?\x1b[0m", "", "\x1b[36m  1 of 2\x1b[0m", *OPEN[2:])), counts()),
+                             ("needs you", (4, 4, True)))
 
             # Remaining subset stays quiet; plain Stop question isn't on UI; extra visible UI question alerts.
             notify.answered(SEAT, self.now, replies=[id1b])
-            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]),
-                             ("working", [id1a]))
+            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]), ("working", [id1a]))
             keep_only(("Which shape?", id1a), ("Plain question?", None))
             self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (4, 4, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
@@ -330,8 +328,7 @@ class CodexLiveQuestions(Sandbox):
 
             # Clearing prunes delivered ids; retry-delivered suppresses; a later new id alerts.
             notify.clear(SEAT)
-            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")),
-                             ("working", None))
+            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")), ("working", None))
             id2, id3 = codex.question_id("call_2", 0), codex.question_id("call_3", 0)
             keep_only(("Which port?", id2))
             mode[0] = "pending"

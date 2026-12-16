@@ -1151,17 +1151,14 @@ def notice_question_ids(notice):
 
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
-    retired = _retire(card)
     carried = {"completed": card["completed"]} if card.get("completed") else {}
     prev = card.get("delivered_question_ids")
-    seen = [qid for qid in (*(prev if isinstance(prev, list) else ()), *retired)
-            if isinstance(qid, str) and qid]
+    seen = [q for q in (*(prev if isinstance(prev, list) else ()), *_retire(card)) if isinstance(q, str) and q]
     if seen:
         from . import watch
-        open_ids = {qid for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
-                    if isinstance(qid := q.get("id"), str) and qid} | set(notice_question_ids(last(session)))
-        kept = list(dict.fromkeys(qid for qid in seen if qid in open_ids))
-        if kept:
+        open_ids = {q for x in watch.questions_kept(watch.seat_read(session).get("unasked"))
+                    if isinstance(q := x.get("id"), str) and q} | set(notice_question_ids(last(session)))
+        if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
     return carried
 
@@ -1173,16 +1170,22 @@ def _visible_queued(captured, evidence):
         return int(match.group(1)) or None
     if not evidence.startswith("enter submit"):
         return None
-    lines = [plain for line in captured.splitlines() if (plain := watch.strip_sgr(line).rstrip()).strip()]
-    tail = " ".join(lines[-1].split()) if lines else ""
+    raws = [line.rstrip() for line in captured.splitlines() if watch.strip_sgr(line).strip()]
+    tail = " ".join(watch.strip_sgr(raws[-1]).split()) if raws else ""
     if tail.endswith("shift+→ main prompt"):
         return 1
     if tail.endswith("shift+← next question"):
-        for line in reversed(lines):
-            if not line.startswith("  "):
-                break
-            if (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", line)) and 1 <= int(m[1]) <= int(m[2]) >= 2:
-                return int(m[2])
+        styled = "\x1b[" in captured
+        dims = watch.dim_rows(raws) if styled else ()
+        i = len(raws) - 1
+        while i > 0 and watch.strip_sgr(raws[i - 1]).startswith("  "):
+            i -= 1
+        while i < len(raws) and watch.strip_sgr(raws[i]).startswith("  └ "):
+            i += 1
+        if ((not styled or dims[i])
+                and (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", watch.strip_sgr(raws[i]).rstrip()))
+                and 1 <= int(m[1]) <= int(m[2]) >= 2):
+            return int(m[2])
     return None
 
 
