@@ -356,11 +356,11 @@ def finish(away):
         reply = _remote(away.alias, "finish", away.key, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    lines = [] if reply.returncode else reply.stdout.decode("latin-1").split("\n")[:-1]
-    shards = Counter(line.split(" ")[0] for line in lines)
+    parts = [] if reply.returncode else reply.stdout.decode("latin-1").split("\n")
+    shards = Counter(part.split(" ")[0] for part in parts)    # a cut last line names one too
     digits = "([1-9][0-9]{0,18})"    # under 2 ** 63, so each converts
     costs = (re.fullmatch(f"{digits}-{digits} {digits} {digits} {digits}", line)
-             for line in lines if shards[line.split(" ")[0]] == 1)
+             for line in parts[:-1] if shards[line.split(" ")[0]] == 1)
     return {f"{index}/{total}": (int(usec) / 1e6, -(-int(peak) // 2 ** 20))
             for index, total, usec, peak, limit in (cost.groups() for cost in costs if cost)
             if int(index) <= int(total) and int(limit) == away.memory_mb * 2 ** 20}

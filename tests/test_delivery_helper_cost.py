@@ -51,9 +51,9 @@ class HelperCost(unittest.TestCase):
         return out
 
     def piece(self, shard, command="true", dd=None, **readings):
-        """piece.sh's lines ending `command` as piece `shard` of k1, its box's readings READINGS
-        but those `readings` replace (None: absent), `dd` a stand-in's body: (exit, stdout,
-        stderr, what /out holds)."""
+        """piece.sh's lines ending `command` as piece `shard` of k1, in an image whose umask is
+        077, its box's readings READINGS but those `readings` replace (None: absent), `dd` a
+        stand-in's body: (exit, stdout, stderr, what /out holds)."""
         out, cgroup, bin = self.out(shard), self.tmp / f"cgroup-{shard}", self.tmp / f"bin-{shard}"
         cgroup.mkdir()
         bin.mkdir()
@@ -65,7 +65,8 @@ class HelperCost(unittest.TestCase):
             (bin / "dd").chmod(0o755)
         script = re.sub(r"(?<![\w.-])/(out|sys/fs/cgroup)\b",
                         lambda found: str(out if found[1] == "out" else cgroup), LAUNCH)
-        proc = subprocess.run(["bash", "-c", f"command={shlex.quote(command)}\n{script}"],
+        script = f"umask 077\ncommand={shlex.quote(command)}\n{script}"
+        proc = subprocess.run(["bash", "-c", script],
                               env={**os.environ, "OUT": str(out), "CGROUP": str(cgroup),
                                    "PATH": f"{bin}:{os.environ['PATH']}"},
                               capture_output=True, text=True, timeout=60)
@@ -89,6 +90,7 @@ class HelperCost(unittest.TestCase):
         # the record's own writer killed for memory is no kill of the piece's
         self.assertEqual(self.piece("4-4", dd=f'{oom}; kill -KILL $$'), (0, "", "", []))
         self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").read_text(), LINE)
+        self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").stat().st_mode & 0o777, 0o644)
         self.assertEqual(helper.finish(self.away), {"1/4": USED, "2/4": USED})
         self.assertFalse((self.root / "k1").exists())
 
@@ -161,6 +163,7 @@ class HelperCost(unittest.TestCase):
         for reply, code, used in (
                 (b"1-2 " + line + b"1-2 " + line + peer, 0, {"2/2": USED}),
                 (b"1-2 " + line + b"1-2 657713178 589156352\n" + peer, 0, {"2/2": USED}),
+                (b"1-2 " + line + peer + b"1-2 " + line.strip(), 0, {"2/2": USED}),
                 (b"1-2 " + b"9" * 309 + b" 589156352 6878658560\n" + peer, 0, {"2/2": USED}),
                 (b"1-" + b"9" * 5000 + b" " + line + peer, 0, {"2/2": USED}),
                 (b"1-2 " + line.strip(), 0, {}),
@@ -170,6 +173,16 @@ class HelperCost(unittest.TestCase):
             with self.subTest(reply=reply[:40], code=code):
                 self.assertEqual(self.said(reply, code), used)
         self.assertEqual(helper.finish(self.away), {"2/2": USED})    # the tree was still there
+        self.assertFalse((self.root / "k1").exists())
+
+    def test_a_record_that_turns_into_a_pipe_once_checked_is_skipped_and_the_tree_goes(self):
+        cost = self.out("1-2") / "cost"
+        cost.write_text(LINE)
+        hook = self.tmp / "hook.bash"    # a piece still ending swaps it for a pipe once checked
+        hook.write_text('function [ { builtin [ "$@" || return; builtin [ "$*" != "! -L $COST ]" ]'
+                        ' || { rm "$COST" && mkfifo "$COST"; }; }\n')
+        with patch.dict(os.environ, {"BASH_ENV": str(hook), "COST": str(cost)}):
+            self.assertEqual(helper.finish(self.away), {})
         self.assertFalse((self.root / "k1").exists())
 
     def test_a_turn_s_an_empty_or_a_linked_suite_s_finish_clears_as_before_counting_nothing(self):
@@ -192,7 +205,7 @@ class HelperCost(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}):
             reply = helper._remote("acme-box", "finish", "k1", timeout=30)
         self.assertEqual((reply.returncode, reply.stdout), (23, b""))
-        self.assertTrue((self.root / "k1/ak-k1-1-1.out/cost").exists())
+        self.assertTrue((self.root / "k1").exists())
 
 
 if __name__ == "__main__":

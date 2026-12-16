@@ -61,6 +61,7 @@ code=$?
 [ "$code" = 0 ] || "$@" sh -c : || { echo "ak helper: the sandbox no longer builds" >&2; exit 253; }
 # Then, once nothing it starts can count as the piece's kill for memory, a new /out/cost holds it,
 # made only where nothing is (O_EXCL): it never replaces, follows or waits on what the command left
-# there. Optional: missing files or tools leave none, say nothing and change no exit.
-[ -z "$used" ] || { printf '%s\n' "$used" | dd of=/out/cost conv=excl; } 2>/dev/null
+# there; readable by the machine's user whatever umask the image sets. Optional: missing files or
+# tools leave none, say nothing and change no exit.
+[ -z "$used" ] || { umask 022; printf '%s\n' "$used" | dd of=/out/cost conv=excl; } 2>/dev/null
 exit "$code"

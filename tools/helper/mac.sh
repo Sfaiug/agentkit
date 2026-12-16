@@ -409,8 +409,10 @@ collect)   # KEY FOLDER...: an ended turn's out dir, the bundle and exit turn.sh
   cd "$ROOT/$2" && [ -f code ] && shift 2 && mkdir -p "${@/#/home/}" &&
     tar -c out back.bundle code "${@/#/home/}" || exit 253 ;;
 finish)    # `lent` first, in a moment: a replacement under way must not write as the tree goes.
-  # Then each piece's cost (piece.sh): a regular file in a piece's own folder, its whole content
-  # one line of digits and spaces within 64 bytes, said once the tree went, as before or nothing.
+  # Then each piece's cost (piece.sh): a regular file in a piece's own folder, moved first beside
+  # it, where no piece writes (its /in is read-only), so nothing it still runs turns it into a pipe
+  # or link once checked; its whole content one line of digits and spaces within 64 bytes, said
+  # once the tree went, as before or nothing.
   locked "$ROOT/lent.lock" rm -f "$ROOT/$2/lent"
   costs= nl=$'\n'
   [ -L "$ROOT/$2" ] || for cost in "$ROOT/$2/ak-$2-"*.out/cost; do
@@ -418,6 +420,8 @@ finish)    # `lent` first, in a moment: a replacement under way must not write a
     shard=${shard#"$ROOT/$2/ak-$2-"}
     # a NUL, the delimiter here, or 64 characters before the end refuse it
     [ ! -L "${cost%/cost}" ] && [ -f "$cost" ] && [ ! -L "$cost" ] &&
+      mv "$cost" "${cost%/cost}.cost" 2>/dev/null && cost=${cost%/cost}.cost &&
+      [ -f "$cost" ] && [ ! -L "$cost" ] &&
       ! IFS= read -r -d '' -n 64 record 2>/dev/null <"$cost" || continue
     line=${record%"$nl"}
     [[ $line != "$record" && $shard != *[!0123456789-]* && $line != *[!0123456789\ ]* ]] &&
