@@ -765,18 +765,19 @@ def load():
 def _stored_defaults(source, fallback=None):
     """`source`'s [defaults] as written, else its legacy tiers as seats take them: the first of
     A orchestrating for B without it, kept to the models `source` itself offers (_effective).
-    Those names are the ones a save writes, so a model reinstalled later does not return; marks
-    _effective refuses stay as written, for load and save to refuse."""
+    Those names are the ones a save writes, so a model reinstalled later does not return.  Each
+    role is resolved alone: one _effective refuses stays as written, for load and save to refuse
+    until an edit replaces it, and never holds back the other's."""
     if "defaults" not in source and isinstance(tiers := source.get("tiers"), dict):
         first, rest = tiers.get("A"), tiers.get("B")
         if isinstance(first, list) and first and isinstance(rest, list):
             defaults = {"orchestrator": first[0],
                         "workers": [name for name in rest if name != first[0]]}
             if isinstance(source.get("models"), dict) and isinstance(source.get("providers"), dict):
-                try:
-                    _effective(defaults, offered(source), "[defaults]")
-                except Error:
-                    pass
+                for key in defaults:
+                    with suppress(Error):
+                        defaults[key] = _effective({key: defaults[key]}, offered(source),
+                                                   "[defaults]")[key]
             return defaults
     return source.get("defaults", fallback)
 

@@ -92,15 +92,23 @@ class LegacyRoleEdit(Sandbox):
             self.assertEqual(reopened["defaults"], want)
             self.assertEqual(marked(reopened, reopened["defaults"], "executor"), choice["executor"])
 
-    def test_malformed_tiers_are_still_refused(self):
-        for a, b, field in (([1], ["two"], "orchestrator"), (["one"], ["two", "two"], "workers")):
-            self.write_tiers(a, b)
+    def test_a_malformed_tier_is_refused_until_an_edit_replaces_it(self):
+        for a, b, edit, want in (
+                ([1], ["removed", "two"], {"orchestrator": "one"},
+                 {"orchestrator": "one", "workers": ["two"]}),
+                (["former"], ["two", "two"], {"workers": ["two"]},
+                 {"orchestrator": "one", "workers": ["two"], "reviewers": ["one"]})):
+            self.write_tiers(a, b, names=("one", "two"))
             before = self.path.read_bytes()
             with self.assertRaisesRegex(config.Error, f"^{re.escape(str(self.path))}: "):
                 config.load()
-            with self.assertRaisesRegex(config.Error, f"\\[defaults\\]\\.{field}"):
+            with self.assertRaisesRegex(config.Error, f"\\[defaults\\]\\.{next(iter(edit))}"):
                 config.save({"max_runs": 3}, {FIELD: {"executor": {}}})
             self.assertEqual(self.path.read_bytes(), before)
+            config.save({"max_runs": 3}, edit)
+            self.assert_saved(want)     # the other tier by the names seats took
+            self.reintroduce("former", "removed")
+            self.assertEqual(config.load()["defaults"], want)
 
     def test_an_edit_mends_the_malformed_mark_it_replaces_whoever_calls(self):
         wanted = {"orchestrator": "one", "workers": ["two"], "reviewers": ["one"],
