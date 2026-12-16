@@ -779,7 +779,8 @@ def is_sequence(answer):
     return isinstance(answer, str) and answer.startswith(ESC) and answer != ESC
 
 
-def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None):
+def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None,
+          enter_identity=None):
     """One sub-screen in the shared frame: the landed docs/cli-design.md chrome,
     then the caller's prompt.
 
@@ -798,7 +799,7 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     _NAME = name if keys else _NAME     # one reading no key is a wait over the screen (`named`)
     lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled), *body, "", *keys]
     spots = {3 + line: place for line, place in (places or {}).items()}
-    spots.update(key_spots(keys, 4 + len(body)))
+    spots.update(key_spots(keys, 4 + len(body), enter_identity))
     if taken():
         show(lines, spots, drawn, name)
         return spots
@@ -1809,22 +1810,29 @@ def selected(line, first, last):
     return backed(line, colour("selection"), first, last) if colour_depth() else line
 
 
-def key_spans(line):
+def key_spans(line, enter_identity=None):
     """(first column, last column, key) for each item of a drawn key line a click presses,
     counted from 1: its text with one cell before and after, as it is lit (`lit`), the one after
     never past the layout's last column, where it would wrap onto the row under it.  The words
-    for what the arrows do (MOVING) and the page's place between its arrows press nothing."""
-    text = ANSI.sub("", line)
-    return [(cells(text[:item.start()]), min(cells(text[:item.end()]) + 1, layout_width()), key)
-            for item in re.finditer(r"\S+(?: \S+)*", text)
-            for key in [key_parts(item.group())[0][0]]
-            if key not in MOVING and not key.isdigit()]
+    for what the arrows do (MOVING) and the page's place between its arrows press nothing.
+    A clickable Enter can share its action's identity across draws (`under`)."""
+    text, spans = ANSI.sub("", line), []
+    for item in re.finditer(r"\S+(?: \S+)*", text):
+        key = key_parts(item.group())[0][0]
+        if key in MOVING or key.isdigit():
+            continue
+        span = (cells(text[:item.start()]), min(cells(text[:item.end()]) + 1, layout_width()), key)
+        if enter_identity is not None and key in ("⏎", "enter"):
+            span = (*span, None, enter_identity)
+        spans.append(span)
+    return spans
 
 
-def key_spots(lines, row):
+def key_spots(lines, row, enter_identity=None):
     """Where the items of a drawn key line are, its first line on the screen's `row`: each a
     cell of no row (`under`)."""
-    return {row + number: (None, key_spans(line)) for number, line in enumerate(lines)}
+    return {row + number: (None, key_spans(line, enter_identity))
+            for number, line in enumerate(lines)}
 
 
 def under(key, spots):
