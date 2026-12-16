@@ -50,13 +50,28 @@ def waits_on(payload):
                for task in handed_over(payload) or ())
 
 
-def stop_fact(session, payload, at, held=False):
+def failure_fields(payload, sub=False):
+    """The `text` and optional `error` a parent StopFailure carries, kept apart so `watch`
+    still matches the transcript on `text` alone.  A sub-agent or ambiguous `agent_type`
+    supplies neither, and non-StopFailure payloads supply none."""
+    if sub or not isinstance(payload, dict) or payload.get("hook_event_name") != "StopFailure":
+        return {"text": ""}
+    said = payload.get("last_assistant_message")
+    kind = payload.get("error")
+    error = kind.strip() if isinstance(kind, str) else ""
+    return {"text": said if isinstance(said, str) else "",
+            **({"error": error} if error else {})}
+
+
+def stop_fact(session, payload, at, held=False, sub=False):
     """The Stop or StopFailure of a payload handing over background work, heard `at`, as its one
     writer puts it down: hooks/orchestrator-stop.sh where the harness runs it, hooks/seat-state.sh
-    on a harness that is nudged instead (`watch.stop_enforced`).  Its kind is `held` for a stop
-    sent back and `background` for one waiting on work in flight; beside it, `holds` lists the
-    type of each task still in flight, shells and monitors too (`held_work`) -- empty when the
-    payload listed none, so `carried` clears earlier work and omits the key on disk."""
+    on a harness that is nudged instead (`watch.stop_enforced`) and on StopFailure.  Its kind is
+    `held` for a stop sent back and `background` for one waiting on work in flight; beside it,
+    `holds` lists the type of each task still in flight, shells and monitors too (`held_work`) --
+    empty when the payload listed none, so `carried` clears earlier work and omits the key on
+    disk.  A parent StopFailure keeps its `failure_fields`; a successful Stop or sub-agent leaves
+    `text` empty and adds no `error`."""
     tasks = handed_over(payload)
     holds = [str(task.get("type") or "task") for task in tasks or ()
              if isinstance(task, dict)]
@@ -64,7 +79,8 @@ def stop_fact(session, payload, at, held=False):
     return {"session": session,
             "event": event if isinstance(event, str) and event else "Stop",
             "kind": "held" if held else "background" if waits_on(payload) else "",
-            "text": "", "at": at, **({"holds": holds} if holds or tasks is not None else {})}
+            **failure_fields(payload, sub=sub), "at": at,
+            **({"holds": holds} if holds or tasks is not None else {})}
 
 
 def held_work(fact):
