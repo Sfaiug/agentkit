@@ -32,7 +32,7 @@
 // And ak's title, on the session this launch's receipt names: the directory
 // agentkit/harness/opencode.py named in $AGENTKIT_OPENCODE_RECEIPT, into which ak alone writes
 // the session the seat is in (`follow`), never one another seat holds; and into that receipt,
-// the question forms open in that session (`formSync`).
+// the question forms open in that session (`publishForms`).
 //
 // And `/ak-model <provider/model[#variant]> <effort>`, the line the adapter's [switch] types to
 // move the seat: its session switches to that model at the id's own variant, else the effort,
@@ -138,48 +138,45 @@ function titleSync(ctx) {
 // {sessionID: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
 // The live list is the one truth: an interrupt leaves opencode.db's question part running.
 // Each session keeps its own list, so a slow read of one the seat left never erases another's,
-// and reads go one at a time, so a slow one never lands after a later read of its session.
+// and the server reads one at a time, whichever setup asks (a config reload sets the plugin up
+// again, a read perhaps still out), so a slow read never lands after a later one of its session.
 // A failed read writes nothing, as an unread list is no evidence that none is open.
-function formSync(ctx) {
-  if (!claimed()) return async () => {};
-  let busy = false;
-  let queued = false;
-  return async function run() {
-    if (busy) {
-      queued = true;
-      return;
-    }
-    busy = true;
+let reading = false;
+let waiting = null;
+async function publishForms(ctx) {
+  if (reading) {
+    waiting = ctx;
+    return;
+  }
+  reading = true;
+  try {
+    const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
+    if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
+    const listed = await ctx.session.form.list({ sessionID });
+    const file = join(RECEIPT, "forms.json");
+    let known;
     try {
-      const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
-      if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
-      const listed = await ctx.session.form.list({ sessionID });
-      const file = join(RECEIPT, "forms.json");
-      let known;
-      try {
-        known = JSON.parse(readFileSync(file, "utf8"));
-      } catch {
-        known = {};   // none published yet
-      }
-      const was = JSON.stringify(known);
-      const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
-      known[sessionID] = listed.map((form) => ({
-        id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
-        text: form.fields?.find((field) => typeof field?.description === "string"
-          && field.description.trim())?.description ?? "" }));
-      if (JSON.stringify(known) === was) return;
-      writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
-      renameSync(join(RECEIPT, "forms.next"), file);
+      known = JSON.parse(readFileSync(file, "utf8"));
     } catch {
-      // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
-    } finally {
-      busy = false;
-      if (queued) {
-        queued = false;
-        await run();
-      }
+      known = {};   // none published yet
     }
-  };
+    const was = JSON.stringify(known);
+    const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
+    known[sessionID] = listed.map((form) => ({
+      id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
+      text: form.fields?.find((field) => typeof field?.description === "string"
+        && field.description.trim())?.description ?? "" }));
+    if (JSON.stringify(known) === was) return;
+    writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
+    renameSync(join(RECEIPT, "forms.next"), file);
+  } catch {
+    // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
+  } finally {
+    reading = false;
+    const next = waiting;
+    waiting = null;
+    if (next) await publishForms(next);
+  }
 }
 
 // Whether this process writes the launch's form list: its first setup claims it, the plugin set
@@ -363,7 +360,7 @@ export default {
         } })))
       .catch(() => null);
     const syncTitle = titleSync(ctx);
-    const syncForms = formSync(ctx);
+    const syncForms = claimed() ? () => publishForms(ctx) : async () => {};
     const sync = () => Promise.all([syncTitle(), syncForms()]);
     const said = new Map();
     const timer = setInterval(sync, 1000);

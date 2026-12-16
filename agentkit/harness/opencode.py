@@ -784,9 +784,10 @@ def card(record, cwd, conversation):
     """The question forms open in that session, as the current asking fact adapters/opencode.toml
     declares: the first one's question, when the plugin first saw it, and every open form's id in
     OpenCode's order; or None.  The launch's plugin publishes OpenCode's own list per session
-    (hooks/opencode-seat `formSync`), so a question part opencode.db still shows running after an
-    interrupt is none, and so is one in a session it has not read yet.  A launch that publishes no
-    list reads that part, in the session's latest turn row (ignoring parts from before `launched`)."""
+    (hooks/opencode-seat `publishForms`), so a question part opencode.db still shows running
+    after an interrupt is none, and so is one in a session it has not read yet.  A launch that
+    publishes no list reads that part, in the session's latest turn row (ignoring parts from
+    before `launched`)."""
     try:
         forms = json.loads((path_for(record) / "forms.json").read_bytes()).get(conversation)
         return {"event": "Question", "kind": "", "text": forms[0]["text"], "at": forms[0]["at"],

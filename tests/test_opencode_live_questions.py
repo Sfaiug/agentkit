@@ -36,7 +36,7 @@ OPEN = [(SESSION, "user", 10_000_000, {"text": "Pick."}, ()),
         (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part(),))]
 # The real plugin on a fake OpenCode: each stdin line sets the clock and the open forms listed
 # per session ("held" answers once a later line releases it), then ticks or sends an event.
-# A config reload has set the plugin up again in the same server before the first line.
+# A config reload sets the plugin up again in the same server while its first read is out.
 FORMS = r"""
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -58,7 +58,8 @@ const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID
       process.stdout.write("ok\n");
     }
   } } };
-(await seat.setup({ ...ctx, event: { async *subscribe() {} } }))();
+(await seat.setup({ session: { form: { list: () => new Promise((resolve) => { held = resolve; }) } },
+  event: { async *subscribe() {} } }))();
 await seat.setup(ctx);
 """
 
@@ -238,7 +239,8 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
                 got, fact = self.look(CLIPPED), watch.seat_fact(SEAT, "opencode")
                 return got["word"], fact["text"], fact.get("question_ids"), fact["at"]
 
-            self.assertEqual(step(tick=True)[:3], ("working", "", None))     # known empty beats the part
+            # The reloaded setup's read waits for the unloaded one's, late with a stale form: known empty.
+            self.assertEqual(step(release=[form("frm_stale", "Which old?")])[:3], ("working", "", None))
             self.assertEqual(step(lists={SESSION: [form("frm_first", "Which color?")]},
                                   event=created("frm_first", "Which color?")),
                              ("needs you", "Which color?", ["frm_first"], self.now - 0.5))
