@@ -84,12 +84,11 @@ class PendingHead(HealthAfterMerge):
                 self.assertEqual(self.api.call_count, 1)
                 self.assertEqual(self.api.call_args.args[1:], FULL_FIELDS)
 
-        self.api.reset_mock()
-        release = {**state, "target": "origin/release"}
-        self.views = [self.match(merged, delivery, base="main"),
-                      self.match(merged, delivery, base="release")]
-        self.assertIsNone(watch.after_merge_sha(PR, release, self.logs.append))
-        self.assertEqual(watch.after_merge_sha(PR, release, self.logs.append), merged)
+        for target in ("release", "@"):
+            scoped = {**state, "target": f"origin/{target}"}
+            self.views = [self.match(merged, delivery, base="main"), self.match(merged, delivery, base=target)]
+            self.assertIsNone(watch.after_merge_sha(PR, scoped, self.logs.append))
+            self.assertEqual(watch.after_merge_sha(PR, scoped, self.logs.append), merged)
 
         self.api.reset_mock()
         self.views = [({"mergeCommit": {"oid": merged}}, "")]
@@ -140,17 +139,12 @@ class PendingHead(HealthAfterMerge):
         directory, delivery = self.pending(deployed=None)
         before = record.read_state(directory)
         self.views = [self.match("1" * 40, "9" * 40), self.match("2" * 40, delivery)]
-        self.tick(dry_run=True)
-        self.probes.assert_not_called()
-        self.assertEqual(record.read_state(directory), before)
-        self.assert_unconfirmed(directory)
-        self.assertFalse(any("would check" in line for line in self.logs), self.logs)
-
-        self.tick(NOW + 60, dry_run=True)
-        self.probes.assert_not_called()
-        self.assertEqual(record.read_state(directory), before)
-        self.assert_unconfirmed(directory)
-        self.assertTrue(any("would check" in line for line in self.logs), self.logs)
+        for offset, expected_log in ((0, False), (60, True)):
+            self.tick(NOW + offset, dry_run=True)
+            self.probes.assert_not_called()
+            self.assertEqual(record.read_state(directory), before)
+            self.assert_unconfirmed(directory)
+            self.assertEqual(any("would check" in line for line in self.logs), expected_log)
 
     def test_unconfirmed_revision_earns_no_handback_or_rollback(self):
         directory, delivery = self.pending(health="exit 1", deployed="exit 0", recorded=True)
@@ -166,16 +160,21 @@ class PendingHead(HealthAfterMerge):
         self.assert_unconfirmed(directory)
 
     def test_unconfirmed_newer_release_does_not_suppress_confirmed_main_handback(self):
-        self.merged(self.declare("exit 1"), age=watch.AFTER_MERGE_WINDOW - 1)
-        pending, head = self.pending(health="echo health unavailable; exit 1", deployed="exit 1",
-                                     name="run-b", age=watch.AFTER_MERGE_WINDOW - 2, pr=PR[:-1] + "8", recorded=True)
-        self.git("commit", "--allow-empty", "-qm", "Merge to release")
-        self.views = [self.match(self.git("rev-parse", "HEAD"), head, base="release")] * 5
-        for elapsed in (0, 1, 2, 60, watch.AFTER_MERGE_WINDOW + 5):
-            self.tick(NOW + elapsed)
-        self.assertEqual((len(self.lines), history.get("run-a")["broke_after_merge"]), (1, "health"))
-        self.assertIn(PR, self.lines[0][1])
-        self.assert_unconfirmed(pending)
+        for with_commit in (True, False):
+            with self.subTest(with_commit=with_commit):
+                self.setUp()
+                self.merged(self.declare("exit 1"), age=watch.AFTER_MERGE_WINDOW - 1)
+                pending, head = self.pending(health="echo health unavailable; exit 1", deployed="exit 1",
+                                             name="run-b", age=watch.AFTER_MERGE_WINDOW - 2, pr=PR[:-1] + "8", recorded=True)
+                self.git("commit", "--allow-empty", "-qm", "Merge to release")
+                reply = (self.match(self.git("rev-parse", "HEAD"), head, base="release") if with_commit
+                         else ({"state": "MERGED", "headRefOid": head, "baseRefName": "release", "mergeCommit": None}, ""))
+                self.views = [reply] * 5
+                for elapsed in (0, 1, 2, 60, watch.AFTER_MERGE_WINDOW + 5):
+                    self.tick(NOW + elapsed)
+                self.assertEqual((len(self.lines), history.get("run-a")["broke_after_merge"]), (1, "health"))
+                self.assertIn(PR, self.lines[0][1])
+                self.assert_unconfirmed(pending)
 
     def test_late_confirmation_opens_deployment_window(self):
         directory, head = self.pending(age=watch.AFTER_MERGE_WINDOW - 1, recorded=True)

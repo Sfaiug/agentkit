@@ -9965,7 +9965,7 @@ def _full_oid(value):
 
 
 def _branch_name(value):
-    if (not isinstance(value, str) or not value or value in ("@", "HEAD")
+    if (not isinstance(value, str) or not value or value == "HEAD"
             or value.startswith(("-", "/")) or value.endswith(("/", "."))
             or "//" in value or ".." in value or "@{" in value
             or any(ord(c) <= 0x20 or ord(c) == 0x7f or c in "~^:?*[\\" for c in value)):
@@ -9992,13 +9992,16 @@ def after_merge_sha(pr_url, run_state, log, *, verdict=None):
     if delivery:
         if isinstance(data, dict) and not why:
             state, head, base = data.get("state"), data.get("headRefOid"), data.get("baseRefName")
-            if state == "MERGED" and _full_oid(oid) and _full_oid(head) and _branch_name(base):
-                if head == delivery and base == after_merge_target(run_state):
-                    return oid
-                if verdict is not None:
+            target = after_merge_target(run_state)
+            if state == "MERGED" and head == delivery and base == target and _full_oid(oid):
+                return oid
+            if verdict is not None:
+                if state == "OPEN":
+                    verdict.append("pending")
+                elif state == "CLOSED" or (
+                        state == "MERGED" and _full_oid(head) and _branch_name(base)
+                        and (head != delivery or base != target)):
                     verdict.append("ignored")
-            elif verdict is not None and state in ("OPEN", "CLOSED"):
-                verdict.append("pending" if state == "OPEN" else "ignored")
             return None
     elif isinstance(oid, str) and oid.strip():
         return oid.strip()
