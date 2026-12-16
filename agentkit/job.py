@@ -479,6 +479,26 @@ def mark_job_delivery(job_dir, job, **marks):
         return True
 
 
+def pending_handbacks():
+    """The first job result waiting for each seat, in the tick's delivery order."""
+    pending = {}
+    try:
+        directories = job_dirs()
+    except OSError:
+        return pending
+    for directory in directories:
+        job = read_job(directory)
+        if not job or not job.get("handback_pending"):
+            continue
+        seat = job.get("seat")
+        if isinstance(seat, str) and seat:
+            try:
+                pending.setdefault(config.resolve_session(seat), directory.name)
+            except config.Error:
+                continue
+    return pending
+
+
 def deliver_job_handbacks(log):
     """Hand a finished job's line to a seat that was mid-turn when it ended, at the next prompt.
 
