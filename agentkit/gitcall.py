@@ -1407,7 +1407,7 @@ def logger(run_dir):
     def log(message):
         line = say(message)
         if not log_is_stdout(run_dir):
-            with (run_dir / "log.txt").open("a") as fh:
+            with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
                 fh.write(line + "\n")
     return log
 

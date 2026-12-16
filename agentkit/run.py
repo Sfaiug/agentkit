@@ -104,10 +104,11 @@ def task_repo(meta, task_path, task_file=None):
     if code != 0:
         return None
     repo = Path(out.removesuffix("\n")).resolve()
+    raw = os.fsencode(repo)
     try:
-        str(repo).encode()  # preflight writes the checkout path to the UTF-8 run log
-    except UnicodeEncodeError:
-        raise config.Error(f"Git checkout path is not valid UTF-8: {os.fsencode(repo)!r}") from None
+        raw.decode("utf-8")  # even valid UTF-8 reaches Python as surrogates in the C locale
+    except UnicodeDecodeError:
+        raise config.Error(f"Git checkout path is not valid UTF-8: {raw!r}") from None
     return repo
 
 

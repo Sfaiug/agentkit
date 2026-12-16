@@ -1,6 +1,6 @@
 """An implicit task stays in the launch checkout even when a sibling looks like it."""
 
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 import os
 from pathlib import Path
 import subprocess
@@ -14,12 +14,13 @@ from agentkit import config, run
 
 
 class ExactCheckout(unittest.TestCase):
-    def test_siblings_from_root_and_subdirectory(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(None):
             root = Path(tmp).resolve()
-            invalid = os.fsdecode(b"\xe9")
-            for suffix in ("", " ", "\n", "\r", "\ufffd", invalid):
-                repo = root / ("project" + suffix)
+            log = run.logger(root)
+            invalid = b"\xe9"
+            for suffix in (b"", b" ", b"\n", b"\r", "\ufffd".encode(), invalid):
+                repo = root / os.fsdecode(b"project" + suffix)
                 subprocess.run(["git", "init", "-q", repo], check=True)
                 nested = repo / "src"
                 nested.mkdir()
@@ -31,7 +32,13 @@ class ExactCheckout(unittest.TestCase):
                                 run.task_repo({}, root / "task.md")
                             str(error.exception).encode()  # preflight must be able to log the refusal
                         else:
-                            self.assertEqual(run.task_repo({}, root / "task.md"), repo)
+                            found = run.task_repo({}, root / "task.md")
+                            self.assertEqual(found, repo)
+                            log(f"repo: {found}")
+
+    def test_siblings_in_ascii_locale(self):
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        subprocess.run([sys.executable, "-B", __file__, "ExactCheckout.test_siblings"], env=env, check=True)
 
 
 if __name__ == "__main__":
