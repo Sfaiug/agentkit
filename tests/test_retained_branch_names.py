@@ -141,6 +141,77 @@ class RetainedBranchNames(unittest.TestCase):
         self.assertEqual(parsed.kept(path, record._named)[0], parsed._stamp(first.stat()))
         self.assertEqual(record.branches(self.repo), {"ak/fix-api-2"})
 
+    def test_an_in_place_rewrite_cannot_cache_an_old_branch_under_the_new_stamp(self):
+        run = config.RUNS / "retained"
+        run.mkdir()
+        target = run / "retained.json"
+        receipt = run / "run.json"
+        receipt.symlink_to(target)
+        self.addCleanup(parsed.forget, receipt, record._named)
+
+        def write(branch):
+            target.write_text(json.dumps({"repo": str(self.repo), "branch": branch,
+                                          "state": "pass"}))
+
+        write("ak/fix-api-2")
+        old_info = target.stat()
+        clock = types.SimpleNamespace(time_ns=lambda: old_info.st_ctime_ns + 10**9)
+        real_parse, rewritten = record._parsed, []
+
+        def parse_after_rewrite(text):
+            if not rewritten:
+                write("ak/fix-api")
+                os.utime(target, ns=(old_info.st_atime_ns, old_info.st_mtime_ns + 10**9))
+                info = target.stat()
+                self.assertEqual(old_info.st_ino, info.st_ino)
+                self.assertNotEqual(old_info.st_mtime_ns, info.st_mtime_ns)
+                rewritten.append(True)
+                clock.time_ns = lambda: info.st_ctime_ns + 10**9
+            return real_parse(text)
+
+        head = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        with patch.object(parsed, "FRESH", 10**9), patch.object(parsed, "time", clock), \
+                patch.object(record, "_parsed", parse_after_rewrite):
+            _, branch = gitcall.make_worktree(self.repo, "new", "fix-api", head)
+        self.assertTrue(rewritten)
+        self.assertEqual(branch, "ak/fix-api-2")
+
+        # An in-place rewrite during the read itself leaves nothing cached.
+        parsed.forget(receipt, record._named)
+        real_open, mutated = Path.open, []
+
+        def rewrite_during_read(name, *args, **kwargs):
+            source = real_open(name, *args, **kwargs)
+            if name != receipt or mutated:
+                return source
+
+            class Rewriting:
+                def __enter__(self_inner):
+                    source.__enter__()
+                    return self_inner
+
+                def __exit__(self_inner, *exc):
+                    return source.__exit__(*exc)
+
+                def fileno(self_inner):
+                    return source.fileno()
+
+                def read(self_inner, *rargs, **rkwargs):
+                    data = source.read(*rargs, **rkwargs)
+                    mutated.append(True)
+                    before = target.stat()
+                    write("ak/fix-api-9")
+                    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+                    return data
+
+            return Rewriting()
+
+        with patch.object(Path, "open", rewrite_during_read):
+            self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
+        self.assertIsNone(parsed.kept(receipt, record._named))
+        self.assertEqual(record.branches(self.repo), {"ak/fix-api-9"})
+
     def test_invalid_utf8_record_is_skipped_without_failing_the_scan(self):
         self.receipt("mine", "ak/fix-api")
         corrupt = config.RUNS / "corrupt"
