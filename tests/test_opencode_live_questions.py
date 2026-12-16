@@ -138,9 +138,12 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")
         quoted = finished.replace("or subscribe", "Use esc interrupt to stop an in-flight turn, or subscribe")
         self.assertNotEqual(quoted, finished)
-        for composer in (finished, quoted, PROMPT, QUOTED_DRAFT):
+        renamed = PROMPT.replace("fixture-workspace", "esc interrupt repro")
+        self.assertNotEqual(renamed, PROMPT)
+        for composer in (finished, quoted, PROMPT, renamed, QUOTED_DRAFT):
             for pane in (composer, "", "  "):
                 self.assertEqual(self.look(pane)["word"], "working")
+            self.assertEqual(watch.screen_state("opencode", composer)[0], "at_prompt")
             self.assertEqual(self.card_pass(), [])
             self.assertEqual(config.session_record(SEAT)["conversation"], SESSION)
             self.assertEqual(receipt.read_text(), SESSION)
