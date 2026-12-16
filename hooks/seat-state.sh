@@ -164,11 +164,16 @@ config.record_hook_fact(row, {"session": seat, "event": event, "kind": kind,
 
 main() {
   umask 077
-  local payload=$1 jq event owner=true said='' sub=false seat=${AGENTKIT_SESSION:-}
+  local payload=$1 jq event owner=true said='' sub=false side seat=${AGENTKIT_SESSION:-}
   [[ ${AK_RUN_ROLE:-} != worker ]] || return 0
   # The seat's name is one component of a path here as it is everywhere else.
   case "$seat" in */*|.|..|"") return 0 ;; esac
   jq=$(command -v jq) || return 0
+  # An event its harness's adapter says is a side conversation's, beside the seat's own, is
+  # none of the seat's to hear (adapters/*.side.jq).
+  for side in "${BASH_SOURCE[0]%/*}"/../adapters/*.side.jq; do
+    "$jq" -e -f "$side" <<<"$payload" >/dev/null 2>&1 && return 0
+  done
   event=$("$jq" -r '.hook_event_name // "Stop"' <<<"$payload" 2>/dev/null) || event=Stop
   "$jq" -e -f "${BASH_SOURCE[0]%/*}/sub-agent.jq" <<<"$payload" >/dev/null 2>&1 && sub=true
   # A sub-agent's own turn is not the seat's: written down, it would be a turn that never ends,
