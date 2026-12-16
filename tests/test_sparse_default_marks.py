@@ -29,9 +29,22 @@ class SparseDefaultMarks(ChoiceFiles):
         self.assertEqual((self.stored(), config.load()["defaults"]), (expected, expected))
 
     def test_clearing_an_empty_role_leaves_a_fresh_home_untouched(self):
-        with patch.object(config, "HOME", self.root / "fresh"):
+        fresh, read, writes = self.root / "fresh", config._load, [lambda: config.save({}, EXTRA)]
+
+        def then_another_first_save(*args, **kwargs):   # lands after the read this clear reports
+            cfg = read(*args, **kwargs)
+            while writes:
+                writes.pop()()
+            return cfg
+        with patch.object(config, "HOME", fresh):
             self.assertEqual(set_choices("executor", {}), self.marks)
-            self.assertFalse(config.HOME.exists())
+            self.assertFalse(fresh.exists())
+            fresh.mkdir()
+            self.assertEqual((set_choices("executor", {}), list(fresh.iterdir())), (self.marks, []))
+            fresh.rmdir()
+            with patch.object(config, "_load", side_effect=then_another_first_save):
+                self.assertEqual(set_choices("executor", {}), self.marks)
+            self.assertEqual(config.load()["defaults"], self.marks | EXTRA)
 
     def test_clear_respects_a_reset_while_waiting_for_the_lock(self):
         self.write(self.marks | EXTRA)
