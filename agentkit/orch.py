@@ -4623,19 +4623,21 @@ def changed_files(state, directory):
     has a worktree, the pathspecs its saved task's `files:` allows."""
     tree, base = state.get("worktree"), state.get("base_sha")
     if tree and base and os.path.isdir(tree):
-        diff = ["git", "-C", tree, "diff", "--name-only", "-z", "--no-renames"]
+        git = ["git", "-C", tree]
+        diff = ["diff", "--name-only", "-z", "--no-renames"]
         deadline = time.monotonic() + 10
         try:
-            # Only the index comparison must stay local, even on Git too old for
-            # GIT_NO_LAZY_FETCH. Worktree filters and submodules need their usual environment.
-            subprocess.run([*diff, "--cached", "--no-ext-diff", base, "--"], check=True,
+            # Probe only the base tree, even on Git too old for GIT_NO_LAZY_FETCH.
+            # Leave the monitor, filters and .gitmodules to the ordinary worktree diff.
+            subprocess.run([*git, "-c", "core.fsmonitor=false", *diff, "--cached",
+                            "--no-ext-diff", "--ignore-submodules=all", base, "--"], check=True,
                            env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL=""),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=deadline - time.monotonic())
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return []
-            done = subprocess.run([*diff, base, "--"], check=True, capture_output=True,
+            done = subprocess.run([*git, *diff, base, "--"], check=True, capture_output=True,
                                   timeout=remaining)
         except (OSError, subprocess.SubprocessError):
             return []
