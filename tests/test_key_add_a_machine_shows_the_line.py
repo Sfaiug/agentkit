@@ -42,7 +42,7 @@ sys.stderr.write("Permission denied (publickey).\\n")
 sys.exit(255)
 """
 ADD = "+ add a machine"
-LINE = re.compile(r"^ *(curl -fsSL (\S+) \| sudo bash -s -- '([^']+)' tailscale)$", re.M)
+LINE = re.compile(r"^ *(curl -fsSL (?:--proto '=https' )?(\S+) \| sudo bash -s -- '([^']+)' tailscale)$", re.M)
 TYPED = "ak@acme-new.example"
 # A machine set up by hand names its own key, alone.
 CONFIG = "Host acme-box\n  IdentityFile {key}\n  IdentitiesOnly yes\n"
@@ -73,16 +73,17 @@ def expected_join_url(origin, branch):
     """The join URL expected for `origin` and its default `branch`."""
     try:
         parsed = urllib.parse.urlsplit(origin.strip())
-        _ = parsed.port
+        port = parsed.port
     except ValueError:
         parsed = None
     if (parsed and parsed.scheme == "https" and parsed.hostname
             and parsed.hostname.rstrip(".").lower() != "github.com"
             and posixpath.normpath("/" + urllib.parse.unquote(parsed.path).lstrip("/"))
                 in ("/agentkit.git", "/agentkit")
-            and not parsed.query and not parsed.fragment
-            and parsed.username is None and parsed.password is None):
-        return f"https://{parsed.netloc.rstrip(':')}/join"
+            and not parsed.query and not parsed.fragment):
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        netloc = f"{host}:{port}" if port is not None else host
+        return f"https://{netloc}/join"
     return raw(branch, origin)
 
 
@@ -218,20 +219,25 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         ))
         branch = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/") or "HEAD"
         cases = [
-            ("https://agorsy.com/agentkit.git", "https://agorsy.com/join"),
-            ("https://mirror.example//agentkit.git", "https://mirror.example/join"),
-            ("https://mirror.example/./agentkit.git", "https://mirror.example/join"),
-            ("https://mirror.example/%61gentkit.git", "https://mirror.example/join"),
-            ("http://mirror.example/agentkit.git", raw(branch, "http://mirror.example/agentkit.git")),
-            ("ssh://git@[git.example]/acme/agentkit.git", raw(branch, "ssh://git@[git.example]/acme/agentkit.git")),
-            ("https://mirror.example/acme/agentkit.git", raw(branch, "https://mirror.example/acme/agentkit.git")),
+            ("https://agorsy.com/agentkit.git", "https://agorsy.com/join", True),
+            ("https://mirror.example//agentkit.git", "https://mirror.example/join", True),
+            ("https://mirror.example/./agentkit.git", "https://mirror.example/join", True),
+            ("https://mirror.example/%61gentkit.git", "https://mirror.example/join", True),
+            ("https://reader@mirror.example/agentkit.git", "https://mirror.example/join", True),
+            ("https://reader:example-password@mirror.example/agentkit.git", "https://mirror.example/join", True),
+            ("http://mirror.example/agentkit.git", raw(branch, "http://mirror.example/agentkit.git"), False),
+            ("ssh://git@[git.example]/acme/agentkit.git", raw(branch, "ssh://git@[git.example]/acme/agentkit.git"), False),
+            ("https://mirror.example/acme/agentkit.git", raw(branch, "https://mirror.example/acme/agentkit.git"), False),
         ]
-        for origin, want in cases:
+        for origin, want, is_mirror in cases:
             with self.subTest(origin=origin):
                 origin_file.write_text(origin + "\n")
                 line, url, key = self.opened()
                 self.assertEqual(url, want, line)
                 self.assertTrue(url.startswith("https://"), line)
+                self.assertNotIn("example-password", line)
+                if is_mirror:
+                    self.assertIn("--proto '=https'", line)
                 self.assertRegex(key, r"^ssh-ed25519 \S+")
                 self.term.keys("Escape")
                 self.term.wait(lambda screen: "curl" not in screen)
