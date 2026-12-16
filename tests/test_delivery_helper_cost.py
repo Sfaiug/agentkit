@@ -50,25 +50,27 @@ class HelperCost(unittest.TestCase):
         out.mkdir(parents=True)
         return out
 
-    def piece(self, shard, command="true", dd=None, **readings):
+    def piece(self, shard, command="true", programs=(), errexit=False, **readings):
         """piece.sh's lines ending `command` as piece `shard` of k1, in an image whose umask is
-        077, its box's readings READINGS but those `readings` replace (None: absent), `dd` a
-        stand-in's body: (exit, stdout, stderr, what /out holds)."""
+        077 and whose SHELLOPTS carry errexit if `errexit`, its box's readings READINGS but those
+        `readings` replace (None: absent), `programs` stand-ins by name and body: (exit, stdout,
+        stderr, what /out holds)."""
         out, cgroup, bin = self.out(shard), self.tmp / f"cgroup-{shard}", self.tmp / f"bin-{shard}"
         cgroup.mkdir()
         bin.mkdir()
         for name, text in {**READINGS, **readings}.items():
             if text is not None:
                 (cgroup / name).write_text(text)
-        if dd:
-            (bin / "dd").write_text(f"#!/bin/bash\n{dd}\n")
-            (bin / "dd").chmod(0o755)
+        for name, body in dict(programs).items():
+            (bin / name).write_text(f"#!/bin/bash\n{body}\n")
+            (bin / name).chmod(0o755)
         script = re.sub(r"(?<![\w.-])/(out|sys/fs/cgroup)\b",
                         lambda found: str(out if found[1] == "out" else cgroup), LAUNCH)
         script = f"umask 077\ncommand={shlex.quote(command)}\n{script}"
         proc = subprocess.run(["bash", "-c", script],
                               env={**os.environ, "OUT": str(out), "CGROUP": str(cgroup),
-                                   "PATH": f"{bin}:{os.environ['PATH']}"},
+                                   "PATH": f"{bin}:{os.environ['PATH']}",
+                                   **({"SHELLOPTS": "errexit"} if errexit else {})},
                               capture_output=True, text=True, timeout=60)
         return proc.returncode, proc.stdout, proc.stderr, sorted(os.listdir(out))
 
@@ -82,16 +84,22 @@ class HelperCost(unittest.TestCase):
             (self.tmp / "reply").unlink()
 
     def test_a_piece_keeps_its_exit_and_output_beside_the_record_of_its_box(self):
-        self.assertEqual(self.piece("1-4", "echo ran"), (0, "ran\n", "", ["cost"]))
-        self.assertEqual(self.piece("2-4", "echo red >&2; exit 1"), (1, "", "red\n", ["cost"]))
+        self.assertEqual(self.piece("1-5", "echo ran"), (0, "ran\n", "", ["cost"]))
+        self.assertEqual(self.piece("2-5", "echo red >&2; exit 1"), (1, "", "red\n", ["cost"]))
         oom = 'echo "oom_kill 1" >"$CGROUP/memory.events"'
-        self.assertEqual(self.piece("3-4", oom),
-                         (254, "", "ak helper: the VM ran out of memory\n", ["cost"]))
-        # the record's own writer killed for memory is no kill of the piece's
-        self.assertEqual(self.piece("4-4", dd=f'{oom}; kill -KILL $$'), (0, "", "", []))
-        self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").read_text(), LINE)
-        self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").stat().st_mode & 0o777, 0o644)
-        self.assertEqual(helper.finish(self.away), {"1/4": USED, "2/4": USED, "3/4": USED})
+        ran_out = (254, "", "ak helper: the VM ran out of memory\n", ["cost"])
+        self.assertEqual(self.piece("3-5", oom), ran_out)
+        # the record's own writer killed for memory is no kill of the piece's, nor ends it under
+        # errexit; nor does a count killed after the command, which still reads as one
+        self.assertEqual(self.piece("4-5", programs={"dd": f"{oom}; kill -KILL $$"},
+                                    errexit=True), (0, "", "", []))
+        awk = f'[ ! -e "$CGROUP/ended" ] || kill -KILL $$; exec {shutil.which("awk")} "$@"'
+        self.assertEqual(self.piece("5-5", 'touch "$CGROUP/ended"', programs={"awk": awk},
+                                    errexit=True), ran_out)
+        self.assertEqual((self.root / "k1/ak-k1-1-5.out/cost").read_text(), LINE)
+        self.assertEqual((self.root / "k1/ak-k1-1-5.out/cost").stat().st_mode & 0o777, 0o644)
+        self.assertEqual(helper.finish(self.away),
+                         {"1/5": USED, "2/5": USED, "3/5": USED, "5/5": USED})
         self.assertFalse((self.root / "k1").exists())
 
     def test_a_box_without_its_own_bounded_readings_counts_nothing(self):

@@ -51,12 +51,15 @@ code=$?
 { read -r field usec </sys/fs/cgroup/cpu.stat && [ "$field" = usage_usec ] &&
     read -r peak </sys/fs/cgroup/memory.peak && read -r max </sys/fs/cgroup/memory.max; } \
   2>/dev/null && used="$usec $peak $max" || used=
-after=$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null | awk '/^oom_kill /')
+# `|| :` here and below: an image may export SHELLOPTS with errexit, and a count that failed, or
+# a record not written, must not end the piece before its own checks.
+after=$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null |
+  awk '/^oom_kill /') || :
 # Then, with the kills counted, so nothing it starts counts as the piece's, a new /out/cost holds
 # it, made only where nothing is (O_EXCL): it never replaces, follows or waits on what the command
 # left there; readable by the machine's user whatever umask the image sets. Optional: missing
 # files or tools leave none, say nothing and change no exit.
-[ -z "$used" ] || (umask 022; printf '%s\n' "$used" | dd of=/out/cost conv=excl) 2>/dev/null
+[ -z "$used" ] || (umask 022; printf '%s\n' "$used" | dd of=/out/cost conv=excl) 2>/dev/null || :
 # The kernel killed a process for memory: the VM or container was too small for the piece, which
 # ak then runs here and gives a larger one next time (helper.short).
 [ "$after" = "$before" ] || { echo "ak helper: the VM ran out of memory" >&2; exit 254; }
