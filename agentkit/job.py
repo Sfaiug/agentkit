@@ -7,6 +7,7 @@ itself is `run`'s, called through the module so a test that patches the loop pat
 """
 
 import json
+import math
 import os
 import sys
 import threading
@@ -1359,6 +1360,26 @@ def job_waiting(seat):
     return False
 
 
+def job_merged_ahead(job_dir, task, thread):
+    """Whether an ordered job's next task may start while `task` still runs: its worker `thread`
+    lives in this job, and its run's own record says that run of this job ended a pass merged
+    after the task started, written by the live process it names.  A merge is never taken back,
+    so the run's plan checks and follow-ups go on beside the next task and its worker settles it
+    as ever; whatever else the record says, malformed included, is a no."""
+    run_id = task.get("run_id")
+    if task.get("state") != "running" or not (thread and thread.is_alive() and run_id):
+        return False
+    state = record.read_state(config.RUNS / run_id, shared=True) or {}
+    started, finished = task.get("started_at"), state.get("finished_at")
+    owner = state.get("process_identity")
+    return (state.get("job_id") == Path(job_dir).name and state.get("run_id") == run_id
+            and state.get("state") == "pass" and state.get("merged") is True
+            and {type(started), type(finished)} <= {int, float}
+            and 0 < started < finished < math.inf
+            and type(state.get("pid")) is int and isinstance(owner, dict) and bool(owner)
+            and record.process_active(state))
+
+
 def job_admission(job_dir, job, now=None):
     """Why the tick may relaunch this job whose launcher is gone, or nothing: a person's.
 
@@ -1497,13 +1518,15 @@ def run_job_loop(cfg, job_dir, job):
             log(task["verdict_line"])
         running = sum(1 for task in job["tasks"] if task["state"] == "running")
         # queued tasks with no brake start at once; provider budgets only.  An ordered job's
-        # task waits until the one before it merged, and never starts once that one ended unmerged.
+        # task waits until the one before it merged (`job_merged_ahead`), and never starts once
+        # that one ended unmerged.
         for index, task in enumerate(job["tasks"]):
             if task["state"] != "queued" or task["name"] in threads:
                 continue
-            before = job["tasks"][index - 1]["state"] if index else "merged"
-            if opts.get("--in-order") and before != "merged":
-                if before in JOB_TERMINAL:
+            before = job["tasks"][index - 1] if index else None
+            if (opts.get("--in-order") and before and before["state"] != "merged"
+                    and not job_merged_ahead(job_dir, before, threads.get(before["name"]))):
+                if before["state"] in JOB_TERMINAL:
                     task.update(state="skipped", finished_at=time.time())
                     task["verdict_line"] = job_verdict_line(task)
                     save()
