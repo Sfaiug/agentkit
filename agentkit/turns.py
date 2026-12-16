@@ -1135,12 +1135,12 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
               if role in ("executor", "fixer") and place.is_dir()]
     note = shell_foreground_note()
     # the number `ak hand-in done` refuses a first build above (`hand_in.oversize`), said before
-    # it writes: builders never told it reached the size gate at 511 and 1089 lines (Dec 2026)
+    # it writes: builders never told it reached the size gate at 511 and 1089 lines (Dec 2026).
+    # What the count leaves out stays the hand-in's to say: a summary here would promise more or less.
     lines = (checks or {}).get("lines", "no limit")
     budget = "" if lines == "no limit" else (
-        f"A first review takes at most {lines} added lines, tests included, generated files and "
-        "lines moved unchanged not counted, each formatted as the project formats code; "
-        "`ak hand-in done` counts them before you finish. "
+        f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
+        "you finish, tests included, each formatted as the project formats code. "
         "A change drops no asked-for behaviour to fit.\n\n")
 
     def opened(text):
