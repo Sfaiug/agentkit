@@ -3993,7 +3993,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                   else " · ".join(parts))
         return {"word": "working", "reason": reason, "since": min(starts) if starts else None}
     # 2a. ... or it ended its turn on `ak wait`, and what it named is not over yet
-    wait = waiting_on(name)
+    wait = waiting_on(name, None if gone else record)
     if wait and not usage():
         return {"word": "working", "reason": f"waiting on {wait['on']}", "since": wait["at"]}
     # 2b. a turn is in flight: the seat is working, parked run or not.  Only a seat
@@ -4154,7 +4154,7 @@ def too_long(line):
     return None
 
 
-def waiting_on(name):
+def waiting_on(name, marks=None):
     """That seat's own `ak wait`, while the pull request, run or job it names is not over, or
     the date it names has not come; else None.
 
@@ -4165,7 +4165,7 @@ def waiting_on(name):
     tick's `stop_nudge` cost no network and decide the same.  A wait marked over counts for
     nothing afterwards, and only a new `ak wait` is a new wait.
     """
-    wait = seat_read(name).get("wait")
+    wait = (seat_read(name) if marks is None else marks).get("wait")
     if (not isinstance(wait, dict) or wait.get("over") or wait.get("kind") not in WAIT_KINDS
             or not isinstance(wait.get("on"), str)):
         return None

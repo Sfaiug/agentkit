@@ -18,16 +18,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
 from agentkit import config, menu, notify, orch, plan, record, statusbar, watch, worker  # noqa: E402
 
+def fixture(name):
+    return (REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text()
+
+
 NOW = 1_800_000_000
-SEAT, OTHER = "acme-api", "fix-api"
-THEIRS = "20260101-0900-schema"
-OURS = "20260101-0915-parser"
+SEAT, OTHER, THEIRS, OURS = "acme-api", "fix-api", "20260101-0900-schema", "20260101-0915-parser"
 OWED = "- [ ] the parser reads both schemas · check: `false` · acme · written 2026-10-14 09:00\n"
-QUIET = (REPO / "tests/fixtures/codex-suggestion-pane.txt").read_text()
-DRAFT = (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
-ASKING = (REPO / "tests/fixtures/codex-question-up-pane.txt").read_text()
-STALL = (REPO / "tests/fixtures/codex-stall-pane.txt").read_text()
+QUIET, DRAFT, ASKING, STALL = map(fixture, ("suggestion", "draft", "question-up", "stall"))
 ENDED = f"run {THEIRS} ended PASS, merged; your wait is over. Decide the next step."
+OVER = f"run {THEIRS} ended PASS, merged"
 
 
 class WaitingToDeliverIsIdle(Sandbox):
@@ -35,8 +35,7 @@ class WaitingToDeliverIsIdle(Sandbox):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {
             "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "AK_RUN_ROLE": "orchestrator",
-            notify.SINK_ENV: "dry-run", "AGENTKIT_DISCORD_WEBHOOK": "",
-            config.SESSION_ENV: SEAT}))
+            notify.SINK_ENV: "dry-run", "AGENTKIT_DISCORD_WEBHOOK": "", config.SESSION_ENV: SEAT}))
         (config.CODE / "acme" / ".git").mkdir(parents=True)
         self.repo = str(config.CODE / "acme")
         self.seat = {"name": SEAT, "repo": self.repo, "path": self.repo, "created": NOW - 86400,
@@ -44,22 +43,18 @@ class WaitingToDeliverIsIdle(Sandbox):
         config.save_session(self.cfg, SEAT, "astra", ["astra"],
                             {"repo": self.repo, "cwd": self.repo, "created": NOW - 86400})
         config.plan_path(SEAT).write_text(OWED)
-        self.pane = QUIET
-        self.posts, self.bar_writes = [], []
+        self.pane, self.posts, self.bar_writes = QUIET, [], []
         listed = lambda *_a, **_k: [self.seat]
-        self.stack.enter_context(patch.object(orch, "sessions", side_effect=listed))
-        self.stack.enter_context(patch.object(orch, "listing", side_effect=listed))
-        self.stack.enter_context(patch.object(orch, "tmux_out", return_value=(0, "")))
-        self.stack.enter_context(patch.object(orch, "tmux_options",
-                                              side_effect=lambda lists, *_a, **_k: self.bar_writes.append(lists)))
-        self.stack.enter_context(patch.object(statusbar, "sessions",
-                                              return_value=[("$1", SEAT, "1", "", "")]))
-        self.stack.enter_context(patch.object(statusbar, "seats", return_value=[("$1", SEAT, "idle")]))
-        self.stack.enter_context(patch.object(watch, "pane_text", side_effect=lambda *_a, **_k: self.pane))
-        self.stack.enter_context(patch.object(worker, "auth_ok",
-                                              side_effect=lambda h, seat=False: (True, h)))
-        self.stack.enter_context(patch.object(notify, "terminal_notice"))
-        self.stack.enter_context(patch.object(notify, "post", side_effect=self._post))
+        for mod, attr, kw in (
+                (orch, "sessions", {"side_effect": listed}), (orch, "listing", {"side_effect": listed}),
+                (orch, "tmux_out", {"return_value": (0, "")}),
+                (orch, "tmux_options", {"side_effect": lambda lists, *_a, **_k: self.bar_writes.append(lists)}),
+                (statusbar, "sessions", {"return_value": [("$1", SEAT, "1", "", "")]}),
+                (statusbar, "seats", {"return_value": [("$1", SEAT, "idle")]}),
+                (watch, "pane_text", {"side_effect": lambda *_a, **_k: self.pane}),
+                (worker, "auth_ok", {"side_effect": lambda h, seat=False: (True, h)}),
+                (notify, "terminal_notice", {}), (notify, "post", {"side_effect": self._post})):
+            self.stack.enter_context(patch.object(mod, attr, **kw))
 
     def _post(self, payload, _files, _message, receipt):
         self.posts.append(payload["content"])
@@ -102,24 +97,17 @@ class WaitingToDeliverIsIdle(Sandbox):
         return sent, logs
 
     def test_idle_codex_prompt_with_open_plan_and_blocked_result(self):
-        # Reproduced shape: Codex Stop, open plan, completed wait not yet delivered.
         self.hook("Stop")
-        watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600,
-                                     "over": f"run {THEIRS} ended PASS, merged"})
+        watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600, "over": OVER})
         found = self.look_and_state()
-        self.assertEqual((found["word"], found["reason"]),
-                         ("idle", f"waiting to deliver end of wait on {THEIRS}"))
-        # Shared across menu, status bar, `ak orch why`, and notices (no paging, no Done).
+        self.assertEqual((found["word"], found["reason"]), ("idle", f"waiting to deliver end of wait on {THEIRS}"))
         self.bar_writes.clear()
-        info = menu.v5o_seat_info(self.cfg, 1, self.seat, menu.run_records(), {}, {}, NOW)
-        self.assertEqual(info["word"], "idle")
+        self.assertEqual(menu.v5o_seat_info(self.cfg, 1, self.seat, menu.run_records(), {}, {}, NOW)["word"], "idle")
         self.assertIn("idle", "\n".join(orch.explain(self.seat, self.cfg)))
-        top = [text for lists in self.bar_writes for _, opts in lists
-               for _, opt, text in opts if opt == statusbar.TOP]
+        top = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.TOP]
         self.assertTrue(top and "idle" in top[-1] and "working" not in top[-1], top)
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
-        # Pending wait stays intact, plan stays open, and sweep does not drop the live seat.
         wait = watch.seat_read(SEAT)["wait"]
         self.assertTrue(wait["over"] and not wait.get("told"))
         self.assertIsNone(plan.finished(SEAT))
@@ -127,64 +115,49 @@ class WaitingToDeliverIsIdle(Sandbox):
         with patch.object(orch, "sweep_finished"):
             orch.sweep(lambda _: None)
         self.assertIn(SEAT, config.session_records())
-        # Same for an ended run waiting on hand-back.
         watch.seat_write(SEAT, wait=None)
         run_dir = self.run_rec(OURS, SEAT, handback_pending=True)
         found = self.look_and_state()
-        self.assertEqual((found["word"], found["reason"]),
-                         ("idle", f"waiting to deliver run {OURS} result"))
-        self.assertTrue(record.read_state(run_dir).get("handback_pending"))
-        self.assertFalse(record.read_state(run_dir).get("handed_back"))
+        self.assertEqual((found["word"], found["reason"]), ("idle", f"waiting to deliver run {OURS} result"))
+        self.assertTrue(record.read_state(run_dir).get("handback_pending") and not record.read_state(run_dir).get("handed_back"))
 
     def test_real_draft_protects_composer_and_stays_idle_without_paging(self):
         self.run_rec(THEIRS, OTHER)
         self.hook("Stop")
         watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600})
         self.pane = DRAFT
-        sent, _ = self.wait_tick()
-        self.assertEqual(sent, [])
+        self.assertEqual(self.wait_tick()[0], [])
         wait = watch.seat_read(SEAT)["wait"]
-        self.assertEqual(wait["over"], f"run {THEIRS} ended PASS, merged")
-        self.assertNotIn("told", wait)
+        self.assertEqual((wait["over"], "told" in wait), (OVER, False))
         found = self.look_and_state()
         self.assertEqual((found["word"], found["reason"], found.get("unsent")),
-                         ("idle", f"waiting to deliver end of wait on {THEIRS}",
-                          "Fix the login redirect"))
+                         ("idle", f"waiting to deliver end of wait on {THEIRS}", "Fix the login redirect"))
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
 
     def test_active_work_revive_retry_and_live_wait_stay_working(self):
         self.hook("Stop")
-        watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600,
-                                     "over": f"run {THEIRS} ended PASS, merged"})
-        # Active revive (`owed_lines`) stays working.
+        watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600, "over": OVER})
         watch.owe_line(SEAT, None, {"line": ENDED})
         self.assertEqual(self.look_and_state()["word"], "working")
         watch.seat_write(SEAT, owed_lines=None)
-        # Active retry on a screen stall stays working.
         self.pane = STALL
         stalled = self.look_and_state()
-        self.assertEqual(stalled["word"], "working")
-        self.assertTrue(stalled["reason"].startswith("retrying: "), stalled)
+        self.assertEqual((stalled["word"], stalled["reason"].startswith("retrying: ")), ("working", True))
         self.pane = QUIET
-        # Actual main turn in flight stays working even with queued result.
         self.hook("UserPromptSubmit", at=NOW - 10)
         self.assertEqual(self.look_and_state()["word"], "working")
-        # Active run stays working even after Stop.
         self.hook("Stop", at=NOW - 5)
         self.run_rec(OURS, SEAT, state="running", verdict=None, merged=False, finished_at=None)
         self.assertEqual(self.look_and_state()["word"], "working")
-        # Live wait (not yet over) stays working.
         self.run_rec(OURS, SEAT, handed_back=NOW - 1)
         watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600})
         live_wait = self.look_and_state()
-        self.assertEqual((live_wait["word"], live_wait["reason"]),
-                         ("working", f"waiting on {THEIRS}"))
+        self.assertEqual((live_wait["word"], live_wait["reason"]), ("working", f"waiting on {THEIRS}"))
 
     def test_outstanding_question_keeps_needs_you(self):
         self.hook("Stop")
-        watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600,
-                                     "over": f"run {THEIRS} ended PASS, merged"})
+        watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600, "over": OVER})
         self.pane = ASKING
         asking = self.look_and_state()
         self.assertEqual((asking["word"], asking.get("question")), ("needs you", True))
@@ -200,14 +173,11 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.hook("Stop")
         watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600})
         self.pane = DRAFT
-        self.assertEqual(self.wait_tick()[0], [])
-        self.assertEqual(self.look_and_state()["word"], "idle")
-        # Once the draft clears, the next tick delivers the queued wait result once.
+        self.assertEqual((self.wait_tick()[0], self.look_and_state()["word"]), ([], "idle"))
         self.pane = QUIET
         self.assertEqual(self.wait_tick()[0], [ENDED])
         self.assertTrue(watch.seat_read(SEAT)["wait"].get("told"))
         self.assertEqual(self.wait_tick()[0], [])
-        # Starting the turn reads working; stopping again with work open falls back to open-work rules.
         self.hook("UserPromptSubmit", at=NOW + 10)
         self.assertEqual(self.look_and_state(now=NOW + 15)["word"], "working")
         self.hook("Stop", at=NOW + 30)
@@ -220,6 +190,39 @@ class WaitingToDeliverIsIdle(Sandbox):
         stopped = self.look_and_state(now=NOW + 40)
         self.assertEqual((stopped["word"], stopped["reason"]),
                          ("needs you", "stopped with work open: the parser reads both schemas"))
+
+    def test_wait_completing_during_read_never_flashes_needs_you_or_done(self):
+        self.pane, wait = DRAFT, {"on": THEIRS, "kind": "run", "at": NOW - 3600}
+        harness, live = watch.look_at(self.seat, cfg=self.cfg)
+        unseen = watch.questions.unseen
+        for lines in (OWED, "- [x] the parser reads both schemas\n"):
+            config.plan_path(SEAT).write_text(lines)
+            watch.seat_write(SEAT, wait=wait)
+            done = []
+            finish = lambda *a, **kw: (done or done.append(watch.wait_mark(SEAT, wait, over=OVER)), unseen(*a, **kw))[1]
+            with patch.object(watch.questions, "unseen", side_effect=finish):
+                raced = watch.session_state(SEAT, now=NOW, session=self.seat, cfg=self.cfg, records=[],
+                                            live=live, harness=harness, auth_out={}, gh_out={},
+                                            token_out=None, stalls={}, previous={})
+            self.assertEqual(done, [True])
+            self.assertIn(raced["word"], ("working", "idle"), raced)
+            self.assertEqual(self.look_and_state()["word"], "idle")
+
+    def test_retry_pending_defers_stale_needs_you_while_result_awaits_delivery(self):
+        self.pane, attempts = DRAFT, []
+        flaky = lambda _p, _f, m, r: (attempts.append(m), r.update(status="pending" if len(attempts) == 1 else "delivered"))
+        with patch.object(notify, "post", side_effect=flaky):
+            watch.look_at(self.seat, cfg=self.cfg)
+            notify.transition(SEAT, now=NOW, seat=self.seat)
+            with patch.object(notify.time, "time", return_value=NOW + 120):
+                notify.transition(SEAT, now=NOW + 120, seat=self.seat)
+            key = notify._card_key(notify._card_read(SEAT)["episode"])
+            retry_at = notify._read_event(key)["next_attempt"] + 1
+            self.run_rec(OURS, SEAT, started_at=retry_at, finished_at=retry_at, handback_pending=True)
+            with patch.object(notify.time, "time", return_value=retry_at):
+                self.assertEqual(self.look_and_state(now=retry_at)["word"], "idle")
+                notify.retry_pending()
+        self.assertEqual((len(attempts), notify._read_event(key)["status"]), (1, "pending"))
 
 
 if __name__ == "__main__":
