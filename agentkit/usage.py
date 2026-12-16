@@ -826,6 +826,16 @@ def _record(value):
     return value if isinstance(value, dict) else {}
 
 
+def account_reading(prov, account=None):
+    """One login's reading. With accounts, the top level is a worker pick (_gate_flags)."""
+    prov = _record(prov)
+    if account is None:
+        account = config.DEFAULT_ACCOUNT
+    if "accounts" in prov:
+        return _record(_record(prov["accounts"]).get(account))
+    return prov if account == config.DEFAULT_ACCOUNT else {}
+
+
 def _onto(old, new, now):
     """`new`, a writer's reading, over `old`, the record the file holds: with `old`'s mark, and
     the later of the two's last resets (`_last_resets`).
@@ -1121,12 +1131,16 @@ def held(cfg):
     menu's probe and the tick keep it current."""
     now, providers = time.time(), {}
     for name, prov in staffing._cached_providers().items():
-        if name in cfg["providers"] and isinstance(prov, dict):
-            providers[name] = _without_past(prov, now, "the cache")
-            if _record(prov.get("accounts")):
-                providers[name]["accounts"] = {
-                    account: _without_past(_record(record), now, "the cache")
-                    for account, record in prov["accounts"].items()}
+        if name not in cfg["providers"] or not isinstance(prov, dict):
+            continue
+        listed = config.accounts(cfg, name)
+        if listed:
+            # An empty entry could put an unread login ahead of a working spare on a seat move.
+            providers[name] = {"accounts": {
+                account: _without_past(record, now, "the cache")
+                for account in listed if (record := account_reading(prov, account))}}
+        else:
+            providers[name] = _without_past(account_reading(prov), now, "the cache")
     return Readings(_gate_flags(providers, now, cfg))
 
 
@@ -2380,7 +2394,7 @@ def plan(provider, account=None):
     # 2026: "On each login the user should be able to chose what the sub type is, or ak reads it
     # itself if possible even better"; asked whether to still build the choice: "Don't build it".
     return (logins.whose(provider, account)[1]
-            or _text(_cached_provider(provider, account).get("plan")))
+            or _text(account_reading(_cached_provider(provider), account).get("plan")))
 
 
 def marked_providers(cfg):
