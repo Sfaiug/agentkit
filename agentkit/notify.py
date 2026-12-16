@@ -1171,11 +1171,18 @@ def _visible_queued(captured, evidence):
     from . import watch
     if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
         return int(match.group(1)) or None
-    if evidence.startswith("enter submit"):
-        tail = next((p for line in reversed(captured.splitlines())
-                     if (p := " ".join(watch.strip_sgr(line).split()))), "")
-        # `shift+← next question` only proves >= 2, not an exact total; fail open.
-        return 1 if tail.endswith("shift+→ main prompt") else None
+    if not evidence.startswith("enter submit"):
+        return None
+    lines = [plain for line in captured.splitlines() if (plain := watch.strip_sgr(line).rstrip()).strip()]
+    tail = " ".join(lines[-1].split()) if lines else ""
+    if tail.endswith("shift+→ main prompt"):
+        return 1
+    if tail.endswith("shift+← next question"):
+        for line in reversed(lines):
+            if not line.startswith("  "):
+                break
+            if (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", line)) and 1 <= int(m[1]) <= int(m[2]) >= 2:
+                return int(m[2])
     return None
 
 

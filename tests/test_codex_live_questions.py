@@ -301,13 +301,11 @@ class CodexLiveQuestions(Sandbox):
             watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
             self.assertEqual(step(PANES["worked-on"]), "out of usage")
             watch.seat_write(SEAT, usage_wait=None)
-            self.assertEqual((episode(PANES["recounting"]), counts()), ("needs you", (3, 3, False)))
-
-            # Expanded multi-question footer proves no upper bound: a 3rd un-ID'd question alerts.
-            self.assertEqual(step(PANES["worked-on"]), "working")
+            expanded = lambda n: [WORKING, f"\x1b[2m  1 of {n}\x1b[0m", *OPEN[1:], HINT + "   shift+← next question"]
+            self.assertEqual((episode(expanded(2)), counts()), ("needs you", (3, 3, False)))
+            # A 3rd un-ID'd question in the expanded queue alerts.
             watch.keep(SEAT, "Which legacy option?")
-            expanded3 = [WORKING, "\x1b[2m  1 of 3\x1b[0m", *OPEN[1:], HINT + "   shift+← next question"]
-            self.assertEqual((episode(expanded3), counts()), ("needs you", (4, 4, True)))
+            self.assertEqual((step(expanded(3)), counts()), ("needs you", (4, 4, True)))
 
             # Remaining subset stays quiet; plain Stop question isn't on UI; extra visible UI question alerts.
             notify.answered(SEAT, self.now, replies=[id1b])
