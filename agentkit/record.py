@@ -103,7 +103,7 @@ def read_state(run_dir, shared=False):
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it."""
     path = run_dir / "run.json"
     try:
-        return parsed.read(path, _state) if shared else _state(path)
+        return parsed.read(path, _state, from_text=_parsed) if shared else _state(path)
     except (OSError, ValueError, RecursionError):
         return None
 

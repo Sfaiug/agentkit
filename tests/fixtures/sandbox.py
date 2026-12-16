@@ -72,14 +72,14 @@ def in_account_home(argv, home, **kwargs):
 @contextmanager
 def parses():
     """The runs whose run.json is parsed meanwhile, by name, in the order parsed."""
-    read, names = Path.read_text, []
+    original, names = Path.open, []
 
-    def reading(path, *args, **kwargs):
-        if path.name == "run.json":
+    def opening(path, mode="r", *args, **kwargs):
+        if path.name == "run.json" and "r" in mode:
             names.append(path.parent.name)
-        return read(path, *args, **kwargs)
+        return original(path, mode, *args, **kwargs)
 
-    with patch.object(Path, "read_text", reading):
+    with patch.object(Path, "open", opening):
         yield names
 
 

@@ -3,7 +3,6 @@ no record whole doing it: in-process, counting the records it opens and those it
 (Which name it picks against branches and origin: tests/test_suites_never_collide.py BranchNames.)
 """
 
-from contextlib import contextmanager
 import errno
 import fcntl
 import os
@@ -16,7 +15,8 @@ import types
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.sandbox import parses
 from agentkit import config, gitcall, parsed, record
 
 UNRELATED = 200
@@ -55,19 +55,6 @@ class RetainedBranchNames(unittest.TestCase):
                                       "repo": str(repo or self.repo), **extra})
         return directory / "run.json"
 
-    @contextmanager
-    def opened(self):
-        """The runs whose record is opened meanwhile, by name."""
-        read, names = Path.read_text, []
-
-        def reading(path, *args, **kwargs):
-            if path.name == "run.json":
-                names.append(path.parent.name)
-            return read(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", reading):
-            yield names
-
     def whole(self):
         """How many records this process keeps whole."""
         return sum(parsed.kept(directory / "run.json", record._state) is not None
@@ -78,14 +65,14 @@ class RetainedBranchNames(unittest.TestCase):
         text = sum((directory / "run.json").stat().st_size for directory in record.run_dirs())
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
-        with self.opened() as names:
+        with parses() as names:
             self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
         _, peak = tracemalloc.get_traced_memory()
         self.assertEqual(len(names), UNRELATED + 1)
         self.assertEqual(self.whole(), 0)
         # one record parsed at a time: never all of them at once
         self.assertLess(peak, text / 10)
-        with self.opened() as names:
+        with parses() as names:
             self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
         self.assertEqual((names, self.whole()), ([], 0))
 
@@ -106,7 +93,7 @@ class RetainedBranchNames(unittest.TestCase):
         mine = self.receipt("mine", "ak/fix-api")
         record.read_state(mine.parent, shared=True)        # another reader in this process
         for _ in range(2):
-            with self.opened() as names:
+            with parses() as names:
                 self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
             self.assertNotIn("mine", names)
             self.assertEqual(self.whole(), 1)
@@ -138,7 +125,7 @@ class RetainedBranchNames(unittest.TestCase):
             locked.append(len(names))
 
         lock = types.SimpleNamespace(**{**vars(fcntl), "flock": flock})
-        with self.opened() as names, patch.object(gitcall, "fcntl", lock):
+        with parses() as names, patch.object(gitcall, "fcntl", lock):
             wt, branch = gitcall.make_worktree(self.repo, "run-1", "fix-api", head)
         # the new record's name and the replacement's are taken, the removed one's free and the
         # torn one's never held; only the new and the replaced are opened under the lock

@@ -14,23 +14,30 @@ FRESH = 1_000_000_000      # ns since its last change in which a file vouches fo
 _KEPT = {}                 # (path, parse): (its stat, what parse made of it)
 
 
-def read(path, parse):
-    """`parse(path)` as it was while the file's stat is unchanged.  Raises what stat or `parse`
-    raises, FileNotFoundError for no file."""
+def read(path, parse, *, from_text=None):
+    """`parse(path)` while the file's stat is unchanged. With its equivalent `from_text(text)`,
+    take the stamp from the file opened, even if the path changed between stat and open."""
     key = os.fspath(path), parse
     try:
         info = os.stat(path)
     except OSError:
         _KEPT.pop(key, None)
         raise
-    stamp = _stamp(info)
     kept = _KEPT.get(key)
-    if kept is not None and kept[0] == stamp:
+    if kept is not None and kept[0] == _stamp(info):
         return kept[1]
-    value = parse(path)        # after the stat: a write meanwhile is read again, never missed
+    if from_text is None:
+        value = parse(path)
+    else:
+        with path.open() as source:
+            value = from_text(source.read())
+            try:
+                info = os.fstat(source.fileno())
+            except OSError:
+                return value
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
     if time.time_ns() - info.st_ctime_ns >= FRESH:
-        _KEPT[key] = stamp, value
+        _KEPT[key] = _stamp(info), value
     return value
 
 
