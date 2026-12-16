@@ -2758,6 +2758,13 @@ def _mark_stood(name, found, sent):
         seat_write(name, stood=[key, began])
 
 
+def same_wait(wait, other):
+    """Whether those are one wait: the target and the moment `ak wait` named it, so a seat's
+    newer `ak wait` is a new wait, on the same target too."""
+    return isinstance(wait, dict) and isinstance(other, dict) and all(
+        wait.get(key) == other.get(key) for key in ("on", "at"))
+
+
 def wait_mark(name, wait, **marks):
     """Put marks on that seat's wait, only while it is still that wait; True where it was.
 
@@ -2770,8 +2777,7 @@ def wait_mark(name, wait, **marks):
         with seat_lock(name):
             data = seat_read(name)
             current = data.get("wait")
-            if not isinstance(current, dict) or any(
-                    current.get(key) != wait.get(key) for key in ("on", "at")):
+            if not same_wait(current, wait):
                 return False
             _seat_put(name, data, {"wait": dict(current, **marks)})
             return True
@@ -4339,9 +4345,12 @@ def wait_over(cfg, log):
                 continue
             if not wait_mark(name, wait, over=reason, run=run):
                 continue
-            wait = seat_read(name).get("wait")
-            if not isinstance(wait, dict) or wait.get("told"):
+            # the seat can clear or replace its wait just after the mark: only the wait marked
+            # is told, once, and a newer one stays open
+            marked = seat_read(name).get("wait")
+            if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
+            wait = marked
         if wait.get("kind") == "job":
             from . import job as jobs
             job = jobs.read_job(config.JOBS / wait["on"])
