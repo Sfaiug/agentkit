@@ -1533,9 +1533,10 @@ def save(cfg, defaults=None):
     ensure_dirs()       # the lock is the directory's
     with _config_lock():
         try:
-            held = (_read_toml(path) or {}).get("defaults")
+            home = _read_toml(path) or {}
+            held = home.get("defaults")
         except Error:
-            held = None       # nothing readable to keep: `cfg`'s are written
+            home = held = None       # nothing readable to keep: `cfg`'s are written
         field, explicit = role_choices.FIELD, ()
         mend = defaults is None and isinstance(held, dict)  # passed over once checked as written
         if defaults is None:
@@ -1555,8 +1556,17 @@ def save(cfg, defaults=None):
                         **defaults}
         if isinstance(defaults, dict) and field in defaults:
             marks = _effective(dict(defaults), offered(cfg), "[defaults]")
+            previous = held
+            if held is None and home is not None:
+                # A first save may be repairing an unrelated setting that load() refuses.
+                try:
+                    _, source = _with_models(home)
+                except Error:
+                    pass
+                else:
+                    previous = role_choices.inherited(source, cfg)
             defaults = role_choices.checked(defaults, "[defaults]", cfg, marks=marks,
-                                            previous=held, explicit=explicit)
+                                            previous=previous, explicit=explicit)
         if mend:
             defaults = passed_over(defaults, cfg)
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))

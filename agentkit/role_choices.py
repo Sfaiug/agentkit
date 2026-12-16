@@ -106,6 +106,23 @@ def _check_new(cfg, marks, role, name, levels, prior, path):
                                    f"expected one of {', '.join(allowed)}")
 
 
+def inherited(source, cfg):
+    """Previous choices for keys that still run the same model on a first personal save."""
+    models = source.get("models")
+    if not isinstance(models, dict):
+        return None
+    same = set()
+    for name, entry in config.model_entries(cfg).items():
+        old = models.get(name)
+        if (isinstance(old, dict) and config.model_id(old) == config.model_id(entry)
+                and all(isinstance(old.get(key), str) and old[key] == entry.get(key)
+                        for key in ("provider", "harness"))):
+            same.add(name)
+    defaults = source.get("defaults")
+    return {FIELD: {role: {name: levels for name, levels in _table(defaults, role).items() if name in same}
+                    for role in config.ROLE_EFFORTS}}
+
+
 def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
     """`record` with its choices' shape checked and empty roles dropped, read as written: a
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
