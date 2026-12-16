@@ -176,6 +176,20 @@ class ConfigLabelFolding(Sandbox):
             self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
             self.assertEqual(len(model_lines(lines, places, "fable51")), 1)
             self.assertEqual(len(model_lines(lines, places, "fable52")), 1)
+        # Canonically equivalent NFC/NFD spellings follow the same distinctness rule.
+        for labels, ids, expect in (
+                (("Café Nova 5.1", "Cafe\u0301 Nova 5.2"), ("acme-cafe-5-1", "acme-cafe-5-2"), 4),
+                (("Agent Café 5.1", "Agent Cafe\u0301 5.1"), ("acme-cafe-5-1", "acme-cafe-5-1"), 1)):
+            uni_cfg = copy.deepcopy(cfg)
+            uni_cfg["models"] = {
+                key: dict(fable, model=mid, label=lbl)
+                for key, mid, lbl in zip(("fable51", "fable52"), ids, labels)
+            }
+            for utf8 in (True, False):
+                with self.subTest(labels=labels, utf8=utf8):
+                    lines, places = self._draw(uni_cfg, selected, 40, utf8)
+                    self.assertEqual(len(model_lines(lines, places, "fable51")), expect)
+                    self.assertEqual(len(model_lines(lines, places, "fable52")), expect)
 
     def test_wide_initial_glyph_folds_at_2_cells_and_fits_inline_at_3_cells(self):
         cfg = copy.deepcopy(self.cfg)
