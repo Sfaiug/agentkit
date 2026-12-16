@@ -38,7 +38,7 @@ class LocalTreesOnly(unittest.TestCase):
                                     "# Improve upload progress\n\n## Done when\n```bash\n"
                                     + "\n".join(commands if shared else commands[:1]) + "\n```\n")
                                 matches = run.already_under_way(
-                                    home.root / "new.md", {"repo": str(rig.path)},
+                                    home.root / "new.md", rig.path,
                                     "Improve upload labels", commands)
                                 self.assertEqual([match["files"] for match in matches],
                                                  [[external]] if shared else [])
@@ -77,7 +77,7 @@ class LocalTreesOnly(unittest.TestCase):
                         for active in ([], [held]):
                             dirs.return_value = active
                             matches = run.already_under_way(
-                                clone / "task.md", {"repo": str(clone)},
+                                clone / "task.md", clone,
                                 "Improve upload labels", commands)
                             self.assertFalse(marker.exists(), "duplicate detection attempted a fetch")
                             self.assertEqual([match["files"] for match in matches],

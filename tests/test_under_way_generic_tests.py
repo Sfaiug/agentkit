@@ -64,7 +64,7 @@ class GeneralChecks(unittest.TestCase):
         run_record.save_state(directory, {"run_id": name, "started_at": time.time() - 60, **state})
 
     def rivals(self, title, cmds, exclude=None):
-        return run.already_under_way(self.root / "task.md", {"repo": str(self.repo)},
+        return run.already_under_way(self.root / "task.md", self.repo,
                                      title, cmds, exclude=exclude)
 
     def past(self, test, titles=("Add export button", "Rename billing page",

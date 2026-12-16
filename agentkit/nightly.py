@@ -91,8 +91,9 @@ def _start(checkout, started, names, tests):
     meta, body, title = taskfile.parse_task(task)
     commands = taskfile.done_when(body, task)
     cfg = config.load()
-    refusal = run.launch_refusal(meta, commands, task, cfg)
-    rivals = run.already_under_way(task, meta, title, commands)
+    repo = run.launch_checkout(task)
+    refusal = run.launch_refusal(meta, commands, task, cfg, repo)
+    rivals = run.already_under_way(task, repo, title, commands)
     if refusal or rivals:
         raise config.Error(refusal or f"{rivals[0]['id']} is under way")
     defaults = config.run_defaults(cfg)

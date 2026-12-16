@@ -86,7 +86,10 @@ def task_repo(meta, task_path, task_file=None):
     if meta.get("repo"):
         if meta["repo"].lower() == "none":
             return None
-        repo = repo_line(meta, task_path).resolve()
+        try:
+            repo = repo_line(meta, task_path).resolve()
+        except (RuntimeError, ValueError) as exc:  # symlink loop on Python 3.11 or an invalid path
+            raise config.Error(f"{task_path}: cannot resolve repo {meta['repo']}: {exc}") from exc
         if not (repo / ".git").exists():
             raise config.Error(f"{task_path}: repo {repo} is not a git repository")
         return repo
@@ -99,6 +102,10 @@ def task_repo(meta, task_path, task_file=None):
         # or the work asked for in a checkout would quietly run in a scratch workspace instead
         raise Stopped(f"git rev-parse --show-toplevel failed: {err.strip()}")
     return Path(out.strip()).resolve() if code == 0 else None
+
+
+def receipt_repo(receipt):
+    return Path(receipt["repo"]) if receipt["repo"] else None
 
 
 def from_refusal(task_path, from_branch, repo, no_worktree):
@@ -207,7 +214,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         history_start(run_record.read_state(run_dir) or receipt, log)
         # Detached starts and unstarted resumes may no longer stand in the launch checkout.
         if "repo" in receipt:
-            repo = Path(receipt["repo"]) if receipt["repo"] else None
+            repo = receipt_repo(receipt)
         else:
             repo = task_repo(meta, task_path, receipt.get("task_file"))  # receipts before preflight saved it
         scratch = repo is None
@@ -1447,8 +1454,7 @@ def launch_checkout(task_path=None, task_file=None, pr=None):
     return checkout
 
 
-def launch_policy(task_path=None, task_file=None, pr=None):
-    checkout = launch_checkout(task_path, task_file, pr)
+def launch_policy(checkout, pr=None):
     if checkout and not git(checkout, "rev-parse", "--verify", "--quiet", config.RULES_REF, check=False):
         default_base(checkout, lambda _: None)
     numbers = config.policy(checkout)
@@ -1457,23 +1463,22 @@ def launch_policy(task_path=None, task_file=None, pr=None):
     return numbers
 
 
-def launch_refusal(meta, cmds, task_path, cfg):
+def launch_refusal(meta, cmds, task_path, cfg, checkout):
     """Why a fresh task cannot start as written, or None, asked before anything is allocated
     for it: the file's own rules under the review budget in force (`taskfile.launch_refusal`),
     and a `from:` branch whose change spent that budget, for a run that reviews (`review_off` of
     the lists it binds, `launch_lists`).  Only recorded verdicts count there (`reserved=False`),
     as a round under way comes back should its run end without one; the run reads the budget
     again as it starts.  A branch that is not there is preflight's to refuse (`from_refusal`)."""
-    numbers = launch_policy(task_path)
+    numbers = launch_policy(checkout)
     budget = numbers["review_rounds"]
     refusal = taskfile.launch_refusal(meta, cmds, budget)
     branch = (meta.get("from") or "").strip()
-    repo = (not refusal and branch
-            and not run_record.review_off({**launch_lists(cfg), "policy": numbers})
-            and launch_checkout(task_path))
-    if not repo or from_refusal(task_path, branch, repo, False):
+    if (refusal or not branch or not checkout
+            or run_record.review_off({**launch_lists(cfg), "policy": numbers})
+            or from_refusal(task_path, branch, checkout, False)):
         return refusal
-    change = change_on(branch, repo)
+    change = change_on(branch, checkout)
     return change and round_budget(budget, budget, change=change, what=f"branch {branch}",
                                    reserved=False)[1]
 
@@ -1486,7 +1491,10 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
     try:
         if taken:
             raise config.Error(taken)
-        numbers = launch_policy(run_dir / "task.md", task_file, opts.get("--review-pr"))
+        pr = opts.get("--review-pr")
+        checkout = (receipt_repo(receipt) if receipt and "scratch" in receipt
+                    else launch_checkout(run_dir / "task.md", task_file, pr))
+        numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:
             state["policy"] = numbers
         preflight(run_dir, opts, log)
@@ -1594,9 +1602,8 @@ def preflight(run_dir, opts, log):
         state["title"] = title
         run_record.save_state(run_dir, state)
         cmds = taskfile.done_when(body, run_dir / "task.md")
-        # a launch judged again as it waits (`judge_queued`) no longer stands where its own
-        # preflight found the repository, and saved it with `scratch` beside it
-        repo = ((Path(state["repo"]) if state["repo"] else None) if "scratch" in state
+        # A job or a previous preflight already settled where this task runs.
+        repo = (receipt_repo(state) if "scratch" in state
                 else task_repo(meta, run_dir / "task.md", state.get("task_file")))
         base = (meta.get("base") or default_base(repo, log)) if repo else "none"
         target, method = meta.get("target") or base, meta.get("merge") or "squash"
@@ -1633,9 +1640,8 @@ def preflight(run_dir, opts, log):
         ignore_time_keys(run_dir, meta, log)
         if opts.get("--anyway"):
             # the run starts regardless; name the run it starts next to, read-only
-            rivals = already_under_way(state.get("task_file") or run_dir / "task.md", meta, title,
-                                       taskfile.done_when(body, run_dir / "task.md"),
-                                       exclude=run_dir)
+            rivals = already_under_way(state.get("task_file") or run_dir / "task.md", repo, title,
+                                       cmds, exclude=run_dir)
             alongside = rivals[0]["id"] if rivals else None
     log("--- preflight")
     if alongside:
@@ -3182,7 +3188,7 @@ def own_pr_budget(url, run_dir, own=0):
                         what=f"PR #{PR_PARTS.match(url).group(3)}", own=own)
 
 
-def already_under_way(task_path, meta, title, cmds, exclude=None):
+def already_under_way(task_path, repo, title, cmds, exclude=None):
     """Runs still going in the same repository that look like the same job, newest first.
 
     A match is a run whose state is `running` or `queued` with a live process
@@ -3216,13 +3222,6 @@ def already_under_way(task_path, meta, title, cmds, exclude=None):
                     found.add(name)
         return found
 
-    try:
-        repo = task_repo(meta, task_path)
-    except Exception:  # noqa: BLE001 - an unresolvable repository means no check
-        # ... and the launch's own preflight reports the real problem: this refusal
-        # must never break a launch that used to start, whatever the tool below git
-        # did instead of answering
-        return []
     if repo is None:
         return []
     def ours(directory, state, run_meta):
@@ -3344,7 +3343,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
     if resumed:
         run_dir = Path(resumed)
     else:
-        launch_policy(pr=url)
+        launch_policy(launch_checkout(pr=url), url)
         run_id = f"{datetime.now():%Y%m%d-%H%M}-review-pr-{slugify(name)}-{number}"
         run_dir = config.RUNS / run_id
         n = 1
@@ -3477,13 +3476,13 @@ def main(argv):
     # a launch's own child holds what its launch read: nothing refuses it for a line landed since
     for task in positional if not queued_child else ():
         path = Path(task).expanduser()
-        numbers = launch_policy(task)
+        checkout = launch_checkout(task)
+        numbers = launch_policy(checkout)
         refusal = (taskfile.rounds_refusal(opts["--rounds"], "--rounds", numbers["review_rounds"])
                    if opts["--rounds"] else None)
         # a seat's task carries the owner's answer into AGENTS.md, read once launch_policy has
         # resolved the clone's default branch; no checkout, no file to read
-        checkout = launch_checkout(task) if not refusal and seat else None
-        if checkout and not re.search(r"\busers: (none|real)\b", path.read_text()):
+        if not refusal and seat and checkout and not re.search(r"\busers: (none|real)\b", path.read_text()):
             refusal = users_refusal(checkout, config.RULES_REF,
                                     "Put the chosen line in the task, which adds it to AGENTS.md.")
         if not refusal and seat and path.is_file():
@@ -3578,13 +3577,14 @@ def main(argv):
         # says to start regardless.  A run's own child launch never runs the
         # already-under-way check.
         cmds = taskfile.done_when(body, task_path)
-        refusal = launch_refusal(meta, cmds, task_path, cfg)
+        checkout = launch_checkout(task_path)
+        refusal = launch_refusal(meta, cmds, task_path, cfg, checkout)
         if refusal:
             print(f"ak run: {refusal}", file=sys.stderr)
             return 2
         repo_line(meta, task_path)
         if not os.environ.get(config.RUN_DIR_ENV):
-            rivals = already_under_way(task_path, meta, title, cmds)
+            rivals = already_under_way(task_path, checkout, title, cmds)
             if rivals and not opts["--anyway"]:
                 first = rivals[0]
                 if first["files"]:
@@ -3602,7 +3602,7 @@ def main(argv):
                       f"started {started}, \"{first['title']}\") shares {detail}; "
                       f"{rival_advice()}", file=sys.stderr)
                 return 2
-        require_project_contract(launch_checkout(task_path))
+        require_project_contract(checkout)
         check_seat_queue(1)
         run_dir = prepare(None, opts, None, cfg, task_file=task_path, printed=True)
         if run_dir is None:
