@@ -1,14 +1,14 @@
-"""A reviewer's pick given the work's writers leaves out every reviewer of a writer's lab while
-one of another lab may review: with no lineup stored, as here, each provider is a lab.
+"""Rank reviewers by how low they run before weighing labs. Among those with the lowest
+score, if any share no lab with any writer, only those reviewers stay. With no lineup
+stored, as here, each provider is a lab.
 
 The owner, 18 Nov 2026: "same provider or model for both roles should still be allowed if only
 picked, but if multiple picked then from different."  `staffing.ready_order` passes the lab
 rule into `usage.pick_order`, which applies it to the unspent candidates off its own readings
 before payg ones are left out, so a subscription on the writer's provider keeps no payg
 reviewer on another out.  22 Nov: "Own lab reviews when spent": a spent reviewer is no
-candidate, so those on the writer's lab stay in the one pick without a second read.  Before any
-lab, a reviewer running low stands behind the rest (`staffing.running_low`), so it keeps
-none of a writer's lab out, and a resume never hands the review to it from one that is not.
+candidate, so those on the writer's lab stay in the one pick without a second read.
+Reviewers with room tie at zero. Among those running low, more left wins (`staffing.running_low`).
 24 Nov: "when 1% remaining, pick the other, unless the other also 1%".  A reviewer that
 is unready or barred, a list on the writer's provider alone, or a writer the config does
 not know leaves the pick as it is without writers.  A handover picks both roles from providers
@@ -71,22 +71,20 @@ class ReviewersBesideWriters(Sandbox):
         self.assertEqual(self.pick(None, ["opus"], self.logs.append), ["opus", "fable"])
         self.assertEqual(self.logs, [])     # neither is left out of the pick returned
 
-    def test_one_running_low_stands_behind_the_rest_unless_they_run_low_too(self):
-        for used, beta, ranked in ((40, 97, ["opus", "fable", "astra"]),
-                                   (97, 97, ["astra"]),
-                                   (96, 99, ["astra"])):
+    def test_how_low_a_reviewer_runs_counts_before_lab(self):
+        own_first = ["opus", "fable", "astra"]
+        other_first = ["astra", "opus", "fable"]
+        for used, beta, picked, ranked in ((40, 97, own_first, own_first),
+                                           (96, 99, own_first, own_first),
+                                           (97, 97, ["astra"], other_first),
+                                           (99, 96, ["astra"], other_first)):
             with self.subTest(acme=used, beta=beta):
                 self.providers = meters(acme=used, beta=beta)
-                order = self.pick(None, ["opus"])
-                self.assertEqual(staffing.reviewer_order(self.cfg, ["opus"], order), ranked)
-        # Among reviewers all running low, reviewer_order and best_pair still prefer another lab
-        # even when pick_order put the writer's lab first for having more left.
-        self.providers = meters(acme=96, beta=99)
-        unfiltered = self.pick(None)
-        self.assertEqual(unfiltered, ["opus", "fable", "astra"])
-        self.assertEqual(staffing.reviewer_order(self.cfg, ["opus"], unfiltered),
-                         ["astra", "opus", "fable"])
-        self.assertEqual(staffing.best_pair(self.cfg, ["opus"], unfiltered), ("opus", "astra"))
+                self.assertEqual(self.pick(None, ["opus"]), picked)
+                unfiltered = self.pick(None)
+                self.assertEqual(staffing.reviewer_order(self.cfg, ["opus"], unfiltered), ranked)
+                self.assertEqual(staffing.best_pair(self.cfg, ["opus"], unfiltered),
+                                 ("opus", ranked[0]))
 
     def test_a_resume_handing_the_build_over_pairs_it_with_one_not_running_low(self):
         self.providers = meters(acme=40, beta=97)
@@ -209,6 +207,12 @@ class ReplacementBesideEarlierBuilders(Sandbox):
             self.cfg["models"][name] = {"harness": "test", "model": f"{name}-1",
                                         "effort": "high", "provider": provider}
         self.providers = meters(acme=10, beta=10, gamma=10)
+
+    def test_only_the_least_low_runnable_reviewers_count_for_labs(self):
+        providers = meters(acme=96, beta=96, gamma=40)
+        providers["gamma"]["exhausted_until"] = time.time() + 3600
+        self.assertEqual(staffing.ready_order(self.cfg, providers, ["a2", "b1", "c1"],
+                                              writers=["a1"], role="reviewer", quiet=True), ["b1"])
 
     def test_a_pairs_tier_is_its_reviewers_highest_beside_the_builder_and_each_writer(self):
         def pair(executors, reviewers, **kwargs):
