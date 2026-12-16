@@ -385,12 +385,9 @@ def project_env(repo):
     for a variable it drops (`tool_run`).  GIT_DIR names the checkout's own `.git`, so git looks
     nowhere else: not in a parent directory's repository when that `.git` was moved away or is
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
-    keeps for one repository are dropped and the caller's `-c` settings kept, as git does
-    entering a submodule: a remote reached through a URL rewrite stays reachable."""
+    keeps for one repository are dropped, as git drops them entering a submodule."""
     code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
-    settings = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
-    return {**dict.fromkeys(name for name in (out.split() if code == 0 else [])
-                            if name not in settings),
+    return {**dict.fromkeys(out.split() if code == 0 else []),
             "GIT_DIR": os.path.join(os.path.abspath(repo), ".git")}
 
 
@@ -546,9 +543,12 @@ def default_base(repo, log):
     Not the current branch: a run started while something else is checked out still belongs on,
     and merges into, the branch the repo calls default.  Asked of `repo`'s own repository
     (`project_env`): a checkout whose `.git` went away fails here rather than setting the
-    `origin/HEAD` of one it sits inside or an inherited GIT_DIR names.
+    `origin/HEAD` of one it sits inside or an inherited GIT_DIR names.  The caller's `-c`
+    settings stay, as the fetch before this had them: a remote that fetch reached through a
+    URL rewrite answers `set-head` too.
     """
-    env = project_env(repo)
+    env = {name: value for name, value in project_env(repo).items()
+           if name not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")}
     for attempt in (1, 2):
         head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
                    check=False, env=env)
