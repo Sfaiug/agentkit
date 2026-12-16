@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, notify, orch, record, watch
+from agentkit.harness import codex
 
 SEAT = "fix-api"
 WORKING = "◦ Working (7s • esc to interrupt)"
@@ -163,6 +164,97 @@ class CodexLiveQuestions(Sandbox):
                     state, rule_id)
                 self.assertIsNone(watch.screen_state(
                     "acme", "Composer controls\n" + "  hint\n" * 20 + prompt)[0], rule_id)
+
+    def test_observed_question_ids(self):
+        seat = {"name": SEAT, "attached": False}
+        chooser = ["› 1. Allow", "  2. Deny", "  Press enter to confirm?"]
+
+        def card_event():
+            return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
+
+        def keep_only(*pairs):
+            watch.seat_write(SEAT, unasked=None)
+            for text, qid in pairs:
+                watch.keep(SEAT, text, question_id=qid)
+
+        def run_episode(look_rows, confirm, *, launch="%7", after_look=None):
+            self.now += notify.CARD_WAIT
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(watch, "pane_text", return_value="\n".join(look_rows) + "\n"):
+                watch.announce_state(seat, cfg=self.cfg, look=True, auth_out={}, gh_out={}, token_out={})
+                notify.transition(SEAT, now=self.now, seat=seat)
+            if after_look:
+                after_look()
+            self.now += notify.CARD_WAIT
+            reads = []
+            def capture(target):
+                reads.append(target)
+                return confirm(target) if callable(confirm) else "\n".join(confirm) + "\n"
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(orch, "launch_pane", return_value=launch) as lp, \
+                    patch.object(watch, "pane_text", side_effect=capture):
+                notify.transition(SEAT, now=self.now, seat=seat)
+            return card_event(), reads, lp
+
+        with patch.object(watch.time, "time", side_effect=lambda: self.now), \
+                patch.object(notify.time, "time", side_effect=lambda: self.now):
+            # Two calls drawing identical controls get distinct outbox question_ids; matching the
+            # asking.queued rule works across collapsed/expanded variants and countdown changes.
+            id1a, id1b = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
+            keep_only(("Which shape?", id1a), ("Which colour?", id1b))
+            ev1, reads1, lp1 = run_episode(PANES["counting"], PANES["open"])
+            self.assertEqual((ev1["question_ids"], reads1), ([id1a, id1b], [{**seat, "pane": "%7"}]))
+            lp1.assert_called_once_with(SEAT, orch.seat_socket(seat))
+
+            self.looked("worked-on")
+            id2 = codex.question_id("call_2", 0)
+            keep_only(("Which shape?", id2))
+            ev2, _, _ = run_episode(PANES["counting"], PANES["counting"])
+            self.assertEqual(ev2["question_ids"], [id2])
+            self.assertNotEqual(ev1["question_ids"], ev2["question_ids"])
+
+            # Mutating unasked during pane_text succeeds (no seat lock over tmux) and voids ids.
+            self.looked("worked-on")
+            id3a, id3b = codex.question_id("call_3", 0), codex.question_id("call_3", 1)
+            keep_only(("Which shape?", id3a))
+            ev3, _, _ = run_episode(PANES["counting"], lambda _t: (
+                watch.keep(SEAT, "Which port?", question_id=id3b), "\n".join(PANES["counting"]) + "\n")[1])
+            self.assertNotIn("question_ids", ev3)
+
+            # Blank, gone controls, different rule, lost launch_pane, or no native ids confirm none.
+            for confirm, launch, expect_reads in (([""], "%7", 1), (PANES["worked-on"], "%7", 1),
+                                                  (chooser, "%7", 1), (PANES["counting"], None, 0)):
+                self.looked("worked-on")
+                ev, reads, _ = run_episode(PANES["counting"], confirm, launch=launch)
+                self.assertEqual(("question_ids" in ev, len(reads)), (False, expect_reads))
+            self.looked("worked-on")
+            keep_only(("Plain question?", None))
+            ev_plain, reads_plain, _ = run_episode(PANES["counting"], PANES["counting"])
+            self.assertEqual(("question_ids" in ev_plain, reads_plain), (False, []))
+
+            # Screen approval cannot bind a chat notice even when words match; Stop chat notice
+            # records unresolved question_ids with no pane read and keeps them across retries.
+            self.looked("worked-on")
+            id5a, id5b = codex.question_id("call_5", 0), codex.question_id("call_5", 1)
+            keep_only(("Press enter to confirm?", id5a), ("Which branch?", id5b))
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                notify.ask_kept(SEAT)
+            self.now += 1
+            notify.answered(SEAT, self.now, replies=[id5b])
+            ev_approval, reads_approval, _ = run_episode(chooser, PANES["counting"])
+            self.assertEqual(("question_ids" in ev_approval, reads_approval), (False, []))
+            notify.forget_card(SEAT)
+            self.fact = {"session": SEAT, "event": "Stop", "kind": "", "text": "", "at": self.now}
+            with patch.object(notify, "post", side_effect=lambda _p, _f, _m, r: r.update(status="pending") or 0):
+                ev_chat, reads_chat, _ = run_episode(
+                    COMPOSER, PANES["counting"],
+                    after_look=lambda: keep_only(("Press enter to confirm?", codex.question_id("other", 0))))
+            self.assertEqual((ev_chat["question_ids"], reads_chat), ([id5a], []))
+            self.now += 100000
+            with patch.object(watch, "pane_text", side_effect=AssertionError("must not capture")):
+                notify.retry_pending(log=lambda _: None)
+            self.assertEqual(card_event()["question_ids"], [id5a])
 
 
 if __name__ == "__main__":

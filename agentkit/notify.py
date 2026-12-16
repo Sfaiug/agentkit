@@ -1134,6 +1134,46 @@ def _retire(card):
             _write_event(event)
 
 
+QUEUED_RULE = "asking.queued"
+
+
+def notice_question_ids(notice):
+    """Unresolved native request ids on a needs notice, in the order asked."""
+    ids = notice.get("question_ids") if isinstance(notice, dict) and not resolved(notice) else None
+    return list(dict.fromkeys(
+        qid for q in questions(notice) if isinstance(qid := ids.get(question_key(q)), str) and qid
+    )) if isinstance(ids, dict) else []
+
+
+def _confirmed_question_ids(session, answer):
+    """Native request ids open for a fresh question card, or [].
+
+    Confirm live queued controls on the decided seat's launch pane without holding a seat lock
+    over tmux, requiring identical pending ids before and after the capture.
+    """
+    source = answer.get("question_source")
+    if source == "chat":
+        return list(answer.get("question_ids") or ())
+    seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
+    if (source != "screen" or answer.get("question_rule") != QUEUED_RULE
+            or not seat_harness or not isinstance(decided_seat, dict)):
+        return []
+    from . import orch, watch
+    pending = lambda: list(dict.fromkeys(
+        qid for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
+        if isinstance(qid := q.get("id"), str) and qid))
+    before = pending()
+    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
+    captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
+    if not (captured or "").strip():
+        return []
+    try:
+        matched = watch.screen_state(seat_harness, captured)[:2] == ("asking", QUEUED_RULE)
+    except config.Error:
+        return []
+    return before if matched and pending() == before else []
+
+
 def _send_card(session, kind, card, answer, completion=None):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`."""
@@ -1144,6 +1184,9 @@ def _send_card(session, kind, card, answer, completion=None):
         text = previous["text"]
     payload = card_payload(kind, session)
     key = _card_key(card["episode"])
+    # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
+    question_ids = (_confirmed_question_ids(session, answer)
+                    if kind == "needs" and _read_event(key) is None else [])
     with outbox_lock():
         event = _read_event(key)
         fresh = event is None
@@ -1155,6 +1198,8 @@ def _send_card(session, kind, card, answer, completion=None):
                      "status": "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
+            if question_ids:
+                event["question_ids"] = question_ids
             _write_event(event)
         card["sent"] = True
         if kind == "done" and event.get("completion"):
