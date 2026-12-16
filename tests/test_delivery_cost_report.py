@@ -31,7 +31,7 @@ RAW = json.dumps(REPORT, ensure_ascii=False).encode()
 WRITTEN = ((30.5, 10.1, 10.2, 10.2), (math.fsum([10.1] * 11), *[10.1] * 11),
            (100.0, 28.9, 34.2, 36.9), (15.1, 3.7, 5.6, 5.8), (42.300000000000004, 10.1, 32.2),
            (0.8999999999999999, 0.2, 0.7), (2.0**52 + 1, 2.0**52, 0.5000000000000001),
-           (2.0**54 + 12, 2.0**54, 4.0, 4.0, 4.0), (30.0, 30.0, 1e-300, 1e-300, 1e-300),
+           (2.0**54 + 12, 2.0**54, 4.0, 4.0, 4.0), (30.0, 30.0), (30.0, 30.0, 1e-300, 1e-300, 1e-300),
            (1.5e-323, 5e-324, 5e-324, 5e-324))
 # Totals inventory never makes of these times: float `+`'s, a loose bound on its rounding past
 # ten times, and the decimals'.
@@ -116,8 +116,9 @@ class CostReport(Sandbox):
 
     def test_one_unusable_part_rejects_a_report_otherwise_whole(self):
         self.assertEqual(parse(REPORT), EXPECTED)
-        names = ("", ".", "..", "/a", "a/", "a//b", "a/../b", "a::t", "a#x", "a\nb", "a\x7f", "\ufffd",
-                 "\udc80", ".git", ".GIT/x", "tests/.Git", "tests/.git/x", None, 1)
+        # Git takes a\u00a0b, but no PASS line carries it whole.
+        names = ("", ".", "..", "/a", "a/", "a//b", "a/../b", "a::t", "a#x", "a\nb", "a b", "a\u00a0b",
+                 "a\x7f", "\ufffd", "\udc80", ".git", ".GIT/x", "tests/.Git", "tests/.git/x", None, 1)
         oids = ("0" * 40, A.upper(), A[1:], "c" * 64, TREE, HEAD, None)
         # An int, even a whole number of seconds, is no float the writer prints.
         times = (True, 30, 0.0, -0.0, -1.0, "30", None, 10**400, math.inf, math.nan, 5e-324 * -1)

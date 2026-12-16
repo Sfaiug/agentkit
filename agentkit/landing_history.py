@@ -15,7 +15,7 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import batch_replay, history, suite_maintenance
+from . import batch_replay, history, suite_maintenance, suite_times
 
 REPLAY = "decision IN ('hold','check')"
 
@@ -164,7 +164,9 @@ def _parse_maintenance(raw, encoding, repository, suite, tree_sha, head_sha):
         path, blob, seconds = entry
         if (type(path) is not str or path in files or not suite_maintenance._file(path)
                 or _GIT_DIR.search(path) or not _oid(blob) or len(blob) != len(tree_sha)
-                or blob in ids or not _seconds(seconds)):
+                or blob in ids or not _seconds(seconds)
+                # inventory times only a name a PASS line carries whole: none holding whitespace.
+                or not suite_times.PASSED.fullmatch(suite_times.passed(path, 0))):
             return None
         files[path] = blob, seconds
     # _file refuses NUL, which sorts before every character: a file then sorts right before
