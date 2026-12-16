@@ -9,11 +9,13 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 from collections.abc import Mapping, Set
 from contextlib import closing, contextmanager, suppress
 import json
+import math
+import re
 import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import batch_replay, history
+from . import batch_replay, history, suite_maintenance, suite_times
 
 REPLAY = "decision IN ('hold','check')"
 
@@ -119,6 +121,67 @@ def _record_maintenance(db, payload, row, stack, head, started, finished, after,
         db.rollback()
 
 
+_REPORT = {"repository_id", "suite", "total", "pieces", "files"}
+# Git refuses a .git component in any ASCII case; .g\u0131t and .G\u0130T are ordinary names.
+_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|\Z)", re.I | re.A)
+
+
+def _oid(value):
+    return (type(value) is str and len(value) in (40, 64)
+            and not value.strip("0123456789abcdef") and value.strip("0") != "")
+
+
+def _seconds(value):
+    # suite_times.inventory reads every time as a float, and JSON writes a float back as one.
+    return type(value) is float and 0 < value < math.inf
+
+
+def _unique(pairs):
+    if len(data := dict(pairs)) < len(pairs):
+        raise ValueError("a repeated key has two readings")
+    return data
+
+
+def _parse_maintenance(raw, encoding, repository, suite, tree_sha, head_sha):
+    """({path: (blob, seconds)}, total, pieces) from a passing check's stored timing report, or
+    None unless every part is usable. A blob is only a claim until Git finds it at its path."""
+    try:
+        data = json.loads(raw.decode(encoding), object_pairs_hook=_unique) if type(raw) is bytes else None
+    except (LookupError, ValueError, RecursionError):
+        return None
+    ids = tree_sha, head_sha
+    if (type(data) is not dict or data.keys() != _REPORT
+            or data["repository_id"] != repository or data["suite"] != suite
+            or not all(map(_oid, ids)) or len(tree_sha) != len(head_sha) or tree_sha == head_sha
+            or not _seconds(total := data["total"])
+            or type(pieces := data["pieces"]) is not int or pieces < 2
+            or type(data["files"]) is not list):
+        return None
+    files = {}
+    for entry in data["files"]:
+        if type(entry) is not list or len(entry) != 3:
+            return None
+        path, blob, seconds = entry
+        if (type(path) is not str or path in files or not suite_maintenance._file(path)
+                or _GIT_DIR.search(path) or not _oid(blob) or len(blob) != len(tree_sha)
+                or blob in ids or not _seconds(seconds)
+                # inventory times only a name a PASS line carries whole: none holding whitespace.
+                or not suite_times.PASSED.fullmatch(suite_times.passed(path, 0))):
+            return None
+        files[path] = blob, seconds
+    # _file refuses NUL, which sorts before every character: a file then sorts right before
+    # anything inside it, even with a sibling such as a- between a and a/item.
+    ordered = sorted(path.replace("/", "\0") for path in files)
+    if any(inner.startswith(outer + "\0") for outer, inner in zip(ordered, ordered[1:])):
+        return None
+    # The total is suite_times.inventory's one math.fsum of every time the pieces printed, their
+    # exact sum rounded once; the same of only some of those times can never come out larger.
+    try:
+        return (files, total, pieces) if math.fsum(s for _, s in files.values()) <= total else None
+    except OverflowError:
+        return None
+
+
 def _start(line, run_id, tree, batch, decision, head=None):
     now = time.time()
 
@@ -200,6 +263,7 @@ def check(directory, state, identity, decision, batch, *, collect=False):
                     if (all_zero and result.outcome == "pass"
                             and not isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set))):
                         report = getattr(result, "maintenance", None)
+                        # Stored as given: only its reader, _parse_maintenance, decides it is usable.
                         if isinstance(report, dict):
                             payload = json.dumps(report, allow_nan=False)
                             through = _checks_mark()
