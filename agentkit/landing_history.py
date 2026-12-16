@@ -6,6 +6,7 @@ Its pieces are the landing checks under `run_id` on `head_sha` (checks.tree) wit
 after_check < rowid <= through_check. Other stacks can run between those bounds.
 """
 
+from collections.abc import Mapping, Set
 from contextlib import closing, contextmanager, suppress
 import json
 import sqlite3
@@ -96,13 +97,19 @@ def _checks_mark():
     return row[0] if row and type(row[0]) is int else None
 
 
+def _all_zero_marks(marks):
+    if isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set)):
+        return False
+    seen = False
+    for mark in marks:
+        if type(mark) is not int or mark != 0:
+            return False
+        seen = True
+    return seen
+
+
 def _encode_maintenance(report):
-    if not isinstance(report, dict):
-        return None
-    try:
-        return json.dumps(report, allow_nan=False)
-    except Exception:
-        return None
+    return json.dumps(report, allow_nan=False) if isinstance(report, dict) else None
 
 
 def _record_maintenance(db, payload, row, stack, head, started, finished, after, through):
@@ -115,6 +122,9 @@ def _record_maintenance(db, payload, row, stack, head, started, finished, after,
     if "maintenance" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
             return
+        # Begin explicitly so a failed first write rolls back the additive column too.
+        if not db.in_transaction:
+            db.execute("BEGIN")
         db.execute("ALTER TABLE landing_decisions ADD COLUMN maintenance TEXT")
     db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
                (payload, *args))
@@ -183,14 +193,13 @@ def check(directory, state, identity, decision, batch, *, collect=False):
                 "UPDATE landing_decisions SET finished_at=?, outcome=?, "
                 "through_check=(SELECT COALESCE(MAX(rowid), 0) FROM checks) WHERE rowid=?",
                 (finished, result.outcome, row)).rowcount)
-            if (updated == 1 and normal and after is not None and result.outcome == "pass"
-                    and isinstance(result.marks, (list, tuple)) and result.marks
-                    and all(type(mark) is int and mark == 0 for mark in result.marks)):
-                payload = _encode_maintenance(getattr(result, "maintenance", None))
-                if payload is not None:
-                    through = _checks_mark()
-                    if through is not None and after <= through:
-                        with suppress(Exception):
-                            history._write(lambda db: _record_maintenance(
-                                db, payload, row, stack, head, started_at, finished,
-                                after, through))
+            if updated == 1 and normal and after is not None and result.outcome == "pass":
+                with suppress(Exception):
+                    if _all_zero_marks(result.marks):
+                        payload = _encode_maintenance(getattr(result, "maintenance", None))
+                        if payload is not None:
+                            through = _checks_mark()
+                            if through is not None and after <= through:
+                                history._write(lambda db: _record_maintenance(
+                                    db, payload, row, stack, head, started_at, finished,
+                                    after, through))
