@@ -87,6 +87,39 @@ def _observe(db, row, stack, now):
             (json.dumps(estimate, allow_nan=False), row, *stack, now))
 
 
+def _checks_mark():
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            row = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM checks").fetchone()
+    except Exception:
+        return None
+    return row[0] if row and type(row[0]) is int else None
+
+
+def _encode_maintenance(report):
+    if not isinstance(report, dict):
+        return None
+    try:
+        return json.dumps(report, allow_nan=False)
+    except Exception:
+        return None
+
+
+def _record_maintenance(db, payload, row, stack, head, started, finished, after, through):
+    line, run_id, tree, members, size = stack
+    where = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND head_sha IS ? "
+             "AND members IS ? AND batch_size IS ? AND decision='check' "
+             "AND started_at=? AND finished_at=? AND outcome='pass' "
+             "AND after_check=? AND through_check=? AND after_check<=through_check")
+    args = (row, line, run_id, tree, head, members, size, started, finished, after, through)
+    if "maintenance" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
+        if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
+            return
+        db.execute("ALTER TABLE landing_decisions ADD COLUMN maintenance TEXT")
+    db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
+               (payload, *args))
+
+
 def _start(line, run_id, tree, batch, decision, head=None):
     now = time.time()
 
@@ -118,7 +151,7 @@ def _start(line, run_id, tree, batch, decision, head=None):
             # Even a full database on the extra write must leave the hold committed.
             with suppress(Exception):
                 history._write(lambda db: _observe(db, row, stack, now))
-        return row
+        return row, stack, now
 
 
 def hold(line, run_id, tree, batch):
@@ -126,14 +159,19 @@ def hold(line, run_id, tree, batch):
 
 
 @contextmanager
-def check(directory, state, identity, decision, batch):
+def check(directory, state, identity, decision, batch, *, collect=False):
     """Keep the start even if killed. An interrupted check has no returned outcome."""
     from . import gate
-    row = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
-                 decision, identity["head_sha"])
-    result = SimpleNamespace(identity=identity, outcome=None, marks=[])
+    head = identity["head_sha"]
+    started = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
+                     decision, head)
+    row, stack, started_at = started or (None, None, None)
+    after = _checks_mark() if collect and decision == "check" and started else None
+    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None)
+    normal = False
     try:
         yield result
+        normal = True
     finally:
         if row:
             finished = time.time()
@@ -141,7 +179,18 @@ def check(directory, state, identity, decision, batch):
             # before it started. An empty command list returns with no marks.
             if result.outcome != "short" and not all(map(gate.ran_to_end, result.marks)):
                 result.outcome = None
-            history._write(lambda db: db.execute(
+            updated = history._write(lambda db: db.execute(
                 "UPDATE landing_decisions SET finished_at=?, outcome=?, "
                 "through_check=(SELECT COALESCE(MAX(rowid), 0) FROM checks) WHERE rowid=?",
-                (finished, result.outcome, row)))
+                (finished, result.outcome, row)).rowcount)
+            if (updated == 1 and normal and after is not None and result.outcome == "pass"
+                    and isinstance(result.marks, (list, tuple)) and result.marks
+                    and all(type(mark) is int and mark == 0 for mark in result.marks)):
+                payload = _encode_maintenance(getattr(result, "maintenance", None))
+                if payload is not None:
+                    through = _checks_mark()
+                    if through is not None and after <= through:
+                        with suppress(Exception):
+                            history._write(lambda db: _record_maintenance(
+                                db, payload, row, stack, head, started_at, finished,
+                                after, through))

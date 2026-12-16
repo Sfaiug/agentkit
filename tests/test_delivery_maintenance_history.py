@@ -1,0 +1,238 @@
+"""Only a successful full landing can attach optional test maintenance evidence."""
+
+from contextlib import closing
+import json
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import history, landing_history
+
+ONE, TWO = (["fix-api"], 1), (["fix-api", "fix-web"], 2)
+SAMPLE = {"repository_id": "abc123ffe456", "suite": "sha256-suite", "total": 900,
+          "pieces": 4, "files": [["test/a", "blob-a", 110.2]]}
+
+
+class MaintenanceHistory(Sandbox):
+    def setUp(self):
+        super().setUp()
+        history.start_run("fix-api", repo="acme")
+
+    def db(self):
+        return closing(sqlite3.connect(history.path()))
+
+    def add_check(self, rowid=None):
+        with self.db() as db, db:
+            db.execute("INSERT INTO checks (rowid, run_id, kind) VALUES (?, 'fix-api', 'landing')",
+                       (rowid,))
+
+    def cols(self):
+        with self.db() as db:
+            return [col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")]
+
+    def rows(self, sql="SELECT decision, outcome, after_check, through_check, maintenance "
+                       "FROM landing_decisions ORDER BY rowid"):
+        with self.db() as db:
+            return db.execute(sql).fetchall()
+
+    def run_check(self, *, at=10, step=20, decision="check", batch=ONE, collect=False,
+                  outcome="pass", marks=(0,), maintenance=SAMPLE, body=None):
+        state = {"waiting_on": {"line": "main"}}
+        identity = {"tree_sha": "tree-1", "head_sha": "head-1"}
+        kwargs = {"collect": collect} if collect else {}
+        with patch.object(landing_history.time, "time", return_value=at) as clock:
+            with landing_history.check(
+                    self.root / "fix-api", state, identity, decision, batch, **kwargs) as attempt:
+                attempt.outcome = outcome
+                attempt.marks = list(marks) if isinstance(marks, tuple) else marks
+                attempt.maintenance = maintenance
+                if body is not None:
+                    body(attempt, identity, state)
+                clock.return_value += step
+
+    def test_ordinary_opt_out_and_non_check_do_no_extra_reads_or_migration(self):
+        with self.assertRaises(TypeError):
+            landing_history.check(self.root / "fix-api", {"waiting_on": {"line": "main"}},
+                                  {"tree_sha": "tree-1", "head_sha": "head-1"}, "check", ONE, True).__enter__()
+        with patch.object(landing_history, "_checks_mark") as mark:
+            self.run_check(collect=False, maintenance=SAMPLE)
+            for decision in ("narrow", "probe", "hold"):
+                self.run_check(decision=decision, collect=True, maintenance=SAMPLE)
+            mark.assert_not_called()
+        self.assertNotIn("maintenance", self.cols())
+        self.assertEqual(
+            self.rows("SELECT decision, outcome, started_at, finished_at FROM landing_decisions ORDER BY rowid"),
+            [(d, "pass", 10.0, 30.0) for d in ("check", "narrow", "probe", "hold")])
+
+    def test_opt_in_with_no_report_keeps_verdict_under_small_allocation_limit(self):
+        self.run_check(at=1, collect=False, maintenance=None)
+        connect, real_mark, reads = history._connect, landing_history._checks_mark, []
+
+        def tight(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            if not kwargs.get("readonly"):
+                db.execute(f"PRAGMA max_page_count={db.execute('PRAGMA page_count').fetchone()[0]}")
+            return db
+
+        with (patch.object(landing_history, "_checks_mark",
+                           side_effect=lambda: (reads.append(1), real_mark())[1]),
+              patch.object(history, "_connect", side_effect=tight)):
+            self.run_check(at=10, collect=True, maintenance=None)
+        self.assertEqual(len(reads), 1)
+        self.assertNotIn("maintenance", self.cols())
+        self.assertEqual(self.rows("SELECT outcome, finished_at FROM landing_decisions ORDER BY rowid")[-1],
+                         ("pass", 30.0))
+
+    def test_old_schema_lazy_migration_preserves_legacy_rows_estimates_indexes_and_head(self):
+        with self.db() as db, db:
+            db.execute(landing_history.SCHEMA)
+            db.executemany(
+                "INSERT INTO landing_decisions (line, run_id, decision, members, batch_size, "
+                "started_at, finished_at, outcome) VALUES ('main', 'fix-api', ?, '[\"old\"]', 1, ?, ?, ?)",
+                [("check", 1, 21, "pass"), ("hold", 22, 22, None), ("check", 23, 43, "pass")])
+        with patch.object(landing_history.time, "time", return_value=50):
+            landing_history.hold("main", "fix-api", "tree-old", ONE)
+        self.assertNotIn("maintenance", self.cols())
+        before_est, = self.rows("SELECT batch_estimate FROM landing_decisions WHERE rowid=4")[0]
+        self.assertIsNotNone(before_est)
+        self.add_check()
+
+        def mutate_and_check(_attempt, identity, state):
+            identity["head_sha"], state["waiting_on"]["line"] = "mutated-head", "mutated-line"
+            self.add_check()
+            self.add_check()
+
+        self.run_check(at=60, batch=TWO, collect=True, marks=(0, 0), body=mutate_and_check)
+        self.assertIn("maintenance", self.cols())
+        with self.db() as db:
+            indexes = {r[0] for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='landing_decisions'")}
+        self.assertIn("ak_landing_batch_replay", indexes)
+        all_rows = self.rows("SELECT decision, head_sha, after_check, through_check, batch_estimate, "
+                             "maintenance FROM landing_decisions ORDER BY rowid")
+        self.assertEqual([r[-1] for r in all_rows[:4]], [None, None, None, None])
+        self.assertEqual(all_rows[3][4], before_est)
+        self.assertEqual(all_rows[4][:5], ("check", "head-1", 1, 3, None))
+        self.assertEqual(json.loads(all_rows[4][5]), SAMPLE)
+
+    def test_older_sqlite_mode_attaches_valid_report_and_rejects_inverted_bounds(self):
+        sql_seen, connect = [], history._connect
+
+        def traced(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(sql_seen.append)
+            return db
+
+        def wipe(*_):
+            with self.db() as db, db:
+                db.execute("DELETE FROM checks")
+
+        with (patch.object(sqlite3, "sqlite_version_info", (3, 34, 0)),
+              patch.object(history, "_connect", side_effect=traced)):
+            self.run_check(at=10, collect=True, body=lambda *_: self.add_check(100))
+            self.run_check(at=40, collect=True, body=wipe)
+        self.assertFalse(any("RETURNING" in stmt.upper() for stmt in sql_seen))
+        rows = self.rows()
+        self.assertEqual((rows[0][:4], json.loads(rows[0][4]), rows[1]),
+                         (("check", "pass", 0, 100), SAMPLE, ("check", "pass", 100, 0, None)))
+
+    def test_failed_short_interrupted_and_encoding_interruption_handling(self):
+        self.run_check(at=10, collect=True, outcome="fail", marks=(1,))
+        self.run_check(at=40, collect=True, outcome="short", marks=(0,))
+        for at, exc in ((70, RuntimeError("boom")), (100, KeyboardInterrupt("stop"))):
+            with self.assertRaises(type(exc)):
+                self.run_check(at=at, collect=True, body=lambda *_, e=exc: (_ for _ in ()).throw(e))
+
+        class InterruptDict(dict):
+            def items(self):
+                raise KeyboardInterrupt("encoding interrupted")
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_check(at=130, collect=True, maintenance=InterruptDict(SAMPLE))
+        self.assertNotIn("maintenance", self.cols())
+        self.assertEqual(self.rows("SELECT outcome, finished_at FROM landing_decisions ORDER BY rowid"),
+                         [("fail", 30.0), ("short", 60.0), ("pass", 70.0), ("pass", 100.0), ("pass", 150.0)])
+
+    def test_bad_marks_and_bad_records_keep_verdict_without_second_read_or_migration(self):
+        reads, real_mark, circular = [], landing_history._checks_mark, {}
+        circular["self"] = circular
+        bad_marks = ([], [0, 1], [False], [0.0], [0, None], {0: 1})
+        bad_records = (None, [], "{}", 123, True, {"x": float("nan")}, {"x": float("inf")},
+                       {"x": float("-inf")}, {"x": object()}, circular)
+        with patch.object(landing_history, "_checks_mark",
+                          side_effect=lambda: (reads.append(1), real_mark())[1]):
+            for idx, marks in enumerate(bad_marks):
+                self.run_check(at=10 + idx, collect=True, marks=marks)
+            for idx, record in enumerate(bad_records):
+                self.run_check(at=100 + idx, collect=True, maintenance=record)
+        self.assertEqual(len(reads), len(bad_marks) + len(bad_records))
+        self.assertNotIn("maintenance", self.cols())
+        outcomes = [r[0] for r in self.rows("SELECT outcome FROM landing_decisions ORDER BY rowid")]
+        self.assertEqual(outcomes, ["pass", "pass", "pass", "pass", None, "pass"] + ["pass"] * len(bad_records))
+
+    def test_changed_bounds_missing_boundaries_and_replaced_rows_skip_maintenance(self):
+        real_mark, connect = landing_history._checks_mark, history._connect
+        for bump_on in (1, 2):
+            seen = [0]
+            def bumped(_bump=bump_on, _seen=seen):
+                _seen[0] += 1
+                if _seen[0] == _bump:
+                    self.add_check()
+                return real_mark()
+            with patch.object(landing_history, "_checks_mark", side_effect=bumped):
+                self.run_check(at=10 * bump_on, collect=True)
+        with patch.object(history, "_connect", side_effect=lambda *a, **kw: (
+                (_ for _ in ()).throw(sqlite3.OperationalError("locked"))
+                if kw.get("readonly") else connect(*a, **kw))):
+            self.run_check(at=30, collect=True)
+        with patch.object(landing_history, "_checks_mark", side_effect=[real_mark(), None]):
+            self.run_check(at=40, collect=True)
+        def delete_row(*_):
+            with self.db() as db, db:
+                db.execute("DELETE FROM landing_decisions WHERE rowid=(SELECT MAX(rowid) FROM landing_decisions)")
+        with patch.object(landing_history, "_checks_mark", side_effect=[real_mark()]) as mark:
+            self.run_check(at=50, collect=True, body=delete_row)
+            self.assertEqual(mark.call_count, 1)
+        self.assertNotIn("maintenance", self.cols())
+
+        self.run_check(at=60, collect=True)
+        real_record = landing_history._record_maintenance
+        mutations = (
+            "line='other'", "run_id='other'", "tree_sha='other'", "head_sha='other'",
+            "members='[\"other\"]'", "batch_size=9", "decision='narrow'", "started_at=999",
+            "finished_at=999", "outcome='fail'", "after_check=999", "through_check=999",
+            "after_check=NULL", "through_check=NULL", "maintenance='{\"kept\":1}'")
+        for idx, stmt in enumerate(mutations):
+            def tampered(db, *args, _stmt=stmt):
+                db.execute(f"UPDATE landing_decisions SET {_stmt} WHERE rowid=?", (args[1],))
+                real_record(db, *args)
+            with patch.object(landing_history, "_record_maintenance", side_effect=tampered):
+                self.run_check(at=100 + idx, collect=True)
+        kept = self.rows("SELECT maintenance FROM landing_decisions ORDER BY rowid")[-len(mutations):]
+        self.assertEqual(kept, [(None,)] * (len(mutations) - 1) + [('{"kept":1}',)])
+
+    def test_failed_optional_writes_retain_committed_verdict(self):
+        real_record, errors = landing_history._record_maintenance, []
+
+        def full(db, *args):
+            db.execute(f"PRAGMA max_page_count={db.execute('PRAGMA page_count').fetchone()[0]}")
+            try:
+                real_record(db, *args)
+            except sqlite3.Error as exc:
+                errors.append(exc.sqlite_errorcode)
+                raise
+
+        with patch.object(landing_history, "_record_maintenance", side_effect=full):
+            self.run_check(at=10, collect=True, maintenance={"big": "x" * 1000000})
+        self.assertEqual(errors, [sqlite3.SQLITE_FULL])
+        with patch.object(landing_history, "_record_maintenance", side_effect=RuntimeError("boom")):
+            self.run_check(at=40, collect=True)
+        self.assertEqual(
+            self.rows("SELECT decision, outcome, started_at, finished_at, maintenance "
+                      "FROM landing_decisions ORDER BY rowid"),
+            [("check", "pass", 10.0, 30.0, None), ("check", "pass", 40.0, 60.0, None)])
+
+
+if __name__ == "__main__":
+    unittest.main()
