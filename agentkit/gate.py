@@ -1082,6 +1082,12 @@ class _Pieces:
             self.cond.notify_all()
         self.give(turn)
 
+    def stop(self):
+        """Start none of those still waiting; those started end as they would (`done`)."""
+        with self.cond:
+            self.waiting = []
+            self.cond.notify_all()
+
 
 class _GateHold:
     """Held turns: the open slot files and those this thread locked.
@@ -2136,7 +2142,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
     try:
         with _record(kwargs["cwd"]) as (project, times):
             return _run_suite(command, limit, project=project, times=times, confirmed=reds,
-                              flaky=flakes, checked=checked, known=known, **kwargs)
+                              flaky=flakes, checked=checked, known=known, blamed=blamed, **kwargs)
     finally:
         if confirmed is not None:
             confirmed.update(reds)
@@ -2149,7 +2155,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), chosen=(), **kwargs):
+              known=(), chosen=(), blamed=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -2196,6 +2202,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     one's `cpu_seconds`, its pieces' rows' together.
     A helper red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
+    With `blamed`, a landing's check, a local piece's named tests failing again alone on the turn
+    a waiting piece would take, its runner ending them, settle the suite red: no waiting piece
+    starts after, those started end as they would, and the output names those never started,
+    which leave no exit, row or pace.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -2508,7 +2518,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 @stops_all
                 def repeat(shard, tests, turn):
                     try:
-                        return attempt(shard, tests, turn=turn, speculative=True)
+                        result = attempt(shard, tests, turn=turn, speculative=True)
+                        # Irreversible: the piece is red whatever its siblings end in, so this
+                        # landing check cannot pass and no piece waiting starts; a round's check
+                        # runs them all, for its fixer to see every failure.
+                        if (blamed and result and result[0] and ran_to_end(result[0])
+                                and not cancel.is_set()):
+                            pieces_left.stop()
+                        return result
                     finally:
                         pieces_left.give(turn)
 
@@ -2895,19 +2912,23 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # Later named reds keep their helper output.
             alones.update((f"{index + 1}/{count}", None) for index in named if index not in retried)
-            ours = [index for index in range(count) if index not in named or index in retried]
+            # never started, a red confirmed alone settling a landing's check (`repeat`)
+            unrun = [index for index, result in enumerate(results) if result is None]
+            ours = [index for index in range(count)
+                    if index not in unrun and (index not in named or index in retried)]
             # Stopped for silence or killed for memory beside its siblings, a piece goes again
             # alone, after them: its first go may have lacked what they used.
             last = [index for index in ours if f"{index + 1}/{count}" in silenced | starved]
             go_again([index for index in ours if index not in last])
             for index in last:
                 go_again([index])
+            started = {f"{index}/{count}": result
+                       for index, result in enumerate(results, 1) if result}
             # The shares rest on how many ended red, known only now, reruns included.
-            reds = sum(1 for code, *_ in results if code)
-            red_share, share = shares(reds, count - reds + len(flakes))
+            reds = sum(1 for code, *_ in started.values() if code)
+            red_share, share = shares(reds, len(started) - reds + len(flakes))
             flakes = [flaky_text(record, share) for record in flakes]
-            for index, (code, piece, killed, _, _) in enumerate(results, 1):
-                shard = f"{index}/{count}"
+            for shard, (code, piece, killed, _, _) in started.items():
                 text = turns.cut_file(piece, 0, run_dir or activity.parent,
                                       f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
                                       red_share if code else share)
@@ -2918,18 +2939,22 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 # Existing failure diagnostics read the last output; leave a red piece last.
                 (red if code else chunks).append(f"--- AK_SHARD={shard} ---\n"
                     f"[{ended}]\n{text}".rstrip())
-            if not any(where) and not any(killed for _, _, killed, _, _ in results):
+            if not any(where) and not unrun and not any(
+                    killed for _, _, killed, _, _ in started.values()):
                 measure.paced(path, count)
             measure.overflowed(path, mem)
+            if unrun:
+                chunks.append(f"not started, AK_SHARD={pieces_left.early + 1}/{count}'s failed "
+                              "tests having failed again alone: "
+                              + " ".join(f"AK_SHARD={index + 1}/{count}" for index in unrun))
             text = "\n\n".join(chunks + red + flakes)
             output.write(("\n" + text + "\n").encode())
             output.flush()
             if pieces is not None:
-                for index, (code, _, killed, _, _) in enumerate(results, 1):
-                    share = f"{index}/{count}"
+                for share, (code, _, killed, _, _) in started.items():
                     pieces[share] = None if killed else OUT_OF_MEMORY if share in starved else code
-            return next((code for code, *_ in results if code), 0), text, any(
-                killed for _, _, killed, _, _ in results)
+            return next((code for code, *_ in started.values() if code), 0), text, any(
+                killed for _, _, killed, _, _ in started.values())
 
 
 def _running_commands(pid):

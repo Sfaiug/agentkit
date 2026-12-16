@@ -288,7 +288,8 @@ class SuitePieces(unittest.TestCase):
                     self.assertTrue(ok, text)
                     self.assertEqual(text.count("--- AK_SHARD="), count * (2 - bool(turn)))
 
-    def local_split(self, repeat=1, *, first=1, known=(), names=True, last=False, asks=None):
+    def local_split(self, repeat=1, *, first=1, known=(), names=True, last=False, asks=None,
+                    blamed=False):
         # Two turns, no more available. The second stays occupied until we see what
         # took the first one's place, even on a gate that just starts piece three.
         sibling, release = threading.Event(), threading.Event()
@@ -344,7 +345,7 @@ class SuitePieces(unittest.TestCase):
             code, text, killed = gate.run_suite(
                 SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
                 output=BytesIO(), raw=self.raw, pieces=self.pieces, confirmed=self.confirmed,
-                flaky=self.flaky, known=known,
+                flaky=self.flaky, known=known, blamed=blamed,
                 on_timeout=lambda why, pid: self.fail(f"discarded stop reported: {why} {pid}"))
         self.assertFalse(killed, text)
         # Only the early repeat takes a turn among the named retries.
@@ -391,6 +392,17 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(self.confirmed, {})
                 self.assertEqual(self.flaky, ["a"])
                 self.assertIn("original failure", text)
+
+    def test_a_landing_check_starts_every_piece_unless_its_early_go_confirms_a_red(self):
+        launch = BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")
+        # passing alone, or confirming nothing, as `test_an_inconclusive_early_attempt_...`
+        for repeat in (0, -15, 143, 126, "wrong", launch, "silence", gate.SUITE_BUSY):
+            with self.subTest(repeat=repeat), patch.object(gate, "busy_turn", return_value=0):
+                self.assertEqual(self.local_split(repeat, blamed=True)[0], 0)
+                self.assertEqual(self.calls[2], "alone")
+        # beside the target's own known red no early go runs, so its red waits for every piece
+        code, text = self.local_split(known=["other"], blamed=True)
+        self.assertEqual((code, self.confirmed, self.calls[2]), (1, {"1/4": ["a"]}, "3/4"), text)
 
     def test_only_one_repeat_gets_a_turn_ahead_of_waiting_pieces(self):
         # Another suite holds the second turn for the entire split.
