@@ -133,24 +133,17 @@ function titleSync(ctx) {
   return run;
 }
 
-// The question forms open in the session the receipt names, as OpenCode 2.4.6 lists them
+// The question forms open in each session the receipt has named, as OpenCode 2.4.6 lists them
 // (`ctx.session.form.list`), published in the receipt for opencode.card as `forms.json`:
-// {sessionID, forms: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
+// {sessionID: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
 // The live list is the one truth: an interrupt leaves opencode.db's question part running.
-// One read at a time, so an earlier session's slow read never lands after a later one's, and
-// only the launch's own server writes: a nested OpenCode inherits the receipt, never the claim.
+// Each session keeps its own list, so a slow read of one the seat left never erases another's,
+// and reads go one at a time, so a slow one never lands after a later read of its session.
 // A failed read writes nothing, as an unread list is no evidence that none is open.
 function formSync(ctx) {
-  try {
-    if (!RECEIPT) throw new Error("no receipt");
-    writeFileSync(join(RECEIPT, "forms-writer"), String(process.pid), { flag: "wx" });
-  } catch {
-    return async () => {};
-  }
+  if (!claimed()) return async () => {};
   let busy = false;
   let queued = false;
-  let seen = new Map();
-  let last = "";
   return async function run() {
     if (busy) {
       queued = true;
@@ -160,16 +153,23 @@ function formSync(ctx) {
     try {
       const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
       if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
-      const forms = (await ctx.session.form.list({ sessionID })).map((form) => ({
+      const listed = await ctx.session.form.list({ sessionID });
+      const file = join(RECEIPT, "forms.json");
+      let known;
+      try {
+        known = JSON.parse(readFileSync(file, "utf8"));
+      } catch {
+        known = {};   // none published yet
+      }
+      const was = JSON.stringify(known);
+      const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
+      known[sessionID] = listed.map((form) => ({
         id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
         text: form.fields?.find((field) => typeof field?.description === "string"
           && field.description.trim())?.description ?? "" }));
-      seen = new Map(forms.map((form) => [form.id, form.at]));
-      const text = JSON.stringify({ sessionID, forms });
-      if (text === last) return;
-      writeFileSync(join(RECEIPT, "forms.next"), text);
-      renameSync(join(RECEIPT, "forms.next"), join(RECEIPT, "forms.json"));
-      last = text;
+      if (JSON.stringify(known) === was) return;
+      writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
+      renameSync(join(RECEIPT, "forms.next"), file);
     } catch {
       // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
     } finally {
@@ -180,6 +180,24 @@ function formSync(ctx) {
       }
     }
   };
+}
+
+// Whether this process writes the launch's form list: its first setup claims it, the plugin set
+// up again in that server (a config reload) finds its own claim, and a nested OpenCode, which
+// inherits the receipt, finds another's.
+function claimed() {
+  if (!RECEIPT) return false;
+  const claim = join(RECEIPT, "forms-writer");
+  try {
+    writeFileSync(claim, String(process.pid), { flag: "wx" });
+  } catch {
+    // Claimed already, by this process or another.
+  }
+  try {
+    return readFileSync(claim, "utf8") === String(process.pid);
+  } catch {
+    return false;
+  }
 }
 
 // Whether the applied file already confirms this request on this session: the shape

@@ -36,6 +36,7 @@ OPEN = [(SESSION, "user", 10_000_000, {"text": "Pick."}, ()),
         (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part(),))]
 # The real plugin on a fake OpenCode: each stdin line sets the clock and the open forms listed
 # per session ("held" answers once a later line releases it), then ticks or sends an event.
+# A config reload has set the plugin up again in the same server before the first line.
 FORMS = r"""
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -43,7 +44,7 @@ const seat = (await import(pathToFileURL(process.argv[1]).href)).default;
 let lists = {}, held, tick;
 globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
 console.log = () => {};
-await seat.setup({ session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
+const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
   lists[sessionID] === "held" ? new Promise((resolve) => { held = resolve; }) : lists[sessionID] ?? [] } },
   event: { async *subscribe() {
     for await (const line of createInterface({ input: process.stdin })) {
@@ -51,12 +52,14 @@ await seat.setup({ session: { get: async () => ({}), form: { list: async ({ sess
       Date.now = () => step.now * 1000;
       lists = { ...lists, ...step.lists };
       if (step.release) held(step.release);
-      if (step.tick) await tick();
+      if (step.tick) void tick();
       if (step.event) yield step.event;
       await new Promise(setImmediate);
       process.stdout.write("ok\n");
     }
-  } } });
+  } } };
+(await seat.setup({ ...ctx, event: { async *subscribe() {} } }))();
+await seat.setup(ctx);
 """
 
 
@@ -221,6 +224,8 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")    # no list yet: opencode.db's part
         created = lambda fid, question, sid=SESSION: {"type": "form.created", "data": {"form": form(fid, question, sid)}}
         settled = lambda how, sid=SESSION: {"type": "form." + how, "data": {"sessionID": sid}}
+        receipt = opencode.path_for(config.session_record(SEAT)) / "session"
+        follow = lambda sid: (config.update_session(SEAT, conversation=sid), receipt.write_text(sid))
         with subprocess.Popen(plugin, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as node:
             watchdog = threading.Timer(60, node.kill)
             watchdog.start()
@@ -252,19 +257,26 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             # Another conversation's form is not this seat's to answer.
             other = form("frm_other", "Which tab?", OTHER)
             self.assertEqual(step(lists={OTHER: [other]}, event=created("frm_other", "Which tab?", OTHER)), mine)
-            # The seat moves on while its old session's read is slow, and that read lands first.
-            self.assertEqual(step(lists={SESSION: "held"}, event=settled("replied")), mine)
-            config.update_session(SEAT, conversation=OTHER)
-            (opencode.path_for(config.session_record(SEAT)) / "session").write_text(OTHER)
-            self.assertEqual(step(tick=True)[:3], ("working", "", None))
-            self.assertEqual(step(release=[]), ("needs you", "Which tab?", ["frm_other"], self.now - 0.5))
-            # A refused read and a nested OpenCode, which inherits the receipt, change nothing.
-            self.assertEqual(step(lists={OTHER: {}}, tick=True)[:3], ("needs you", "Which tab?", ["frm_other"]))
-            nested = subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "tick": True}) + "\n",
-                                    capture_output=True, text=True, timeout=30)
+            # The seat follows OTHER, back, and OTHER again while SESSION's read is slow: that read lands
+            # late, a refused read of OTHER publishes nothing, and OTHER's form keeps its first sight.
+            follow(OTHER)
+            theirs = ("needs you", "Which tab?", ["frm_other"], self.now + 0.5)
+            self.assertEqual(step(tick=True), theirs)
+            follow(SESSION)
+            self.assertEqual(step(lists={SESSION: "held"}, tick=True), mine)
+            follow(OTHER)
+            self.assertEqual(step(lists={OTHER: {}}, tick=True), theirs)
+            self.assertEqual(step(release=[]), theirs)
+            self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
+            # Reads of one session land in order: a slow one that saw the form never follows the reply.
+            step(lists={OTHER: "held"}, tick=True)
+            step(lists={OTHER: []}, event=settled("replied", OTHER))
+            self.assertEqual(step(release=[other])[:3], ("working", "", None))
+            # A nested OpenCode inherits the receipt, never the claim.
+            nested = subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "lists": {OTHER: [other]},
+                                    "tick": True}) + "\n", capture_output=True, text=True, timeout=30)
             self.assertEqual(nested.stdout, "ok\n", nested.stderr)
-            self.assertEqual(self.look(CLIPPED)["word"], "needs you")
-            self.assertEqual(step(lists={OTHER: []}, event=settled("replied", OTHER))[:3], ("working", "", None))
+            self.assertEqual(self.look(CLIPPED)["word"], "working")
 
     def test_inline_parts_without_session_part_table_read_needs_you(self):
         self.write_hook("UserPromptSubmit", at=10_000.0)

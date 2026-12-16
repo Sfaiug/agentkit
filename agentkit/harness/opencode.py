@@ -783,16 +783,15 @@ def answers(record, cwd, conversation):
 def card(record, cwd, conversation):
     """The question forms open in that session, as the current asking fact adapters/opencode.toml
     declares: the first one's question, when the plugin first saw it, and every open form's id in
-    OpenCode's order; or None.  The launch's plugin publishes OpenCode's own list (hooks/opencode-
-    seat `formSync`), so a question part opencode.db still shows running after an interrupt is
-    none.  A launch that publishes no list reads that part, in the session's latest turn row
-    (ignoring parts from before `launched`)."""
+    OpenCode's order; or None.  The launch's plugin publishes OpenCode's own list per session
+    (hooks/opencode-seat `formSync`), so a question part opencode.db still shows running after an
+    interrupt is none, and so is one in a session it has not read yet.  A launch that publishes no
+    list reads that part, in the session's latest turn row (ignoring parts from before `launched`)."""
     try:
-        listed = json.loads((path_for(record) / "forms.json").read_bytes())
-        forms = listed["forms"] if listed["sessionID"] == conversation else []
+        forms = json.loads((path_for(record) / "forms.json").read_bytes()).get(conversation)
         return {"event": "Question", "kind": "", "text": forms[0]["text"], "at": forms[0]["at"],
                 "question_ids": [form["id"] for form in forms]} if forms else None
-    except (FileNotFoundError, TypeError, ValueError, LookupError):
+    except (FileNotFoundError, AttributeError, TypeError, ValueError, LookupError):
         pass    # no receipt, or no list in it: an OpenCode or plugin from before forms
     from . import moment, seconds
     launched = moment(record.get("launched")) if isinstance(record, dict) else None
