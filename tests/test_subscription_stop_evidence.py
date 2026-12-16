@@ -99,10 +99,9 @@ class SubscriptionStopEvidence(unittest.TestCase):
                                   fact.get("error"), fact.get("holds")),
                                  (seat, "StopFailure", kind, BILLING, "billing_error", holds))
                 state, named = watch.hook_state("claude", fact)[:2]
-                self.assertEqual(state, "working" if kind == "background" else "at_prompt")
+                self.assertEqual(state, "at_prompt")
                 self.assertIn(named, watch.marked_events("claude", "failed"))
-                self.assertEqual(named in watch.marked_events("claude", "background"),
-                                 kind == "background")
+                self.assertNotIn(named, watch.marked_events("claude", "background"))
 
     def test_message_shapes_and_optional_error_type(self):
         cases = (

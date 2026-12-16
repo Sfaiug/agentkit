@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
 from agentkit import config, watch
@@ -109,6 +110,15 @@ class Heard(Sandbox):
         turn = self.hook("UserPromptSubmit", prompt="Go on.")
         self.assertEqual(self.hook("PreCompact", trigger="auto", custom_instructions=None), turn)
         self.assertEqual(self.hook("PostCompact", trigger="auto", compact_summary="..."), turn)
+        # /compact after a failed turn with a running subagent still blocks delivery
+        failed = self.hook("StopFailure", error="server_error",
+                           last_assistant_message="API Error: 529 Overloaded",
+                           background_tasks=[{"id": "job", "type": "subagent", "status": "running"}])
+        self.assertEqual((failed["event"], failed["kind"]), ("StopFailure", "background"))
+        began = self.hook("PreCompact", trigger="manual", custom_instructions=None)
+        self.assertEqual((began["event"], began["kind"]), ("PreCompact", "manual"))
+        with patch.object(watch, "pane_text", return_value=pane("compacting")):
+            self.assertFalse(watch.quiet_prompt({"name": SEAT, "created": 0}, SEAT, config.load()))
 
     def test_claude_compacting_an_idle_seat_leaves_it_at_its_prompt(self):
         # 2.1.292 also compacts a quiet seat itself ("Compacted while idle"), with no turn and no

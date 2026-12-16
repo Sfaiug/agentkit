@@ -9,6 +9,7 @@ what it writes down is the fact `watch.classify` reads beside the pane.
 import json
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from test_grokbuild import FIX, NOW, REPO, GrokSandbox
 from agentkit import config, watch
@@ -93,9 +94,14 @@ class SeatStates(GrokSandbox):
                 self.assertEqual(watch.hook_state("grokbuild", dict(stop, kind=kind))[0], state)
         failed = dict(stop, event="StopFailure")
         self.assertEqual(watch.hook_state("grokbuild", failed)[:2],
-                         ("working", "StopFailure/background"))
+                         ("at_prompt", "StopFailure/background"))
         self.assertIn("StopFailure/background", watch.marked_events("grokbuild", "failed"))
-        self.assertIn("StopFailure/background", watch.marked_events("grokbuild", "background"))
+        self.assertNotIn("StopFailure/background", watch.marked_events("grokbuild", "background"))
+        # /compact after a background StopFailure still blocks automatic delivery
+        self.heard({**FAILED, "backgroundTasks": [{"id": "job", "type": "subagent", "status": "running"}]})
+        compacting = (FIX / "grokbuild-compacting-pane.txt").read_text(encoding="utf-8")
+        with patch.object(watch, "pane_text", return_value=compacting):
+            self.assertFalse(watch.quiet_prompt({"name": "atoll", "created": 0}, "atoll", config.load()))
 
     def test_the_draft_is_the_composer_s_own_text(self):
         # under the first Esc's own key hint, and under a slash command's dropdown, a picker
