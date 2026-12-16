@@ -10104,9 +10104,11 @@ def after_merge_checks(state, dry_run, log, now=None):
     def _save():
         try:
             save_state(state)
+            return True
         except (config.Error, OSError, ValueError, AttributeError, KeyError,
                 TypeError) as exc:
             log(f"WARN could not record the after-merge mark: {exc}")
+            return False
 
     def _when(value):
         return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -10288,7 +10290,8 @@ def after_merge_checks(state, dry_run, log, now=None):
                 # told at its next prompt, past the window its merge leaves meanwhile
                 episodes[key] = {"pending": pending}
                 release_history.accept(state, pending, run_record.read_state(run_dir), _at())
-                _save()
+                if not _save():
+                    continue  # The run's failed probe is still the only durable evidence.
         check = pending.get("check")
         target = pending.get("target") or "main"
         if dry_run:

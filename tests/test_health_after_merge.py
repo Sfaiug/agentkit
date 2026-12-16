@@ -445,13 +445,18 @@ class HealthAfterMerge(unittest.TestCase):
 
     def test_expired_failure_waits_for_a_seat_without_losing_evidence(self):
         sha = self.declare("echo deployment missing; exit 1")
-        self.merged(sha, age=watch.AFTER_MERGE_WINDOW - 1)
+        directory = self.merged(sha, age=watch.AFTER_MERGE_WINDOW - 1)
         self.tick()
         self.rows = []
+        with patch.object(watch, "save_state", side_effect=OSError("disk full")):
+            self.tick(now=NOW + 1)
+        self.state = watch.load_state()
+        self.assertIn("health", record.read_state(directory))
         self.tick(now=NOW + 2)
+        self.state = watch.load_state()
         key = watch.after_merge_repo(PR)[3]
         self.assertIn("deployment missing", self.state["after_merge"][key]["pending"]["line"])
-        self.state = watch.load_state()
+        self.assertNotIn("health", record.read_state(directory))
         self.tick(now=NOW + 3)
         self.assertEqual(self.lines, [])
         self.rows = [{"name": SEAT, "created": 100, "exited": False}]
