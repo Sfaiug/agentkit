@@ -28,7 +28,8 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.stack.enter_context(patch.object(usage.time, "localtime", side_effect=time.gmtime))
         self.cfg["providers"]["acme"] = {"mode": "subscription"}
         self.cfg["models"]["alpha"] = {"harness": "fake", "model": "acme-alpha-1",
-                                       "effort": "high", "provider": "acme"}
+                                       "effort": "high", "provider": "acme",
+                                       "meter": "weekly_scoped"}
         self.cfg["models"]["beta"] = {"harness": "fake", "model": "acme-beta-1",
                                       "effort": "high", "provider": "acme"}
         self.plugin = SimpleNamespace(
@@ -67,7 +68,9 @@ class SubscriptionMeasuredWindows(Sandbox):
             self.meter("weekly_scoped", 30, scope="Alpha"),
         ], "error": None}, NOW))
         self.assertEqual([m["used"] for m in usage.display_reading(first, NOW)["meters"]], [96, 30])
-        self.assertIn("Acme: Alpha 70% left", self.rendered(first, NOW))
+        shown = self.rendered(first, NOW)
+        self.assertIn("Acme: Alpha 70% left", shown)
+        self.assertIn("weekly_scoped 70% left", shown)
 
         # 429 keeps the old 4%-left week for scheduling, but hides all display windows.
         failed = self.roundtrip(usage._kept(
@@ -80,7 +83,9 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.assertIsNone(usage.provider_budget(failed, NOW + 60)[1])
         self.assertEqual(view["meters"], [])
         self.assertEqual(usage.as_of(view, NOW + 3600), "")
-        self.assertNotIn("Acme: Alpha", self.rendered(failed, NOW + 60))
+        failed_shown = self.rendered(failed, NOW + 60)
+        self.assertNotIn("Acme: Alpha", failed_shown)
+        self.assertNotIn("weekly_scoped 70% left", failed_shown)
 
         # Confirmed logout keeps scheduler meters and yields no display windows.
         logged_out = self.roundtrip(usage._kept(
@@ -93,7 +98,9 @@ class SubscriptionMeasuredWindows(Sandbox):
         out_view = usage.display_reading(logged_out, NOW + 120)
         self.assertEqual(out_view["meters"], [])
         self.assertIs(out_view["logged_in"], False)
-        self.assertNotIn("Acme: Alpha", self.rendered(logged_out, NOW + 120))
+        out_shown = self.rendered(logged_out, NOW + 120)
+        self.assertNotIn("Acme: Alpha", out_shown)
+        self.assertNotIn("weekly_scoped 70% left", out_shown)
 
         # A successful refresh returns new measurements immediately.
         refreshed = self.roundtrip(usage._kept(
@@ -151,8 +158,11 @@ class SubscriptionMeasuredWindows(Sandbox):
         aged_view = usage.display_reading(aged, at)
         self.assertEqual([m["name"] for m in aged_view["meters"]], ["session"])
         self.assertEqual(usage._taken(aged_view), cached_at)
-        self.assertEqual(usage.as_of(aged_view, at),
-                         time.strftime("as of %H:%M", time.gmtime(cached_at)))
+        expected_as_of = time.strftime("as of %H:%M", time.gmtime(cached_at))
+        self.assertEqual(usage.as_of(aged_view, at), expected_as_of)
+        aged_shown = terminal.plain(self.rendered(aged, at))
+        self.assertIn(f"note: Acme {expected_as_of}", aged_shown)
+        self.assertNotIn("weekly_scoped", aged_shown)
 
         # Undated adapter cache stays undated instead of inheriting the retained week's age.
         undated = self.roundtrip(usage._kept(cached, self.ask({"meters": [
@@ -214,6 +224,19 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.assertNotIn("Acme: Alpha", after_shown)
         self.assertNotIn("Acme: Beta", after_shown)
         self.assertNotIn("Acme: Gamma", after_shown)
+
+    def test_recorded_turn_refusal_leaves_probe_week_unretained(self):
+        probed = self.roundtrip(self.ask({"meters": [
+            self.meter("weekly_all", 64, WEEK, resets_at=NOW + WEEK),
+        ], "error": None}, NOW))
+        self.plugin.usage_recorded = lambda state, at: [
+            self.meter("quota", 100, SESSION, resets_at=NOW + 120)]
+        usage._store(self.cfg, {"acme": probed}, NOW + 60)
+        stored = usage._cached_provider("acme")
+        self.assertEqual([m["name"] for m in stored["meters"]], ["quota", "weekly_all"])
+        self.assertFalse(stored["meters"][1].get("retained"))
+        self.assertEqual([m["name"] for m in usage.display_reading(stored, NOW + 121)["meters"]],
+                         ["weekly_all"])
 
 
 if __name__ == "__main__":

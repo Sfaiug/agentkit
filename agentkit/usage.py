@@ -370,7 +370,7 @@ def _kept(cached, fresh, now):
     if "plan" not in fresh and "plan" in cached:
         fresh = {**fresh, "plan": cached["plan"]}
     if fresh.get("meters") or fresh.get("none"):
-        meters = _beside(cached.get("meters"), fresh.get("meters"), now)
+        meters = _beside(cached.get("meters"), fresh.get("meters"), now, mark_retained=True)
         if meters is fresh.get("meters"):
             return fresh
         asked = {name: at for name, at in _meter_asked(cached).items()
@@ -395,20 +395,21 @@ def _kept(cached, fresh, now):
             "stale_since": now if since is None else since}
 
 
-def _beside(old, new, now):
+def _beside(old, new, now, *, mark_retained=False):
     """`new`, and where every meter of it is spent, each of `old` in a window it does not name.
 
     An answer that is all spent is a refusal: it says when the window it hit opens again and
     nothing about the others.  So the week a 5-hour refusal leaves out keeps the reading it
-    had, marked `retained` so display can hide what this probe did not measure while scheduling
-    still reads it; an answer with any room in it is a whole reading and replaces all of `old`.
-    Windows are told apart by their length, because a refusal names its meter in its own words,
-    not always the name its reading gives that window.
+    had, marked `retained` when a probe merge (`_kept`) keeps it so display can hide what that
+    probe did not measure while scheduling still reads it; an answer with any room in it is a
+    whole reading and replaces all of `old`.  Windows are told apart by their length, because
+    a refusal names its meter in its own words, not always the name its reading gives that
+    window.
     """
     if not new or any(m["used"] < 100 for m in new):
         return new
     named = {m.get("window_secs") for m in new}
-    kept = [{**m, "retained": True} for m in old or []
+    kept = [{**m, "retained": True} if mark_retained else m for m in old or []
             if isinstance(m, dict) and _number(m.get("used")) is not None
             and m.get("window_secs") not in named and not _past(m, now)]
     return new + kept if kept else new
@@ -2763,7 +2764,7 @@ def render(cfg, providers, order, *, repo=None):
                     for part in wrapped:
                         lines.append(" " * pad_width + part)
     for name, prov in providers.items():
-        split = _split_week(cfg, name, prov)
+        split = _split_week(cfg, name, display_reading(prov, now))
         if split is None:
             continue
         scoped, gap = split["scoped"], split["gap"]
@@ -2790,8 +2791,9 @@ def render(cfg, providers, order, *, repo=None):
     # own words -- while a meter of it remains; a probe the endpoint would not answer says
     # nothing about that at all
     for name, _, prov, _ in _accounts(cfg, providers):
-        note = as_of(prov, now)
-        meters = prov.get("meters") or []
+        shown = display_reading(prov, now) if "measured_at" in prov else prov
+        note = as_of(shown, now)
+        meters = shown.get("meters") or []
         if note and any(not _past(meter, now) for meter in meters):
             lines.append(terminal.styled(f"note: {name} {note}", "dim"))
     # a reset the owner spent, for as long as the meters it went and re-read stay cached
