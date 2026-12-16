@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import menu, terminal
@@ -54,6 +54,40 @@ class MeterRefreshDuringClick(unittest.TestCase):
         click = self.read(RELEASE)
         self.assertEqual(click.name, "click")
         self.assertEqual(terminal.under(click, self.spots).what, ("usage", 2))
+
+    def test_a_click_read_while_a_digit_waits_follows_the_login_after_the_seat_closes(self):
+        seats = [{"name": f"fix-api-{i}"} for i in range(1, 11)]
+        live = Mock()
+        live.heard.return_value = []
+
+        def watch(last):
+            last[0] = seats
+        live.watch = watch
+
+        def draw(cfg, found, keys, page, cursor, drawn, **_kw):
+            self.draw(*cfg["rows"])
+            drawn.update(spots=self.spots, cursor=cursor, pointing=False, order=[])
+            return 0, 1
+
+        def open_seat(cfg, seat, *args, **_kw):
+            self.assertEqual(seat, seats[0])
+            live.cfg = {"rows": after}
+
+        def open_subscription(cfg, keyboard, number):
+            opened.append(cfg["rows"][number - 1])
+
+        with patch.multiple(menu, Live=lambda cfg: live, draw=draw, open_session=open_seat,
+                            config_subscriptions=open_subscription, usage_rows=lambda cfg: cfg["rows"],
+                            moving=lambda *a, **k: self.read()), \
+                patch.multiple(terminal, Keyboard=Mock, sense=lambda: None, follow=lambda **k: False), \
+                patch.object(menu.orch, "job_notices", return_value=[]):
+            for after, expected in [([ACME, DEMO], []), ([ACME, DEMO, EXAMPLE], [EXAMPLE])]:
+                with self.subTest(after=after):
+                    opened = []
+                    live.cfg = {"rows": [ACME, EXAMPLE, DEMO]}
+                    os.write(self.write, b"1" + PRESS + RELEASE + test_menu_keys.ESC)
+                    self.assertEqual(menu.loop(live.cfg, dry_run=True), 0)
+                    self.assertEqual(opened, expected)
 
     def test_the_provider_matters_even_with_the_same_login_and_label(self):
         self.assertIsNone(self.read(PRESS))
