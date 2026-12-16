@@ -191,15 +191,17 @@ any = ["press enter to", "enter confirm"]
 newest = '(?i)press enter to|^enter confirm · '
 
 # A Plan-mode turn's question (`request_user_input`) waits in a dialog whose hint row is
-# `  tab to add notes | enter to submit answer | esc to interrupt`, the last part on a row of its
-# own in a narrow pane: before the working rule, which its `esc to interrupt` would match.  The
-# hint is read as drawn, at the bottom, so the words in a draft or a thread title are none.
+# `  tab to add notes | enter to submit answer | esc to interrupt`, wrapped at any ` | ` in a
+# narrow pane (0.177.4 at 30 columns: each part on a row of its own): before the working rule,
+# which its `esc to interrupt` would match.  The hint is read as drawn, at the bottom, so the
+# words in a draft or a thread title are none; the owner is shown the row saying how to answer,
+# never only how to interrupt the turn and drop the question.
 [[rule]]
 id = "asking.question"
 state = "asking"
-lines = 2
-row = '^  tab to add notes \| enter to submit answer\b'
-newest = '(?:^| \| )esc to interrupt$'
+lines = 3
+all = ["enter to submit answer"]
+rows = '^  tab to add notes(?: \| |\n  )enter to submit answer(?: \| |\n  )esc to interrupt\Z'
 
 # Questions a turn asked with `request_user_input_async` wait while it works on (0.177.4):
 # queued right over the composer, ruled on one terminal and not another, as `? 2 questions` over
