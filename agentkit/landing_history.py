@@ -206,11 +206,9 @@ def spend(db, line, repository, command, since, until):
         with closing(db.cursor()) as cursor:
             cursor.row_factory = None
             # No text reaches the caller's text_factory: numbers come as numbers or NULL, and text
-            # as the bytes SQLite holds, in the encoding a BLOB of known text shows. A bare SELECT
-            # would cast before SQLite reads which encoding the file holds.
-            (probe,), = cursor.execute("SELECT CAST('a' AS BLOB) FROM pragma_encoding")
+            # as the bytes SQLite holds, in the encoding each row's BLOB of known text shows.
             rows = cursor.execute(
-                "SELECT rowid, finished_at, "
+                "SELECT CAST('a' AS BLOB), rowid, finished_at, "
                 "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
                 "CASE typeof(after_check) WHEN 'integer' THEN after_check END, "
                 "CASE typeof(through_check) WHEN 'integer' THEN through_check END, "
@@ -223,9 +221,9 @@ def spend(db, line, repository, command, since, until):
     # Also a bound too large for SQLite, no table, or no column for a report yet.
     except (OverflowError, UnicodeEncodeError, sqlite3.Error):
         return {}
-    encoding = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}[probe]
     found, counted, roles = {}, 0, {}
-    for rowid, finished, started, after, through, *stored in rows:
+    for probe, rowid, finished, started, after, through, *stored in rows:
+        encoding = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}[probe]
         tree, head = (_text(raw, encoding) for raw in stored[:2])
         report = _parse_maintenance(stored[2], encoding, repository, suite, tree, head)
         if not (report and batch_replay._in_order(0, started, finished)

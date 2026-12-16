@@ -68,8 +68,11 @@ class SlowEvidence(Sandbox):
 
     def read(self, line="main", repository=REPO, command=CMD, since=0, until=10**6, *, path=None,
              text=str):
-        """spend on a read-only connection whose own factories it must leave as they were."""
+        """spend on a read-only connection that lets it read only landing_decisions, and whose own
+        factories it must leave as they were."""
         with closing(sqlite3.connect(f"{(path or self.path).as_uri()}?mode=ro", uri=True)) as db:
+            db.set_authorizer(lambda action, table, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ
+                              and table != "landing_decisions" else sqlite3.SQLITE_OK)
             db.row_factory, db.text_factory = named, text
             found = landing_history.spend(db, line, repository, command, since, until)
             self.assertEqual((db.row_factory, db.text_factory), (named, text))
