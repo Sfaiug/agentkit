@@ -216,18 +216,30 @@ class MimoExpiryAnswer(OpenCodeFixture):
                     else:
                         self.assertNotIn("expired", answer)
 
-        # Provider key fallback after a meterless browser detail with expired:false
-        # keeps expired:false when key omits it, and overwrites it when key confirms expiry.
+        # A later accepted key detail replaces expired: omitting or malformed drops any
+        # earlier browser false (with or without key meters); a rejected key detail keeps it.
         self.set_cli(None)
-        base = {k: v for k, v in self.detail_data.items() if k != "expired"}
-        self.reply("browser", {"planName": "Standard", "expired": False}, usage={"usage": {"items": []}})
-        self.answer("tokenPlan_usage", 200, self.usage_body)
-        self.answer("tokenPlan_detail", 200, json.dumps({"code": 0, "data": base}))
-        answer = self.reading()
-        self.assertIs(answer["expired"], False)
-        self.assertEqual(answer["plan"], "Standard")
-        self.assertEqual(len(answer["meters"]), 3)
-        self.assertNotIn("none", answer)
+        self.reply("browser", {**self.detail_data, "expired": False}, usage={"usage": {"items": []}})
+        for expiry in ({}, {"expired": "true"}):
+            for with_meters in (True, False):
+                with self.subTest(key_fallback=expiry, with_meters=with_meters):
+                    usage_val = payload["usage"] if with_meters else {"usage": {"items": []}}
+                    self.answer("tokenPlan_usage", 200, json.dumps({"code": 0, "data": usage_val}))
+                    key_detail = {"planName": "Pro Plus", "planCode": "pro_plus",
+                                  "currentPeriodEnd": self.detail_data["currentPeriodEnd"], **expiry}
+                    self.answer("tokenPlan_detail", 200, json.dumps({"code": 0, "data": key_detail}))
+                    answer = self.reading()
+                    self.assertNotIn("expired", answer)
+                    self.assertEqual(answer["plan"], "Pro Plus")
+                    self.assertEqual(len(answer["meters"]), 3 if with_meters else 0)
+                    self.assertEqual("none" in answer, not with_meters)
+
+        self.answer("tokenPlan_detail", 200, '{"code":0,"data":null}')
+        rejected_key = self.reading()
+        self.assertIs(rejected_key["expired"], False)
+        self.assertEqual(rejected_key["plan"], "Standard")
+        self.assertEqual(rejected_key["meters"], [])
+        self.assertIn("none", rejected_key)
 
         self.answer("tokenPlan_detail", 200, json.dumps({"code": 0, "data": {"expired": True}}))
         expired_answer = self.reading()
