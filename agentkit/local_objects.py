@@ -6,11 +6,11 @@ to ask for a missing object.
 """
 
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import re
-import selectors, signal, struct, time
+import select, signal, struct, time
 import subprocess
 import tempfile
 
@@ -90,95 +90,65 @@ def _idx_oids(path, expected, width):
 
 
 def _walk(repo, env, tip, targets, width):
-    remaining, found, child, emitted, unseen = set(targets), set(), {}, set(), set()
+    remaining, child, emitted, unseen = set(targets), {}, set(), set()
     deadline = time.monotonic() + gitcall.local_cap()
     args = ("git", "-c", "core.commitGraph=false", "rev-list", "--parents", tip, "--")
     # Stream lines so recent ancestors stop rev-list before buffering all history,
     # keeping stderr in scratch so it can never fill a pipe and block stdout.
-    with tempfile.TemporaryFile(dir=repo) as errfile, selectors.DefaultSelector() as selector:
+    with tempfile.TemporaryFile(dir=repo) as errfile:
         proc = subprocess.Popen(args, cwd=repo, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=errfile)
         eof = terminated = killed = False
-        fd = proc.stdout.fileno()
-        selector.register(fd, selectors.EVENT_READ)
+        poll = select.poll()
+        poll.register(proc.stdout, select.POLLIN)
         try:
             pending = b""
             while remaining:
                 wait = deadline - time.monotonic()
-                if wait <= 0 or not selector.select(wait):
+                if wait <= 0 or not poll.poll(wait * 1000):
                     return None
-                chunk = os.read(fd, 65536)
+                chunk = os.read(proc.stdout.fileno(), 65536)
                 if not chunk:
                     eof = not pending
                     break
                 *parts, pending = (pending + chunk).split(b"\n")
                 for raw in parts:
                     tokens = raw.decode("ascii").split(" ")
-                    if not tokens or not all(_oid(token, width) for token in tokens):
+                    if not tokens or not all(_oid(t, width) for t in tokens):
                         return None
                     commit, *parents = tokens
                     if commit in emitted or (commit != tip if not emitted else commit not in child):
                         return None
                     emitted.add(commit)
                     unseen.discard(commit)
-                    for parent in parents:
-                        if parent not in emitted:
-                            unseen.add(parent)
-                        if parent != tip:
-                            child.setdefault(parent, commit)
-                    if commit in remaining:
-                        remaining.remove(commit)
-                        found.add(commit)
-                        if not remaining:
-                            break
+                    for p in parents:
+                        if p not in emitted:
+                            unseen.add(p)
+                            child.setdefault(p, commit)
+                    remaining.discard(commit)
+                    if not remaining:
+                        break
         finally:
-            selector.unregister(fd)
             if eof:
-                proc.stdout.close()
-                try:
+                with suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    eof = False
+                eof = proc.poll() is not None
             if proc.poll() is None:
                 terminated = True
                 proc.terminate()
-                try:
+                with suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=gitcall.TOOL_GRACE)
-                except subprocess.TimeoutExpired:
+                if proc.poll() is None:
                     killed = True
                     proc.kill()
                     proc.wait()
             proc.stdout.close()
-        if errfile.seek(0, os.SEEK_END) or not emitted:
+        if errfile.seek(0, os.SEEK_END) or not emitted or (not eof and remaining):
             return None
-        if eof:
-            return (found, child) if proc.returncode == 0 and not unseen else None
-        if remaining:
-            return None
-        ok = (proc.returncode == 0
-              or (terminated and proc.returncode == -signal.SIGTERM)
+        ok = (proc.returncode == 0 and not unseen if eof else
+              proc.returncode == 0 or (terminated and proc.returncode == -signal.SIGTERM)
               or (killed and proc.returncode == -signal.SIGKILL))
-        return (found, child) if ok else None
-
-
-def _verified_edges(repo, env, pack_dir, tip, witness, child, width):
-    # Re-read witness parent edges solely from the verified pack (no alternates) so a
-    # concurrent repair between rev-list and pack-objects cannot admit a forged edge.
-    result = subprocess.run(
-        ["git", "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
-        cwd=repo, env={**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)},
-        input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"),
-        capture_output=True, timeout=gitcall.local_cap(),
-    )
-    if result.returncode or result.stderr or not result.stdout.endswith(b"\n"):
-        return False
-    parents = {}
-    for raw in result.stdout[:-1].split(b"\n"):
-        tokens = raw.decode("ascii").split(" ")
-        if not tokens or not all(_oid(token, width) for token in tokens) or tokens[0] in parents:
-            return False
-        parents[tokens[0]] = set(tokens[1:])
-    return parents.keys() == witness and all(node in parents[child[node]] for node in witness if node != tip)
+        return (found, child) if ok and (found := set(targets) - remaining) else None
 
 
 def proven(git, tip, claims):
@@ -195,26 +165,19 @@ def proven(git, tip, claims):
                 valid[merge] = deps
     if not valid:
         return set()
-
     try:
-        walked = _walk(repo, env, tip, valid, width)
-        if not walked or not walked[0]:
+        if not (walked := _walk(repo, env, tip, valid, width)):
             return set()
         found, child = walked
         witness = {tip}
         for merge in found:
-            node, step = merge, set()
+            node = merge
             while node not in witness:
-                if node in step or node not in child:
-                    return set()
-                step.add(node)
+                witness.add(node)
                 node = child[node]
-            witness.update(step)
-        needed = set(witness)
-        needed.update(*(valid[merge] for merge in found))
-
-        with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as pack_tmp:
-            pack_dir = Path(pack_tmp)
+        needed = witness.union(*(valid[merge] for merge in found))
+        with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as tmp:
+            pack_dir = Path(tmp)
             (pack_dir / "pack").mkdir()
             prefix = f"{pack_dir.name}/pack/proof"
             pack = git("pack-objects", "--window=0", "--threads=1", "--no-reuse-delta", prefix,
@@ -224,10 +187,22 @@ def proven(git, tip, claims):
                 return set()
             stem = f"{prefix}-{digest}"
             verify = git("index-pack", "--threads=1", "--verify", "--fsck-objects", f"{stem}.pack")
-            if (verify.returncode or verify.stdout or verify.stderr
-                    or not _idx_oids(repo / f"{stem}.idx", needed, width)
-                    or not _verified_edges(repo, env, pack_dir, tip, witness, child, width)):
+            if verify.returncode or verify.stdout or verify.stderr or not _idx_oids(repo / f"{stem}.idx", needed, width):
                 return set()
-            return found
+            # Re-read witness parents solely from the verified pack (no alternates).
+            recheck = subprocess.run(
+                ["git", "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
+                cwd=repo, env={**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)},
+                input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"),
+                capture_output=True, timeout=gitcall.local_cap())
+            if recheck.returncode or recheck.stderr or not recheck.stdout.endswith(b"\n"):
+                return set()
+            parents = {}
+            for raw in recheck.stdout[:-1].split(b"\n"):
+                tokens = raw.decode("ascii").split(" ")
+                if not tokens or not all(_oid(t, width) for t in tokens) or tokens[0] in parents:
+                    return set()
+                parents[tokens[0]] = set(tokens[1:])
+            return found if parents.keys() == witness and all(n in parents[child[n]] for n in witness if n != tip) else set()
     except (OSError, subprocess.SubprocessError, ValueError):
         return set()
