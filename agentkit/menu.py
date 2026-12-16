@@ -5039,7 +5039,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     if not born:
         _held = cfg, NOT_READ
     try:
-        with nullcontext(_HubWake()) if born else _HubWake() as hub:
+        with _HubWake() as hub:
             return _config_matrix(cfg, keyboard, version, session, selected, providers, note,
                                   fresh, born, hub)
     finally:
@@ -5047,7 +5047,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
 
 
 def _config_matrix(cfg, keyboard, version, session, selected, providers, note, fresh, born, hub):
-    """config_matrix's screen, drawn again on `hub`'s word; a new seat's never subscribes."""
+    """config_matrix's screen, drawn again on `hub`'s word and each STIR, a new seat's too:
+    a meter that comes back shows without a key."""
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
     title, scope, under, marks = ("new session", None, (), False) if born else (
@@ -5107,7 +5108,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                                                        note_lines(told), keys, moves)
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3,
-                                            timeout=None if born else STIR,
+                                            timeout=STIR,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
                                             keyed=1 + column % 3 if on_model else None,
