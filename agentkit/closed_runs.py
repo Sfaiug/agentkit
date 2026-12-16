@@ -36,12 +36,17 @@ def _settled(state):
                  or handback.already_handed_back(state)))
 
 
-def _load_hint(path):
-    # A helper frame drops raw bytes and non-dict payloads before scanning; only a digest is kept.
+def _load_hint(path, names):
+    # Cap reads to current run names and drop invalid entries before scanning receipts.
+    limit = max(1 << 20, sum(len(name) * 6 + 160 for name in names))
     with suppress(OSError, ValueError, RecursionError, MemoryError):
-        loaded = json.loads(config.read_regular(path))
-        held = hashlib.sha256(json.dumps(loaded, sort_keys=True).encode()).digest()
-        return (loaded if isinstance(loaded, dict) else {}), held
+        raw = config.read_regular(path, limit + 1)
+        if len(raw) <= limit:
+            loaded = json.loads(raw)
+            held = hashlib.sha256(json.dumps(loaded, sort_keys=True).encode()).digest()
+            return ({k: v for k, v in loaded.items() if k in names and isinstance(v, list)
+                     and len(v) == 2 and _number(v[0]) and type(v[1]) is str and len(v[1]) == 64}
+                    if isinstance(loaded, dict) else {}), held
     return {}, None
 
 
@@ -50,16 +55,16 @@ def pending(since, *, remember=False):
     `record.run_dirs` order, but for those settled that started before `since`; a record that
     cannot be read or parsed is skipped.  `remember` replaces the hint with what this read
     settled, when its entries differ; without it nothing is written."""
-    hint, held = _load_hint(path := config.STATE / HINT)
+    dirs = record.run_dirs()
+    hint, held = _load_hint(path := config.STATE / HINT, {d.name for d in dirs})
     found, settled = [], {}
-    for directory in record.run_dirs():
+    for directory in dirs:
         try:
             data = config.read_regular(directory / "run.json")
         except OSError:
             continue
         entry = hint.get(directory.name)
-        if not (isinstance(entry, list) and len(entry) == 2 and _number(entry[0])
-                and entry[0] < since and entry[1] == _digest(entry[0], data)):
+        if not (entry is not None and entry[0] < since and entry[1] == _digest(entry[0], data)):
             try:
                 # decoded as `record._state` reads a record, from the bytes digested; a policy
                 # no dict fails `config.rename_policy` with a TypeError or AttributeError
@@ -75,8 +80,7 @@ def pending(since, *, remember=False):
         if entry is not None:
             settled[directory.name] = entry
     # compared as JSON written alike: a start of 1000.0 equals 1000, yet digests otherwise
-    if remember and hashlib.sha256(
-            kept := json.dumps(settled, sort_keys=True).encode()).digest() != held:
+    if remember and hashlib.sha256(kept := json.dumps(settled, sort_keys=True).encode()).digest() != held:
         with suppress(OSError):
             orch.replace_file(path, kept)
     return found

@@ -167,8 +167,7 @@ RULES = [
     # life, to answer one question a query in record.py answers from the fields it needs, kept
     # compact while their files do not change (`record.branches`, a new worktree's names).  The
     # fewer callers scan, the less each process holds and the fewer places a change in how
-    # records are kept must reach.  58 the day the rule was written; 57 once the naming moved;
-    # 56 once doctor's two scans shared closed_runs.pending.
+    # records are kept must reach.  58 when written; 57 after naming moved; 56 via closed_runs.
     {"name": "full run scans",
      "flags": (),
      "pattern": r"\b(record|run_record)\.(runs|runs_now|run_dirs)\(",
