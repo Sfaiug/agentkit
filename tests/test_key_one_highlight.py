@@ -520,7 +520,13 @@ class OneHighlight(unittest.TestCase):
         self.rest(lambda shown: starts(shown, "› × Restart"))
 
     def test_in_sixteen_colours_a_seat_has_its_mark_alone(self):
-        self.assertEqual(grounds(self.main(TERM="xterm-16color")), {None})
+        # Some hosts lack xterm-16color, so ak would fall back to xterm-256color.
+        terminfo = self.home.root / "terminfo"
+        done = self.home.run("tic", "-o", terminfo, "-",
+                             input="xterm-16color|xterm with 16 colours, colors#16, use=xterm,\n")
+        self.assertEqual(done.code, 0, done.err)
+        shown = self.main(TERM="xterm-16color", TERMINFO=terminfo, COLORTERM="")
+        self.assertEqual(grounds(shown), {None})
 
 
 if __name__ == "__main__":
