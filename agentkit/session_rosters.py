@@ -6,22 +6,18 @@ then by effective roster (running effort when it varies inside the group, plus
 marked builds and reviews via role_choices.marked).
 """
 
-import re
+from collections import Counter
 
 from . import config, matrix, role_choices, terminal
 
 
-def _model_label(cfg, name):
-    # Read only from cfg (no manifest I/O): explicit label, else spoken id in memory.
-    entry = (cfg.get("models") or {}).get(name)
-    if isinstance(entry, dict):
-        label = entry.get("label")
-        text = label if isinstance(label, str) and label.strip() else (
-            config.spoken(re.sub(r"-[0-9]{8}$", "", model.rsplit("/", 1)[-1]), ())
-            if (model := config.model_id(entry)) is not None else name)
-        if clean := terminal.plain(text, spaced=True).strip():
-            return clean
-    return terminal.plain(name, spaced=True).strip() or "-"
+def model_labels(cfg):
+    """Read the grid's names once before rendering so a redraw never opens a manifest."""
+    return {key: config.model_name(cfg, key) for key in cfg.get("models", {})}
+
+
+def _model_label(labels, name):
+    return terminal.plain(labels.get(name, ""), spaced=True).strip() or terminal.plain(name) or "-"
 
 
 def _running_effort(cfg, record, model):
@@ -36,10 +32,10 @@ def _sorted_efforts(levels):
     return tuple(sorted(levels, key=lambda w: (matrix.effort_rank(w), w)))
 
 
-def _format_role(cfg, choices):
-    parts = [f"{_model_label(cfg, n)} {' + '.join(shown)}" if (shown := [
+def _format_role(labels, choices):
+    parts = [f"{_model_label(labels, n)} {' + '.join(shown)}" if (shown := [
         c for w in _sorted_efforts(es) if (c := terminal.plain(w)) and (c != "none" or len(es) > 1)])
-        else _model_label(cfg, n) for n, es in choices.items()]
+        else _model_label(labels, n) for n, es in choices.items()]
     return ", ".join(parts) or "none"
 
 
@@ -52,7 +48,7 @@ def _lit(text, active):
     return terminal.selected(text, 1, terminal.cells(text)) if active else text
 
 
-def render(cfg, sessions, checked, *, at=None, width=None):
+def render(cfg, sessions, checked, *, labels, at=None, width=None):
     """Return `(lines, places, targets)` for the inline Choose sessions dropdown.
 
     `sessions` is an ordered dict or `(name, record)` sequence of listed seats;
@@ -96,10 +92,14 @@ def render(cfg, sessions, checked, *, at=None, width=None):
 
     sep, inner = (" · " if terminal.utf8() else "  "), max(1, room - 4)
     canon = lambda ch: tuple(sorted((m, _sorted_efforts(es)) for m, es in ch.items()))
+    headings = {key: _model_label(labels, key[1]) if key[0] == "model" else "Unreadable record" for key in groups}
+    counts = Counter(headings.values())
     for gkey, members in groups.items():
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)
         targets.extend((gtarget, otarget))
-        label = _model_label(cfg, gkey[1]) if is_model else "Unreadable"
+        label = headings[gkey]
+        if is_model and counts[label] > 1:
+            label += f" [{terminal.plain(gkey[1])}]"
         efforts = {e for _, e, _, _ in members} if is_model else set()
         shared = next(iter(efforts)) if len(efforts) == 1 else ""
         tail = f" {shared} ({len(gnames)})" if shared and shared != "none" else f" ({len(gnames)})"
@@ -120,7 +120,7 @@ def render(cfg, sessions, checked, *, at=None, width=None):
         for effort, builds, reviews, rnames in rosters.values():
             if is_model:
                 clauses = ([f"effort: {effort or 'default'}"] if len(efforts) > 1 else []) + [
-                    f"builds: {_format_role(cfg, builds)}", f"reviews: {_format_role(cfg, reviews)}"]
+                    f"builds: {_format_role(labels, builds)}", f"reviews: {_format_role(labels, reviews)}"]
                 joined = sep.join(clauses)
                 for text in ([joined] if terminal.cells(joined) <= inner
                              else [p for c in clauses for p in (terminal.wrap(c, inner) or [c])]):
