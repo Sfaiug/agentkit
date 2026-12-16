@@ -47,8 +47,7 @@ def make_sessions():
 
 
 def _spans(places):
-    return [(ln, f, l, c, own[0] if own else row)
-            for ln, (row, cells, *_) in places.items() for f, l, c, *own in cells]
+    return [(ln, f, l, c, own[0] if own else row) for ln, (row, cells, *_) in places.items() for f, l, c, *own in cells]
 
 
 def _click(spots, row, col):
@@ -65,8 +64,7 @@ class SessionRostersTest(unittest.TestCase):
                 patch.object(config, "session_records", side_effect=AssertionError("seat read")), \
                 patch.object(config, "catalog_held", side_effect=AssertionError("catalog read")):
             for cols in (100, 40):
-                lines, places, targets = session_rosters.render(
-                    cfg, sessions, checked, at=("session", "fable"), width=cols)
+                lines, places, targets = session_rosters.render(cfg, sessions, checked, at=("session", "fable"), width=cols)
                 by_width[cols] = (lines, places, targets)
                 self.assertTrue(all("\n" not in r and terminal.cells(r) <= cols and r == r.rstrip() for r in lines))
                 self.assertEqual((len(targets), targets[0], {t[1] for t in targets if t[0] == "session"}),
@@ -82,8 +80,8 @@ class SessionRostersTest(unittest.TestCase):
                         hits = [(3 + ln, f, l) for ln, f, l, c, t in _spans(placed) if t == target and c == 0]
                         self.assertTrue(hits, f"unreachable at {cols}: {target!r}")
                         for row, f, l in hits:
-                            for col in (f, (f + l) // 2, l):
-                                self.assertEqual((_click(spots, row, col).what, _click(spots, row, col).cell), (target, 0))
+                            self.assertTrue(all((_click(spots, row, col).what, _click(spots, row, col).cell) == (target, 0)
+                                                for col in (f, (f + l) // 2, l)))
                     full = {3 + ln: p for ln, p in menu.page_places(places, 0, len(lines)).items()}
                     for ln in range(len(lines)):
                         prev = 0
@@ -122,30 +120,39 @@ class SessionRostersTest(unittest.TestCase):
         with patch.object(terminal, "width", return_value=40), patch.object(terminal, "height", return_value=12), \
                 patch.object(terminal, "read_key", return_value=terminal.Key("down")), redirect_stdout(io.StringIO()):
             _, here, _, top = menu.matrix_key("config", lines, places, targets, only, 0, "", "esc back", over=over)
-            first, _ = menu.matrix_page(lines, places, here, top, [], "esc back", over)
+            first = menu.matrix_page(lines, places, here, top, [], "esc back", over)[0]
             _, here, _, top = menu.matrix_key("config", lines, places, targets, here, first, "", "esc back", over=over)
-            after, _ = menu.matrix_page(lines, places, here, top, [], "esc back", over)
-        self.assertTrue(here == seat and after > first)
+            self.assertTrue(here == seat and menu.matrix_page(lines, places, here, top, [], "esc back", over)[0] > first)
         for extra, other in (({"astra": {"effort": "high", "exec_effort": "high\n"}}, False),
                              ({"astra": {"effort": "high", "review_effort": "high\n"}}, False),
-                             ({"fable": {"effort": "high\nxhigh"}}, False),
-                             ({"fable": {"effort": "high\nxhigh"}}, True)):
+                             ({"fable": {"effort": "high\nxhigh"}}, False), ({"fable": {"effort": "high\nxhigh"}}, True)):
             recs = {"fix-api": {"orchestrator": "fable", "workers": ["astra"], "efforts": extra},
                     **({"fix-cache": {"orchestrator": "fable", "workers": ["astra"]}} if other else {})}
             ls, pl, _ = session_rosters.render(cfg, recs, {"fix-api"}, width=100)
             row = next(i for i, ln in enumerate(ls) if "fix-api" in ln)
-            self.assertTrue(all("\n" not in ln for ln in ls))
-            self.assertEqual(_click({3 + i: p for i, p in menu.page_places(pl, 0, len(ls)).items()},
-                                    3 + row, 7).what, ("session", "fix-api"))
+            self.assertTrue(all("\n" not in ln for ln in ls) and _click(
+                {3 + i: p for i, p in menu.page_places(pl, 0, len(ls)).items()}, 3 + row, 7).what == ("session", "fix-api"))
         with patch.object(terminal, "utf8", return_value=False):
             ls, pl, ts = session_rosters.render(cfg, [], [], width=40)
             self.assertEqual(([terminal.plain(ln, spaced=True) for ln in ls], ts, pl),
                              (["  . All (0)"], [("all",)], {0: (("all",), [(3, 11, 0)])}))
-            ls2, _, _ = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": []}),
-                                                          ("b", {"orchestrator": "fable", "workers": []})]), ["a"], width=40)
-            self.assertEqual([terminal.plain(ln, spaced=True) for ln in ls2],
-                             ["  - All (2)", "  - Fable high (2)  Only Fable",
-                              "    builds: none  reviews: none", "    # a  . b"])
+            ls2, _, targets2 = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": []}),
+                                                                 ("b", {"orchestrator": "fable", "workers": []})]), ["a"], width=40)
+            self.assertEqual(([terminal.plain(ln, spaced=True) for ln in ls2], targets2),
+                             (["  - All (2)", "  - Fable high (2)  Only Fable", "    builds: none  reviews: none", "    # a  . b"],
+                              [("all",), ("group", ("model", "fable")), ("only", ("model", "fable")), ("session", "a"), ("session", "b")]))
+        with patch.object(terminal, "colour_depth", return_value=24):
+            lit_lines, lit_places, _ = session_rosters.render(
+                cfg, {"a": {"orchestrator": "fable", "workers": []}}, {"a"}, at=("only", ("model", "fable")), width=40)
+            self.assertTrue("\033[" in lit_lines[1] and terminal.cells(lit_lines[1]) <= 40)
+            self.assertEqual(lit_places[1][1][1][3], ("only", ("model", "fable")))
+        shipped = config.shipped()
+        canon = {m: config.model_name(shipped, m) for m in ("fable", "astra", "opus")}
+        seat = {"fix-api": {"orchestrator": "fable", "workers": ["astra"], "reviewers": ["opus"]}}
+        with patch.object(terminal, "colour_depth", return_value=0):
+            n40, w100 = (session_rosters.render(shipped, seat, seat, width=w)[0] for w in (40, 100))
+        self.assertTrue(all(any(w in r for r in w100) for w in (f"Only {canon['fable']}", f"builds: {canon['astra']}", f"reviews: {canon['opus']}"))
+                        and any(f"{canon['fable']} xhigh (1)" in r and f"Only {canon['fable']}" in r for r in n40))
 
 
 if __name__ == "__main__":

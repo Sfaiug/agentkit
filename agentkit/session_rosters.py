@@ -6,22 +6,16 @@ then by effective roster (running effort when it varies inside the group, plus
 marked builds and reviews via role_choices.marked).
 """
 
-import re
-
 from . import config, matrix, role_choices, terminal
 
 
 def _model_label(cfg, name):
-    # Read only from cfg so rendering never stats adapter manifests on disk.
+    # Use an explicit cfg label directly so in-memory renders skip manifest stats.
     entry = (cfg.get("models") or {}).get(name)
-    if isinstance(entry, dict):
-        label = entry.get("label")
-        text = label if isinstance(label, str) and label.strip() else (
-            config.spoken(re.sub(r"-[0-9]{8}$", "", model.rsplit("/", 1)[-1]), ())
-            if (model := config.model_id(entry)) is not None else name)
-        if clean := terminal.plain(text, spaced=True).strip():
-            return clean
-    return terminal.plain(name, spaced=True).strip() or "-"
+    if isinstance(entry, dict) and isinstance(label := entry.get("label"), str) and (
+            clean := terminal.plain(label, spaced=True).strip()):
+        return clean
+    return terminal.plain(config.model_name(cfg, name), spaced=True).strip() or "-"
 
 
 def _running_effort(cfg, record, model):
@@ -81,8 +75,8 @@ def render(cfg, sessions, checked, *, at=None, width=None):
 
     all_mark = _mark(len(ticked), len(items))
     targets.append(("all",))
-    all_chip = f"{all_mark} {terminal.styled('All', 'bold')} {terminal.styled(f'({len(items)})', 'muted')}"
-    emit("  ", "    ", all_chip, f"All ({len(items)})", "bold", ("all",), all_mark)
+    emit("  ", "    ", f"{all_mark} {terminal.styled('All', 'bold')} {terminal.styled(f'({len(items)})', 'muted')}",
+         f"All ({len(items)})", "bold", ("all",), all_mark)
 
     groups = {}
     for name in items:
@@ -127,9 +121,8 @@ def render(cfg, sessions, checked, *, at=None, width=None):
                     add("    " + terminal.styled(text, "muted"))
             parts, spans, used = [], [], 0
             for name in rnames:
-                starget, shown = ("session", name), terminal.plain(name, spaced=True).strip()
+                starget, shown, mark = ("session", name), terminal.plain(name, spaced=True).strip(), _mark(int(name in ticked), 1)
                 targets.append(starget)
-                mark = _mark(int(name in ticked), 1)
                 chip = f"{mark} {shown}" if shown else mark
                 w = terminal.cells(chip)
                 if parts and (w > inner or used + 2 + w > inner):
