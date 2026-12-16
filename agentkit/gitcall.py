@@ -793,12 +793,14 @@ def main_checkout(repo):
     return _repository_paths(repo)[0]
 
 
-def _repository_paths(repo):
+def _repository_paths(repo, env=None):
     """The path used by `main_checkout` and the Git directory if stored separately."""
     from . import update, versions
     try:
-        common = common_dir(repo).resolve()
+        common = common_dir(repo, env=env).resolve()
     except config.Error:
+        if env is not None:
+            raise
         return Path(repo), None
     if common == versions.repository().resolve():
         return update.agentkit_dir(), None     # each version of ~/agentkit is a worktree of it
@@ -810,17 +812,30 @@ def repository_id(repo):
     return repository_ids(repo)[0]
 
 
-def repository_ids(repo):
+def repository_ids(repo, *, strict=False):
     """The existing helper key and the key for suite timings. Separate Git directories can
-    share a parent, but changing the helper key would lose its saved VM memory floor."""
+    share a parent, but changing the helper key would lose its saved VM memory floor.
+    A strict read requires the requested checkout to answer for itself or raises config.Error."""
+    env = None
+    if strict:
+        own = Path(repo).absolute() / ".git"
+        if not (own.is_dir() or own.is_file()):
+            raise config.Error(f"no Git checkout at {repo}")
+        # A failed --local-env-vars probe must never leave another repository in charge.
+        env = dict.fromkeys(name for name in tool_env() if name.startswith("GIT_"))
+        env.update(GIT_DIR=str(own), GIT_NO_LAZY_FETCH="1")
+        git(repo, "rev-parse", "--verify", "HEAD^{commit}", env=env)
+
     def configured(name):
-        code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", name])
+        code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", name], env=env)
+        if strict and code not in (0, 1):     # 1: not set
+            raise config.Error(f"git config {name} gave no answer in {repo}")
         if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):
             return told.strip()
 
     if key := configured("ak.repository"):
         return key, configured("ak.suiteRepository") or key
-    checkout, separate = _repository_paths(repo)
+    checkout, separate = _repository_paths(repo, env)
     key = hashlib.sha256(os.fsencode(checkout)).hexdigest()[:12]
     if separate:
         return key, hashlib.sha256(b"gitdir\0" + os.fsencode(separate)).hexdigest()[:12]
