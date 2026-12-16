@@ -30,6 +30,11 @@ STREAMING = ["• Here are the draft notes.", "\x1b[2m• \x1b[0mQueued follow-u
              "› Add the parser smoke check too", "─" * 42, "  GPT-6.3-Astra medium · ~/code…",
              "\x1b[39m  \x1b[1mtab\x1b[0m to queue message · \x1b[1mesc\x1b[0m to interrupt"]
 TALL_STREAMING = [*STREAMING[:6], *["  and keep the tail check"] * 19, *STREAMING[6:]]
+# a real 30-column composer whose streaming footer shortens to `tab to queue`
+NARROW_RULE = "\x1b[38;5;244m" + "─" * 30
+NARROW_COMPOSER = [NARROW_RULE, "\x1b[1m\x1b[39m›\x1b[0m Add a parser smoke check", NARROW_RULE,
+                   "\x1b[39m  \x1b[38;5;223mGPT-5.5 default\x1b[39m · \x1b[38;5;151m~"
+                   "\x1b[39m · \x1b[38;5;116mInspe…", "\x1b[39m  \x1b[1mtab\x1b[0m to queue"]
 # a real streamed Markdown quote (including a bold count), not active controls
 BOLD_QUOTE = ["  ? \x1b[1m\x1b[38;5;211m1 question · 16s", "\x1b[0m    shift+← to answer"]
 PANES = {
@@ -43,12 +48,16 @@ PANES = {
                         "  tab to queue message"],
     "streaming": STREAMING,
     "streaming-drafting": TALL_STREAMING,
+    "streaming-narrow": ["\x1b[2m• \x1b[0mHere are the draft notes.", *STREAMING[2:4],
+                         *NARROW_COMPOSER],
     "streaming-recoloured": [*STREAMING[:2], "\x1b[2m  ? \x1b[0;1;36m1 question · 16s",
                              *STREAMING[3:]],
     "queued-jobs": ["◦ Waiting for background terminal (1m 02s • esc to interrupt)",
                     "  └ sleep 600", QUEUED[0], "  ? 1 question", QUEUED[2], *BARE],
     "open": [WORKING, *OPEN, HINT + "   shift+← next question"],
     "open-last": [WORKING, *OPEN, HINT],
+    "open-styled": [WORKING, *OPEN, "\x1b[0m  \x1b[1menter\x1b[0;2m submit   ^] skip"
+                    "   shift+→ main prompt"],
     "open-narrow": [WORKING, *OPEN, "  enter submit   ^] skip", "  shift+→ main prompt"],
     "worked-on": [WORKING, *COMPOSER],
 }
@@ -62,6 +71,8 @@ NOT_ASKING = {
                        COMPOSER[2], "  tab to queue message · esc to interrupt"],
     "streamed bold quote": [*STREAMING[:2], *BOLD_QUOTE, *STREAMING[4:]],
     "streamed bold quote above draft": [*STREAMING[:2], *BOLD_QUOTE, *TALL_STREAMING[4:]],
+    "narrow streamed bold quote": ["\x1b[2m• \x1b[0mHere are the draft notes.", *BOLD_QUOTE,
+                                   *NARROW_COMPOSER],
     "streamed bold quote after earlier controls": [
         *STREAMING[2:4], "• Answered earlier.", *STREAMING[1:2], *BOLD_QUOTE, *STREAMING[4:]],
     "streamed bold quote with styled draft copy": [
@@ -126,9 +137,11 @@ class CodexLiveQuestions(Sandbox):
                              ("queued", "? 2 questions"), ("queued-jobs", "? 1 question"),
                              ("queued-drafting", "? 2 questions"), ("streaming", "? 1 question"),
                              ("streaming-drafting", "? 1 question"),
+                             ("streaming-narrow", "? 1 question"),
                              ("streaming-recoloured", "? 1 question · 16s"),
                              ("open", "enter submit ^] skip shift+→ main prompt shift+← next"
                                       " question"), ("open-narrow", "enter submit ^] skip"),
+                             ("open-styled", "enter submit ^] skip shift+→ main prompt"),
                              ("open-last", "enter submit ^] skip shift+→ main prompt")):
             self.assertEqual(self.looked(name), ("needs you", reason), name)
         self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
@@ -137,6 +150,19 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.looked("open")[0], "needs you")
         self.assertEqual(self.looked("worked-on")[0], "working")
         self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+
+    def test_whole_raw_rows_binds_prompt_rules_too(self):
+        for rule_id, state, prompt in (("prompt.draft", "draft", "› Write tests"),
+                                       ("prompt.suggestion", "at_prompt", "› \x1b[2mWrite tests")):
+            rules = {"rule": [{"id": rule_id, "state": state, "whole": True, "lines": 2,
+                               "rows": r"^Composer controls\n(?:  hint\n){20}› Write tests\Z",
+                               "raw_rows": r"\A\x1b\[1mComposer controls\x1b\[0m\n"}]}
+            with patch.object(watch.config, "manifest", return_value=rules):
+                self.assertEqual(watch.screen_state(
+                    "acme", "\x1b[1mComposer controls\x1b[0m\n" + "  hint\n" * 20 + prompt)[0],
+                    state, rule_id)
+                self.assertIsNone(watch.screen_state(
+                    "acme", "Composer controls\n" + "  hint\n" * 20 + prompt)[0], rule_id)
 
 
 if __name__ == "__main__":

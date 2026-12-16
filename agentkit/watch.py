@@ -2487,8 +2487,14 @@ def screen_rule(harness, pane):
             whole_raws = _content_rows(pane)
             whole_plain = "\n".join(strip_sgr(raw).rstrip() for raw in whole_raws)
         read = rule["rows"] and rule["rows"].search(whole_plain if rule["whole"] else together)
-        if rule["whole"] and not read:
-            continue
+        if rule["whole"]:
+            if not read:
+                continue
+            if rule["raw_rows"]:
+                start = whole_plain.count("\n", 0, read.start())
+                end = whole_plain.count("\n", 0, max(read.start(), read.end() - 1)) + 1
+                if not rule["raw_rows"].search("\n".join(whole_raws[start:end])):
+                    continue
         if rule["id"] in ("prompt.draft", "prompt.suggestion"):
             if rule["none"] and any(mark in low for mark in rule["none"]):
                 continue
@@ -2563,16 +2569,13 @@ def screen_rule(harness, pane):
                      and not (chrome["scrolled"]
                               and chrome["scrolled"].search(strip_sgr(raw).rstrip()))
                      and rule["row"].search(brights[at]))]
-        # a `whole` rule's `raw_rows` reads the raw counterpart of the rows `rows` matched
-        matched_raws = (whole_raws[whole_plain.count("\n", 0, read.start()):
-                                   whole_plain.count("\n", 0, max(read.start(), read.end() - 1)) + 1]
-                        if rule["whole"] and rule["raw_rows"] else raws)
         if ((rule["all"] and not all(mark in low for mark in rule["all"]))
                 or (rule["any"] and not any(mark in low for mark in rule["any"]))
                 or (rule["none"] and any(mark in low for mark in rule["none"]))
                 or (rule["row"] and not drawn)
                 or (rule["rows"] and not read)
-                or (rule["raw_rows"] and not rule["raw_rows"].search("\n".join(matched_raws)))
+                or (not rule["whole"] and rule["raw_rows"]
+                    and not rule["raw_rows"].search("\n".join(raws)))
                 or (rule["newest"] and not rule["newest"].search(newest))
                 or (rule["chrome"] and not chrome_line(chrome, lines[-1]))):
             continue

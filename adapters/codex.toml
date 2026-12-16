@@ -206,19 +206,22 @@ newest = '(?:^| \| )esc to interrupt$'
 # `shift+← to answer`, counting down first (`? 1 question · 16s`); opened in its place, as a key
 # hint on the pane's last row, wrapped at any gap in a narrow pane.  Read `whole`, as a draft
 # under them grows with no cap, and named by that count or hint, never a draft row quoting it.
-# While a reply streams in, the status line goes and the footer, the last row, offers `esc to
-# interrupt`: the reply can then quote these rows right over the composer (even bolding the count
-# in Markdown), so `raw_rows` checks the controls at the start of the same match (`\A`) -- styled
-# count, emphasized `shift+←` key, dimmed `to answer` hint.  No hook marks one answered or
-# skipped: only these controls drawn there ask, never a reply or draft quoting them, so the turn
-# reads working again once they go.
+# While a reply streams in, the status line goes and the footer offers `esc to interrupt` (or
+# shortens to `tab to queue` in a narrow pane): the reply can then quote these rows right over
+# the composer (even bolding the count in Markdown), so `raw_rows` requires the real styled
+# controls at the start of the match (`\A`) -- styled count, emphasized `shift+←` key, dimmed
+# `to answer` hint -- on any styled (`-e`) queued capture, leaving plain non-streaming fixtures
+# and open-question hints valid.  No hook marks one answered or skipped: only these controls
+# drawn there ask, never a reply or draft quoting them, so the turn reads working again once
+# they go.
 [[rule]]
 id = "asking.queued"
 state = "asking"
 lines = 15
 whole = true
 raw_rows = '''(?mx)
-  ^(?!.*esc(?:\x1b\[[0-9;]*m)*[ ]to(?:\x1b\[[0-9;]*m)*[ ]interrupt).*\Z
+  \A(?:[^\x1b\n]*\n)+(?!.*esc[ ]to[ ]interrupt)[^\x1b\n]*\Z
+| \A(?:\x1b\[[0-9;]*m)*[ ]{2}(?:\x1b\[[0-9;]*m)*enter\b
 | \A(?:\x1b\[[0-9;]*m)*[ ]{2}(?:\x1b\[[0-9;]*m)*\?[ ](?:\x1b\[[0-9;]*m)*
   \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*(?:(?:1|3[0-7]|9[0-7])(?:;[0-9;]*)?|38;[0-9;]+)m(?:\x1b\[[0-9;]*m)*
   \d+[ ]questions?[^\n]*\n
