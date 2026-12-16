@@ -2,11 +2,11 @@
 one of another lab may review: with no lineup stored, as here, each provider is a lab.
 
 The owner, 18 Nov 2026: "same provider or model for both roles should still be allowed if only
-picked, but if multiple picked then from different."  `staffing.ready_order` narrows the list
-before `usage.pick_order` reads it, so the pick is the one a run marked with only the reviewers
-on other providers gets, so a subscription on the writer's provider keeps no payg reviewer on
-another out.  22 Nov: "Own lab reviews when spent": a pick that comes back empty is made again
-of the reviewers it left out alone, so it never names one on another provider.  Before any
+picked, but if multiple picked then from different."  `staffing.ready_order` passes the lab
+rule into `usage.pick_order`, which applies it to the unspent candidates off its own readings
+before payg ones are left out, so a subscription on the writer's provider keeps no payg
+reviewer on another out.  22 Nov: "Own lab reviews when spent": a spent reviewer is no
+candidate, so those on the writer's lab stay in the one pick without a second read.  Before any
 lab, a reviewer running low stands behind the rest (`staffing.running_low`), so it keeps
 none of a writer's lab out, and a resume never hands the review to it from one that is not.
 24 Nov: "when 1% remaining, pick the other, unless the other also 1%".  A reviewer that
@@ -117,26 +117,6 @@ class ReviewersBesideWriters(Sandbox):
                 patch.object(run.worktrees, "settle_run"):
             result = run.loop(self.cfg, directory, task, opts, lambda _: None, prior=state)
         self.assertEqual((result["executor"], result["reviewer"]), ("opus", "fable"))
-
-    def at_two_moments(self, listed):
-        """The pick of `listed` beside opus with astra refused until 10001, and how many picks
-        `pick_order` made: the first read at the sandbox's 10000, the second at 10002."""
-        self.providers["beta"]["exhausted_until"] = 10001
-        pick_order, read = usage.pick_order, []
-
-        def at_the_next_moment(*args, **kwargs):
-            read.append((10000, 10002)[len(read)])
-            with patch.object(usage.time, "time", return_value=read[-1]):
-                return pick_order(*args, **kwargs)
-
-        with patch.object(usage, "pick_order", at_the_next_moment):
-            return self.pick(listed, ["opus"]), len(read)
-
-    def test_one_on_another_provider_back_between_the_picks_is_not_in_the_second(self):
-        self.assertEqual(self.at_two_moments(["opus", "astra"]), (["opus"], 2))
-
-    def test_an_empty_pick_the_rule_left_nobody_out_of_is_not_made_again(self):
-        self.assertEqual(self.at_two_moments(["astra"]), ([], 1))
 
     def test_a_first_pick_naming_a_payg_one_on_another_provider_is_returned_as_it_is(self):
         self.cfg["providers"]["beta"]["mode"] = "payg"
