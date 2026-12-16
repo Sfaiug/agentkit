@@ -168,7 +168,6 @@ class RunsCpuPathBudget(unittest.TestCase):
         out_p, out_c = self.root / "ext-parent", self.root / "ext-child"
         for d in (out_p, out_c):
             d.mkdir()
-        self.write(out_c, "cpu.max", "400000 100000\n")
         self.write(out_c, "cpuset.cpus.effective", "0\n")
         no_cg = self.root / "no-cgroup"
         for legacy in (b"100000\t100000\n", b"100000  100000\n", b"100000 100000\r\n"):
@@ -176,6 +175,7 @@ class RunsCpuPathBudget(unittest.TestCase):
             direct = self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=out_p, cpu_dir=out_c)
             single = self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=out_p)
             self.assertEqual((direct["slice_cpu_quota"], single["slice_cpu_quota"]), (1.0, 1.0))
+            self.write(out_c, "cpu.max", "400000 100000\n")
         self.assertIsNone(self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=self.slice_dir)["slice_cpu_quota"])
         snap = {"cpus": 16, "load": 0, "free_mb": 65536, "mem_total_mb": 65536}
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(snap)}):
