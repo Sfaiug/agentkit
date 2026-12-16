@@ -87,16 +87,29 @@ class OpeningLogin(Sandbox):
         self.assertFalse(usage.failed_without_window(self.cfg, "fable", home, NOW))
         self.assertEqual(self.tries({"home": home, "spare": spare}, "fable"), ["home", "spare"])
 
-    def test_an_unread_home_gives_way_only_to_a_login_read_with_room(self):
+    def test_an_unread_home_gives_way_only_to_a_login_trusted_with_room(self):
         blind, room = failed({}), {"meters": [meter(20)]}
-        for label, spare in {
-                "untouched": {}, "only Fable's cap": {"meters": [
-                    meter(20, "weekly_scoped", scope="Fable")]},
-                "its week rolled over": {"meters": [meter(20, resets=NOW - 5)]},
-                "running low": {"meters": [meter(98)]},
-                "on credits": {"meters": [meter(100)], "credits": 12}}.items():
+        session, meterless = meter(30, "session", usage.SESSION_SECS, NOW + 3600), {"none": True}
+        kept_none = {"meters": [], "none": True, "probe_error": "unknown: HTTP 429",
+                     "stale_since": NOW - 60}
+        for label, home, spare, first in (
+                ("a current 5h window", blind, {"meters": [session]}, "spare"),
+                ("a 5h window still trusted after a 429", blind, failed({"meters": [session]}),
+                 "spare"),
+                ("a week beside a warning about another cap", blind, {
+                    "meters": [meter(20)], "error": "unknown: claude reported a meter without "
+                                                    "a name"}, "spare"),
+                ("a week, home keeping none beside a 429", kept_none, room, "spare"),
+                ("a meterless answer", failed(meterless), meterless, "spare"),
+                ("untouched", blind, {}, "home"),
+                ("only Fable's cap", blind, {"meters": [
+                    meter(20, "weekly_scoped", scope="Fable")]}, "home"),
+                ("its week rolled over", blind, {"meters": [meter(20, resets=NOW - 5)]}, "home"),
+                ("keeping none beside a 429", blind, kept_none, "home"),
+                ("running low", blind, {"meters": [meter(98)]}, "home"),
+                ("on credits", blind, {"meters": [meter(100)], "credits": 12}, "home")):
             with self.subTest(label):
-                self.assertEqual(self.tries({"home": blind, "spare": spare}), ["home", "spare"])
+                self.assertEqual(self.tries({"home": home, "spare": spare})[0], first)
         self.cfg["providers"]["anthropic"]["accounts"] = ["alpha", "home", "spare"]
         stale_low = failed({"meters": [meter(99)]}, at=NOW - usage.PROBE_TRUSTED_FOR - 1)
         # of logins none can read home still leads, and one last read running low comes last

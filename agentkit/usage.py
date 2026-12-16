@@ -2021,19 +2021,29 @@ def _stale(prov, now):
                                               or not 0 <= now - since <= PROBE_TRUSTED_FOR)
 
 
-def failed_without_window(cfg, name, prov, now):
-    """Whether `prov`, one login's reading, records a failed refresh (`error`, `probe_error`)
-    and keeps no window gating `name` that still answers at `now`: it is `_stale`, or no meter
-    of it gating `name` is `legible` -- a `none` kept beside the failure included.  Such a
-    reading says nothing of what the login has left.  One that never failed, a meterless
-    answer, and a failure beside a current window gating `name` -- a 429 on a week still
-    trusted, a warning about another cap -- answer False."""
-    if not isinstance(prov, dict) or not (prov.get("error") or prov.get("probe_error")):
+def trusted_for(cfg, name, prov, now):
+    """Whether `prov`, one login's reading, can be trusted at `now` for what `name` has left: a
+    meter of it gating `name` is `legible` and the reading not `_stale`, or it is a meterless
+    harness's answer with no failure beside it.  A login never read, a reading of another
+    model's cap alone, or of a window rolled over, cannot."""
+    if not isinstance(prov, dict):
         return False
+    if prov.get("none") and not (prov.get("error") or prov.get("probe_error")):
+        return True
     meters = [m for m in legible(prov, now) if isinstance(m.get("name"), str)]
     provider = config.model(cfg, name)["provider"]
-    return _stale(prov, now) or not _gating_meters(cfg, name, {provider: {"meters": meters}},
-                                                    now)[0]
+    return not _stale(prov, now) and bool(
+        _gating_meters(cfg, name, {provider: {"meters": meters}}, now)[0])
+
+
+def failed_without_window(cfg, name, prov, now):
+    """Whether `prov`, one login's reading, records a failed refresh (`error`, `probe_error`)
+    and is not `trusted_for` `name` at `now` -- a `none` kept beside the failure included:
+    such a reading says nothing of what the login has left.  One that never failed and a
+    failure beside a window still trusted -- a 429 on a current week, a warning about
+    another cap -- answer False."""
+    return (isinstance(prov, dict) and bool(prov.get("error") or prov.get("probe_error"))
+            and not trusted_for(cfg, name, prov, now))
 
 
 def _budget(prov, weekly, now=None):

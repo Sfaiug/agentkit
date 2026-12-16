@@ -273,8 +273,8 @@ def for_seat(name, **told):
 
 def _standing(cfg, model, reading):
     """How one login's `reading` ranks for `model` in `account_order`, lowest first: spent,
-    on credits, running low, its room unknown, and that room negated.  A login read with room
-    for `model` is none of the first four."""
+    on credits, running low, its room unknown, and that room negated.  A login with room for
+    `model` is none of the first three."""
     providers = {config.model(cfg, model)["provider"]: reading}
     amount, unknown = usage.model_budget(cfg, model, providers)
     return (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
@@ -5715,17 +5715,18 @@ def opening_account(cfg, model, providers, prompting):
     and None for a provider that lists no accounts.  So a new seat, as a worker turn, leaves
     the part of a week held for another model's cap even for credits; a seat already open
     spends it before them.  A home whose failed refresh left no window to trust for `model`
-    (`usage.failed_without_window`) opens after every login read with room for it: its lead
-    is its owner's pull alone, which had opened a new seat on a home answering a 429 with no
-    meter past a spare with room."""
+    (`usage.failed_without_window`) opens after every login with room for it whose reading
+    is `usage.trusted_for` it: its lead is its owner's pull alone, which had opened a new seat
+    on a home answering a 429 with no meter past a spare with room."""
     provider = config.model(cfg, model)["provider"]
     accounts = config.accounts(cfg, provider)
     if not accounts:
         return None
     readings = providers.get(provider, {}).get("accounts") or {}
-    order = account_order(cfg, model, readings)
-    if order and usage.failed_without_window(cfg, model, readings[order[0]], time.time()):
-        order.sort(key=lambda a: any(_standing(cfg, model, readings[a])[:4]))
+    order, now = account_order(cfg, model, readings), time.time()
+    if order and usage.failed_without_window(cfg, model, readings[order[0]], now):
+        order.sort(key=lambda a: any(_standing(cfg, model, readings[a])[:3])
+                   or not usage.trusted_for(cfg, model, readings[a], now))
     order.sort(key=lambda a: usage.model_exhausted(cfg, model, {provider: readings[a]})[0])
     harness = harness_plugin(config.model(cfg, model)["harness"])
     account = next((a for a in [*order, *(a for a in accounts if a not in order)]
