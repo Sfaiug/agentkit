@@ -932,8 +932,13 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     me = (not is_landing, not line, holds, since, exclude or "")
     filed = _landing_waiters()
     waits = [(False, *wait) for wait in filed if wait[3] != exclude]
+    # Reading every run on the machine takes seconds cold.  A record ranks (not landing, True) and
+    # cuts only waits of those two fields, so it decides nothing for a line's check, nor for a
+    # waiter a file ranks behind by its first two.
+    if any(wait[:2] < me[:2] for wait in waits):
+        return True
     filed = {run_id for *_, run_id in filed}
-    for directory, other in run_record.runs_now():
+    for directory, other in run_record.runs_now() if me[:2] >= (False, True) else ():
         if directory.name == exclude or other.get("state") != "running":
             continue
         turn = other.get("gate_turn")
