@@ -39,7 +39,7 @@ BOARD = {
     "pairs": [None, None], "findings": [None, None], "size": [None, None],
 }
 EMPTY = {key: [None, None] for key in BOARD}
-BROKE = "merged changes that broke main or live after merge"
+BROKE = "merged changes with a post-merge alert"
 
 
 class Weekly(unittest.TestCase):
