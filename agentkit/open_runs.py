@@ -27,10 +27,11 @@ CEILING = 60             # seconds a run at rest is late at most: a full read co
                          # change
 
 
-def _listed():
-    """The run directories as strings, listed again only once the directory of them changed
-    (`parsed`).  A lock file coming or going changes it: a Path for each of thousands of directories
-    each time, and comparing those, was most of what an open screen spent on its runs."""
+def _listed(full):
+    """Keep the listing between full reads while the runs directory is unchanged."""
+    if full:
+        # A link's target can be repaired without touching the runs directory.
+        parsed.forget(config.RUNS, record.run_paths)
     try:
         return parsed.read(config.RUNS, record.run_paths)
     except OSError:
@@ -66,7 +67,7 @@ class Reader:
         `save(looked, went)` is told of the runs looked at and the names of those gone, `went` None
         when every run was looked at."""
         began, full = time.thread_time(), time.monotonic() >= self.due
-        listed, went, moved = _listed(), [], False
+        listed, went, moved = _listed(full), [], False
         if listed != list(self.listed):        # the same: a lock file came or went among them
             before, self.listed = self.listed, {}
             for name in listed:

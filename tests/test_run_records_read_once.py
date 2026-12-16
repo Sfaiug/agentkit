@@ -247,6 +247,22 @@ class RunRecords(Sandbox):
         write(fresh, state="pass", round=3)
         self.assertEqual(read(), full())
 
+    def test_a_run_link_repaired_outside_runs_shows_by_the_next_full_read(self):
+        def screen():
+            return [directory for directory, _ in menu.run_records(rest_may_lag=True)]
+
+        live = self.runs(0)
+        target = self.root / "archive"
+        target.symlink_to(target.name)
+        link = config.RUNS / "restored"
+        link.symlink_to(target)
+        with patch.object(open_runs.time, "monotonic", return_value=100) as clock:
+            self.assertEqual(screen(), [live])
+            target.unlink()
+            write(target, state="running")
+            clock.return_value += open_runs.CEILING + 1
+            self.assertEqual(screen(), [live, link])
+
     def test_the_cache_before_the_database_is_removed(self):
         self.runs(3)
         old = [config.STATE / name for name in
