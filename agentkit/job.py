@@ -1393,18 +1393,21 @@ def job_merged_ahead(job_dir, task, thread):
         return False
     try:
         state = record.read_state(config.RUNS / run_id, shared=True) or {}
-    except (TypeError, AttributeError):     # a policy `config.rename_policy` cannot rename
+        record.kept_policy(state)
+    except (TypeError, AttributeError, ValueError):     # a policy its readers cannot read
         return False
     started, finished = task.get("started_at"), state.get("finished_at")
     pid, owner = state.get("pid"), state.get("process_identity")
     return (state.get("job_id") == Path(job_dir).name and state.get("run_id") == run_id
             and state.get("state") == "pass" and state.get("verdict") == "PASS"
-            and state.get("merged") is True and not state.get("merge_failed")
+            and state.get("merged") is True and state.get("merge_failed", False) is False
             and isinstance(state.get("policy", {}), dict)
             and {type(started), type(finished)} <= {int, float}
             and 0 < started < finished < math.inf
-            and type(pid) is int and pid > 0 and owner is not None
-            and owner == host.process_identity(pid))
+            and type(pid) is int and pid > 0 and isinstance(owner, dict)
+            and owner == (current := host.process_identity(pid))
+            # equal is not the same: JSON's 12.0 equals the 12 ticks /proc reads
+            and all(type(owner[key]) is type(value) for key, value in current.items()))
 
 
 def job_admission(job_dir, job, now=None):
@@ -1550,10 +1553,13 @@ def run_job_loop(cfg, job_dir, job):
         for index, task in enumerate(job["tasks"]):
             if task["state"] != "queued" or task["name"] in threads:
                 continue
-            before = job["tasks"][index - 1] if index else None
-            if (opts.get("--in-order") and before and before["state"] != "merged"
-                    and not job_merged_ahead(job_dir, before, threads.get(before["name"]))):
-                if before["state"] in JOB_TERMINAL:
+            ahead = job["tasks"][index - 1] if index else {"state": "merged"}
+            # read once: its worker may settle it while its record is read, and a merge seen
+            # late is no reason to skip
+            before = ahead["state"]
+            if (opts.get("--in-order") and before != "merged"
+                    and not job_merged_ahead(job_dir, ahead, threads.get(ahead["name"]))):
+                if before in JOB_TERMINAL:
                     task.update(state="skipped", finished_at=time.time())
                     task["verdict_line"] = job_verdict_line(task)
                     save()

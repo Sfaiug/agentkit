@@ -115,6 +115,19 @@ class OrderedDelivery(LiveRuns):
         self.finish(loop, ended)
         self.assertEqual(self.order, ["a started", "b started", "b ended", "a ended"])
 
+    def test_a_merge_settled_while_its_record_is_read_skips_nothing(self):
+        held = threading.Event()
+        self.trailing["a"] = lambda: held.wait(BOUND)
+
+        def read_late(_job_dir, _task, worker):
+            """a's worker settles its merge while the scheduler reads a's record: no proof."""
+            if worker:
+                held.set()
+                worker.join(BOUND)
+            return False
+        self.stack.enter_context(patch.object(job, "job_merged_ahead", side_effect=read_late))
+        self.finish(*self.launch())
+
     def held_back(self, parallel=None):
         """a's run merges and holds its check while the scheduler goes round: b waits for it."""
         self.trailing["a"] = lambda: self.seen.update(
@@ -142,9 +155,11 @@ class OrderedDelivery(LiveRuns):
         def ahead(name, task, saved, thread):
             directory = config.RUNS / name
             directory.mkdir()
+            if isinstance(saved, dict):     # a value of `...` leaves its key out
+                saved = json.dumps({key: value for key, value in
+                                    {**good, "run_id": name, **saved}.items() if value is not ...})
             if saved is not None:
-                (directory / "run.json").write_text(saved if isinstance(saved, str) else
-                                                    json.dumps({**good, "run_id": name, **saved}))
+                (directory / "run.json").write_text(saved)
             task = {"name": "a.md", "state": "running", "run_id": name, "started_at": 1000.0,
                     **task}
             return job.job_merged_ahead(config.JOBS / "job-acme", task, thread)
@@ -183,10 +198,16 @@ class OrderedDelivery(LiveRuns):
                  ("an identity in part", {}, in_part, live),
                  ("a pid past any process", {}, {"pid": 10**60}, live),
                  ("a pid of none", {}, {"pid": 0}, live),
-                 ("no verdict", {}, {"verdict": None}, live),
+                 ("ticks as a fraction", {}, {"process_identity": {
+                     **identity, "ticks": float(identity["ticks"])}}, live),
+                 ("no verdict", {}, {"verdict": ...}, live),
+                 ("a verdict of none", {}, {"verdict": None}, live),
                  ("a failing verdict", {}, {"verdict": "FAIL"}, live),
                  ("a merge that failed", {}, {"merge_failed": True}, live),
+                 ("a merge failure as a list", {}, {"merge_failed": []}, live),
                  ("a policy that is true", {}, {"policy": True}, live),
+                 ("a policy that is false", {}, {"policy": False}, live),
+                 ("a policy number unreadable", {}, {"policy": {"rounds": "0xbroken"}}, live),
                  ("a policy its reader cannot rename", {}, {"policy": ["rounds"]}, live),
                  ("a policy in words", {}, {"policy": "fast"}, live)]
         for n, (why, task, saved, thread) in enumerate(cases):
