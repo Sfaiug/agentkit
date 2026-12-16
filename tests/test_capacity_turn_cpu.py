@@ -203,12 +203,21 @@ class TurnCpuRoomHere(unittest.TestCase):
             with patch.object(os, "sched_getaffinity", return_value=set(range(8))):
                 self.assertEqual(host._caller_cpu_limit(), 1.5)
         self.set_quota(self.worker, None)
-        for text in (None, "1:cpu:/acme.slice\n", "0::/../escape\n"):
+        self.set_quota(self.cgroups, "50000 100000\n")
+        for text in (None, "", "0::\n", "0::worker.scope\n", "0::/.\n",
+                     "0::/../escape\n", "1:cpu:/acme.slice\n"):
             self.membership.unlink(missing_ok=True) if text is None else self.membership.write_text(text)
-            with patch.object(os, "sched_getaffinity", return_value={0}):
-                self.assertEqual(host._caller_cpu_limit(), 1)
+            with patch.object(host, "cpu_count", return_value=16), \
+                    patch.object(os, "sched_getaffinity", return_value={0, 1, 2, 3}):
+                self.assertEqual(host._caller_cpu_limit(), 4)
+                self.assertTrue(machine_turn._room_here())
             with patch.object(os, "sched_getaffinity", side_effect=AttributeError):
                 self.assertIsNone(host._caller_cpu_limit())
+        self.membership.write_text("0::/\n")
+        with patch.object(host, "cpu_count", return_value=16), \
+                patch.object(os, "sched_getaffinity", return_value={0, 1, 2, 3}):
+            self.assertEqual(host._caller_cpu_limit(), 0.5)
+            self.assertFalse(machine_turn._room_here())
         base = {"cpus": 8, "load": 0, "free_mb": 16000, "mem_total_mb": 32000}
         for bad in (None, "1", True, False, 0, 0.0, -1, -0.5,
                     float("nan"), float("inf"), float("-inf")):

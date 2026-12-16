@@ -534,17 +534,17 @@ def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
     if affinity > 0:
         limits.append(affinity)
     relative = process_cgroup(cgroup_file=cgroup_file)
-    if relative is not None:
+    if (relative and relative.startswith("/") and "\0" not in relative
+            and {".", ".."}.isdisjoint(relative.split("/"))):
         root = cgroup_path(cgroup_root=cgroup_root)
         current = cgroup_path(relative, cgroup_root=cgroup_root)
-        if ".." not in current.relative_to(root).parts:
-            while True:
-                quota = _slice_cpu_quota(current)
-                if quota is not None:
-                    limits.append(quota)
-                if current == root:
-                    break
-                current = current.parent
+        while True:
+            quota = _slice_cpu_quota(current)
+            if quota is not None:
+                limits.append(quota)
+            if current == root:
+                break
+            current = current.parent
     return min(limits, default=None)
 
 
