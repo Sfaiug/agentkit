@@ -3273,7 +3273,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
             harness = None
     answer = _session_state(name, at, session, cfg, records, number, run_numbers, index,
                             silent, live, harness, auth_out, gh_out, token_out,
-                            menu_mod, run_mod, terminal_mod, stalls, mine)
+                            menu_mod, run_mod, terminal_mod, stalls, mine, card=card)
     # `since` is the beginning of this run of this word, the way the classifier carries
     # `began`: unchanged, it keeps counting from where it started; changed, it starts now,
     # because a fact older than the change is not when the word began.  Only the first
@@ -3799,7 +3799,7 @@ def owed_login(run_dir, state):
 
 def _session_state(name, at, session, cfg, records, number, run_numbers, index, silent_map,
                    found, harness, auth_out, gh_out, token_out, menu_mod, run_mod,
-                   terminal_mod, stalls, mine):
+                   terminal_mod, stalls, mine, card=False):
     """The ladder itself, top rung first, from the facts its caller gathered.
 
     The seat's own runs are gathered before the first rung, because a login the top rung
@@ -3892,8 +3892,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
+        # Carry the decided source only for card confirmation so notify never re-queries state.
+        source = ({"question_source": "screen", "question_rule": found.get("rule"),
+                   "question_harness": harness, "question_seat": session}
+                  if card and found.get("authority") == "screen" else {})
         return {"word": "needs you", "reason": asked or "waiting for you",
-                "since": found.get("began"), "question": True}
+                "since": found.get("began"), "question": True, **source}
     # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
     if (not gone and harness and not waiting and _composer_open(harness, found)
             and questions.unseen(name, harness, found)):
@@ -3906,8 +3910,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # waits for its prompt (rung 5).
     if not gone and owner_question(last) and (
             not harness or waiting or _composer_open(harness, found)):
+        source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
+                  if card else {})
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time"), "question": True}
+                "since": last.get("time"), "question": True, **source}
     # ... and so is a move to another account that failed: no wait ends it by itself, so
     # neither its runs nor its `ak wait` going says he was not needed.
     if waiting and not waiting.get("until"):
