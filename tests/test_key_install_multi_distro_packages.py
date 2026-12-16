@@ -1,5 +1,6 @@
 """Run install.sh with one Linux package manager and only the tools this machine has."""
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -137,19 +138,34 @@ esac
         self.assertRegex(err, r"note: .*npm")
         self.assertNotIn("config", [c[0] for c in home.calls("npm")])
 
-
     def test_minimal_opensuse_client_updates_aliases_without_cmp(self):
-        home = self.machine("zypper", "cmp")
-        home.env["AK_PKG_SUDO"] = ""
-        home.refuse("sudo")
-        home.refuse("zypper")
-        first = installer.run(home, "--client", "acme-box")
-        self.assertEqual(first.code, 0, first.err)
-        self.assertNotIn("cmp:", first.err)
-        second = installer.run(home, "--client", "acme-box")
-        self.assertEqual(second.code, 0, second.err)
-        self.assertNotIn("cmp:", second.err)
-        self.assertIn("aliases already current", second.out)
+        cases = (
+            ("missing", None, None),
+            ("non-executable", 0o644, "#!/bin/sh\nexit 0\n"),
+            ("missing interpreter", 0o755, "#!/acme/missing-loader\n"),
+        )
+        for kind, mode, script in cases:
+            with self.subTest(kind):
+                home = self.machine("zypper", "cmp")
+                home.env["AK_PKG_SUDO"] = ""
+                home.refuse("sudo")
+                home.refuse("zypper")
+                if script is not None:
+                    home.fake("cmp", script).chmod(mode)
+                rc = home.write(".bashrc", "# acme shell preferences\n")
+                first = installer.run(home, "--client", "acme-box")
+                self.assertEqual(first.code, 0, first.err)
+                self.assertNotIn("cmp:", first.err)
+                before = rc.read_bytes()
+                self.assertIn(b"alias orch=", before)
+                os.utime(rc, ns=(1_000_000_000, 1_000_000_000))
+                mtime = rc.stat().st_mtime_ns
+                second = installer.run(home, "--client", "acme-box")
+                self.assertEqual(second.code, 0, second.err)
+                self.assertNotIn("cmp:", second.err)
+                self.assertIn("aliases already current", second.out)
+                self.assertEqual(rc.stat().st_mtime_ns, mtime)
+                self.assertEqual(rc.read_bytes(), before)
 
 
 if __name__ == "__main__":
