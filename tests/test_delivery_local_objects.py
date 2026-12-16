@@ -58,12 +58,33 @@ class LocalObjects(Sandbox):
         (self.source / ".git/commondir").write_bytes(os.fsencode(store) + b"\n")
         self.assertEqual(expensive(self.source, tree, self.report), [row])
 
+    def test_git_pointers_traverse_each_directory_before_dot_dot(self):
+        other = self.root / "other"
+        git(self.root, "init", "-q", str(other))
+        (other / "link").symlink_to(self.source / "dir")
+        for checkout, name, prefix in ((self.root, ".git", b"gitdir: "), (other, ".git/commondir", b"")):
+            for path, expected in ((other / "link/../.git", [self.row]),
+                                   (self.source / "missing/../.git", None),
+                                   (self.source / "[case]/../.git", None)):
+                with self.subTest(pointer=name, path=path):
+                    (checkout / name).write_bytes(prefix + os.fsencode(path) + b"\n")
+                    self.assertEqual(expensive(checkout, self.tree, self.report), expected)
+
     def test_checkout_needs_its_head_even_when_the_objects_remain(self):
         git(self.source, "read-tree", "--empty")
         empty = git(self.source, "write-tree")
-        (self.source / ".git/HEAD").unlink()
-        for tree in (self.tree, empty):
-            self.assertIsNone(expensive(self.source, tree, self.report))
+
+        def evidence():
+            return [expensive(self.source, tree, self.report) for tree in (self.tree, empty)]
+
+        head = self.source / ".git/HEAD"
+        head.unlink()
+        self.assertEqual(evidence(), [None, None])
+        head.symlink_to("refs/heads/unborn")
+        self.assertEqual(evidence(), [[self.row], []])
+        head.unlink()
+        head.touch()
+        self.assertEqual(evidence(), [None, None])
 
     def test_inherited_repository_and_config_cannot_supply_or_hide_evidence(self):
         empty = self.root / "empty"

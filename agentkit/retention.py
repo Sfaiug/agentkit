@@ -144,12 +144,20 @@ def socket_active(path, sockets):
                                        for name in sockets)
 
 
+def resolved_directory(path):
+    # Check traversal before resolving links. Even strict realpath on Python 3.11
+    # can collapse file/.. where the filesystem would reject the path.
+    if not path or not os.path.isdir(path):
+        raise ValueError("invalid directory")
+    return Path(os.path.realpath(path, strict=True))
+
+
 def _git_path(path, prefix=b""):
     # Git writes a line ending after the path. Other whitespace belongs to the name.
     value = read_bytes(path).rstrip(b"\r\n")
     if not value.startswith(prefix) or len(value) == len(prefix):
         raise ValueError("invalid git pointer")
-    return Path(os.path.abspath(path.parent / os.fsdecode(value[len(prefix):])))
+    return resolved_directory(path.parent / os.fsdecode(value[len(prefix):]))
 
 
 def git_directory(repo):

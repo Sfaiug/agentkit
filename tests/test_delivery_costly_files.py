@@ -138,9 +138,6 @@ class CostlyFiles(Sandbox):
             with self.subTest(tree=tree):
                 self.assertEqual(expensive(self.repo, tree, report), expected)
 
-    def test_only_the_checkouts_object_format_identifies_even_the_empty_tree(self):
-        present = {"z": 2}, {}, 2, 2
-        repeats = {}, {"z": (2, 4)}, 4, 2
         empty = {}
         for algorithm in ("sha1", "sha256"):
             repo = self.root / algorithm

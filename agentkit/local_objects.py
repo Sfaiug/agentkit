@@ -8,25 +8,34 @@ to ask for a missing object.
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
 from . import gitcall, retention
 
 
+def _valid_head(head):
+    # Git recognizes a checkout from the HEAD prefix alone. Even a legacy symlink
+    # can name an unborn branch, so never follow the ref to validate it.
+    if head.is_symlink():
+        return os.readlink(head).startswith("refs/")
+    if not head.is_file():
+        return False
+    with head.open("rb") as stream:
+        return re.match(rb"ref:[ \t\r\n]*refs/|[0-9a-fA-F]{40}", stream.read(255)) is not None
+
+
 @contextmanager
 def reader(checkout, algorithm):
-    if not checkout:
-        raise ValueError("missing checkout")
-    checkout = Path(checkout).resolve(strict=True)
+    checkout = retention.resolved_directory(checkout)
     common = retention.common_directory(checkout)
     # HEAD belongs to the individual worktree, even when refs and objects are shared.
-    if not (retention.git_directory(checkout) / "HEAD").is_file() or not (common / "refs").is_dir():
+    if not _valid_head(retention.git_directory(checkout) / "HEAD") or not (common / "refs").is_dir():
         raise ValueError("incomplete Git checkout")
-    objects = (common / "objects").resolve(strict=True)
     # Each line names one alternate. Never turn a checkout name into a second store.
-    path = os.fsencode(objects)
-    if b"\n" in path or b"\r" in path or not objects.is_dir():
+    path = os.fsencode(retention.resolved_directory(common / "objects"))
+    if b"\n" in path or b"\r" in path:
         raise ValueError("invalid Git object directory")
 
     with tempfile.TemporaryDirectory() as scratch:
