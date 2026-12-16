@@ -187,6 +187,10 @@ cat "$dir/bridge-eval"
 
     def bridge_answer(self, payload):
         """What the remembered tab's fetch round says, as the bridge prints it."""
+        payload = payload.copy()
+        for field in ("usage", "detail"):
+            if field in payload and not isinstance(payload[field], str):
+                payload[field] = json.dumps({"code": 0, "data": payload[field]})
         (self.home / "fake" / "bridge-eval").write_text(json.dumps(json.dumps(payload)))
 
     def bridge_payload(self):

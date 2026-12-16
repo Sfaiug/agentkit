@@ -5,6 +5,12 @@ import unittest
 
 from test_opencode import FIXTURES, OpenCodeFixture
 
+AMBIGUOUS = (
+    '{"code":0,"data":{"expired":false,"expired":true}}',
+    '{"code":1,"data":{"expired":true},"code":0}',
+    '{"code":1e-400,"data":{"expired":true}}',
+)
+
 
 class PlanChange(OpenCodeFixture):
     def setUp(self):
@@ -55,6 +61,10 @@ class PlanChange(OpenCodeFixture):
         for ok in (False, "true"):
             self.bridge_answer({**payload, "ok": ok})
             self.assertNotIn("plan", self.reading())
+        for body in AMBIGUOUS:
+            self.bridge_answer({**payload, "detail": body})
+            self.assertNotIn("plan", self.reading())
+        self.assertEqual(len(self.asked_bridge()), 2 + len(AMBIGUOUS))
 
     def test_browser_plan_survives_a_meter_from_the_cli(self):
         self.bridge_answer({**self.browser(), "usage": None})
@@ -131,6 +141,7 @@ class PlanChange(OpenCodeFixture):
         self.answer("tokenPlan_detail", 200, json.dumps(expired))
         self.assert_expired(self.reading())
         for status, body in ((500, json.dumps(expired)), (200, json.dumps({**expired, "code": 1})),
+                             *((200, body) for body in AMBIGUOUS),
                              (200, '{"code":0,"data":{"expired":true,"currentPeriodEnd":NaN}}'),
                              (200, '{"code":0,"data":{"expired":tr\x00ue}}'),
                              (200, '{"code":0,"data":null}'), (200, '{"code":0,"data":')):

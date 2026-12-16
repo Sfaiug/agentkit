@@ -578,22 +578,52 @@ usage)
   notes=""; login_missing=0
   note() { notes="${notes:+$notes; }$1"; }
   # Decode before Bash drops NULs or jq accepts non-JSON numbers as data.
-  # curl appends the HTTP status. The bridge quotes the tab's JSON.
+  # curl appends the HTTP status. The tab passes the original bodies through
+  # because JSON.parse loses duplicate fields before we can reject them.
   response_json() {
     python3 -IS -c '
 import json, sys
+from decimal import Decimal, InvalidOperation
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+def decode(text):
+    return json.loads(text, object_pairs_hook=unique, parse_float=Decimal, parse_constant=int)
+
+def successful(text):
+    # Check before converting to float: a small nonzero code can round to zero.
+    if not isinstance(text, str):
+        return None
+    try:
+        reply = decode(text)
+    except (ValueError, RecursionError, InvalidOperation):
+        return None
+    if isinstance(reply, dict):
+        code = reply.get("code")
+        if type(code) in (int, Decimal) and code == 0:
+            return reply.get("data")
+
 raw = sys.stdin.buffer.read()
-if sys.argv[1] == "curl":
-    raw, _, status = raw.rstrip(b"\n").rpartition(b"\n")
-    if status != b"200":
-        print(status.decode("ascii") if status.isdigit() else "000")
-        sys.exit()
 try:
-    data = json.loads(raw.decode(), parse_constant=int)
-    if sys.argv[1] == "bridge" and isinstance(data, str):
-        data = json.loads(data, parse_constant=int)
-    print(json.dumps(data if isinstance(data, dict) else None, allow_nan=False))
-except (ValueError, RecursionError):
+    if sys.argv[1] == "curl":
+        raw, _, status = raw.rstrip(b"\n").rpartition(b"\n")
+        if status != b"200":
+            print(status.decode("ascii") if status.isdigit() else "000")
+            sys.exit()
+        data = successful(raw.decode())
+    else:
+        data = decode(raw.decode())
+        if isinstance(data, str):
+            data = decode(data)
+        if isinstance(data, dict) and data.get("ok") is True:
+            for field in ("usage", "detail"):
+                data[field] = successful(data.get(field))
+    print(json.dumps(data if isinstance(data, dict) else None, default=float, allow_nan=False))
+except (ValueError, RecursionError, InvalidOperation):
     print("null")
 ' "$1"
   }
@@ -609,7 +639,7 @@ except (ValueError, RecursionError):
       # The API never names the period start, so only the month counter
       # has an exact window. Plan and compensation use a nominal 30 days.
       def meters($p):
-        ($u | select(.code == 0) | .data | objects) as $d
+        ($u | objects) as $d
         | ((($p.currentPeriodEnd // "") | sub(" "; "T") | . + "Z")
            | try fromdateiso8601 catch null) as $r
         | select(($r | type) == "number" and $r > 0)
@@ -628,7 +658,7 @@ except (ValueError, RecursionError):
                               else ($r | floor) end)
               | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
                                 else 2592000 end));
-      ($t | select(.code == 0) | .data | objects) as $p
+      ($t | objects) as $p
       | if $p.expired == true then
           . + {plan:null, meters:[], none:"no meter: MiMo plan expired"}
         else
@@ -691,7 +721,7 @@ except (ValueError, RecursionError):
     [ "$left" -gt 0 ] || return 1
     BRIDGE_SESSION="$SESS" ${bexec:+$bexec $left} "$BRIDGE_VENV" "$BRIDGE_PY" eval "$1" 2>/dev/null
   }
-  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) { return {http: r.status, json: false}; } return {http: r.status, json: true, code: j.code, data: j.data}; }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.data, detail: d.data, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
+  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) { return {http: r.status, json: false}; } return {http: r.status, json: true, code: j.code, body: t}; }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.body, detail: d.body, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
   fetch_payload() {  # [by]: one fetch round in the remembered tab, as JSON or empty
     payload=$(bridge_eval "$JS" "${1:-}" | response_json bridge) || payload=""
     case "$payload" in '{'*) ;; *) payload="";; esac
@@ -738,8 +768,8 @@ except (ValueError, RecursionError):
       [ "$SECONDS" -lt 20 ] && { fetch_payload 20; renewed=1; }
     fi
     if [ -n "$payload" ] && printf '%s' "$payload" | jq -e '.ok == true' >/dev/null 2>&1; then
-      u=$(printf '%s' "$payload" | jq -c '{code:0,data:.usage}' 2>/dev/null || true)
-      t=$(printf '%s' "$payload" | jq -c '{code:0,data:.detail}' 2>/dev/null || true)
+      u=$(printf '%s' "$payload" | jq -c '.usage' 2>/dev/null || true)
+      t=$(printf '%s' "$payload" | jq -c '.detail' 2>/dev/null || true)
       tokenplan "$u" "$t"
       note "browser session answered no usage items"
     elif [ -z "$payload" ]; then
