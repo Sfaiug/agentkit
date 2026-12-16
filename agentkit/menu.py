@@ -4279,9 +4279,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
     click, counted from 1 as the terminal counts: every mark and effort a press acts on
     (cell_acts), never its label, which a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
-    name the bars give way, then the fixed columns, then the label, and where one cell of label
-    still leaves the roles too little room each role folds onto a line of its own under the
-    label, its head before it instead of over it.
+    name the bars give way, then the fixed columns, then the label, and where cutting the labels
+    to what is left leaves no room, loses a name to `…` alone, or makes distinct names identical,
+    each role folds onto a line of its own under the label, its head before it instead of over it.
     `scope`, whom the marks are for -- NEW_SEATS or a seat's name, None in a window of its own
     -- is the For line over the headings, and a seat's efforts are its record's
     (config.at_efforts).
@@ -4301,7 +4301,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
             levelled[name, number] = terminal.effort_cells(len(taken), taken.index(
                 effort) + 1 if effort in taken else 0)
     beside = [(name, number) for name in names for number in shows[name] if number >= 3]
-    label = max(terminal.cells(config.model_name(cfg, name)) for name in names)
+    full = [terminal.plain(config.model_name(cfg, name)) for name in names]
+    label = max(terminal.cells(name) for name in full)
     word = max((terminal.cells(level) for taken in levels.values() for level in taken), default=0)
 
     def widths(tall, fixed):
@@ -4328,7 +4329,23 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     leads = {key: "".join(cells) + " " * (tall + 2 - len(cells)) if tall and cells else ""
              for key, cells in levelled.items()}
     roles = 6 + sum(width.values())
-    folded = 2 + 1 + roles > room
+    inline = room - 2 - roles
+    if inline < 1:
+        folded = True
+    elif inline < label:
+        # Fold when cutting leaves only `…` (including wide first glyphs) or maps distinct names
+        # (compared in NFC) to the same shortened label.
+        seen, folded = {}, False
+        for name, whole in zip(names, full):
+            shown = model_label(cfg, name, inline)
+            key = unicodedata.normalize("NFC", shown)
+            whole_nfc = unicodedata.normalize("NFC", whole)
+            if ((shown != whole and terminal.cells(shown) <= 1)
+                    or seen.setdefault(key, whole_nfc) != whole_nfc):
+                folded = True
+                break
+    else:
+        folded = False
     label = min(label, max(1, room - 2 - (0 if folded else roles)))
     left = 2 + label                                        # the columns before the marks
     lines = [] if folded else [terminal.styled((" " * left + "".join(
