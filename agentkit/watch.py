@@ -4648,16 +4648,20 @@ def pane_cursor(session):
     """That seat's pane and its terminal cursor as tmux holds them at one moment: `(rows, shown,
     row)` -- the pane's rows, whether the cursor shows, and the row it is on -- or None where
     tmux does not give both.  One request, as two would let a terminal resized between them
-    put the cursor of one screen on the rows of another.  The cursor's record comes first,
-    framed, and the rows keep their places after it: a record read off the pane's end would
-    take its last row where tmux leaves the record blank, as it does for a pane it cannot find."""
-    pane = _pane(session)
-    rc, out = orch.tmux_out("display-message", "-p", "-t", pane,
-                            "<cursor #{cursor_flag} #{cursor_y}>", ";",
-                            "capture-pane", "-p", "-t", pane, socket=orch.seat_socket(session))
-    record, _, rows = out.partition("\n")
-    read = re.fullmatch(r"<cursor ([01]) ([0-9]+)>", record)
-    return (rows, read[1] == "1", int(read[2])) if rc == 0 and read else None
+    put the cursor of one screen on the rows of another.  A framed record of the cursor and
+    the pane's height comes before the rows and again after them, every row between kept in
+    its place, blank ones at either end too: a hook tmux runs between a sequence's commands
+    can print or resize, and then the records differ or the rows number other than that
+    height; and one record alone, read off an end, takes a row where tmux leaves it blank."""
+    pane, record = _pane(session), "<cursor #{cursor_flag} #{cursor_y} #{pane_height}>"
+    said = ("display-message", "-p", "-t", pane, record)
+    rc, out = orch.tmux_out(*said, ";", "capture-pane", "-p", "-t", pane, ";", *said,
+                            socket=orch.seat_socket(session), rows=True)
+    first, *rows = out.split("\n")
+    read = re.fullmatch(r"<cursor ([01]) ([0-9]+) ([0-9]+)>", first)
+    if rc != 0 or not read or rows[-1:] != [first] or len(rows) != int(read[3]) + 1:
+        return None
+    return "".join(f"{row}\n" for row in rows[:-1]), read[1] == "1", int(read[2])
 
 
 def off_composer(session):

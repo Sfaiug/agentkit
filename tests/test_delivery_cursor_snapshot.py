@@ -1,8 +1,9 @@
 """A notice goes into an OpenCode seat only where tmux shows its cursor in the composer's box on
-the screen it captures in that same request (`watch.pane_cursor`): read apart, a terminal resized
-in between sets the cursor of one screen on the rows of another, and a key goes into a dialog.
-Offline: real OpenCode captures, each with the cursor it was taken at, fixtures.seats' seat, and
-its tmux client faked under the real `orch.tmux_out`, which keeps what tmux prints.
+the screen it captures in that same request (`watch.pane_cursor`), read whole: a terminal resized
+after the cursor is read -- between two requests, or by a hook between one's commands -- sets the
+cursor of one screen on the rows of another, and a key goes into a dialog.  Offline: real OpenCode
+captures, each with the cursor it was taken at, fixtures.seats' seat, and its tmux client faked
+under the real `orch.tmux_out`, which keeps what tmux prints.
 """
 
 from itertools import groupby
@@ -23,6 +24,10 @@ EMPTY = '┃  Ask anything… "What is the tech stack of this project?"'     # o
 
 def screen(name):
     return (FIX / f"{name}-pane.txt").read_text(encoding="utf-8")
+
+
+def reply(stdout, returncode=0, stderr=""):
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
 class CursorSnapshot(Seats):
@@ -47,29 +52,31 @@ class CursorSnapshot(Seats):
         return super().tmux(*args, **kwargs)
 
     def client(self, argv, **_kw):
-        """tmux 3.5a's client: one command sequence runs off one screen, a name a format does not
-        know prints blank, and a resize lands right after the request that read the cursor."""
+        """tmux 3.5a's client: a name a format does not know prints blank, and the terminal is
+        resized right after the cursor is read, as a hook run after display-message can resize
+        it between the commands of one sequence."""
         if argv[1:2] != ["-L"]:     # `infocmp`: the terminal is known
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return reply("")
         args, out = argv[3:], ""
-        flag, row = self.cursor.split()
-        known = {"cursor_flag": flag, "cursor_y": row, "pane_id": PANE}
+        if any("#{cursor_y}" in word for word in args):
+            self.looks += 1
+            if isinstance(self.said, BaseException):
+                raise self.said
+            if self.said is not None:
+                return self.said
         for command in (list(words) for apart, words in groupby(args, ";".__eq__) if not apart):
             if command[:2] == ["display-message", "-p"]:
+                flag, row = self.cursor.split()
+                known = {"cursor_flag": flag, "cursor_y": row, "pane_id": PANE,
+                         "pane_height": str(len(self.pane.splitlines()))}
                 out += re.sub(r"#\{([^}]*)\}", lambda name: known.get(name[1], ""),
                               command[-1]) + "\n"
+                if "#{cursor_y}" in command[-1] and self.resized:
+                    self.pane, self.cursor = self.resized
             else:
                 self.assertEqual(command[:2], ["capture-pane", "-p"])
                 out += self.pane
-        reply = SimpleNamespace(returncode=0, stdout=out, stderr="")
-        if any("#{cursor_y}" in word for word in args):
-            self.looks += 1
-            reply = self.said or reply
-            if self.resized:
-                self.pane, self.cursor = self.resized
-        if isinstance(reply, BaseException):
-            raise reply
-        return reply
+        return reply(out)
 
     def notice(self):
         """The notice the tick types into the seat as a run ends, and whether it went in."""
@@ -87,21 +94,20 @@ class CursorSnapshot(Seats):
         self.assertEqual(self.looks, 1)
 
     def test_a_reply_without_a_whole_cursor_record_takes_no_key(self):
-        rows = self.pane
+        rows, whole = self.pane, "<cursor 1 16 30>"
+        short = rows.partition("\n")[2]
         for said in (
-                SimpleNamespace(returncode=1, stdout="<cursor  >\n",      # a pane tmux cannot find
-                                stderr=f"can't find session: {SEAT}\n"),
-                SimpleNamespace(returncode=1, stdout="<cursor 1 16>\n",   # the capture refused
-                                stderr="can't find pane: %7\n"),
+                reply("<cursor   >\n", 1, f"can't find session: {SEAT}\n"),  # no such pane
+                reply(f"{whole}\n", 1, "can't find pane: %7\n"),             # capture refused
                 subprocess.TimeoutExpired(["tmux"], orch.TMUX_CEILING),
-                SimpleNamespace(returncode=0, stdout=rows, stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"{rows}\n<cursor 1 16>\n", stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"\n{rows}", stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"<cursor 1 >\n{rows}", stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"<cursor 1 -1>\n{rows}", stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"<cursor 1 16.0>\n{rows}", stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"<cursor 1 16\n{rows}", stderr=""),
-                SimpleNamespace(returncode=0, stdout=f"<cursor 0 16>\n{rows}", stderr="")):
+                reply(f"{rows}{whole}\n"), reply(f"{whole}\n{rows}"),         # a record missing
+                reply(f"\n{rows}{whole}\n"),                                 # one blank
+                *(reply(f"{bad}\n{rows}{bad}\n") for bad in (                 # blank, invalid,
+                    "<cursor 1  30>", "<cursor 1 -1 30>", "<cursor 1 16.0 30>",  # unframed, hidden
+                    "<cursor 1 16 30", "<cursor 0 16 30>")),
+                reply(f"{whole}\n{rows}<cursor 1 9 30>\n"),                  # records that differ
+                reply(f"{whole}\n{short}{whole}\n"),                         # a row short
+                reply(f"{whole}\nhook-noise\n{rows}{whole}\nhook-noise\n")):  # a hook printing
             with self.subTest(said=said):
                 self.said, looks = said, self.looks
                 self.assertFalse(self.notice())
@@ -110,6 +116,7 @@ class CursorSnapshot(Seats):
                 self.assertEqual(self.receipts(), [])
 
     def test_a_prompt_under_blank_rows_takes_the_notice(self):
+        self.assertEqual(watch.pane_cursor(self.seat), (self.pane, True, 16))    # all 30 rows
         self.assertTrue(self.notice())
         self.assertEqual(self.keys, [NOTICE, "Enter"])
 

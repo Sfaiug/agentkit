@@ -35,12 +35,14 @@ def chat(closing):
 def cursor_read(pane):
     """What tmux prints for `watch.pane_cursor`'s one request on an OpenCode pane at its prompt:
     the cursor, shown on the composer's text row, the one under its box's top (2.0.32, 2.4.6),
-    then every row of the pane."""
-    edge = [text.lstrip()[:1] == "┃" for text in pane.splitlines()]
+    and the pane's height, around every row of the pane."""
+    rows = pane.splitlines()
+    edge = [text.lstrip()[:1] == "┃" for text in rows]
     top = max(row for row, edged in enumerate(edge) if edged)
     while top and edge[top - 1]:
         top -= 1
-    return f"<cursor 1 {top + 1}>\n{pane}"
+    record = f"<cursor 1 {top + 1} {len(rows)}>"
+    return "\n".join([record, *rows, record])
 
 
 def reads_cursor(args):

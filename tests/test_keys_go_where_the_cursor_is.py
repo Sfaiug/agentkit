@@ -46,15 +46,17 @@ class KeysGoWhereTheCursorIs(unittest.TestCase):
 
     def tmux(self, argv, **_kw):
         """What tmux 3.5a prints for the cursor's record and the pane in one request: whether the
-        cursor shows and its row, then every row of the pane, blank ones too; for a pane it
-        cannot find, the record blank and a refusal."""
+        cursor shows, its row and the pane's height, around every row of the pane, blank ones
+        too; for a pane it cannot find, the record blank and a refusal."""
         args, out = argv[3:] if argv[1] == "-L" else argv[1:], ""
-        if args == ["display-message", "-p", "-t", "=acme:", "<cursor #{cursor_flag} #{cursor_y}>",
-                    ";", "capture-pane", "-p", "-t", "=acme:"]:
+        said = ["display-message", "-p", "-t", "=acme:",
+                "<cursor #{cursor_flag} #{cursor_y} #{pane_height}>"]
+        if args == [*said, ";", "capture-pane", "-p", "-t", "=acme:", ";", *said]:
             if self.row is None:
-                return SimpleNamespace(returncode=1, stdout="<cursor  >\n",
+                return SimpleNamespace(returncode=1, stdout="<cursor   >\n",
                                        stderr="can't find session: acme\n")
-            out = f"<cursor {self.shows:d} {self.row}>\n{self.pane}"
+            record = f"<cursor {self.shows:d} {self.row} {len(self.pane.splitlines())}>\n"
+            out = record + self.pane + record
         elif args[0] == "send-keys":
             self.keys.append(tuple(args[3:]))
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
