@@ -565,7 +565,7 @@ usage)
   # against the live API's own answers and the bundle it serves.)
   # Three sources are tried in order -- the shared browser's login, the mimo
   # CLI, the provider key against the same two calls -- and the first
-  # meter-shaped answer wins.  Only when every source was tried and none
+  # meter or confirmed plan expiry wins.  Only when every source was tried and none
   # answered does the verb fall to none with the reason, naming each source
   # and what it said, so [usage] none keeps the logged-in provider neutral
   # instead of unknown like a failed probe.  The caller's probe timeout
@@ -577,73 +577,125 @@ usage)
   HOST="platform.xiaomimimo.com"
   notes=""; login_missing=0
   note() { notes="${notes:+$notes; }$1"; }
-  # tokenplan_meters <usage-body> <detail-body>: the console's two answers as one
-  # meter list, or nothing when either is not a code-0 answer with items.  The
-  # plan window is a calendar month whose start the API never names, so plan and
-  # compensation reset at the period end on a nominal 30 days, while the month
-  # counter resets at month end on the month's own length (UTC; the period end
-  # when the month cannot be computed).
-  tokenplan_meters() {
-    TZ=UTC jq -c -n --argjson u "$1" --argjson t "$2" '
-      ($u | select(.code == 0) | .data) as $d
-      | ($t | select(.code == 0) | .data) as $p
-      | select($d != null and $p != null)
-      | ((($p.currentPeriodEnd // "") | sub(" "; "T") | . + "Z")
-         | try fromdateiso8601 catch null) as $r
-      | select(($r | type) == "number" and $r > 0)
-      | (try (now | gmtime | .[0:2] as [$y,$m0] | ($m0 + 1) as $mo
-             | (if $mo == 12 then [$y+1,1] else [$y,$mo+1] end) as [$ny,$nm]
-             | {e: ("\($ny)-\($nm)-01" | strptime("%Y-%m-%d") | mktime),
-                s: ("\($y)-\($mo)-01" | strptime("%Y-%m-%d") | mktime)})
-           catch null
-         | select(. != null and .e > .s and .e > 0)) as $m
-      | [(($d.usage.items // []) + ($d.monthUsage.items // []))[]]
-      | map(select((.name | type) == "string" and (.percent | type) == "number")
-            | {name: (.name | sub("_total_token$"; "")),
-               used: (((.percent * 1000 | round) / 10)
-                      | if . < 0 then 0 elif . > 100 then 100 else . end)}
-            | .resets_at = (if .name == "month" and $m != null then $m.e
-                            else ($r | floor) end)
-            | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
-                              else 2592000 end))
-      | select(length > 0)' 2>/dev/null || true
+  # Decode before Bash drops NULs or jq accepts non-JSON numbers as data.
+  # curl appends the HTTP status. The tab passes the original bodies through
+  # because JSON.parse loses duplicate fields before we can reject them.
+  response_json() {
+    python3 -IS -c '
+import json, sys
+from decimal import Decimal, InvalidOperation
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+def successful(text):
+    # Check the code exactly, then pass the original JSON through. Even an
+    # unused limit can be too large to re-encode as a float.
+    try:
+        reply = json.loads(text, object_pairs_hook=unique, parse_constant=int,
+                           parse_int=Decimal, parse_float=Decimal)
+    except (TypeError, ValueError, RecursionError, InvalidOperation):
+        return None
+    code = reply.get("code") if isinstance(reply, dict) else None
+    if isinstance(code, Decimal) and code.is_zero():
+        return text
+
+raw = sys.stdin.buffer.read()
+try:
+    if sys.argv[1] == "curl":
+        raw, _, status = raw.rstrip(b"\n").rpartition(b"\n")
+        if status != b"200":
+            print(status.decode("ascii") if status.isdigit() else "000")
+            sys.exit()
+        data = successful(raw.decode())
+    else:
+        bridge = json.JSONDecoder(object_pairs_hook=unique, parse_constant=int)
+        data = bridge.decode(raw.decode())
+        if isinstance(data, str):
+            data = bridge.decode(data)
+        if isinstance(data, dict) and data.get("ok") is True:
+            for field in ("usage", "detail"):
+                data[field] = successful(data.get(field))
+    print(json.dumps(data, allow_nan=False))
+except (ValueError, RecursionError):
+    print("null")
+' "$1"
+  }
+  # A plan can change without any counters. Keep it while trying the other
+  # meter sources. Confirmed expiry settles both, even mid-month.
+  reading='{"provider":"mimo","meters":[],"error":null}'
+  tokenplan() {
+    local result
+    result=$(TZ=UTC jq -ce --argjson reading "$reading" '
+      def plan:
+        strings | select(test("^[[:print:]]+\\z") and test("[^\\s\\p{Default_Ignorable_Code_Point}\\p{M}]"))
+        | gsub("^\\s+|\\s+$"; "") | select(ascii_downcase != "unknown") | {plan:.};
+      # The API never names the period start, so only the month counter
+      # has an exact window. Plan and compensation use a nominal 30 days.
+      def meters($p):
+        (.usage | fromjson | .data | objects) as $d
+        | ((($p.currentPeriodEnd // "") | sub(" "; "T") | . + "Z")
+           | try fromdateiso8601 catch null) as $r
+        | select(($r | type) == "number" and $r > 0)
+        | (try (now | gmtime | .[0:2] as [$y,$m0] | ($m0 + 1) as $mo
+               | (if $mo == 12 then [$y+1,1] else [$y,$mo+1] end) as [$ny,$nm]
+               | {e: ("\($ny)-\($nm)-01" | strptime("%Y-%m-%d") | mktime),
+                  s: ("\($y)-\($mo)-01" | strptime("%Y-%m-%d") | mktime)})
+             catch null
+           | select(. != null and .e > .s and .e > 0)) as $m
+        | [(($d.usage.items // []) + ($d.monthUsage.items // []))[]]
+        | map(select((.name | type) == "string" and (.percent | type) == "number")
+              | {name: (.name | sub("_total_token$"; "")),
+                 used: (((.percent * 1000 | round) / 10)
+                        | if . < 0 then 0 elif . > 100 then 100 else . end)}
+              | .resets_at = (if .name == "month" and $m != null then $m.e
+                              else ($r | floor) end)
+              | .window_secs = (if .name == "month" and $m != null then ($m.e - $m.s)
+                                else 2592000 end));
+      (.detail | strings | fromjson | .data | objects) as $p
+      | if $p.expired == true then
+          $reading + {plan:null, meters:[], none:"no meter: MiMo plan expired"}
+        else
+          $reading + {meters: ((try meters($p)) // [])}
+            + (($p.planName | plan) // ($p.planCode | plan) // {})
+        end' <<<"$1" 2>/dev/null) || return
+    reading=$result
+    jq -ce 'select(.none or (.meters | length > 0))' <<<"$reading" && exit 0
   }
   # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
   # nothing of the key lands on disk or in curl's argv and the second call still reads it
   # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`
   # for settings such as proxies while overriding verbose/trace and, where curl supports it,
   # `--libcurl` diagnostics).
-  # Prints one line: `meters <json>` when both answers parse, else `expired`,
-  # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
-  # credentials is ever printed, only the outcome.  The detail call runs only
-  # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
-    local flags=(-q) probe_out rc
+    local flags=(-q) ubody body rc call
     [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
     probe_call() {
-      probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null)
+      curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/$call" \
+        -H @<(printf '%s\n' "$1") 2>/dev/null | response_json curl
+    }
+    for call in usage detail; do
+      body=$(probe_call "$1")
       rc=$?
       if [ "$rc" -eq 2 ] && [ "${flags[1]:-}" = --libcurl ] \
           && ! curl -q --libcurl /dev/null --version >/dev/null 2>&1; then
         flags=(--no-verbose)
-        probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null) || true
+        body=$(probe_call "$1")
+        rc=$?
       fi
-    }
-    probe_call "$API/tokenPlan/usage" "$1"
-    uresp=$probe_out
-    ucode=${uresp##*$'\n'}; ubody=${uresp%$'\n'*}
-    case "$ucode" in
-      200) ;;
-      000|"") printf 'unreachable\n'; return 0 ;;
-      401|403) printf 'expired\n'; return 0 ;;
-      *) printf 'http %s usage\n' "$ucode"; return 0 ;;
-    esac
-    probe_call "$API/tokenPlan/detail" "$1"
-    dresp=$probe_out
-    dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
-    [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
-    meters=$(tokenplan_meters "$ubody" "$dbody")
-    if [ -n "$meters" ]; then printf 'meters %s\n' "$meters"; else printf 'nometers\n'; fi
+      [ "$rc" -eq 0 ] || body=000
+      case "$body" in
+        000) note "console API unreachable from the provider key"; return ;;
+        401|403) note "provider key refused (HTTP $body)"; return ;;
+        [0-9][0-9][0-9]) note "provider key: plan $call HTTP $body"; return ;;
+      esac
+      [ "$call" != usage ] || ubody=$body
+    done
+    tokenplan "{\"usage\":$ubody,\"detail\":$body}"
+    note "provider key answered no usage items"
   }
   # First the shared browser's login, replaying the plan page's own calls as its
   # own fetch in a tab on the console page.  Chromium keeps its cookie values
@@ -666,10 +718,9 @@ usage)
     [ "$left" -gt 0 ] || return 1
     BRIDGE_SESSION="$SESS" ${bexec:+$bexec $left} "$BRIDGE_VENV" "$BRIDGE_PY" eval "$1" 2>/dev/null
   }
-  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) { return {http: r.status, json: false}; } return {http: r.status, json: true, code: j.code, data: j.data}; }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.data, detail: d.data, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
+  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); try { const body = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await r.arrayBuffer()); return {http: r.status, json: true, code: JSON.parse(body).code, body}; } catch (e) { return {http: r.status, json: false}; } }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.body, detail: d.body, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
   fetch_payload() {  # [by]: one fetch round in the remembered tab, as JSON or empty
-    out=$(bridge_eval "$JS" "${1:-}" || true)
-    payload=$(printf '%s' "$out" | jq -r . 2>/dev/null || true)
+    payload=$(bridge_eval "$JS" "${1:-}" | response_json bridge) || payload=""
     case "$payload" in '{'*) ;; *) payload="";; esac
   }
   if [ ! -x "$BRIDGE_VENV" ] || [ ! -f "$BRIDGE_PY" ]; then
@@ -713,14 +764,8 @@ usage)
       done
       [ "$SECONDS" -lt 20 ] && { fetch_payload 20; renewed=1; }
     fi
-    if [ -n "$payload" ] && [ "$(printf '%s' "$payload" | jq -r '.ok // false' 2>/dev/null)" = true ]; then
-      u=$(printf '%s' "$payload" | jq -c '{code:0,data:.usage}' 2>/dev/null || true)
-      t=$(printf '%s' "$payload" | jq -c '{code:0,data:.detail}' 2>/dev/null || true)
-      meters=$(tokenplan_meters "$u" "$t")
-      if [ -n "$meters" ]; then
-        printf '{"provider":"mimo","meters":%s,"error":null}\n' "$meters"
-        exit 0
-      fi
+    if [ -n "$payload" ] && printf '%s' "$payload" | jq -e '.ok == true' >/dev/null 2>&1; then
+      tokenplan "$payload"
       note "browser session answered no usage items"
     elif [ -z "$payload" ]; then
       note "browser bridge unreachable"
@@ -767,7 +812,7 @@ usage)
       [ -n "$mmeters" ] && break
     done
     if [ -n "$mmeters" ]; then
-      printf '{"provider":"mimo","meters":%s,"error":null}\n' "$mmeters"
+      jq -c --argjson meters "$mmeters" '.meters = $meters' <<<"$reading"
       exit 0
     fi
     note "mimo CLI answered no plan meter"
@@ -785,18 +830,7 @@ usage)
     [ -n "$ACCOUNT" ] || key=$(config_key mimo)
     if [ -z "$key" ]; then note "provider key unreadable"
     else
-      out=$(plan_probe "Authorization: Bearer $key")
-      case "$out" in
-        meters\ *)
-          printf '{"provider":"mimo","meters":%s,"error":null}\n' "${out#meters }"
-          exit 0 ;;
-        expired) note "provider key refused (HTTP 401)" ;;
-        unreachable) note "console API unreachable from the provider key" ;;
-        http*)
-          code=${out#http }; code=${code%% *}; call=${out##* }
-          note "provider key: plan $call HTTP $code" ;;
-        *) note "provider key answered no usage items" ;;
-      esac
+      plan_probe "Authorization: Bearer $key"
     fi
   fi
   # Every source was tried and none answered a meter.  The reason names each
@@ -806,8 +840,7 @@ usage)
   if [ "$login_missing" = 1 ]; then
     why="$why; log into $CONSOLE in the shared browser (\`ak browser login\` prints its address)"
   fi
-  jq -n --arg p mimo --arg n "$why" \
-    '{"provider":$p,"meters":[],"error":null,"none":$n}' ;;
+  jq -c --arg n "$why" '.none = $n' <<<"$reading" ;;
 install)
   if program opencode; then echo "opencode: already installed ($(opencode --version 2>/dev/null | head -1))"; exit 0; fi
   command -v curl >/dev/null || { echo "opencode.sh install: curl is required" >&2; exit 2; }
