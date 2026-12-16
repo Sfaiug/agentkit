@@ -133,8 +133,9 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), *
     """
     from . import usage  # here, not at the top: usage imports staffing
     role, reviewers = kwargs.get("role", "executor"), kwargs.get("reviewers")
+    marks = usage.marked(cfg, workers, role, reviewers)
     if skip:
-        workers = [name for name in usage.marked(cfg, workers, role, reviewers) if name not in skip]
+        marks = [name for name in marks if name not in skip]
     skip = takers(cfg, providers, role)
     left_out = {}
     rule = None
@@ -149,9 +150,9 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), *
             why = f"a reviewer of another lab than {', '.join(writers)} is marked: {', '.join(far)}"
             left_out.update((name, why) for name in candidates if name not in far)
             return far
-    order = usage.pick_order(cfg, providers, workers, skip=skip, rule=rule, **kwargs)
+    order = usage.pick_order(cfg, providers, marks, skip=skip, rule=rule, **kwargs)
     if log and (reasons := {**skip, **left_out}):
-        for name in usage.marked(cfg, workers, role, reviewers):
+        for name in marks:
             if name in reasons:
                 log(f"skipped {name}: {reasons[name]}")
     return order

@@ -14,18 +14,19 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 sys.path.insert(0, str(TESTS))
 from fixtures.sandbox import Sandbox
-from agentkit import staffing, usage
+from agentkit import config, staffing, usage
 from test_reviewers_beside_writers import meters
 
 
 class LabRuleInsideOnePick(Sandbox):
     def setUp(self):
         super().setUp()
-        self.cfg = {"defaults": {"orchestrator": "opus", "workers": ["opus", "fable", "astra"]},
-                    "models": {}, "providers": {"acme": {}, "beta": {}}}
-        for name, provider in (("opus", "acme"), ("fable", "acme"), ("astra", "beta")):
-            self.cfg["models"][name] = {"harness": "test", "model": f"{name}-1",
-                                        "effort": "high", "provider": provider}
+        self.cfg = {
+            "defaults": {"orchestrator": "opus", "workers": ["opus", "fable", "astra"]},
+            "models": {n: {"harness": "test", "model": f"{n}-1", "effort": "high", "provider": p}
+                       for n, p in (("opus", "acme"), ("fable", "acme"), ("astra", "beta"))},
+            "providers": {"acme": {}, "beta": {}},
+        }
         self.providers = meters(acme=10, beta=70)
         self.logs = []
 
@@ -50,8 +51,6 @@ class LabRuleInsideOnePick(Sandbox):
     def test_one_on_another_provider_refused_until_after_the_pick_starts_uses_one_pick(self):
         self.assertEqual(self.at_two_moments(["opus", "astra"]), (["opus"], 1))
         self.assertEqual(self.logs, [])
-
-    def test_an_empty_pick_the_rule_left_nobody_out_of_uses_one_pick(self):
         self.assertEqual(self.at_two_moments(["astra"]), ([], 1))
 
     def test_with_the_one_on_another_provider_spent_the_writers_lab_reviews_in_one_pick(self):
@@ -60,10 +59,20 @@ class LabRuleInsideOnePick(Sandbox):
                 self.logs.clear()
                 self.providers = meters(acme=acme, beta=100)
                 with patch.object(usage, "pick_order", wraps=usage.pick_order) as picked:
-                    self.assertEqual(self.pick(None, ["opus"], self.logs.append),
-                                     ["opus", "fable"])
-                self.assertEqual(self.logs, [])
-                self.assertEqual(picked.call_count, 1)
+                    self.assertEqual(self.pick(None, ["opus"], self.logs.append), ["opus", "fable"])
+                self.assertEqual((self.logs, picked.call_count), ([], 1))
+
+    def test_skip_log_uses_the_marks_the_pick_read(self):
+        want = ["skipped opus: a reviewer of another lab than opus is marked: astra"]
+        edited = [{"workers": ["opus"], "reviewers": ["opus", "astra"]},
+                  {"workers": ["opus"], "reviewers": ["astra"]}]
+        with patch.object(config, "selection", side_effect=edited):
+            self.assertEqual((self.pick(None, ["opus"], self.logs.append), self.logs),
+                             (["astra"], want))
+        self.logs.clear()
+        order = staffing.ready_order(self.cfg, self.providers, (n for n in ("opus", "astra")),
+                                     self.logs.append, writers=["opus"], role="reviewer", quiet=True)
+        self.assertEqual((order, self.logs), (["astra"], want))
 
 
 if __name__ == "__main__":
