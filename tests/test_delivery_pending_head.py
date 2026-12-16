@@ -192,27 +192,35 @@ class PendingHead(HealthAfterMerge):
                           row["merge_sha"], row["live_at"]),
                          (2, merged, NOW + 60, NOW + 120, merged, NOW + 120))
 
-    def test_lookup_timeout_waits_and_keeps_active_episode(self):
-        for newer_health, notified_first in (("exit 0", False), ("echo outage; exit 1", True)):
-            with self.subTest(notified_first=notified_first):
-                self.setUp()
-                old = self.merged(self.declare("echo older; exit 1"), age=watch.AFTER_MERGE_WINDOW - 1)
-                self.tick(NOW)
-                if notified_first:
-                    self.tick(NOW + 1)
-                new, head = self.pending(health=newer_health, deployed=None, name="run-b",
-                                         age=-2 if notified_first else 0, pr=PR[:-1] + "8", recorded=True)
-                self.git("commit", "--allow-empty", "-qm", "Merge queued delivery")
-                self.views = [(None, "gh timed out"), self.match(self.git("rev-parse", "HEAD"), head)]
-                t = NOW + (2 if notified_first else 1)
-                self.tick(t)
-                self.tick(t + 60)
-                if notified_first:
-                    self.tick(t + watch.AFTER_MERGE_WINDOW)
-                    self.assertEqual((len(self.lines), history.get(new.name)["broke_after_merge"]), (1, ""))
-                else:
-                    self.assertEqual(record.read_state(new)["live_at"], t + 60)
-                    self.assertEqual((self.lines, history.get(old.name)["broke_after_merge"]), ([], ""))
+    def test_unreadable_or_malformed_lookup_waits_and_keeps_active_episode(self):
+        faults = (
+            ("timeout", lambda _oid, _head: (None, "gh timed out")),
+            ("abbreviated head", lambda oid, head: self.match(oid, head[:12])),
+            ("invalid base", lambda oid, head: self.match(oid, head, base="main ")),
+        )
+        for label, bad in faults:
+            for newer_health, notified_first in (("exit 0", False), ("echo outage; exit 1", True)):
+                with self.subTest(label=label, notified_first=notified_first):
+                    self.setUp()
+                    old = self.merged(self.declare("echo older; exit 1"), age=watch.AFTER_MERGE_WINDOW - 1)
+                    self.tick(NOW)
+                    if notified_first:
+                        self.tick(NOW + 1)
+                    new, head = self.pending(health=newer_health, deployed=None, name="run-b",
+                                             age=-2 if notified_first else 0, pr=PR[:-1] + "8", recorded=True)
+                    self.git("commit", "--allow-empty", "-qm", "Merge queued delivery")
+                    merged = self.git("rev-parse", "HEAD")
+                    self.views = [bad(merged, head), self.match(merged, head)]
+                    t = NOW + (2 if notified_first else 1)
+                    self.tick(t)
+                    self.assertIsNone(record.read_state(new).get("merge_sha"))
+                    self.tick(t + 60)
+                    if notified_first:
+                        self.tick(t + watch.AFTER_MERGE_WINDOW)
+                        self.assertEqual((len(self.lines), history.get(new.name)["broke_after_merge"]), (1, ""))
+                    else:
+                        self.assertEqual(record.read_state(new)["live_at"], t + 60)
+                        self.assertEqual((self.lines, history.get(old.name)["broke_after_merge"]), ([], ""))
 
     def test_follower_shared_read_waits_for_exact_match_before_probing(self):
         directory, delivery = self.pending(health="exit 0", deployed=None)
@@ -226,22 +234,19 @@ class PendingHead(HealthAfterMerge):
             self.assertEqual(watch.follow_live(directory), 0)
         self.assertEqual(slept, [watch.LIVE_INTERVAL])
         self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 2)
-        self.assertEqual(self.probes.call_count, 1)
-        self.assertEqual(self.probes.call_args.args[1], real_merge)
-        st = record.read_state(directory)
-        row = history.get(directory.name)
-        self.assertEqual((st["merge_sha"], st["live_at"]), (real_merge, NOW + watch.LIVE_INTERVAL))
-        self.assertEqual((row["merge_sha"], row["live_at"]), (real_merge, NOW + watch.LIVE_INTERVAL))
+        self.assertEqual((self.probes.call_count, self.probes.call_args.args[1]), (1, real_merge))
+        st, row = record.read_state(directory), history.get(directory.name)
+        self.assertEqual((st["merge_sha"], st["live_at"], row["merge_sha"], row["live_at"]),
+                         (real_merge, NOW + watch.LIVE_INTERVAL) * 2)
 
     def test_legacy_receipt_without_delivery_sha_retains_old_lookup(self):
         directory, sha = self.pending(health="exit 0", deployed=None, delivery=False)
         self.views = [({"mergeCommit": {"oid": sha}}, "")]
         self.tick()
-        self.assertEqual(self.api.call_args.args[1:], LEGACY_FIELDS)
-        self.assertEqual(self.probes.call_count, 1)
-        self.assertEqual(record.read_state(directory)["merge_sha"], sha)
-        self.assertEqual(record.read_state(directory)["live_at"], NOW)
-        self.assertEqual(history.get(directory.name)["live_at"], NOW)
+        st = record.read_state(directory)
+        self.assertEqual((self.api.call_args.args[1:], self.probes.call_count,
+                          st["merge_sha"], st["live_at"], history.get(directory.name)["live_at"]),
+                         (LEGACY_FIELDS, 1, sha, NOW, NOW))
 
 
 def load_tests(loader, tests, pattern):

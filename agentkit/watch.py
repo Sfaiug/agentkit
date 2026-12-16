@@ -9958,6 +9958,21 @@ def after_merge_target(run_state):
     return target.removeprefix("origin/") or "main"
 
 
+def _full_oid(value):
+    return (isinstance(value, str)
+            and bool(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value))
+            and bool(value.strip("0")))
+
+
+def _branch_name(value):
+    if (not isinstance(value, str) or not value or value in ("@", "HEAD")
+            or value.startswith(("-", "/")) or value.endswith(("/", "."))
+            or "//" in value or ".." in value or "@{" in value
+            or any(ord(c) <= 0x20 or ord(c) == 0x7f or c in "~^:?*[\\" for c in value)):
+        return False
+    return not any(part.startswith(".") or part.endswith(".lock") for part in value.split("/"))
+
+
 def after_merge_sha(pr_url, run_state, log, *, verdict=None):
     """The merge commit to follow: the record's own, else the PR's on GitHub, else None.
 
@@ -9977,19 +9992,13 @@ def after_merge_sha(pr_url, run_state, log, *, verdict=None):
     if delivery:
         if isinstance(data, dict) and not why:
             state, head, base = data.get("state"), data.get("headRefOid"), data.get("baseRefName")
-            target = after_merge_target(run_state)
-            if (state == "MERGED" and head == delivery and base == target
-                    and isinstance(oid, str)
-                    and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
-                    and oid.strip("0")):
-                return oid
-            if verdict is not None:
-                if state == "OPEN":
-                    verdict.append("pending")
-                elif state == "CLOSED" or (state == "MERGED" and (
-                        isinstance(head, str) and head.strip() and head != delivery
-                        or isinstance(base, str) and base.strip() and base != target)):
+            if state == "MERGED" and _full_oid(oid) and _full_oid(head) and _branch_name(base):
+                if head == delivery and base == after_merge_target(run_state):
+                    return oid
+                if verdict is not None:
                     verdict.append("ignored")
+            elif verdict is not None and state in ("OPEN", "CLOSED"):
+                verdict.append("pending" if state == "OPEN" else "ignored")
             return None
     elif isinstance(oid, str) and oid.strip():
         return oid.strip()
