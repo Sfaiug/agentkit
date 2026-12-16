@@ -276,10 +276,10 @@ class MimoPlan(unittest.TestCase):
         return [argv for argv in asked if "tokenPlan" in argv]
 
     def test_a_refused_session_renews_and_reads_the_plan(self):
-        plan = json.loads((REPO / "tests/fixtures/mimo-tokenplan-usage.json").read_text())
-        detail = json.loads((REPO / "tests/fixtures/mimo-tokenplan-detail.json").read_text())
+        plan = (REPO / "tests/fixtures/mimo-tokenplan-usage.json").read_text()
+        detail = (REPO / "tests/fixtures/mimo-tokenplan-detail.json").read_text()
         answer, asked = self.probe(
-            [REFUSED, {"ok": True, "usage": plan["data"], "detail": detail["data"], "host": HOST}],
+            [REFUSED, {"ok": True, "usage": plan, "detail": detail, "host": HOST}],
             ["", "account.xiaomi.com loading", f"{HOST} complete"])
         self.assertEqual([(m["name"], m["used"]) for m in answer["meters"]],
                          [("plan", 6.0), ("compensation", 5.0), ("month", 34.8)])

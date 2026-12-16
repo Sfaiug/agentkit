@@ -87,7 +87,7 @@ EVENTS_AUTH_ERROR = """\
 """
 
 
-class OpenCode(unittest.TestCase):
+class OpenCodeFixture(unittest.TestCase):
     def setUp(self):
         for d in (os.environ.get("TMPDIR", ""), tempfile.gettempdir(), "/tmp", "/var/tmp", str(REPO)):
             if d.startswith("/") and len(d) < 3500 and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d):
@@ -144,8 +144,9 @@ done
 name=$(printf '%s' "$url" | sed 's|.*/api/v1/||; s|/|_|g')
 resp="$dir/resp-$name"
 [ -f "$resp" ] || { printf '\\n000\\n'; exit 0; }
-code=$(sed -n '1p' "$resp"); body=$(sed -n '2,$p' "$resp")
-printf '%s\\n%s\\n' "$body" "$code"
+# Stream the body unchanged. Shell variables discard NUL bytes.
+sed -n '2,$p' "$resp"
+sed -n '1p' "$resp"
 """
 
     # A fake bridge venv python beside the fake curl: it records its argv and
@@ -186,6 +187,10 @@ cat "$dir/bridge-eval"
 
     def bridge_answer(self, payload):
         """What the remembered tab's fetch round says, as the bridge prints it."""
+        payload = payload.copy()
+        for field in ("usage", "detail"):
+            if field in payload and not isinstance(payload[field], str):
+                payload[field] = json.dumps({"code": 0, "data": payload[field]})
         (self.home / "fake" / "bridge-eval").write_text(json.dumps(json.dumps(payload)))
 
     def bridge_payload(self):
@@ -237,6 +242,8 @@ cat "$dir/bridge-eval"
                 ("compensation", 5.0, reset, 2592000),
                 ("month", 34.8, mend, mend - start)]
 
+
+class OpenCode(OpenCodeFixture):
     def pane(self, kind):
         return (FIXTURES / f"opencode-{kind}-pane.txt").read_text()
 
