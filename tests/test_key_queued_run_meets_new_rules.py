@@ -30,7 +30,7 @@ from fixtures.akbin import Home
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
-OLD, NEW = "aaa1111", "bbb2222"
+OLD, NEW = "a" * 40, "b" * 40
 # 3.8 of the slice's 4 G held, a run's peak 1 G: the room check holds, while the host is calm.
 CALM = {"free_mb": 6000, "mem_total_mb": 16000, "cpus": 8, "load": 0.1,
         "slice_cpu_pressure": 0, "slice_memory_pressure": 0,
@@ -41,9 +41,9 @@ COLUMNS = ("run_id TEXT PRIMARY KEY", "repo TEXT", "executor TEXT", "reviewer TE
            "reviewer_seconds REAL", "merge_seconds REAL", "total_seconds REAL",
            "executor_tokens INTEGER", "reviewer_tokens INTEGER", "peak_rss_mb REAL",
            "session TEXT")
-# The program's version is `git -C <its checkout> rev-parse --short HEAD`; every other git is git.
+# Only the installed checkout follows the test's version file.
 GIT = """#!/bin/sh
-if [ "$#" = 5 ] && [ "$1 $2" = {ask} ] && [ "$3 $4 $5" = "rev-parse --short HEAD" ]; then
+if [ "$#" = 5 ] && [ "$1 $2" = {ask} ] && [ "$3 $4 $5" = "rev-parse --verify HEAD" ]; then
     exec cat {version}
 fi
 exec {git} "$@"
