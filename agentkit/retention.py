@@ -144,15 +144,28 @@ def socket_active(path, sockets):
                                        for name in sockets)
 
 
+def resolved_directory(path):
+    # Check traversal before resolving links. Even strict realpath on Python 3.11
+    # can collapse file/.. where the filesystem would reject the path.
+    if not path or not os.path.isdir(path):
+        raise ValueError("invalid directory")
+    return Path(os.path.realpath(path, strict=True))
+
+
+def _git_path(path, prefix=b""):
+    # Git writes a line ending after the path. Other whitespace belongs to the name.
+    value = read_bytes(path).rstrip(b"\r\n")
+    if not value.startswith(prefix) or len(value) == len(prefix):
+        raise ValueError("invalid git pointer")
+    return resolved_directory(path.parent / os.fsdecode(value[len(prefix):]))
+
+
 def git_directory(repo):
     path = repo / ".git"
     if not safe(path):
         raise ValueError("unsafe git directory")
     if path.is_file():
-        prefix, sep, value = read_bytes(path).decode().strip().partition(": ")
-        if prefix != "gitdir" or not sep:
-            raise ValueError("invalid git pointer")
-        path = Path(os.path.abspath(repo / value))
+        path = _git_path(path, b"gitdir: ")
     if not safe(path):
         raise ValueError("unsafe git directory")
     return path
@@ -164,7 +177,7 @@ def common_directory(repo):
     path = git_directory(repo)
     if not os.path.lexists(path / "commondir"):
         return path
-    path = Path(os.path.abspath(path / read_bytes(path / "commondir").decode().strip()))
+    path = _git_path(path / "commondir")
     if not safe(path):
         raise ValueError("unsafe git directory")
     return path
