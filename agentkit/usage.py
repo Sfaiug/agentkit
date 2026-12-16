@@ -2260,9 +2260,10 @@ class _Order(list):
         self.reads = reads
 
 
-def _candidates(cfg, providers, names):
-    """(candidates, reads, gates) for `names` in `config.offered`: models not spent,
-    payg left out while any subscription model is below pace (`margin`)."""
+def _candidates(cfg, providers, names, rule=None):
+    """(candidates, reads, gates) for `names` in `config.offered`: models not spent, narrowed by
+    `rule(candidates, reads)` where given, then payg left out while any subscription model is
+    below pace (`margin`)."""
     limit = margin(cfg)
 
     def mode(name):
@@ -2273,6 +2274,8 @@ def _candidates(cfg, providers, names):
     reads = {n: _worker_reading(cfg, n, providers) for n in names}
     gates = {n: model_exhausted(cfg, n, providers, reading=reads[n]) for n in names}
     candidates = [n for n in names if not gates[n][0]]
+    if rule is not None:
+        candidates = rule(candidates, reads)
     subs = [n for n in candidates if mode(n) != "payg"]
     if any((pace := model_pace(cfg, n, reads[n])[0]) is None or pace <= limit for n in subs):
         candidates = subs
@@ -2280,7 +2283,7 @@ def _candidates(cfg, providers, names):
 
 
 def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=None, quiet=False,
-               repo=None, skip=(), reviewers=None, draw=None):
+               repo=None, skip=(), reviewers=None, draw=None, rule=None):
     """The workers for a role in an order drawn from a text, the role and each one's name alone,
     a model on credits (`on_credits`) after every one with a window left, low or not, and within
     each of those one running low (`model_low`) after every one that is not, with more left first
@@ -2297,7 +2300,9 @@ def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=No
     The exclusion is a gate meter at 100%
     used with no credits left; `skip` names models a caller leaves out before any of this reads
     the list, as is a name the config no longer offers (`config.offered`): a run's saved lists
-    outlive the config, and a mark retired since leaves the run the others it allowed.  payg
+    outlive the config, and a mark retired since leaves the run the others it allowed.  `rule`,
+    where given, takes the unspent candidates and their `reads` and returns those that stay,
+    before payg models are left out.  payg
     providers are the exception: they cost money, so they stay out while any subscription model
     is still below pace, and a subscription model whose meters report nothing counts as below
     it.  Where the harness's own config says what a model is paid from, that outranks the
@@ -2309,7 +2314,7 @@ def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=No
     """
     offered = config.offered(cfg)
     tier_b = [n for n in marked(cfg, workers, role, reviewers) if n in offered and n not in skip]
-    candidates, reads, gates = _candidates(cfg, providers, tier_b)
+    candidates, reads, gates = _candidates(cfg, providers, tier_b, rule)
     if not quiet:
         for name, (exhausted, reason) in gates.items():
             if exhausted:

@@ -115,47 +115,54 @@ def _writer_floors(cfg, reviewers, writers):
 
 
 def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), **kwargs):
-    """`usage.pick_order` over `takers`' list, less the names it leaves out.
+    """`usage.pick_order` less the names `takers` skips, with the reviewer lab rule inside it.
 
     Every pick a run makes -- executor, reviewer, spare, handover, the fixer's -- comes
     through here; `log`, on the one call of a pick that gives a role, says in one line why
     each marked one is left out of the pick returned.  `skip` names those a caller leaves out
     before any rule reads the list, so none of them keeps another out.
 
-    A pick that comes back empty where `takers`' lab rule left names out is made once more of
-    those names alone.  The owner, 22 Nov 2026: "Own lab reviews when spent".  So it never
-    names one the rule kept, and a caller choosing among it chooses as among any.
+    A reviewer's pick given `writers` hands `usage.pick_order` the lab rule, run on the
+    pick's own unspent candidates and their `reads` before payg ones are left out: among the
+    candidates not running low, or among all of them where every one runs low, where one
+    shares no lab with any writer, only such ones stay.  The owner, 18 Nov 2026: "same
+    provider or model for both roles should still be allowed if only picked, but if multiple
+    picked then from different."  A subscription of a writer's lab therefore keeps no payg
+    reviewer of another lab out, and a spent reviewer is no candidate so own-lab reviewers
+    stay within the one pick.  The owner, 22 Nov 2026: "Own lab reviews when spent".
     """
     from . import usage  # here, not at the top: usage imports staffing
     role, reviewers = kwargs.get("role", "executor"), kwargs.get("reviewers")
     if skip:
         workers = [name for name in usage.marked(cfg, workers, role, reviewers) if name not in skip]
-    marks, skip, by_lab = takers(cfg, providers, workers, role, reviewers, writers)
-    order = usage.pick_order(cfg, providers, marks, skip=skip, **kwargs)
-    if by_lab and not order:
-        order = usage.pick_order(cfg, providers, by_lab, **kwargs)
-        skip = {name: why for name, why in skip.items() if name not in by_lab}
-    if log and skip:
-        for name in usage.marked(cfg, marks, role, reviewers):
-            if name in skip:
-                log(f"skipped {name}: {skip[name]}")
+    skip = takers(cfg, providers, role)
+    left_out = {}
+    rule = None
+    if role == "reviewer" and (writers := known(cfg, writers)):
+        def rule(candidates, reads):
+            roomy = [name for name in candidates
+                     if not usage.model_low(cfg, name, reads[name])] or candidates
+            far = [name for name in roomy
+                   if all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
+            if not far:
+                return candidates
+            why = f"a reviewer of another lab than {', '.join(writers)} is marked: {', '.join(far)}"
+            left_out.update((name, why) for name in candidates if name not in far)
+            return far
+    order = usage.pick_order(cfg, providers, workers, skip=skip, rule=rule, **kwargs)
+    if log and (reasons := {**skip, **left_out}):
+        for name in usage.marked(cfg, workers, role, reviewers):
+            if name in reasons:
+                log(f"skipped {name}: {reasons[name]}")
     return order
 
 
-def takers(cfg, providers, workers=None, role="executor", reviewers=None, writers=None):
-    """The role's marks, reasons to skip names, and reviewers held for the own-lab fallback.
+def takers(cfg, providers, role="executor"):
+    """Reasons to skip offered models before `usage.pick_order` reads usage.
 
-    Both roles skip harnesses that cannot run. Eligible executors enter the draw regardless
-    of lab. The owner, 11 Dec 2026: "50/50 draw wins".
-
-    A reviewer's pick given `writers` leaves out reviewers sharing a lab with any writer
-    while another runnable, unbarred reviewer shares none; while one is not running low, only
-    such a one counts, as one running low stands behind the rest whatever its lab
-    (`running_low`). The owner, 18 Nov 2026: "same
-    provider or model for both roles should still be allowed if only picked, but if multiple
-    picked then from different." A subscription of a writer's lab therefore keeps no payg
-    reviewer of another lab out. If the preferred reviewers are spent, `ready_order` tries
-    the ones held back. The owner, 22 Nov 2026: "Own lab reviews when spent".
+    Both roles skip harnesses that cannot run; reviewers also skip barred harnesses
+    (`barred_reviewer`).  Eligible executors enter the draw regardless of lab.  The owner,
+    11 Dec 2026: "50/50 draw wins".
     """
     from . import usage  # here, not at the top: usage imports staffing
     offered = config.offered(cfg)
@@ -163,21 +170,9 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
     if getattr(providers, "harnesses", None):
         skip = {name: usage.unready(cfg, name, providers) for name in offered}
         skip = {name: why for name, why in skip.items() if why}
-    by_lab = []
     if role == "reviewer":
         skip.update((name, why) for name in offered if (why := barred_reviewer(cfg, name)))
-        writers = known(cfg, writers)
-        if writers:
-            workers = usage.marked(cfg, workers, role, reviewers)
-            ready = [name for name in workers if name in offered and name not in skip]
-            roomy = [name for name in ready if not usage.model_low(cfg, name, providers)] or ready
-            far = [name for name in roomy
-                   if all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
-            if far:
-                by_lab = [name for name in ready if name not in far]
-                why = f"a reviewer of another lab than {', '.join(writers)} is marked: {', '.join(far)}"
-                skip.update((name, why) for name in by_lab)
-    return workers, skip, by_lab
+    return skip
 
 
 def barred_reviewer(cfg, name):
