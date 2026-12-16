@@ -32,8 +32,10 @@ class InheritedEfforts(Sandbox):
             ids = ("acme-a", "acme-b", "acme-c", config.DEFAULT_MODEL)
             kept.write_text(json.dumps({"models": [{"id": model, "efforts": efforts} for model in ids]}))
 
-    def refused(self, cfg, message=r"\.a: unknown effort 'xhigh'"):
+    def refused(self, cfg, word="xhigh", *, missing=None):
         before = self.home.read_bytes() if self.home.exists() else None
+        message = (rf"\[models\.a\] is missing '{missing}'" if missing
+                   else rf"\.a: unknown effort '{word}'")
         with self.assertRaisesRegex(config.Error, message):
             config.save(cfg)
         self.assertEqual(self.home.read_bytes() if self.home.exists() else None, before)
@@ -65,19 +67,19 @@ class InheritedEfforts(Sandbox):
         valid = dict(self.cfg["models"]["a"], model=config.DEFAULT_MODEL)
         no_model = {k: v for k, v in valid.items() if k != "model"}
         no_effort = {k: v for k, v in valid.items() if k != "effort"}
-        for old, new, error in (
-                (no_model, valid, "unknown effort 'xhigh'"),
-                (dict(valid, model=42), valid, "unknown effort 'xhigh'"),
-                (no_effort, valid, "unknown effort 'xhigh'"),
-                (valid, no_model, "missing 'model'"),
-                (valid, no_effort, "missing 'effort'")):
+        for old, new, missing in (
+                (no_model, valid, None),
+                (dict(valid, model=42), valid, None),
+                (no_effort, valid, None),
+                (valid, no_model, "model"),
+                (valid, no_effort, "effort")):
             with self.subTest(old=old, new=new):
                 self.home.write_text("max_runs = 3\n")
                 self.cfg["models"]["a"] = old
                 self.shipped.write_text(config.dump(self.cfg))
                 cfg = config.load()
                 cfg["models"]["a"] = new
-                self.refused(cfg, error)
+                self.refused(cfg, missing=missing)
 
     def test_empty_choices_need_no_extra_reads(self):
         reads = []
@@ -136,14 +138,14 @@ class InheritedEfforts(Sandbox):
         self.refused(cfg)
         del cfg["defaults"][FIELD]["reviewer"]
         cfg["defaults"][FIELD]["executor"]["a"].append("xhgih")
-        self.refused(cfg, "unknown effort 'xhgih'")
+        self.refused(cfg, "xhgih")
 
     def test_unsaved_choices_have_no_history(self):
         del self.defaults[FIELD]
         self.shipped.write_text(config.dump(self.cfg))
         cfg = config.load()
         cfg["defaults"][FIELD] = {"executor": {"a": ["high", "xhgih"]}}
-        self.refused(cfg, "unknown effort 'xhgih'")
+        self.refused(cfg, "xhgih")
         self.listed(self.pair)
         cfg["defaults"][FIELD]["executor"]["a"] = self.pair
         config.save(cfg)
