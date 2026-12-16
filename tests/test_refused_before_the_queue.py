@@ -7,7 +7,6 @@ ended on, and no run waits for a slot; a small PR queues as before.  Offline, on
 `fixtures.own_pr` stage.
 """
 
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -15,23 +14,11 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.akseat import plan_line
-from fixtures.own_pr import OwnPr, URL
-from agentkit import box, config, gate, plan, record, run
+from fixtures.own_pr import FullHost, URL
+from agentkit import config, gate, record, run
 
 
-class RefusedBeforeTheQueue(OwnPr):
-    def setUp(self):
-        super().setUp()
-        # the one slot is taken: the fixture's own review run holds it, alive
-        self.assertEqual(record.read_state(self.run_dir)["state"], "running")
-        # ... on another PR, as one going on this PR would refuse the launch itself
-        with record.record(self.run_dir) as held:
-            held["review_pr"] = URL.replace("/pull/7", "/pull/8")
-        self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_RUNS": "1"}))
-        self.stack.enter_context(patch.object(box, "check"))
-        plan.write("fix-api", [plan_line("test -f fence.txt")])
-
+class RefusedBeforeTheQueue(FullHost):
     def launch(self, *argv):
         """(the refusal, how many background runs started, the new run's record)."""
         before = set(config.RUNS.iterdir())

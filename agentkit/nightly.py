@@ -90,11 +90,11 @@ def _start(checkout, started, names, tests):
     task = _write_task(checkout, started, names, tests)
     meta, body, title = taskfile.parse_task(task)
     commands = taskfile.done_when(body, task)
-    refusal = taskfile.launch_refusal(meta, commands, run.launch_policy(task)["review_rounds"])
+    cfg = config.load()
+    refusal = run.launch_refusal(meta, commands, task, cfg)
     rivals = run.already_under_way(task, meta, title, commands)
     if refusal or rivals:
         raise config.Error(refusal or f"{rivals[0]['id']} is under way")
-    cfg = config.load()
     defaults = config.run_defaults(cfg)
     workers = defaults["workers"] or [defaults["orchestrator"]]
     directory = handback.free_run_dir(gitcall.slugify(title))
