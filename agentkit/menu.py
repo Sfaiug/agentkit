@@ -2450,7 +2450,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     else:
         at = 0
     # the meter the pointer, else the highlight, is on
-    usage_spots = meter_spots(layout, len(rows), grid) if grid else {}
+    usage_spots = meter_spots(layout, rows, grid) if grid else {}
     on = None if terminal.away() else terminal.pointer_spot(usage_spots).what or cursor
     pointed = on[1] if on in reach else None
     seats = {info["name"]: info for info in infos}
@@ -3565,16 +3565,17 @@ def _writes(text):
     return True
 
 
-def meter_spots(width, count, first):
-    """Where each of `count` subscriptions' meters sits on the grid `usage_lines` draws `width`
-    wide from line `first`: {line: (None, [(first, last, ("usage", number), ("usage", number))])},
-    `number` from 1, the columns counted from 1 as the terminal counts, its whole cell, as it is
-    lit (usage_cell), each meter a row of its own (terminal.under), on the ak screen and `c`
-    alike."""
-    columns = usage_columns(width)
-    return {first + line: (None, [(*usage_cell(width, n), *(("usage", line * columns + n + 1),) * 2)
-                                  for n in range(min(columns, count - line * columns))])
-            for line in range(-(-count // columns))}
+def meter_spots(width, rows, first):
+    """Each meter on the grid `usage_lines` draws from line `first`, on ak and `c` alike.
+    Its whole cell is a row of its own (`terminal.under`), numbered for the keys and
+    identified by subscription for a click across draws."""
+    columns, spots = usage_columns(width), {}
+    for index, row in enumerate(rows):
+        line, column = divmod(index, columns)
+        meter = ("usage", index + 1)
+        spots.setdefault(first + line, (None, []))[1].append(
+            (*usage_cell(width, column), meter, meter, subscription(row)))
+    return spots
 
 
 def limit_notes(cfg, name, prov, now):
@@ -4787,7 +4788,7 @@ def config_meters(cfg, at=None, rows=None, moves=None):
     if not meters:
         return [], {}
     detail = "  " + usage_detail(cfg, at, width, now, rows, ending) if at else ""
-    spots, first = meter_spots(width, len(rows), 0), -1 - len(meters)
+    spots, first = meter_spots(width, rows, 0), -1 - len(meters)
     if moves is not None:
         moves += meter_moves(rows, cells, [first + line for line, (_, on) in spots.items()
                                            for _ in on],
@@ -4825,7 +4826,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [number for number, (row, cells) in places.items()
-             if row == here or any(here in cell[3:] for cell in cells)] or [0]
+             if row == here or any(len(cell) > 3 and cell[3] == here for cell in cells)] or [0]
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
         held = [drawn[keyed]] if keyed is not None and 0 <= keyed < len(drawn) else drawn
@@ -5057,7 +5058,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         names = config_models(cfg)
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
-        rows = [cell for _, cells in meters.values() for *_, cell in cells] + models
+        rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
         here = here if here in rows else models[0]    # the highlight is the row itself
         shows = {name: config_columns(cfg, selected, name) for name in names}
         columns = shows[here[1]] if here[0] == "model" else ()
