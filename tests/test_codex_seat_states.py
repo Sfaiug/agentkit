@@ -44,9 +44,10 @@ class CodexSeatStates(Sandbox):
                        env=self.env, text=True, timeout=20, check=True)
         return watch.hook_facts(SEAT)
 
-    def read(self, name):
+    def read(self, name, *swap):
         """(state, who said it, why) of that pane beside the seat's fact."""
-        found = watch.classify("codex", tail(name), watch.hook_facts(SEAT), None, {}, 10000)
+        found = watch.classify("codex", tail(name, *swap), watch.hook_facts(SEAT), None, {},
+                               10000)
         return found["state"], found["authority"], found["rule"]
 
     def screen(self, name, *swap):
@@ -54,11 +55,13 @@ class CodexSeatStates(Sandbox):
 
     def test_a_plan_mode_question_asks_until_it_is_answered(self):
         self.hook("UserPromptSubmit", prompt="Ask me which color.")
-        # its dialog's hint says `esc to interrupt`, at any width
+        # its dialog's hint says `esc to interrupt`, at any width: at 30 columns each part of
+        # the hint on a row of its own
         self.hook("PreToolUse", tool_name="request_user_input", tool_use_id="call_1")
-        for name in ("question-up", "question-up-narrow"):
-            self.assertEqual(self.screen(name), ("asking", "asking.question"))
-            self.assertEqual(self.read(name), ("asking", "hook", "PreToolUse/request_user_input"))
+        for case in (("question-up",), ("question-up-narrow",),
+                     ("question-up-narrow", "\x1b[2m | \x1b[0;", "\n  \x1b[")):
+            self.assertEqual(self.screen(*case), ("asking", "asking.question"), case)
+            self.assertEqual(self.read(*case), ("asking", "hook", "PreToolUse/request_user_input"))
         # its hint's words in a draft or a thread's title are no dialog
         words = "Please document enter to submit answer"
         for name, said, reading in (("draft", "Fix the login redirect", ("draft", "prompt.draft")),
