@@ -7,6 +7,7 @@ verdict in that record and wakes its owner to act.
 import copy
 import fcntl
 import json
+import math
 import os
 import tempfile
 import threading
@@ -56,6 +57,14 @@ def text(state, *keys):
         value = state.get(key)
         if isinstance(value, str) and value.strip():
             return value
+
+
+def finite_number(value):
+    """Whether `value` is a finite int or float convertible to float, a bool being none."""
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def merge_sha(state):
@@ -263,10 +272,12 @@ def process_active(state):
         return stat is None or not stat.exited
     saved = state.get("process_identity")
     if saved:
-        return all(saved.get(key) == current[key] for key in ("boot", "ticks"))
+        return (isinstance(saved, dict)
+                and all(saved.get(key) == current[key] for key in ("boot", "ticks")))
     # Old records lack the fingerprint: check birth time and the actual run command. A
     # recycled PID starts after the old receipt, or belongs to a different kind of process.
-    if state.get("started_at") and current["started_at"] > state["started_at"] + 1:
+    started = state.get("started_at")
+    if finite_number(started) and current["started_at"] > started + 1:
         return False
     try:
         args = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")

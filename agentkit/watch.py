@@ -8070,8 +8070,7 @@ def note_stall(run_dir, state, entry, line):
 def _resume_ordered(state, now):
     """True while a resume this tick ordered is still the one to adopt the record."""
     at = state.get("stall_resume_at")
-    return (isinstance(at, (int, float)) and not isinstance(at, bool)
-            and 0 <= now - at < handback.STALL_RESUME_GRACE)
+    return run_record.finite_number(at) and 0 <= now - at < handback.STALL_RESUME_GRACE
 
 
 def _launch_grace(state, now):
@@ -8081,7 +8080,7 @@ def _launch_grace(state, now):
     if not (state.get("launch_pending") or not state.get("process_identity")):
         return False
     started = state.get("queued_at") or state.get("started_at") or 0
-    if not isinstance(started, (int, float)) or isinstance(started, bool):
+    if not run_record.finite_number(started):
         return False
     return now - started < handback.QUEUED_GRACE
 
@@ -8091,7 +8090,7 @@ def _backoff_until(deaths):
         if not isinstance(death, dict) or death.get("restart"):
             continue    # a restart's resume holds no death back (`transitions.restart_ended`)
         at = death.get("resumed_at")
-        if isinstance(at, (int, float)) and not isinstance(at, bool):
+        if run_record.finite_number(at):
             return at + DEAD_BACKOFF
     return 0
 
@@ -8133,13 +8132,14 @@ def _dead_plan(state, run_dir, now):
         # got to it first -- is one the tick carries on.
         return "skip", [], ""
     holding = state.get("resume_after")
-    if isinstance(holding, (int, float)) and not isinstance(holding, bool) and now < holding:
+    if run_record.finite_number(holding) and now < holding:
         return "wait-quiet", [], ""     # the hold is the record's, as reap reads it
     if (transitions.dead_parked(state) or _launch_grace(state, now)
             or run_record.process_active(state) or _run_working(run_dir)):
         return "skip", [], ""
     pid = state.get("pid")
-    deaths = [death for death in (state.get("deaths") or []) if isinstance(death, dict)]
+    raw_deaths = state.get("deaths")
+    deaths = [death for death in raw_deaths if isinstance(death, dict)] if isinstance(raw_deaths, list) else []
     # A resume already ordered — by this pass or by the stall ladder — adopts the
     # record itself. Noticing the same dead pid again would launch a second loop.
     if _resume_ordered(state, now):
@@ -8157,11 +8157,10 @@ def _dead_plan(state, run_dir, now):
     # The hour runs to the death being judged, not to the tick judging it: a tick that gets
     # to a recorded death late must not age the first of three out of the window.
     upto = ending.get("at") if reaped else now
-    if not isinstance(upto, (int, float)) or isinstance(upto, bool):
+    if not run_record.finite_number(upto):
         upto = now
     recent = [death for death in own
-              if isinstance(death.get("at"), (int, float)) and not isinstance(death.get("at"), bool)
-              and upto - death["at"] < DEAD_WINDOW]
+              if run_record.finite_number(death.get("at")) and upto - death["at"] < DEAD_WINDOW]
     if reaped:
         # A reap noticed this death first and recorded it, so it is already among the recent:
         # the third inside the hour parks whoever noticed it.
@@ -8174,8 +8173,7 @@ def _dead_plan(state, run_dir, now):
         return "park", [*deaths, {**entry, "parked": True}], reason
     deaths = [*deaths, entry]
     previous = own[-1].get("resumed_at") if own else None
-    if (isinstance(previous, (int, float)) and not isinstance(previous, bool)
-            and now - previous < DEAD_BACKOFF):
+    if run_record.finite_number(previous) and now - previous < DEAD_BACKOFF:
         return "wait", deaths, reason
     return "resume", deaths, reason
 
@@ -10449,11 +10447,11 @@ def runs_health(runs, now):
     owed, lost = [], []
     for run_dir, state in runs:
         finished = state.get("finished_at")
-        dated = isinstance(finished, (int, float)) and not isinstance(finished, bool)
+        dated = run_record.finite_number(finished)
         if handback.owes_ending(state):
             owed.append(now - (finished if dated else run_last_write(run_dir)))
         begun = state.get("started_at")
-        if not isinstance(begun, (int, float)) or isinstance(begun, bool) or now - begun >= 86400:
+        if not run_record.finite_number(begun) or now - begun >= 86400:
             continue
         started += 1
         if state.get("state") in run_record.ENDED:
@@ -10481,7 +10479,7 @@ def gates_health(runs):
             continue
         if state.get("state") == "queued" and state.get("slot_waiting"):
             kind = "count" if state.get("run_id") in behind else state.get("slot_wait_kind")
-            if name := history.SLOT_GATES.get(kind):
+            if isinstance(kind, str) and (name := history.SLOT_GATES.get(kind)):
                 holding.add(name)
         if gate.gate_turn_note(state):
             holding.add("suite turns")

@@ -270,8 +270,8 @@ def host_ended_prompt(state):
     and the turn is the same one, so the model does not start the work over.
     """
     when = None
-    deaths = state.get("deaths") or []
-    if deaths and isinstance(deaths[-1], dict):
+    deaths = state.get("deaths")
+    if isinstance(deaths, list) and deaths and isinstance(deaths[-1], dict):
         when = deaths[-1].get("at")
     if not isinstance(when, (int, float)) or isinstance(when, bool):
         when = state.get("interrupted_at")

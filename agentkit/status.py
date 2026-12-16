@@ -346,7 +346,8 @@ def death_lines(state):
     """One line per recorded ending of a loop, for `ak run status <id>`: a death, or the host's
     restart (`transitions.restart_ended`)."""
     lines = []
-    for death in state.get("deaths") or []:
+    deaths = state.get("deaths")
+    for death in deaths if isinstance(deaths, list) else ():
         if not isinstance(death, dict):
             continue
         when = death.get("at")

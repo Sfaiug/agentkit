@@ -107,8 +107,10 @@ class DoctorRunsInEqualOut(unittest.TestCase):
         argv = ("sh", "-c", '"$@"; exit $?', "sh") if under else ()
         done = self.home.run(*argv, AK, "doctor", env={MARKER: str(under)} if under else None)
         self.assertEqual(done.code, code, done.out + done.err)
-        self.assertIn(f"runs  {line}", done.out.splitlines())
-        self.assertTrue(done.out.splitlines()[-1].startswith("effort  "), done.out)
+        lines = done.out.splitlines()
+        self.assertIn(f"runs  {line}", lines)
+        self.assertTrue(any(entry.startswith("gates  ") for entry in lines), done.out)
+        self.assertTrue(lines[-1].startswith("effort  "), done.out)
         self.assertEqual(kept(), before, "doctor must leave the run and tick records alone")
 
     def test_a_run_neither_ended_nor_going_is_named(self):
@@ -180,6 +182,38 @@ class DoctorRunsInEqualOut(unittest.TestCase):
         self.start(*resume, "--rounds", "²", executable="xargs")
         self.doctor(1, "2 started in the last day · 0 ended · 1 going · 0 endings owed · "
                        "lost: lost (4m since last write)")
+
+    def test_malformed_receipt_fields_do_not_abort_doctor_or_hide_other_runs(self):
+        now = time.time()
+        self.run_record("acme", "fail", ago=10, started=600, finished_at=now - 2 * 86400)
+        live = self.going()
+        cases = (
+            ({"state": "waiting", "waiting_on": "main", "started_at": now - 120},
+             "2 started in the last day · 1 ended · 1 going · 1 ending owed, oldest 2d"),
+            ({"state": "running", "deaths": 1, "started_at": now - 120},
+             "2 started in the last day · 1 ended · 1 going · 1 ending owed, oldest 2d"),
+            ({"state": "running", "pid": 2 ** 64, "started_at": now - 120},
+             "2 started in the last day · 1 ended · 1 going · 1 ending owed, oldest 2d"),
+            ({"state": "running", "pid": True, "started_at": now - 120},
+             "2 started in the last day · 1 ended · 1 going · 1 ending owed, oldest 2d"),
+            ({"state": "running", "pid": os.getpid(), "process_identity": "old boot",
+              "started_at": now - 172800},
+             "1 started in the last day · 1 ended · 0 going · 1 ending owed, oldest 2d"),
+            ({"state": "running", "pid": os.getpid(), "started_at": "yesterday"},
+             "1 started in the last day · 1 ended · 0 going · 1 ending owed, oldest 2d"),
+            ({"state": "queued", "slot_waiting": True, "slot_wait_kind": ["memory"],
+              **live, "started_at": now - 172800},
+             "1 started in the last day · 1 ended · 0 going · 1 ending owed, oldest 2d"),
+            ({"state": "exhausted", "error": 1, "started_at": now - 120},
+             "2 started in the last day · 1 ended · 1 going · 1 ending owed, oldest 2d"),
+            ({"state": "error", "finished_at": 10 ** 400, "started_at": float("nan"),
+              "reported": True},
+             "1 started in the last day · 1 ended · 0 going · 1 ending owed, oldest 2d"),
+        )
+        for receipt, line in cases:
+            with self.subTest(receipt=receipt):
+                self.home.write(".agentkit/runs/damaged/run.json", receipt)
+                self.doctor(0, line)
 
 
 if __name__ == "__main__":
