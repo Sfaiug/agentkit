@@ -5716,8 +5716,8 @@ def opening_account(cfg, model, providers, prompting):
     the part of a week held for another model's cap even for credits; a seat already open
     spends it before them.  A home whose failed refresh left no window to trust for `model`
     (`usage.failed_without_window`) opens after every login with room for it whose reading
-    is `usage.trusted_for` it: its lead is its owner's pull alone, which had opened a new seat
-    on a home answering a 429 with no meter past a spare with room."""
+    is `usage.trusted_for` it: being home is all its lead was, which had opened a new seat on
+    a home answering a 429 with no meter past a spare with room."""
     provider = config.model(cfg, model)["provider"]
     accounts = config.accounts(cfg, provider)
     if not accounts:
