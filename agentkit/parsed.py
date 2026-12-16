@@ -8,24 +8,36 @@ What comes back is every caller's: read it, never change it in place.
 """
 
 import os
+import threading
 import time
 
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
-_KEPT = {}                 # (path, parse): (its stat, what parse made of it)
+_KEPT = {}                 # (path, parse): (its stat, what parse made of it, confirmed by a read)
+_LOCK = threading.Lock()
 
 
 def read(path, parse, *, from_text=None):
     """`parse(path)` while the file's stat is unchanged. With its equivalent `from_text(text)`,
     take the stamp from the file opened, even if the path changed between stat and open."""
     key = os.fspath(path), parse
+    with _LOCK:
+        before = _KEPT.get(key)
     try:
         info = os.stat(path)
     except OSError:
-        _KEPT.pop(key, None)
+        with _LOCK:
+            found = _KEPT.get(key)
+            if found is not None and (found is before or not found[2]):
+                _KEPT.pop(key, None)
         raise
-    kept = _KEPT.get(key)
-    if kept is not None and kept[0] == _stamp(info):
-        return kept[1]
+    stamp = _stamp(info)
+    with _LOCK:
+        found = _KEPT.get(key)
+        if found is not None and found[0] == stamp:
+            if not found[2]:
+                # Replace the entry on confirmation so a delayed read holding the hint sees it moved.
+                _KEPT[key] = stamp, found[1], True
+            return found[1]
     if from_text is None:
         value = parse(path)
     else:
@@ -35,9 +47,18 @@ def read(path, parse, *, from_text=None):
                 info = os.fstat(source.fileno())
             except OSError:
                 return value
+        stamp = _stamp(info)
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
-    if time.time_ns() - info.st_ctime_ns >= FRESH:
-        _KEPT[key] = _stamp(info), value
+    if time.time_ns() - info.st_ctime_ns < FRESH:
+        return value
+    with _LOCK:
+        found = _KEPT.get(key)
+        if found is not None and found[2]:
+            if found[0] == stamp:
+                return found[1]
+            if found is not before:
+                return value
+        _KEPT[key] = stamp, value, True
     return value
 
 
@@ -48,7 +69,9 @@ def _stamp(info):
 def current(path, parse):
     """What `read` keeps of `parse(path)` while the file's stat still reads as it was, else None:
     a reader wanting less of a file than `parse` makes takes it from there, keeping nothing more."""
-    found = _KEPT.get((os.fspath(path), parse))
+    key = os.fspath(path), parse
+    with _LOCK:
+        found = _KEPT.get(key)
     try:
         return found[1] if found is not None and found[0] == _stamp(os.stat(path)) else None
     except OSError:
@@ -57,22 +80,31 @@ def current(path, parse):
 
 def kept(path, parse):
     """The stat `read` keeps `parse(path)` under and what it made of the file, None for none."""
-    return _KEPT.get((os.fspath(path), parse))
+    key = os.fspath(path), parse
+    with _LOCK:
+        found = _KEPT.get(key)
+    return found[:2] if found is not None else None
 
 
 def written(path, parse, value):
     """When the file `read` keeps `value` from was last written, in ns; None when it keeps no such
     value: the file changed too freshly for it to."""
-    found = _KEPT.get((os.fspath(path), parse))
+    key = os.fspath(path), parse
+    with _LOCK:
+        found = _KEPT.get(key)
     return found[0][2] if found is not None and found[1] is value else None
 
 
 def forget(path, parse):
     """Drop what `parse` made of a file gone, which `read` forgets only once asked for it."""
-    _KEPT.pop((os.fspath(path), parse), None)
+    key = os.fspath(path), parse
+    with _LOCK:
+        _KEPT.pop(key, None)
 
 
 def keep(path, parse, stamp, value):
     """What another process's `kept` said of `parse(path)`, unless this one keeps its own: a
     file whose stat no longer reads `stamp` is parsed again."""
-    _KEPT.setdefault((os.fspath(path), parse), (tuple(stamp), value))
+    key, entry = (os.fspath(path), parse), (tuple(stamp), value, False)
+    with _LOCK:
+        _KEPT.setdefault(key, entry)
