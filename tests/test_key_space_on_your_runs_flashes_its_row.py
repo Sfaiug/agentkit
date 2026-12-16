@@ -13,7 +13,6 @@ AK_MOTION_CLOCK over tests/test_key_your_runs_screen.py's history, judged with `
 
 from pathlib import Path
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -55,12 +54,8 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
 
     def settled(self, term=None):
         """The screen at rest, the clock 10 s on: `your runs` in the header (at any width, 40
-        included where `config · ` is shed), and the same again."""
-        self.at(self.now + 10)
-        was = None
-        while (rows := self.shows(lambda rows: "your runs" in plain(rows[0]), term)) != was:
-            was = time.sleep(0.2) or rows
-        return rows
+        included where `config · ` is shed), every highlight landed, and the same again."""
+        return value_flashes.APressThatChangesAValueFlashes.settled(self, term, name="your runs")
 
     def opened(self, *keys, size=(100, 30)):
         """`config · your runs` at rest over `self.home` on the held clock at `size`, `keys` --
