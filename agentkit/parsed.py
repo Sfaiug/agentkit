@@ -25,10 +25,10 @@ def read(path, parse, *, from_text=None):
     try:
         info = os.stat(path)
     except OSError:
-        with _LOCK:
-            found = _KEPT.get(key)
-            if found is not None and (found is before or not found[2]):
-                _KEPT.pop(key, None)
+        if before is not None:
+            with _LOCK:
+                if _KEPT.get(key) is before:
+                    _KEPT.pop(key, None)
         raise
     stamp = _stamp(info)
     with _LOCK:
@@ -49,8 +49,7 @@ def read(path, parse, *, from_text=None):
                 return value
         stamp = _stamp(info)
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
-    if time.time_ns() - info.st_ctime_ns < FRESH:
-        return value
+    mature = time.time_ns() - info.st_ctime_ns >= FRESH
     with _LOCK:
         found = _KEPT.get(key)
         if found is not None and found[2]:
@@ -58,7 +57,8 @@ def read(path, parse, *, from_text=None):
                 return found[1]
             if found is not before:
                 return value
-        _KEPT[key] = stamp, value, True
+        if mature:
+            _KEPT[key] = stamp, value, True
     return value
 
 
