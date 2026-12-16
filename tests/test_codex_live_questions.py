@@ -301,28 +301,34 @@ class CodexLiveQuestions(Sandbox):
             watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
             self.assertEqual(step(PANES["worked-on"]), "out of usage")
             watch.seat_write(SEAT, usage_wait=None)
-            self.assertEqual((episode(PANES["open"]), counts()), ("needs you", (3, 3, False)))
+            self.assertEqual((episode(PANES["recounting"]), counts()), ("needs you", (3, 3, False)))
+
+            # Expanded multi-question footer proves no upper bound: a 3rd un-ID'd question alerts.
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            watch.keep(SEAT, "Which legacy option?")
+            expanded3 = [WORKING, "\x1b[2m  1 of 3\x1b[0m", *OPEN[1:], HINT + "   shift+← next question"]
+            self.assertEqual((episode(expanded3), counts()), ("needs you", (4, 4, True)))
 
             # Remaining subset stays quiet; plain Stop question isn't on UI; extra visible UI question alerts.
             notify.answered(SEAT, self.now, replies=[id1b])
             self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]),
                              ("working", [id1a]))
             keep_only(("Which shape?", id1a), ("Plain question?", None))
-            self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (3, 3, False)))
+            self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (4, 4, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
-            self.assertEqual((episode(PANES["open-last"]), counts()), ("needs you", (3, 3, False)))
-            self.assertEqual((step(PANES["open"]), counts()), ("needs you", (4, 4, True)))
+            self.assertEqual((episode(PANES["open-last"]), counts()), ("needs you", (4, 4, False)))
+            self.assertEqual((step(PANES["open"]), counts()), ("needs you", (5, 5, True)))
             self.assertEqual(step(PANES["worked-on"]), "working")
-            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (5, 5, True)))
+            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (6, 6, True)))
 
             # Crossing UI -> Stop on the same id does not repeat; a mixed chat notice does.
             keep_only(("Which shape?", id1a))
             self.assertEqual(step(PANES["worked-on"]), "working")
             stop = {"session": SEAT, "event": "Stop", "kind": "", "text": "", "at": self.now}
-            self.assertEqual((episode(COMPOSER, fact=stop), counts()), ("needs you", (5, 5, False)))
+            self.assertEqual((episode(COMPOSER, fact=stop), counts()), ("needs you", (6, 6, False)))
             with notify.session_lock(SEAT):
                 notify._said(SEAT, "needs", "Plain follow-up?")
-            self.assertEqual((step(COMPOSER, fact=stop), counts()), ("needs you", (6, 6, True)))
+            self.assertEqual((step(COMPOSER, fact=stop), counts()), ("needs you", (7, 7, True)))
 
             # Clearing prunes delivered ids; retry-delivered suppresses; a later new id alerts.
             notify.clear(SEAT)
@@ -336,10 +342,10 @@ class CodexLiveQuestions(Sandbox):
             self.now += 100000
             notify.retry_pending(log=lambda _: None)
             self.assertEqual(step(PANES["worked-on"]), "working")
-            self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (8, 7, False)))
+            self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (9, 8, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
             keep_only(("Which port?", id2), ("Which host?", id3))
-            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (9, 8, True)))
+            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (10, 9, True)))
 
 
 if __name__ == "__main__":

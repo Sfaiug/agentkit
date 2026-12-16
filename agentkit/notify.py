@@ -1167,15 +1167,15 @@ def _carry_card(session, card):
 
 
 def _visible_queued(captured, evidence):
-    """Minimum queued Codex questions visible in `captured`, or None if unreadable."""
+    """Exact queued Codex question count proven by the matched control, or None."""
     from . import watch
     if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
         return int(match.group(1)) or None
     if evidence.startswith("enter submit"):
         tail = next((p for line in reversed(captured.splitlines())
                      if (p := " ".join(watch.strip_sgr(line).split()))), "")
-        return 2 if tail.endswith("shift+← next question") else (
-            1 if tail.endswith("shift+→ main prompt") else None)
+        # `shift+← next question` only proves >= 2, not an exact total; fail open.
+        return 1 if tail.endswith("shift+→ main prompt") else None
     return None
 
 
