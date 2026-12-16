@@ -1,5 +1,6 @@
 """The pages over the ak screen follow the warm server (`menu._HubWake`): `p` reads its seats again
-on its word, the others draw again on it; an effort saved on `c` redraws the seat's bar."""
+on its word, the others, a new session's models among them, draw again on it; an effort saved on
+`c` redraws the seat's bar."""
 
 from contextlib import ExitStack, redirect_stdout
 import io
@@ -183,7 +184,7 @@ class Past(unittest.TestCase):
 
 
 class Pages(Sandbox):
-    def test_c_subscriptions_features_and_a_config_page_draw_again_on_the_word(self):
+    def test_c_a_new_session_subscriptions_features_and_a_config_page_draw_again_on_the_word(self):
         acme = Path("/nonexistent/code/acme")
         menu._SWITCHES[str(acme)] = {"rows": [], "error": "", "asked": time.monotonic(),
                                      "going": False, "set": 0, "flips": {}}
@@ -191,6 +192,9 @@ class Pages(Sandbox):
         self.stack.enter_context(patch.object(menu, "features_run", return_value=(None, "")))
         for name, screen in (
                 ("c", lambda: menu.config_matrix(self.cfg, None, "abc1234")),
+                ("new session", lambda: menu.config_matrix(
+                    self.cfg, None, "abc1234", born=True, providers={},
+                    selected={"orchestrator": "opus", "workers": ["opus"], "reviewers": []})),
                 ("subscriptions", lambda: menu.config_subscriptions(self.cfg, None)),
                 ("features", lambda: menu.show_features(acme)),
                 ("page", lambda: menu.config_page("money", lambda: ([("Currency", "eur", None)],
