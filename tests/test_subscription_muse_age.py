@@ -53,6 +53,8 @@ class MuseAge(Sandbox):
             finished = clock.return_value
             self.assertEqual(self.measured(answer), started)
             saved = self.cache.read_bytes()
+            # The cache keeps that start where an ak still reading only `started_at` finds it.
+            self.assertEqual(json.loads(saved)["started_at"], started)
             # The lookup and stream must not eat into the cooldown after the response.
             for at in (started + muse_usage.CACHE_TTL, finished + muse_usage.CACHE_TTL - 1):
                 clock.return_value = at
@@ -82,9 +84,10 @@ class MuseAge(Sandbox):
         self.assertEqual(hit["meters"], [])
         self.assertEqual(hit["error"], "unknown: subscription frame carried no meters")
 
-    def test_a_cache_saved_before_answers_carried_a_date_keeps_its_own(self):
+    def test_a_cached_answer_keeps_the_date_it_was_saved_with(self):
         answer = muse_usage.result([{"name": "window", "used": 20, "resets_at": 20000}])
         for saved, measured in (({"started_at": 9900, "fetched_at": 9950}, 9900),
+                                ({"measured_at": 9900, "fetched_at": 9950}, 9900),
                                 ({"fetched_at": 9950}, 9950)):
             with self.subTest(saved=saved):
                 self.cache.write_text(json.dumps({**answer, **saved}))
