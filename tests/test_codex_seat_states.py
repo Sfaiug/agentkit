@@ -60,7 +60,10 @@ class CodexSeatStates(Sandbox):
         self.hook("PreToolUse", tool_name="request_user_input", tool_use_id="call_1")
         for case in (("question-up",), ("question-up-narrow",),
                      ("question-up-narrow", "\x1b[2m | \x1b[0;", "\n  \x1b[")):
-            self.assertEqual(self.screen(*case), ("asking", "asking.question"), case)
+            state, rule, evidence = watch.screen_state("codex", tail(*case))
+            self.assertEqual((state, rule), ("asking", "asking.question"), case)
+            # the owner reads how to answer it, not only how to interrupt the turn
+            self.assertIn("enter to submit answer", evidence)
             self.assertEqual(self.read(*case), ("asking", "hook", "PreToolUse/request_user_input"))
         # its hint's words in a draft or a thread's title are no dialog
         words = "Please document enter to submit answer"
