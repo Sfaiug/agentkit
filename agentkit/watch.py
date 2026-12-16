@@ -10456,8 +10456,15 @@ def runs_health(runs, now):
         started += 1
         if state.get("state") in run_record.ENDED:
             ended += 1
-        elif dead_loop(state, run_dir, now) and (age := now - run_last_write(run_dir)) >= grace:
-            lost.append(f"{run_dir.name} ({terminal_mod.format_age(age)} since last write)")
+        else:
+            try:
+                # Unreadable ownership on a live PID raises in `process_active` so destructive
+                # callers (stop, reap) neither kill an unverified PID nor interrupt a live run.
+                dead = dead_loop(state, run_dir, now)
+            except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
+                dead = None
+            if dead and (age := now - run_last_write(run_dir)) >= grace:
+                lost.append(f"{run_dir.name} ({terminal_mod.format_age(age)} since last write)")
     pending = f"{len(owed)} ending{'s' if len(owed) != 1 else ''} owed"
     if owed:
         pending += f", oldest {terminal_mod.format_age(max(owed))}"
@@ -10475,7 +10482,10 @@ def gates_health(runs):
     last = history.gate_holds()
     behind = gate.slot_queue()[2][1:]
     for _, state in runs:
-        if not run_record.process_active(state):
+        try:
+            if not run_record.process_active(state):
+                continue
+        except (TypeError, ValueError, AttributeError, OSError):
             continue
         if state.get("state") == "queued" and state.get("slot_waiting"):
             kind = "count" if state.get("run_id") in behind else state.get("slot_wait_kind")

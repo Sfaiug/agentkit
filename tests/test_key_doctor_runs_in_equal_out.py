@@ -199,6 +199,9 @@ class DoctorRunsInEqualOut(unittest.TestCase):
             ({"state": "running", "pid": os.getpid(), "process_identity": "old boot",
               "started_at": now - 172800},
              "1 started in the last day · 1 ended · 0 going · 1 ending owed, oldest 2d"),
+            ({"state": "running", "pid": os.getpid(), "process_identity": "old boot",
+              "started_at": now - 120},
+             "2 started in the last day · 1 ended · 1 going · 1 ending owed, oldest 2d"),
             ({"state": "running", "pid": os.getpid(), "started_at": "yesterday"},
              "1 started in the last day · 1 ended · 0 going · 1 ending owed, oldest 2d"),
             ({"state": "queued", "slot_waiting": True, "slot_wait_kind": ["memory"],
@@ -212,7 +215,8 @@ class DoctorRunsInEqualOut(unittest.TestCase):
         )
         for receipt, line in cases:
             with self.subTest(receipt=receipt):
-                self.home.write(".agentkit/runs/damaged/run.json", receipt)
+                ago = 600 if receipt.get("process_identity") == "old boot" else None
+                self.home.write(".agentkit/runs/damaged/run.json", receipt, ago=ago)
                 self.doctor(0, line)
 
 
