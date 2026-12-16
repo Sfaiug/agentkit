@@ -102,6 +102,14 @@ class FirstIssuesTable(unittest.TestCase):
                  "9          20    50% 30–70  ───━━•━━───           50%     2.0 h      1.0 h      0.5 h    2.0 h             -"]
         term.wait(drawn(marked(unbarred(table), AT, 2, 3), (f"{HEADING} · last 30 days",)))
 
+    def test_an_unknown_hour_hides_a_row_s_figures_but_its_first_run_share(self):
+        runs = [run("fix-api-0", 1, executor_seconds=float("inf")), run("fix-api-1", 1, **FAILED)]
+        home = paid_home(self, {}, runs, [(row["run_id"], 1, "medium", "FAIL", 2) for row in runs],
+                         "fix-api-0")
+        opened(self, home, NAME).wait(drawn(
+            ["issues  tasks  merged  in first run  building  reviewing  own tests  waiting  usage",
+             "2           2                   50%"], (f"{HEADING} · last 30 days",)))
+
     def test_with_no_task_the_heading_says_none_yet(self):
         shown = open_at(self, 6, rows=[]).wait(
             lambda screen: f"  {HEADING} · none yet" in map(str.rstrip, screen.split("\n")))

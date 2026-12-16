@@ -115,7 +115,8 @@ def _drawn(heading, name, counted, hours, rows, width, paid, shares=()):
 def _shown(entry, counted, shares, hours, amounts):
     """Label, count, numbers by column and mark for one row of `_drawn`, however few it counts:
     `merged`'s likely range says how little a few tell (the owner, 1 Dec 2026). With merges,
-    a missing or negative hour hides the figures. With no merges, show each known total."""
+    a missing or negative hour hides the figures but `shares`, which read no hour. With no
+    merges, show each known total."""
     label, row, per, mark = entry
     count = row[counted]
     if not row["live"]:
@@ -128,7 +129,7 @@ def _shown(entry, counted, shares, hours, amounts):
         hour = row["hours"][part]
         if hour is None or hour < 0:
             if row["live"]:
-                return label, count, {}, mark
+                return label, count, {col: shown[col] for col, _ in shares}, mark
             shown[col] = "-"
         elif per > 0:
             shown[col] = f"{own.fixed(hour / per, 1)} h"
