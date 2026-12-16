@@ -310,6 +310,13 @@ _COMPACTED_QUERY = ("m.rowid, m.type, m.time_created, CASE m.type WHEN 'compacti
                     " THEN CAST(m.data AS BLOB) ELSE m.data END, CAST(p.data AS BLOB)",
                     "(m.type IN ('user', 'assistant') OR m.type = 'compaction' AND typeof(m.seq)"
                     " = 'integer' AND typeof(m.time_created) = 'integer')", *_SESSION_QUERY[2:])
+# Narrow read for `card`: only the newest turn-advancing row, avoiding history scans and
+# preventing a stale running tool part behind a later turn end, prompt, step or compaction.
+_CARD_QUERY = (_SESSION_QUERY[0],
+               "m.type = 'assistant' AND m.rowid = (SELECT m2.rowid FROM session_message m2"
+               " WHERE m2.session_id = ?1 AND m2.type IN ('user', 'assistant', 'idle', 'compaction')"
+               " ORDER BY m2.seq DESC, m2.rowid DESC LIMIT 1)",
+               *_SESSION_QUERY[2:])
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
@@ -354,7 +361,7 @@ def _query(conversation, columns, where, order, joins="", *, pick=False):
     # couple readers to the adapter's database naming.
     from . import rows, unread
     named, extra, failed = database(), [], None
-    plain = _held(f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ? AND {where} ORDER BY {order}")
+    plain = _held(f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ?1 AND {where} ORDER BY {order}")
     try:
         with os.scandir(_data_dir()) as entries:
             for entry in entries:
@@ -380,7 +387,7 @@ def _query(conversation, columns, where, order, joins="", *, pick=False):
         return rows(named, plain, conversation)
     joined = _held(f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
-                   f" WHERE s.id = ? ORDER BY {order}")
+                   f" WHERE s.id = ?1 ORDER BY {order}")
     best = None
     for path in candidates:
         if pick:
@@ -771,6 +778,29 @@ def answers(record, cwd, conversation):
                                    for option in asked.get("options") or ()]}
             except (AttributeError, KeyError, TypeError):
                 continue
+
+
+def card(record, cwd, conversation):
+    """Open native `question` tool part in that session's latest turn row, as the current asking
+    fact adapters/opencode.toml declares, or None (ignoring parts from before `launched`)."""
+    from . import moment, seconds
+    launched = moment(record.get("launched")) if isinstance(record, dict) else None
+    for _, written, _, parts in _session_rows(conversation, _CARD_QUERY) or ():
+        for part in reversed(parts):
+            state = part.get("state")
+            if (part.get("type") != "tool" or part.get("name") != "question"
+                    or not isinstance(state, dict) or state.get("status") != "running"):
+                continue
+            timing = part.get("time") if isinstance(part.get("time"), dict) else {}
+            at = next((t for ms in (timing.get("ran"), timing.get("created"), written)
+                       if (t := seconds(ms)) is not None), None)
+            if at is None or (launched is not None and at <= launched):
+                continue
+            asked = state.get("input", {}).get("questions") if isinstance(state.get("input"), dict) else None
+            text = next((q["question"] for q in (asked if isinstance(asked, list) else ())
+                         if isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"].strip()), "")
+            return {"event": "Question", "kind": "", "text": text, "at": at}
+    return None
 
 
 def running(record, cwd, conversation):
