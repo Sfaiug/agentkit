@@ -4646,22 +4646,24 @@ def pane_unread(session):
 
 def pane_cursor(session):
     """That seat's pane and its terminal cursor as tmux holds them at one moment: `(rows, shown,
-    row)` -- the pane's rows, whether the cursor shows, and the row it is on -- or None where
-    tmux does not give both.  One request, as two would let a terminal resized between them
-    put the cursor of one screen on the rows of another.  A framed record of the cursor and
-    the pane's height comes before the rows and again after them, every row between kept in
-    its place, blank ones at either end too: a hook tmux runs between a sequence's commands
-    can print or resize, and then the records differ or the rows number other than that
-    height; and one record alone, read off an end, takes a row where tmux leaves it blank."""
+    row)` -- the pane's rows, split where tmux ends one and none else, whether the cursor shows,
+    and the row of those it is on -- or None where tmux does not give both.  One request, as
+    two would let a terminal resized between them put the cursor of one screen on the rows of
+    another.  A framed record of the cursor and the pane's height comes before the rows and
+    again after them, every row between kept in its place, blank ones at either end too: a
+    hook tmux runs between a sequence's commands can print or resize, and then the records
+    differ or the rows number other than that height; and one record alone, read off an end,
+    takes a row where tmux leaves it blank."""
     pane, record = _pane(session), "<cursor #{cursor_flag} #{cursor_y} #{pane_height}>"
     said = ("display-message", "-p", "-t", pane, record)
     rc, out = orch.tmux_out(*said, ";", "capture-pane", "-p", "-t", pane, ";", *said,
                             socket=orch.seat_socket(session), rows=True)
     first, *rows = out.split("\n")
     read = re.fullmatch(r"<cursor ([01]) ([0-9]+) ([0-9]+)>", first)
-    if rc != 0 or not read or rows[-1:] != [first] or len(rows) != int(read[3]) + 1:
+    if not (rc == 0 and read and rows[-1:] == [first]
+            and int(read[2]) < int(read[3]) == len(rows) - 1):    # a row on the pane, all its rows
         return None
-    return "".join(f"{row}\n" for row in rows[:-1]), read[1] == "1", int(read[2])
+    return rows[:-1], read[1] == "1", int(read[2])
 
 
 def off_composer(session):
@@ -4679,8 +4681,8 @@ def off_composer(session):
         return False
     if not chrome.get("cursor") or not chrome["composer"]:
         return False
-    rows, shown, at = pane_cursor(session) or ("", False, 0)
-    box = [chrome["composer"].fullmatch(row.strip()) is not None for row in rows.splitlines()]
+    rows, shown, at = pane_cursor(session) or ([], False, 0)
+    box = [chrome["composer"].fullmatch(row.strip()) is not None for row in rows]
     if not shown or True not in box:
         return True
     top = bottom = max(row for row, inside in enumerate(box) if inside)

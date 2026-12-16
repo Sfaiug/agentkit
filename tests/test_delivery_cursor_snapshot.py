@@ -20,6 +20,7 @@ TMUX_OUT = orch.tmux_out        # the real one, before fixtures.seats stands a f
 FIX = REPO / "tests/fixtures"
 NOTICE = "Run finished."
 EMPTY = '┃  Ask anything… "What is the tech stack of this project?"'     # opencode-prompt's
+TORN = "  Copied\u2028paragraph\u2028with\u2028separators"     # one row: tmux ends rows at \n
 
 
 def screen(name):
@@ -68,7 +69,7 @@ class CursorSnapshot(Seats):
             if command[:2] == ["display-message", "-p"]:
                 flag, row = self.cursor.split()
                 known = {"cursor_flag": flag, "cursor_y": row, "pane_id": PANE,
-                         "pane_height": str(len(self.pane.splitlines()))}
+                         "pane_height": str(self.pane.count("\n"))}
                 out += re.sub(r"#\{([^}]*)\}", lambda name: known.get(name[1], ""),
                               command[-1]) + "\n"
                 if "#{cursor_y}" in command[-1] and self.resized:
@@ -94,8 +95,11 @@ class CursorSnapshot(Seats):
         self.assertEqual(self.looks, 1)
 
     def test_a_reply_without_a_whole_cursor_record_takes_no_key(self):
-        rows, whole = self.pane, "<cursor 1 16 30>"
+        rows, whole, past = self.pane, "<cursor 1 16 30>", "<cursor 1 30 30>"
         short = rows.partition("\n")[2]
+        torn = screen("opencode-cursor-prompt").split("\n")    # its box on rows 23-27
+        torn[12] = TORN
+        torn = "\n".join(torn)
         for said in (
                 reply("<cursor   >\n", 1, f"can't find session: {SEAT}\n"),  # no such pane
                 reply(f"{whole}\n", 1, "can't find pane: %7\n"),             # capture refused
@@ -107,6 +111,7 @@ class CursorSnapshot(Seats):
                     "<cursor 1 16 30", "<cursor 0 16 30>")),
                 reply(f"{whole}\n{rows}<cursor 1 9 30>\n"),                  # records that differ
                 reply(f"{whole}\n{short}{whole}\n"),                         # a row short
+                reply(f"{past}\n{torn}{past}\n"),                            # a row past them
                 reply(f"{whole}\nhook-noise\n{rows}{whole}\nhook-noise\n")):  # a hook printing
             with self.subTest(said=said):
                 self.said, looks = said, self.looks
@@ -116,7 +121,8 @@ class CursorSnapshot(Seats):
                 self.assertEqual(self.receipts(), [])
 
     def test_a_prompt_under_blank_rows_takes_the_notice(self):
-        self.assertEqual(watch.pane_cursor(self.seat), (self.pane, True, 16))    # all 30 rows
+        self.base = self.pane = TORN + self.pane      # over the blank rows, in the first's place
+        self.assertEqual(watch.pane_cursor(self.seat), (self.pane.split("\n")[:-1], True, 16))
         self.assertTrue(self.notice())
         self.assertEqual(self.keys, [NOTICE, "Enter"])
 
