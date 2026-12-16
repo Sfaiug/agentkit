@@ -21,12 +21,11 @@ import sys
 def ask(repo, seat, owner="", event="", *kind):
     """Look at that seat, the words said on stdin, the owner's where `owner` is "true": the
     looker's, else this process's own, returning once the look ends.  With the event's `kind`,
-    and its own words after a NUL on stdin -- a prompt's caller after its kind, and its payload
-    after its words (`prompted`) --, the event is heard there first and this returns once its
-    fact is down, having printed what hearing it said, the look going on behind.  The event
-    `judge`, a turn's end's payload after the NUL, returns once judged, having printed the
-    answer (`turn_end.judge`).  In a session of its own: a harness ending the hook group ends
-    none of it."""
+    and its own words and payload after NULs on stdin -- a prompt's caller after its kind --,
+    the event is heard there first (`take`) and this returns once its fact is down, having
+    printed what hearing it said, the look going on behind.  The event `judge`, a turn's end's
+    payload after the NUL, returns once judged, having printed the answer (`turn_end.judge`).
+    In a session of its own: a harness ending the hook group ends none of it."""
     import _socket
     from warm import WAIT, place     # beside this file: run as a script, it imports no agentkit
     if os.getpgrp() != os.getpid():     # where it may, as a group leader may not
@@ -77,9 +76,10 @@ def _behind():
 
 
 def take(seat, owner, event, said, fact, say, go, records=None):
-    """That event as hooks/seat-state.sh hears it: one handed over with its `fact` is heard first
-    -- a prompt by `prompted`, which `say`s the hook's output, any other by `record` --, the
-    owner's word answering at that moment, and `go()` lets the hook go on; then the look.
+    """That event as hooks/seat-state.sh hears it: one handed over with its `fact`, its payload
+    last, is heard first -- a prompt by `prompted`, which `say`s the hook's output, any other by
+    `record` --, the owner's word answering at that moment, and `go()` lets the hook go on; then
+    the look.  A side conversation's is neither (`side`).
     hooks/orchestrator-stop.sh's `judge` is judged instead, and its answer `say`d."""
     if event == "judge":
         # on every run read again, as cold, never on `records`: a run at rest the looker has not
@@ -90,12 +90,27 @@ def take(seat, owner, event, said, fact, say, go, records=None):
         return
     answered = ""
     if fact:
+        *fact, payload = fact
+        if side(seat, payload):
+            return      # neither heard nor looked at: nothing of the seat's changed
         mine = owner == "true"
-        at = (prompted(seat, said if mine else None, *fact, say, records)
+        at = (prompted(seat, said if mine else None, *fact, payload, say, records)
               if event == "UserPromptSubmit" else record(seat, event, *fact))
         answered = at if mine else ""
         go()
     look(seat, answered, event, said, records)
+
+
+def side(seat, payload):
+    """Is that event, its payload as handed over, a side conversation's beside the seat's own, as
+    the seat's harness says (`Harness.side`)?  Asked before its moment is taken, so the seat's
+    clock does not move either; where nothing can say, it is the seat's."""
+    import contextlib
+    from . import config, orch
+    with contextlib.suppress(Exception):
+        return orch.seat_plugin(config.session_record(config.resolve_session(seat)) or {}
+                                ).side(payload)
+    return False
 
 
 def prompted(seat, said, kind, pid, text, payload, say, records=None):

@@ -883,7 +883,8 @@ def side(event):
     names the rollout of each thread it keeps (`transcript_path`), and as JSON null none for an
     ephemeral side chat: never a thread the seat owns (`proven`), it starts, ends, asks or
     answers nothing of the seat's and is judged against no plan of its.  A payload lacking the
-    field, an older Codex's, is the seat's.  hooks/seat-state.sh reads its events so too."""
+    field, an older Codex's, is the seat's.  The looker asks it of each event hooks/seat-state.sh
+    hands over (`Harness.side`), where every seat's hooks come, those launched before it too."""
     return isinstance(event, dict) and event.get("transcript_path", "") is None
 
 
