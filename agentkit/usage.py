@@ -104,7 +104,8 @@ def _elapsed(meter, now):
 def _normalized(meter, now):
     """A reported meter as every reader of one expects it: with its elapsed% and its pace."""
     elapsed = _elapsed(meter, now)
-    return {**meter, "elapsed": None if elapsed is None else round(elapsed, 1),
+    return {**{k: v for k, v in meter.items() if k != "retained"},
+            "elapsed": None if elapsed is None else round(elapsed, 1),
             "pace": None if elapsed is None else round(meter["used"] - elapsed, 1),
             "exhausted": False}
 
@@ -375,7 +376,8 @@ def _kept(cached, fresh, now):
         asked = {name: at for name, at in _meter_asked(cached).items()
                  if any(m.get("name") == name for m in meters)}
         asked.update(_meter_asked(fresh))
-        return {**fresh, "meters": meters, "fetched_at": _taken(cached), "probed_meters": asked}
+        return {**fresh, "meters": meters, "fetched_at": _taken(cached),
+                "measured_at": _taken(fresh), "probed_meters": asked}
     since = _number(cached.get("stale_since")) if cached.get("probe_error") else None
     keys = ("meters", "fetched_at", "probed_meters", "resets", "reset_kinds", "credits",
             "currency", "error", "notes", "none", "none_reason")
@@ -398,14 +400,16 @@ def _beside(old, new, now):
 
     An answer that is all spent is a refusal: it says when the window it hit opens again and
     nothing about the others.  So the week a 5-hour refusal leaves out keeps the reading it
-    had, and the row still draws it; an answer with any room in it is a whole reading and
-    replaces all of `old`.  Windows are told apart by their length, because a refusal names
-    its meter in its own words, not always the name its reading gives that window.
+    had, marked `retained` so display can hide what this probe did not measure while scheduling
+    still reads it; an answer with any room in it is a whole reading and replaces all of `old`.
+    Windows are told apart by their length, because a refusal names its meter in its own words,
+    not always the name its reading gives that window.
     """
     if not new or any(m["used"] < 100 for m in new):
         return new
     named = {m.get("window_secs") for m in new}
-    kept = [m for m in old or [] if isinstance(m, dict) and _number(m.get("used")) is not None
+    kept = [{**m, "retained": True} for m in old or []
+            if isinstance(m, dict) and _number(m.get("used")) is not None
             and m.get("window_secs") not in named and not _past(m, now)]
     return new + kept if kept else new
 
@@ -1260,8 +1264,8 @@ def replenish(cfg, provider, account=None, kind=None):
         back = [_normalized({**weekly, "used": used, "resets_at": until}, now)]
     kept = {key: value for key, value in prov.items()
             if key not in ("accounts", "account", "resets", "reset_kinds")
-            and (not back or key not in ("fetched_at", "probed_meters", "probe_error",
-                                         "probe_failed_at", "stale_since"))}
+            and (not back or key not in ("fetched_at", "measured_at", "probed_meters",
+                                         "probe_error", "probe_failed_at", "stale_since"))}
     fresh = _without_past({**kept, "meters": back}, now, "the adapter")
     # The resets left are the ones the spend came back with, by kind where it names them, and
     # where it names none the kind spent holds one less.
@@ -1625,7 +1629,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     prov.update(meters=merged, probed_at=max(measured, stood or 0), probed_meters=probed,
                 error=None, pace=max((m["pace"] for m in merged if m.get("pace") is not None),
                                      default=None))
-    for key in ("fetched_at", "probe_error", "probe_failed_at", "stale_since"):
+    for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since"):
         prov.pop(key, None)
     _patch(provider, prov, account)
     return True
@@ -1953,6 +1957,33 @@ def readable(prov, now):
     """This provider's weekly meters a number can actually be read from (`legible`), the 5h
     session aside: what a bar can be drawn from, and what the shared week is chosen among."""
     return [m for m in legible(prov, now) if m.get("window_secs") != SESSION_SECS]
+
+
+def display_reading(record, now=None):
+    """The human view of one account's reading at `now`, without mutating `record`.
+
+    Only windows this probe actually measured are shown: a failed probe or confirmed logout
+    yields none, and a window `_beside` kept for scheduling (`retained`) stays hidden even after
+    the measured window beside it rolls over.  Where `_beside` merged a spent reading with
+    retained windows, `fetched_at` is restored to the fresh probe's own `measured_at` so `as_of`
+    reports its age rather than the retained window's.
+    """
+    now = time.time() if now is None else now
+    out = dict(_record(record))
+    failed = (bool(out.get("probe_error"))
+              or out.get("probe_failed_at") is not None
+              or out.get("logged_in") is False)
+    meters = ([] if failed
+              else [dict(m) for m in legible(out, now) if not m.get("retained")])
+    out["meters"] = meters
+    out["pace"] = max((m["pace"] for m in meters if m.get("pace") is not None), default=None)
+    has_measured = "measured_at" in out
+    measured = _number(out.pop("measured_at", None))
+    if not meters:
+        out["fetched_at"] = None
+    elif has_measured:
+        out["fetched_at"] = measured
+    return out
 
 
 def shared_week(cfg, provider, prov, now=None):
@@ -2750,7 +2781,7 @@ def render(cfg, providers, order, *, repo=None):
     # 5h window's, is said under the table, in the menu row's words (`menu.scoped_notes`)
     lines += [f"{label}: {meter['scope']} {_pct(_left(meter['used']))} left"
               for label, _, prov, _ in _accounts(cfg, providers)
-              for meter in legible(prov, now) if meter.get("scope")]
+              for meter in display_reading(prov, now)["meters"] if meter.get("scope")]
     # the numbers say the provider is unknown; only the adapter can say why -- and a
     # refusal is not a why, so an error that only says the probe was refused says nothing
     lines += [f"note: {name} {prov['error']}" for name, _, prov, _ in _accounts(cfg, providers)
