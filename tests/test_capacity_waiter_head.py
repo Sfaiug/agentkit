@@ -53,13 +53,22 @@ class WaiterHead(unittest.TestCase):
             rig.git("config", "core.abbrev", "5")
 
             def wait(version, *changes):
-                polls = iter(changes)
+                polls, mono, due = iter(changes), 0.0, 0.0
+
+                def sleep(seconds):
+                    nonlocal mono, due
+                    mono += seconds
+                    if mono >= due + POLL / len(LINE):
+                        due = mono
+                        rig.git(*next(polls))
+
                 os.environ[waiter.SLOT_WAIT_ENV] = f"{AT} 0"
                 with patch.object(waiter, "time") as clock, \
                         patch.object(waiter, "count", return_value=42.0) as count, \
                         patch.object(os, "execv", side_effect=Replaced) as replace:
                     clock.time.return_value = AT
-                    clock.sleep.side_effect = lambda seconds: rig.git(*next(polls))
+                    clock.monotonic.side_effect = lambda: mono
+                    clock.sleep.side_effect = sleep
                     with self.assertRaises(Replaced):
                         waiter.main([str(queue), "history.db", LINE[1], str(POLL),
                                      repo, version, "ak", "run"])
