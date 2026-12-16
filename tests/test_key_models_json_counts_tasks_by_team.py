@@ -98,8 +98,8 @@ def history(home, runs, reviews, findings=None):
 
 def raw_history(home, runs, reviews, findings=None):
     """The Home's history.db holding `runs`, in RUN's columns and any other a row names, a review
-    per (run_id, round, effort[, verdict, blocking]) of `reviews`, and, where given, a finding per
-    (run_id, outcome) of `findings`."""
+    per (run_id, round, effort[, verdict, blocking[, harness, model]]) of `reviews`, and, where
+    given, a finding per (run_id, outcome) of `findings`."""
     columns = [*RUN, *sorted({column for row in runs for column in row} - RUN.keys())]
     connection = sqlite3.connect(home.path / ".agentkit/history.db")
     with connection:
@@ -112,9 +112,11 @@ def raw_history(home, runs, reviews, findings=None):
         for index, (run_id, round, effort, *rest) in enumerate(reviews):
             verdict = rest[0] if rest else "PASS"
             blocking = rest[1] if len(rest) > 1 else 0
-            rows.append((run_id, f"{run_id}-{index}", blocking, round, verdict, effort))
+            harness, model = rest[2:] or (None, None)
+            rows.append((run_id, f"{run_id}-{index}", harness, model, blocking, round,
+                         verdict, effort))
         connection.executemany(
-            "INSERT INTO reviews VALUES (?, ?, 'codex', 'crux-2', ?, 0, 0, ?, ?, ?)", rows)
+            "INSERT INTO reviews VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)", rows)
         if findings is not None:
             connection.execute("CREATE TABLE findings (run_id, review_id, round, path, line, "
                                "handed, kind, proof, commit_exit, base_exit, replayed, reason, "
@@ -186,8 +188,8 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             ("fix-api", 1, "medium", "PASS", 0),           # first review passed
             ("fix-docs", 1, "medium", "FAIL", 2),          # first failed, second passed; text
             ("fix-docs", 2, "high", "PASS", "two"),        # blocking counts no issues
-            ("fix-legacy", None, None, "FAIL", 5),         # no round: counts nothing, keeps
-            ("fix-legacy", 1, "high", "PASS", 0),          # unrecorded reviewer effort
+            ("fix-legacy", None, None, "FAIL", 5),         # no round: counts nothing
+            ("fix-legacy", 1, "high", "PASS", 0),          # first review at high
             ("write-cache", 1, "medium", "FAIL", 3),       # relaunch's reviews join its team
             ("finish-cache", 1, "high", "FAIL", 1),
             ("finish-cache", 2, "high", "PASS", 0),
@@ -197,7 +199,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertCountEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("max", 2, 2, 2, 2.0, 1, 3, 2),
-            team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort=None),
+            team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort="high"),
             team("low", 1, 0, 1, 2.0, 0, 3, 4, broke=1)])
 
     def test_each_team_s_disputed_and_taken_back_issues(self):
