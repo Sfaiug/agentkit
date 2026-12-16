@@ -197,31 +197,38 @@ def spend(db, line, repository, command, since, until):
     batch_replay.LIMIT of them from `db` and stops at the first without a usable report of
     `command` in `repository`, or whose Git objects contradict a newer one's. A file it returns
     is worth a look; that is no proof a test can be skipped or retired."""
-    if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
-            and type(command) is str):
-        return {}
     try:
+        if not (all(type(name) is str and name.strip() and "\0" not in name for name in (line, command))
+                and type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
+                and batch_replay._in_order(since, until)):
+            return {}
         suite = hashlib.sha256(command.encode()).hexdigest()
         with closing(db.cursor()) as cursor:
             cursor.row_factory = None
-            (encoding,), = cursor.execute("PRAGMA encoding")
-            # Text as stored, in the database's encoding, whatever the caller's text_factory.
+            # No text reaches the caller's text_factory: numbers come as numbers or NULL, and text
+            # as the bytes SQLite holds, in the encoding a BLOB of known text shows. A bare SELECT
+            # would cast before SQLite reads which encoding the file holds.
+            (probe,), = cursor.execute("SELECT CAST('a' AS BLOB) FROM pragma_encoding")
             rows = cursor.execute(
-                "SELECT rowid, started_at, finished_at, after_check, through_check, "
+                "SELECT rowid, finished_at, "
+                "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
+                "CASE typeof(after_check) WHEN 'integer' THEN after_check END, "
+                "CASE typeof(through_check) WHEN 'integer' THEN through_check END, "
                 "CASE typeof(tree_sha) WHEN 'text' THEN CAST(tree_sha AS BLOB) END, "
                 "CASE typeof(head_sha) WHEN 'text' THEN CAST(head_sha AS BLOB) END, "
                 "CASE typeof(maintenance) WHEN 'text' THEN CAST(maintenance AS BLOB) END "
                 "FROM landing_decisions WHERE line=? AND decision='check' AND outcome='pass' "
                 "AND finished_at>=? AND finished_at<? ORDER BY finished_at DESC, rowid DESC LIMIT ?",
                 (line, since, until, batch_replay.LIMIT)).fetchall()
-    except (UnicodeEncodeError, sqlite3.Error):  # also no table, or no column for a report, yet
+    # Also a bound too large for SQLite, no table, or no column for a report yet.
+    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
         return {}
-    encoding = encoding.decode() if type(encoding) is bytes else encoding
+    encoding = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}[probe]
     found, counted, roles = {}, 0, {}
-    for rowid, started, finished, after, through, *stored in rows:
+    for rowid, finished, started, after, through, *stored in rows:
         tree, head = (_text(raw, encoding) for raw in stored[:2])
         report = _parse_maintenance(stored[2], encoding, repository, suite, tree, head)
-        if not (report and batch_replay._in_order(started, finished)
+        if not (report and batch_replay._in_order(0, started, finished)
                 and type(after) is int and type(through) is int and 0 <= after <= through - report[2]):
             break
         files, total, pieces = report

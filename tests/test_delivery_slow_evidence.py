@@ -87,7 +87,7 @@ class SlowEvidence(Sandbox):
                                        [()] * 3)
                     attempt.outcome, attempt.marks = "pass", [0, 0, 0]
                     attempt.maintenance = json.loads(slow({UNICODE: (A, seconds)}, total=total))
-        for text in (str, bytes):
+        for text in (str, bytes, bytearray, memoryview):
             self.assertEqual(self.read(path=history.path(), text=text),
                              {UNICODE: (A, [(2, T2, 41.5, 120.5, 3), (1, T1, 40.25, 110.0, 3)])})
 
@@ -118,17 +118,23 @@ class SlowEvidence(Sandbox):
         # Recorded after the pair, finished before it.
         self.add(T2, a.replace(SUITE, revised), finished_at=400)
         self.add(T1, a, finished_at=300)
-        o1, o2 = (self.add(tree, slow({"b.py": (B, 9.0)}), line="other") for tree in (T1, T2))
+        o1, o2 = (self.add(tree, slow({"b.py": (B, 9.0)}), line="42") for tree in (T1, T2))
         self.assertEqual(self.read(), {"a.py": (A, [seen(r4, T4, 30.0), seen(r3, T3, 30.0)])})
-        self.assertEqual(self.read("other"), {"b.py": (B, [seen(o2, T2, 9.0), seen(o1, T1, 9.0)])})
+        self.assertEqual(self.read("42"), {"b.py": (B, [seen(o2, T2, 9.0), seen(o1, T1, 9.0)])})
         for wrong in ({"command": f"{CMD} --fast"}, {"command": "\udc80"}, {"repository": REPO.upper()},
-                      {"repository": None}, {"line": None}):
+                      {"repository": None}, {"line": None}, {"line": 42}, {"since": True},
+                      {"until": "9"}, {"until": float("inf")}, {"until": 10**400}):
             self.assertEqual(self.read(**wrong), {}, wrong)
         self.add(T1, a.replace(REPO, "fed987654321"), finished_at=600)
         self.assertEqual(self.read(), {})
         self.ledger()
         self.add(T1, a.replace(REPO, "acme")), self.add(T2, a.replace(REPO, "acme"))
         self.assertEqual(self.read(repository="acme"), {})
+        for line, command in (("", CMD), (" ", CMD), ("a\0b", CMD), ("main", " "), ("main", "a\0b")):
+            self.ledger()
+            for tree in (T1, T2):
+                self.add(tree, a.replace(SUITE, hashlib.sha256(command.encode()).hexdigest()), line=line)
+            self.assertEqual(self.read(line, command=command), {}, (line, command))
 
     def test_contradicting_git_objects_end_the_scan_keeping_newer_evidence(self):
         h1, h2, h3, wide = head(T1), head(T2), head(T3), "a" * 64
@@ -151,17 +157,19 @@ class SlowEvidence(Sandbox):
             self.assertEqual(self.read(), {})
         self.ledger()
         a = slow({"a.py": (A, 30.0)})
-        # Text no UTF-8 reading takes, older than what counts.
+        # Text no UTF-8 reading takes in every column read, older than what counts.
         bad = self.add(T3, None)
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("UPDATE landing_decisions SET tree_sha=CAST(X'ff' AS TEXT), "
-                       "maintenance=CAST(X'ff' AS TEXT) WHERE rowid=?", (bad,))
+            db.execute("UPDATE landing_decisions SET (tree_sha, head_sha, started_at, after_check, "
+                       "through_check, maintenance) = (SELECT x, x, x, x, x, x FROM "
+                       "(SELECT CAST(X'ff' AS TEXT) AS x)) WHERE rowid=?", (bad,))
         older, newer = self.add(T1, a), self.add(T2, a)
         pair = {"a.py": (A, [seen(newer, T2, 30.0), seen(older, T1, 30.0)])}
         for row in ({"maintenance": None}, {"maintenance": "{"}, {"maintenance": a.encode()},
                     {"maintenance": a.replace("200.0", "true")}, {"tree_sha": T3.encode()},
                     {"head_sha": None}, {"head_sha": T3}, {"head_sha": head(T3).upper()},
-                    {"started_at": 10**7}, {"started_at": None}, {"after_check": -1, "through_check": 2},
+                    {"started_at": 10**7}, {"started_at": None}, {"started_at": -1},
+                    {"after_check": -1, "through_check": 2},
                     {"after_check": 1}, {"after_check": 0.5}, {"through_check": None}):
             with self.subTest(row):
                 rowid = self.add(T3, a, **row)
@@ -170,18 +178,20 @@ class SlowEvidence(Sandbox):
         self.assertEqual(self.read(), pair)
 
     def test_the_last_limit_checks_in_the_window_with_literal_unicode_in_utf16(self):
-        self.ledger(encoding="UTF-16le")
-        self.add(T1, slow({UNICODE: (A, 0.5)}))
-        rows = [self.add(f"{n:040x}", slow({UNICODE: (A, float(n))}))
-                for n in range(1, batch_replay.LIMIT + 1)]
-        observed = [seen(rowid, f"{n:040x}", float(n)) for n, rowid in enumerate(rows, 1)][::-1]
-        self.assertEqual(self.read(), {UNICODE: (A, observed)})
-        last = self.at
-        self.add(T1, "{", finished_at=last + 10)
-        self.assertEqual(self.read(until=last + 10), {UNICODE: (A, observed)})
-        self.assertEqual(self.read(until=last + 11), {})
-        self.assertEqual(self.read(since=last - 10, until=last + 10), {UNICODE: (A, observed[:2])})
-        self.assertEqual(self.read(since=last, until=last + 10), {})
+        for encoding, text in (("UTF-16le", bytearray), ("UTF-16be", memoryview)):
+            with self.subTest(encoding):
+                self.ledger(encoding=encoding)
+                self.add(T1, slow({UNICODE: (A, 0.5)}))
+                rows = [self.add(f"{n:040x}", slow({UNICODE: (A, float(n))}))
+                        for n in range(1, batch_replay.LIMIT + 1)]
+                observed = [seen(rowid, f"{n:040x}", float(n)) for n, rowid in enumerate(rows, 1)][::-1]
+                self.assertEqual(self.read(text=text), {UNICODE: (A, observed)})
+                last = self.at
+                self.add(T1, "{", finished_at=last + 10)
+                self.assertEqual(self.read(until=last + 10), {UNICODE: (A, observed)})
+                self.assertEqual(self.read(until=last + 11), {})
+                self.assertEqual(self.read(since=last - 10, until=last + 10), {UNICODE: (A, observed[:2])})
+                self.assertEqual(self.read(since=last, until=last + 10), {})
 
 
 if __name__ == "__main__":
