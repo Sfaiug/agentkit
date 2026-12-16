@@ -109,6 +109,21 @@ class ObjectProof(Sandbox):
         write_loose(repo, "commit", c_raw(self.fx["other"], "author a <a@b> 1000000003 +0000\n", 1000000003),
                     force=self.fx["merged"])
         self.assertEqual(prove(repo, tip, {self.fx["other"]: set()}), set())
+        # Repairing a damaged commit before pack-objects still cannot admit the forged parent edge.
+        tip_path = repo / ".git/objects" / tip[:2] / tip[2:]
+        restored = tip_path.with_suffix(".restored")
+        restored.write_bytes(tip_path.read_bytes())
+        write_loose(repo, "commit", c_raw(self.fx["other"], "author a <a@b> 1000000004 +0000\n", 1000000004),
+                    force=tip)
+        real_run = subprocess.run
+
+        def restore_before_pack(argv, *args, **kwargs):
+            if "pack-objects" in argv and restored.exists():
+                restored.replace(tip_path)
+            return real_run(argv, *args, **kwargs)
+
+        with patch.object(subprocess, "run", restore_before_pack):
+            self.assertEqual(prove(repo, tip, {self.fx["other"]: set()}), set())
 
     def test_isolation_process_count_and_no_lazy_fetch(self):
         repo, tip, side, other, blob = (self.fx[k] for k in ("repo", "tip", "side", "other", "blob"))
@@ -131,7 +146,7 @@ class ObjectProof(Sandbox):
         self.assertEqual(self.run_with_shim(body, lambda: prove(partial, tip, claims)), set(claims))
         events = [json.loads(line) for line in trace.read_text().splitlines()]
         self.assertEqual([e["name"] for e in events if e["event"] == "cmd_name"],
-                         ["rev-list", "pack-objects", "index-pack"])
+                         ["rev-list", "pack-objects", "index-pack", "rev-list"])
         self.assertFalse(any("fetch" in e["argv"] for e in events if e["event"] == "child_start"))
         git(repo, "commit-graph", "write", "--reachable")
         (repo / ".git/objects" / tip[:2] / tip[2:]).unlink()
@@ -140,23 +155,51 @@ class ObjectProof(Sandbox):
     def test_early_stop_short_output_warnings_and_unsupported_git(self):
         repo, tip, side, base, blob = (self.fx[k] for k in ("repo", "tip", "side", "base", "blob"))
         real_git, drained = shutil.which("git"), self.root / "drained"
-        py_shim = lambda cmd, code: (f"#!{sys.executable}\nimport os, sys\nif {cmd!r} in sys.argv:\n{code}\n"
-                                     f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n")
+        py_shim = lambda cond, code: (f"#!{sys.executable}\nimport os, signal, sys\nif {cond}:\n{code}\n"
+                                      f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n")
+        walk_cond = "'rev-list' in sys.argv and '--stdin' not in sys.argv"
         flood = (f"    w = sys.stdout.buffer.write\n"
-                 f"    w(b'{tip} {side}\\n{side} {base}\\n'); sys.stdout.buffer.flush()\n"
+                 f"    w(b'{tip} {self.fx['merged']}\\n{self.fx['merged']} {self.fx['main1']} {side}\\n"
+                 f"{side} {base}\\n'); sys.stdout.buffer.flush()\n"
                  f"    for _ in range(200): w(b'{base} {base}\\n' * 1000)\n"
                  f"    open({str(drained)!r}, 'w').write('all'); raise SystemExit(0)")
-        self.assertEqual(self.run_with_shim(py_shim("rev-list", flood), lambda: prove(repo, tip, {side: {blob}})), {side})
+        self.assertEqual(self.run_with_shim(py_shim(walk_cond, flood),
+                                            lambda: prove(repo, tip, {side: {blob}})), {side})
         self.assertFalse(drained.exists())
-        for cmd, out, err, rc in (
-            ("rev-list", f"{tip} {side}", "", 0), ("rev-list", f"{tip} {side}\n{side}\n", "warning: old\n", 0),
-            ("pack-objects", "", "", 0), ("pack-objects", "1" * 40 + "\n", "", 0),
-            ("pack-objects", "", "unknown option\n", 129), ("index-pack", "", "warning: fsck\n", 0),
-            ("index-pack", "unexpected\n", "", 0), ("index-pack", "", "unknown option\n", 129),
+        # Premature signal death before read and newline-aligned short output never claim success.
+        real_popen = subprocess.Popen
+        for case, claims in (("SIGTERM", {self.fx["merged"]: set()}), ("SIGPIPE", {self.fx["merged"]: set()}),
+                             ("short", {self.fx["merged"]: set(), base: set()})):
+            with self.subTest(case=case):
+                lines = f"{tip} {self.fx['merged']}\n{self.fx['merged']} {self.fx['main1']} {side}\n"
+                die = (f"    sig = signal.{case}; signal.signal(sig, signal.SIG_DFL); os.kill(os.getpid(), sig)"
+                       if case != "short" else "    raise SystemExit(0)")
+                code = f"    sys.stdout.write({lines!r}); sys.stdout.flush()\n{die}"
+
+                def exited_first(argv, *args, **kwargs):
+                    proc = real_popen(argv, *args, **kwargs)
+                    if "rev-list" in argv:
+                        proc.wait(timeout=10)
+                    return proc
+
+                with patch.object(subprocess, "Popen", exited_first):
+                    self.assertEqual(self.run_with_shim(py_shim(walk_cond, code),
+                                                        lambda: prove(repo, tip, claims)), set())
+        for cond, out, err, rc in (
+            (walk_cond, f"{tip} {side}", "", 0),
+            (walk_cond, f"{tip} {side}\n{side}\n", "warning: old\n", 0),
+            ("'pack-objects' in sys.argv", "", "", 0),
+            ("'pack-objects' in sys.argv", "1" * 40 + "\n", "", 0),
+            ("'pack-objects' in sys.argv", "", "unknown option\n", 129),
+            ("'index-pack' in sys.argv", "", "warning: fsck\n", 0),
+            ("'index-pack' in sys.argv", "unexpected\n", "", 0),
+            ("'index-pack' in sys.argv", "", "unknown option\n", 129),
+            ("'--stdin' in sys.argv", "", "warning: recheck\n", 0),
         ):
-            with self.subTest(cmd=cmd, out=out, err=err, rc=rc):
+            with self.subTest(cond=cond, out=out, err=err, rc=rc):
                 code = f"    sys.stdout.write({out!r}); sys.stderr.write({err!r}); raise SystemExit({rc})"
-                self.assertEqual(self.run_with_shim(py_shim(cmd, code), lambda: prove(repo, tip, {side: {blob}})), set())
+                self.assertEqual(self.run_with_shim(py_shim(cond, code),
+                                                    lambda: prove(repo, tip, {side: {blob}})), set())
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ def _idx_oids(path, expected, width):
 
 
 def _walk(repo, env, tip, targets, width):
-    remaining, found, child, seen_tip = set(targets), set(), {}, False
+    remaining, found, child, emitted, unseen = set(targets), set(), {}, set(), set()
     deadline = time.monotonic() + gitcall.local_cap()
     args = ("git", "-c", "core.commitGraph=false", "rev-list", "--parents", tip, "--")
     # Stream lines so recent ancestors stop rev-list before buffering all history,
@@ -98,7 +98,7 @@ def _walk(repo, env, tip, targets, width):
     with tempfile.TemporaryFile(dir=repo) as errfile, selectors.DefaultSelector() as selector:
         proc = subprocess.Popen(args, cwd=repo, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=errfile)
-        eof = killed = False
+        eof = terminated = killed = False
         fd = proc.stdout.fileno()
         selector.register(fd, selectors.EVENT_READ)
         try:
@@ -117,10 +117,13 @@ def _walk(repo, env, tip, targets, width):
                     if not tokens or not all(_oid(token, width) for token in tokens):
                         return None
                     commit, *parents = tokens
-                    if commit != tip if not seen_tip else commit not in child:
+                    if commit in emitted or (commit != tip if not emitted else commit not in child):
                         return None
-                    seen_tip = True
+                    emitted.add(commit)
+                    unseen.discard(commit)
                     for parent in parents:
+                        if parent not in emitted:
+                            unseen.add(parent)
                         if parent != tip:
                             child.setdefault(parent, commit)
                     if commit in remaining:
@@ -137,6 +140,7 @@ def _walk(repo, env, tip, targets, width):
                 except subprocess.TimeoutExpired:
                     eof = False
             if proc.poll() is None:
+                terminated = True
                 proc.terminate()
                 try:
                     proc.wait(timeout=gitcall.TOOL_GRACE)
@@ -145,10 +149,36 @@ def _walk(repo, env, tip, targets, width):
                     proc.kill()
                     proc.wait()
             proc.stdout.close()
-        ok = (proc.returncode == 0 if eof else
-              proc.returncode in (0, -signal.SIGTERM, -signal.SIGPIPE)
+        if errfile.seek(0, os.SEEK_END) or not emitted:
+            return None
+        if eof:
+            return (found, child) if proc.returncode == 0 and not unseen else None
+        if remaining:
+            return None
+        ok = (proc.returncode == 0
+              or (terminated and proc.returncode == -signal.SIGTERM)
               or (killed and proc.returncode == -signal.SIGKILL))
-        return (found, child) if (not errfile.seek(0, os.SEEK_END) and (eof or not remaining) and ok and seen_tip) else None
+        return (found, child) if ok else None
+
+
+def _verified_edges(repo, env, pack_dir, tip, witness, child, width):
+    # Re-read witness parent edges solely from the verified pack (no alternates) so a
+    # concurrent repair between rev-list and pack-objects cannot admit a forged edge.
+    result = subprocess.run(
+        ["git", "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
+        cwd=repo, env={**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)},
+        input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"),
+        capture_output=True, timeout=gitcall.local_cap(),
+    )
+    if result.returncode or result.stderr or not result.stdout.endswith(b"\n"):
+        return False
+    parents = {}
+    for raw in result.stdout[:-1].split(b"\n"):
+        tokens = raw.decode("ascii").split(" ")
+        if not tokens or not all(_oid(token, width) for token in tokens) or tokens[0] in parents:
+            return False
+        parents[tokens[0]] = set(tokens[1:])
+    return parents.keys() == witness and all(node in parents[child[node]] for node in witness if node != tip)
 
 
 def proven(git, tip, claims):
@@ -171,30 +201,33 @@ def proven(git, tip, claims):
         if not walked or not walked[0]:
             return set()
         found, child = walked
-        needed = {tip}
+        witness = {tip}
         for merge in found:
             node, step = merge, set()
-            while node not in needed:
+            while node not in witness:
                 if node in step or node not in child:
                     return set()
                 step.add(node)
                 node = child[node]
-            needed.update(step)
+            witness.update(step)
+        needed = set(witness)
         needed.update(*(valid[merge] for merge in found))
 
-        try:
-            pack = git("pack-objects", "--window=0", "--threads=1", "--no-reuse-delta", "proof",
+        with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as pack_tmp:
+            pack_dir = Path(pack_tmp)
+            (pack_dir / "pack").mkdir()
+            prefix = f"{pack_dir.name}/pack/proof"
+            pack = git("pack-objects", "--window=0", "--threads=1", "--no-reuse-delta", prefix,
                        input="".join(f"{oid}\n" for oid in sorted(needed)).encode("ascii"))
             digest = pack.stdout[:-1].decode("ascii") if pack.stdout.endswith(b"\n") else ""
             if pack.returncode or pack.stderr or not _oid(digest, width):
                 return set()
-            verify = git("index-pack", "--threads=1", "--verify", "--fsck-objects", f"proof-{digest}.pack")
+            stem = f"{prefix}-{digest}"
+            verify = git("index-pack", "--threads=1", "--verify", "--fsck-objects", f"{stem}.pack")
             if (verify.returncode or verify.stdout or verify.stderr
-                    or not _idx_oids(repo / f"proof-{digest}.idx", needed, width)):
+                    or not _idx_oids(repo / f"{stem}.idx", needed, width)
+                    or not _verified_edges(repo, env, pack_dir, tip, witness, child, width)):
                 return set()
             return found
-        finally:
-            for path in repo.glob("proof-*"):
-                path.unlink(missing_ok=True)
     except (OSError, subprocess.SubprocessError, ValueError):
         return set()
