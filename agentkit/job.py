@@ -266,7 +266,7 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
         # that looks already under way in the same repository -- unless --anyway says to
         # start beside it regardless, the way a single run does
         cmds = taskfile.done_when(body, path)
-        infos.append({"path": path, "meta": meta, "title": title, "stem": path.stem,
+        infos.append({"path": path, "meta": meta, "title": title,
                       "name": path.name, "cmds": cmds})
     seen = {}
     for info in infos:
@@ -276,14 +276,15 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
                                "and threads on that basename, so rename one")
         seen[info["name"]] = info["path"]
     for info in infos:
-        refusal = job_refusal(cfg, info["meta"], info["cmds"], info["path"], opts)
+        checkout = run.task_repo(info["meta"], info["path"])
+        info["checkout"] = checkout
+        refusal = job_refusal(cfg, info["meta"], info["cmds"], info["path"], opts, checkout)
         if refusal:
             raise config.Error(f"{info['path']}: {refusal}")
-        gitcall.repo_line(info["meta"], info["path"])
-        run.require_project_contract(run.launch_checkout(info["path"]))
+        run.require_project_contract(checkout)
     if not opts.get("--anyway"):
         for info in infos:
-            rivals = run.already_under_way(info["path"], info["meta"], info["title"], info["cmds"])
+            rivals = run.already_under_way(info["path"], info["checkout"], info["title"], info["cmds"])
             if rivals:
                 first = rivals[0]
                 detail = ", ".join(first["files"]) if first["files"] \
@@ -325,6 +326,7 @@ def write_job(infos, seat, opts, parallel, plan_lines):
            "tasks": [{"name": info["name"], "title": info["title"], "state": "queued",
                       "run_id": None, "executor": None, "reviewer": None,
                       "started_at": None, "finished_at": None, "task_file": str(info["path"]),
+                      "repo": str(info["checkout"]) if info["checkout"] else None,
                       "plan_line": (plan_lines or {}).get(info["path"])}
                      for info in infos]}
     save_job(job_dir, job)
@@ -804,14 +806,32 @@ class RefusedTask(config.Error):
     would lack what it waited for, or one whose file now asks for what a launch refuses."""
 
 
-def job_refusal(cfg, meta, cmds, path, opts):
+def job_checkout(task, meta=None):
+    """Check before picking models and again on the text being copied into a fresh run."""
+    path = Path(task["task_file"])
+    if "repo" not in task:  # older jobs chose their checkout at launch
+        return run.launch_checkout(path)
+    saved = run.receipt_repo(task)
+    try:
+        current = run.task_repo(meta if meta is not None else taskfile.parse_task(path)[0], path)
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError, ValueError) as exc:
+        raise RefusedTask(str(exc)) from exc
+    if current != saved:
+        raise RefusedTask(f"destination changed from {saved or 'scratch'} to {current or 'scratch'}. "
+                          "Start a new job to use the new destination.")
+    return saved
+
+
+def job_refusal(cfg, meta, cmds, path, opts, checkout):
     """Why a job cannot start this task as written, or None: asked at launch and again at its
     start, of the file as it reads then.  A task of an ordered job is cut from its repository's
     default branch, where the one before it merged, so it names no branch of its own."""
     if opts.get("--in-order") and {"base", "target", "from"} & meta.keys():
         return ("an ordered job cuts each task from its repository's default branch, where the "
                 "one before it merged: drop base:, target: and from:")
-    return run.launch_refusal(meta, cmds, path, cfg)
+    return run.launch_refusal(meta, cmds, path, cfg, checkout)
 
 
 def job_block_refused(task, exc):
@@ -861,12 +881,12 @@ def job_start_task(cfg, job_dir, task, opts, log):
     if job_legacy_refusal(task):
         raise RefusedTask(job_legacy_refusal(task))
     task_path = Path(task["task_file"])
-    meta, body, title = taskfile.parse_task(task_path)
-    # the file as it reads now, which may have changed since the job began
-    refusal = job_refusal(cfg, meta, taskfile.done_when(body, task_path), task_path, opts)
+    text = task_path.read_text()
+    meta, body, title = taskfile.parse_task(task_path, text)
+    checkout = job_checkout(task, meta)
+    refusal = job_refusal(cfg, meta, taskfile.done_when(body, task_path), task_path, opts, checkout)
     if refusal:
         raise RefusedTask(refusal)
-    checkout = run.launch_checkout(task_path)
     run.require_project_contract(checkout)
     code, out = run.fetch_branches(checkout) if checkout and opts.get("--in-order") else (0, "")
     if code != 0:
@@ -876,7 +896,6 @@ def job_start_task(cfg, job_dir, task, opts, log):
                            f"origin's tip: {out.partition(chr(10))[0]}")
     run_dir = job_allocate_run_dir(title)
     extra = task.get("starting_branch")
-    text = task_path.read_text()
     if extra:
         text = text.rstrip() + (f"\n\n## Starting point\nPrevious attempt branch: {extra}\n")
     (run_dir / "task.md").write_text(text)
@@ -892,9 +911,11 @@ def job_start_task(cfg, job_dir, task, opts, log):
             log(f"{task['name']}: reviewer {kept} is the rerun executor's own model; "
                 "the rerun will pick another reviewer")
             run_opts["--review"] = None
+    receipt = {"plan_line": task["plan_line"]} if "plan_line" in task else {}
+    if "repo" in task:
+        receipt.update(repo=task["repo"], scratch=checkout is None)
     run.prepare(run_dir, run_opts, gitcall.logger(run_dir), cfg, job_id=job_dir.name,
-                task_file=task_path,
-                receipt={"plan_line": task["plan_line"]} if "plan_line" in task else None)
+                task_file=task_path, receipt=receipt)
     log(f"{task['name']} start: {run_dir.name}")
     return run_dir, run_opts
 
@@ -1488,7 +1509,7 @@ def run_job_loop(cfg, job_dir, job):
                 # the task's run decides by its record, and one yet to launch by what it would bind;
                 # a record from before records kept their numbers holds the host's (`policy_of`)
                 state = (record.read_state(config.RUNS / kept) if kept else None) or {
-                    **run.launch_lists(cfg), "policy": run.launch_policy(task["task_file"]),
+                    "policy": run.launch_policy(job_checkout(task)), **run.launch_lists(cfg),
                     "launched_session": config.current_session(), "job_id": job_dir.name}
                 off = record.policy_of(state)["review_rounds"] == 0 or record.review_off(state)
                 want_review = False if off else opts.get("--review")
@@ -1505,6 +1526,11 @@ def run_job_loop(cfg, job_dir, job):
                     staffing.pick_models(cfg, providers, opts.get("--exec"), want_review,
                                          lambda _: None)
                 waits = resumed is False
+            except RefusedTask as exc:
+                job_block_refused(task, exc)
+                save()
+                log(task["verdict_line"])
+                continue
             except turns.Exhausted:
                 # a pair no budget can make is not waited for: the task's run refuses it at launch
                 waits = not (staffing.pair_refusal(cfg, providers, None, opts.get("--exec"),
