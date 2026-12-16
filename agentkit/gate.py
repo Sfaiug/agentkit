@@ -2983,27 +2983,30 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if pieces is not None:
                 for share, (code, _, killed, _, _) in started.items():
                     pieces[share] = None if killed else OUT_OF_MEMORY if share in starved else code
-            if (clean_timings is not None and confirmed is not None and flaky is not None
-                    and _landing_clean_eligible(checked, blamed, chosen, None, only, known)
-                    and count >= 2 and starts == count and helper_starts == 0
-                    and len(first_shards) == count and away is None and not any(where)
-                    and not pieces_left.lost and not unrun and not cancel.is_set()
-                    and not silenced and not starved and not measure.short()
-                    and not flakes and not flaky and not confirmed and len(results) == count
-                    and all(result is not None and result[0] == 0
-                            and not result[2] and not result[3] for result in results)):
-                run_record.stop_check(run_dir)
+            if clean_timings is not None:
                 began = time.monotonic()
                 try:
-                    sample = suite_times.inventory([Path(result[1].name) for result in results])
-                except OSError:
-                    sample = None
+                    if (confirmed is not None and flaky is not None
+                            and _landing_clean_eligible(checked, blamed, chosen, None, only, known)
+                            and count >= 2 and starts == count and helper_starts == 0
+                            and len(first_shards) == count and away is None and not any(where)
+                            and not pieces_left.lost and not unrun and not cancel.is_set()
+                            and not silenced and not starved and not measure.short()
+                            and not flakes and not flaky and not confirmed and len(results) == count
+                            and all(result is not None and result[0] == 0
+                                    and not result[2] and not result[3] for result in results)):
+                        run_record.stop_check(run_dir)
+                        try:
+                            sample = suite_times.inventory(
+                                [Path(result[1].name) for result in results])
+                        except OSError:
+                            sample = None
+                        run_record.stop_check(run_dir)
+                        if sample is not None:
+                            clean_timings[command] = sample
                 finally:
                     if on_wait is not None:
                         on_wait(time.monotonic() - began)
-                run_record.stop_check(run_dir)
-                if sample is not None:
-                    clean_timings[command] = sample
             return next((code for code, *_ in started.values() if code), 0), text, any(
                 killed for _, _, killed, _, _ in started.values())
 
