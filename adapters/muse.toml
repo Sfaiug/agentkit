@@ -56,9 +56,9 @@ exec curl -fsSL -A muse-code/launcher-3 "https://api.meta.ai/muse-code/channels/
 seat_env = ["TBH_EVAL_APPEND_SYSTEM_PROMPT_FILE", "AGENTKIT_MUSE_RECEIPT"]
 programs = ["muse-bin-*"]
 
-# Its usage call runs a model, so it goes through the shared supervisor (`capture`) and comes
-# back without the moment it was measured (`strips_timestamp`); agentkit/harness/muse.py
-# matches the response against what was cached to date it.
+# Its usage call runs a model, so it goes through the shared supervisor (`capture`), and answers
+# from a cache or a quota record, so the ask's time is not its age (`strips_timestamp`):
+# agentkit/harness/muse.py dates it by the `measured_at` the answer carries.
 [usage]
 capture = true
 strips_timestamp = true

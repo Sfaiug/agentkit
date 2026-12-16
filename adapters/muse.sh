@@ -365,10 +365,22 @@ usage)
     if [ -n "$mtime" ] && jq -e --argjson now "$now" --argjson age "$((now - mtime))" \
         '[.meters[]? | select((.resets_at // 0) > $now and (.window_secs // 0) > $age)] | length > 0' \
         "$QUOTA" >/dev/null 2>&1; then
-      # an account's answer names it, so the record it came from is the one that dates it
-      jq -c --argjson now "$now" --argjson age "$((now - mtime))" --arg account "$ACCOUNT" \
+      # Its date to the nanosecond, from Python: stat's output differs by platform, build and
+      # locale, and drops the fraction on some.
+      written() {
+        python3 -I -c 'import os, sys; s = os.stat(sys.argv[1]); print(s.st_mtime_ns, s.st_mtime)' \
+          "$QUOTA" 2>/dev/null
+      }
+      seen=$(written)
+      answer=$(jq -c --argjson now "$now" --argjson age "$((now - mtime))" \
         '.meters |= map(select((.resets_at // 0) > $now and (.window_secs // 0) > $age))
-         | if $account == "" then . else .account = $account end' "$QUOTA"
+         | del(.measured_at)' "$QUOTA")
+      # Dated by the record these bytes came from, so one rewritten meanwhile has no age, and
+      # no date the turn wrote into its report stands.
+      if [ -n "$seen" ] && [ "$(written)" = "$seen" ]; then
+        answer=$(jq -c --argjson at "${seen#* }" '.measured_at = $at' <<<"$answer")
+      fi
+      printf '%s\n' "$answer"
       exit 0
     fi
     # Past its window the record would be read straight back by the probe helper below,
