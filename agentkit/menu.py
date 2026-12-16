@@ -1333,7 +1333,7 @@ def job_for_seat(seat_name):
     done = total = 0
     waiting = ""
     for job in receipts:
-        if not isinstance(job, dict) or job.get("finished_at"):
+        if job.get("finished_at"):
             continue
         try:
             owner = config.resolve_session(job["seat"]) if isinstance(job.get("seat"), str) else None
