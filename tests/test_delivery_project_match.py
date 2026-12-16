@@ -197,6 +197,24 @@ class DeliveryProjectMatch(LiveRuns):
                 self.capture(src, existing, receipt)
                 self.assertEqual(record.read_state(existing)["plan_line"], want)
 
+        # A nested clone that loses .git after capture_launch refuses instead of falling into Alpha.
+        nested = self.alpha / "vendor" / "beta"
+        nested.parent.mkdir()
+        self.git(self.root, "clone", "-q", self.beta, nested)
+        self.git(nested, "update-ref", config.RULES_REF, "HEAD")
+        self.write_plan(line("Legacy Beta", "beta"))
+        nested_md = self.write_task("nested.md", nested)
+
+        def drop_git(*args, **kwargs):
+            result = real_capture(*args, **kwargs)
+            (nested / ".git").rename(self.root / "beta-git-backup")
+            return result
+
+        with chdir(self.alpha), patch.object(run, "capture_launch", side_effect=drop_git):
+            with self.assertRaisesRegex(config.Error, "is not a git repository"):
+                run.main([str(nested_md), "--bg"])
+        self.assertEqual(record.read_state(record.run_dirs()[0])["state"], "error")
+
     def test_failed_checkout_cannot_grant_scratch(self):
         self.write_plan(*self.plans[:2])
         loop = self.root / "loop"

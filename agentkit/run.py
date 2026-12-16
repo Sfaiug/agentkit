@@ -104,8 +104,13 @@ def task_repo(meta, task_path, task_file=None):
     return Path(out.strip()).resolve() if code == 0 else None
 
 
-def receipt_repo(receipt):
-    return Path(receipt["repo"]) if receipt["repo"] else None
+def receipt_repo(receipt, task_path=None):
+    if not receipt["repo"]:
+        return None
+    repo = Path(receipt["repo"])
+    if task_path is not None and not (repo / ".git").exists():
+        raise config.Error(f"{task_path}: repo {repo} is not a git repository")
+    return repo
 
 
 def from_refusal(task_path, from_branch, repo, no_worktree):
@@ -1318,7 +1323,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         meta, body, title = taskfile.parse_task(path, text)
     if match:
         cmds = taskfile.done_when(body, path)
-        repo = (receipt_repo(receipt) if "scratch" in receipt
+        repo = (receipt_repo(receipt, path) if "scratch" in receipt
                 else task_repo(meta, path, task_file))
     with gate.admission():
         if match:
@@ -1500,7 +1505,7 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
             raise config.Error(taken)
         pr = opts.get("--review-pr")
         saved = {**(receipt or {}), **(run_record.read_state(run_dir) or {})}
-        checkout = (receipt_repo(saved) if "scratch" in saved
+        checkout = (receipt_repo(saved, run_dir / "task.md") if "scratch" in saved
                     else launch_checkout(run_dir / "task.md", task_file, pr))
         numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:
@@ -1611,7 +1616,7 @@ def preflight(run_dir, opts, log):
         run_record.save_state(run_dir, state)
         cmds = taskfile.done_when(body, run_dir / "task.md")
         # A job or a previous preflight already settled where this task runs.
-        repo = (receipt_repo(state) if "scratch" in state
+        repo = (receipt_repo(state, run_dir / "task.md") if "scratch" in state
                 else task_repo(meta, run_dir / "task.md", state.get("task_file")))
         base = (meta.get("base") or default_base(repo, log)) if repo else "none"
         target, method = meta.get("target") or base, meta.get("merge") or "squash"
