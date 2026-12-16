@@ -263,6 +263,7 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             nested = subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "tick": True}) + "\n",
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(nested.stdout, "ok\n", nested.stderr)
+            self.assertEqual(self.look(CLIPPED)["word"], "needs you")
             self.assertEqual(step(lists={OTHER: []}, event=settled("replied", OTHER))[:3], ("working", "", None))
 
     def test_inline_parts_without_session_part_table_read_needs_you(self):
