@@ -541,17 +541,20 @@ def default_base(repo, log):
     """The repository's default branch -- what `origin/HEAD` points at -- as `origin/<branch>`.
 
     Not the current branch: a run started while something else is checked out still belongs on,
-    and merges into, the branch the repo calls default.
+    and merges into, the branch the repo calls default.  Asked of `repo`'s own repository
+    (`project_env`): a checkout whose `.git` went away fails here rather than setting the
+    `origin/HEAD` of a repository it sits inside.
     """
+    env = project_env(repo)
     for attempt in (1, 2):
         head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
-                   check=False)
+                   check=False, env=env)
         if head:
             return head
         if attempt == 1:
             # a clone made before origin had a HEAD, or a remote added by hand: ask origin once
-            git(repo, "remote", "set-head", "origin", "--auto", check=False)
-    current = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            git(repo, "remote", "set-head", "origin", "--auto", check=False, env=env)
+    current = git(repo, "rev-parse", "--abbrev-ref", "HEAD", env=env)
     log(f"WARN {repo} has no origin/HEAD; basing this run on the current branch {current}")
     return current
 

@@ -104,6 +104,16 @@ class RunBaseIsFetched(unittest.TestCase):
         self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
         self.assertEqual(self.cut(), self.fresh)
 
+    def test_a_checkout_whose_git_went_away_never_sets_the_repository_around_it(self):
+        self.git(self.repo, "remote", "set-head", "origin", "--auto")
+        self.git(self.repo, "remote", "set-head", "origin", "--delete")
+        nested = self.repo / "beta"
+        nested.mkdir()
+        with self.assertRaises(config.Error):
+            gitcall.default_base(nested, self.logs.append)
+        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "symbolic-ref", "-q",
+                                         "refs/remotes/origin/HEAD"]).returncode, 1)
+
     def test_the_target_is_fetched_beside_the_base(self):
         # the target's declared suite is read from origin/<target>: a stale one drops a check
         self.git(self.origin, "update-ref", "refs/heads/dev", self.stale)
