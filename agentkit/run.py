@@ -104,8 +104,18 @@ def task_repo(meta, task_path, task_file=None):
     return Path(out.strip()).resolve() if code == 0 else None
 
 
-def receipt_repo(receipt):
-    return Path(receipt["repo"]) if receipt["repo"] else None
+def receipt_repo(receipt, task_path=None):
+    if not receipt["repo"]:
+        return None
+    repo = Path(receipt["repo"])
+    if task_path is not None:
+        try:
+            gitcall.common_dir(repo, env=gitcall.project_env(repo))
+        except Stopped:
+            raise
+        except (config.Error, OSError):
+            raise config.Error(f"{task_path}: repo {repo} is not a git repository") from None
+    return repo
 
 
 def from_refusal(task_path, from_branch, repo, no_worktree):
@@ -737,8 +747,8 @@ def claimed_plan_lines(seat):
     return taken
 
 
-def claim_plan_line(seat, path, cmds, taken):
-    line = plan.served_line(seat, cmds, exclude=taken)
+def claim_plan_line(seat, path, cmds, taken, repo=None):
+    line = plan.served_line(seat, cmds, exclude=taken, repo=repo)
     if line in taken:
         raise config.Error(f"{path.name}: {taken[line]} already serves {line}; add a separate open "
                            'plan line with ak plan add "<outcome>" --check \'<focused-check>\' '
@@ -748,8 +758,8 @@ def claim_plan_line(seat, path, cmds, taken):
     return line
 
 
-def served_line_refusal(task_path, cmds):
-    if plan.served_line(config.current_session(), cmds):
+def served_line_refusal(task_path, cmds, repo=None):
+    if plan.served_line(config.current_session(), cmds, repo=repo):
         return None
     return missing_plan_line(task_path)
 
@@ -1310,16 +1320,20 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
     limit = config.max_runs()
     url = (opts or {}).get("--review-pr")
     plan_line = receipt.get("plan_line")
-    path = run_dir / "task.md" if run_dir else task_file
+    path = run_dir / "task.md" if run_dir else (Path(task_file) if task_file else None)
     match = (task_file and "plan_line" not in receipt and from_seat() and not bound
              and not url and run_kind(receipt) == "task")
     if match or not run_dir:
         text = path.read_text()
-        _, body, title = taskfile.parse_task(path, text)
+        meta, body, title = taskfile.parse_task(path, text)
+    if match:
+        cmds = taskfile.done_when(body, path)
+        repo = (receipt_repo(receipt, path) if "scratch" in receipt
+                else task_repo(meta, path, task_file))
     with gate.admission():
         if match:
-            cmds = taskfile.done_when(body, path)
-            plan_line = claim_plan_line(session_at_launch, Path(task_file), cmds, claimed_plan_lines(session_at_launch))
+            plan_line = claim_plan_line(session_at_launch, Path(task_file), cmds,
+                                        claimed_plan_lines(session_at_launch), repo=repo)
             if run_dir is None and not plan_line and len(taskfile.group_commands(cmds)[0]) <= taskfile.MAX_CHECKS:
                 raise config.Error(missing_plan_line(task_file))
         if run_dir is None:
@@ -1346,6 +1360,9 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
                          # from the lander; a PR review's proof is its plan's lines
                          "base_proof": None if (opts or {}).get("--review-pr")
                                        else receipt.get("base_proof") or "owed"})
+        if match:
+            state["repo"] = str(repo) if repo else None
+            state["scratch"] = repo is None
         if job_id is not None:
             state["job_id"] = job_id
         if task_file is not None:
@@ -1492,7 +1509,8 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
         if taken:
             raise config.Error(taken)
         pr = opts.get("--review-pr")
-        checkout = (receipt_repo(receipt) if receipt and "scratch" in receipt
+        saved = {**(receipt or {}), **(run_record.read_state(run_dir) or {})}
+        checkout = (receipt_repo(saved, run_dir / "task.md") if "scratch" in saved
                     else launch_checkout(run_dir / "task.md", task_file, pr))
         numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:
@@ -1603,7 +1621,7 @@ def preflight(run_dir, opts, log):
         run_record.save_state(run_dir, state)
         cmds = taskfile.done_when(body, run_dir / "task.md")
         # A job or a previous preflight already settled where this task runs.
-        repo = (receipt_repo(state) if "scratch" in state
+        repo = (receipt_repo(state, run_dir / "task.md") if "scratch" in state
                 else task_repo(meta, run_dir / "task.md", state.get("task_file")))
         base = (meta.get("base") or default_base(repo, log)) if repo else "none"
         target, method = meta.get("target") or base, meta.get("merge") or "squash"
@@ -1614,7 +1632,7 @@ def preflight(run_dir, opts, log):
                    or from_refusal(run_dir / "task.md", (meta.get("from") or "").strip(), repo,
                                    opts["--no-worktree"]))
         if not refusal and not state.get("job_id") and from_seat() and run_kind(state) == "task":
-            refusal = served_line_refusal(state.get("task_file") or run_dir / "task.md", cmds)
+            refusal = served_line_refusal(state.get("task_file") or run_dir / "task.md", cmds, repo=repo)
         if refusal:
             raise Refused(refusal)
         commands = " ; ".join(every)
@@ -3488,7 +3506,8 @@ def main(argv):
         if not refusal and seat and path.is_file():
             meta, body, _ = taskfile.parse_task(path)
             cmds = taskfile.done_when(body, path)
-            line = claim_plan_line(seat, path, cmds, taken)
+            repo = task_repo(meta, path)
+            line = claim_plan_line(seat, path, cmds, taken, repo=repo)
             if line:
                 plan_lines[path.resolve()] = line
             elif len(taskfile.group_commands(cmds)[0]) <= taskfile.MAX_CHECKS:
@@ -3497,9 +3516,9 @@ def main(argv):
                 # A job must settle even a fourth check that turns out to be its landing suite
                 # here: its earlier tasks can finish this plan line before its later ones start.
                 target = meta.get("target") or meta.get("base") or (
-                    default_base(checkout, lambda _: None) if checkout else None)
+                    default_base(repo, lambda _: None) if repo else None)
                 every, _ = taskfile.group_commands(round_commands(
-                    cmds, checkout, target, scratch=checkout is None, landing=not flags["--no-merge"]))
+                    cmds, repo, target, scratch=repo is None, landing=not flags["--no-merge"]))
                 refusal = taskfile.checks_refusal(every) or missing_plan_line(path)
         if refusal:
             raise config.Error(refusal)
