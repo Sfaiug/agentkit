@@ -154,6 +154,21 @@ class ApplyToAllListsItsSessions(Sessions):
                           "Nova 7.1 [late]", "■ acme-c", "Nova 9.0", "■ acme-d",
                           "Unreadable record", "■ acme-e"])
 
+    def test_removed_workers_fall_back_and_a_damaged_record_stays_out_of_the_model(self):
+        model = {**MODELS["fable"], "model": "unreadable", "label": "Unreadable"}
+        akconfig.write(self.home, {**MODELS, "unreadable": model})
+        self.up({"acme-api": {"model": "unreadable", "record": {
+                     "workers": ["retired"], "reviewers": ["retired"]}},
+                 "acme-web": {"model": "unreadable", "record": {"workers": "fable"}}})
+        shown = self.asked()
+        self.assertIn("  ■ Unreadable xhigh (1)  Only Unreadable", shown)
+        self.assertIn("    builds: Fable 5.1 xhigh · reviews: Fable 5.1 xhigh", shown)
+        self.assertIn("  ■ Unreadable record (1)  Only Unreadable record", shown)
+        self.term.keys("Down", "Down", "Left", "Space")
+        self.assertIn("    ■ acme-web", lines(self.term.wait("□ acme-api")))
+        self.term.keys("Right", "Space")
+        self.assertIn("    ■ acme-api", lines(self.term.wait("□ acme-web")))
+
 
 if __name__ == "__main__":
     unittest.main()

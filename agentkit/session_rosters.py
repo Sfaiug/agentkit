@@ -7,6 +7,7 @@ marked builds and reviews via role_choices.marked).
 """
 
 from collections import Counter
+from unicodedata import normalize
 
 from . import config, matrix, role_choices, terminal
 
@@ -28,22 +29,28 @@ def group_key(cfg, record):
 
 
 def _headings(groups, labels, room):
-    # Compare what the Only buttons say after wrapping, including any suffix we add.
-    def shown(label):
-        return " ".join(terminal.wrap(f"Only {label}", room))
+    # Compare both buttons as wrapped, including the effort on the group toggle.
+    def captions(label, tail):
+        return [normalize("NFC", " ".join(terminal.wrap(text, room)))
+                for text in (label + tail, f"Only {label}")]
 
-    headings = {key: _model_label(labels, key[1]) if key[0] == "model" else "Unreadable record"
-                for key in groups}
-    used = Counter(map(shown, headings.values()))
-    for key, label in sorted(headings.items()):
-        if key[0] == "model" and used[shown(label)] > 1:
+    headings, used = {}, Counter()
+    for key, members in groups.items():
+        label = _model_label(labels, key[1]) if key[0] == "model" else "Unreadable record"
+        efforts = {effort for _, effort, *_ in members}
+        shared = next(iter(efforts)) if len(efforts) == 1 else ""
+        tail = (f" {shared}" if shared and shared != "none" else "") + f" ({len(members)})"
+        headings[key] = label, tail, len(efforts) > 1
+        used.update(captions(label, tail))
+    for key, (label, tail, varies) in sorted(headings.items()):
+        if key[0] == "model" and any(used[text] > 1 for text in captions(label, tail)):
             base = f"{label} [{terminal.plain(key[1], spaced=True)}]"
             candidate, number = base, 1
-            while shown(candidate) in used:
+            while any(text in used for text in captions(candidate, tail)):
                 number += 1
                 candidate = f"{base} #{number}"
-            used[shown(candidate)] = 1
-            headings[key] = candidate
+            used.update(captions(candidate, tail))
+            headings[key] = candidate, tail, varies
     return headings
 
 
@@ -77,10 +84,20 @@ def _lit(text, active, lead="  "):
     return lead + (terminal.selected(text, 1, terminal.cells(text)) if active else text)
 
 
+def adjacent(places, here, step):
+    """Move between buttons sharing a line, stopping at either end."""
+    for row, cells in places.values():
+        if row is None:
+            for i, cell in enumerate(cells):
+                if cell[3] == here and 0 <= i + step < len(cells):
+                    return cells[i + step][3]
+    return here
+
+
 def render(cfg, sessions, checked, *, labels, at=None, width=None):
     """Return `(lines, places, targets)` for the current sessions selector.
 
-    `sessions` is an ordered dict or `(name, record)` sequence of listed seats;
+    `sessions` holds each listed seat's effective selection or None (config.session_selections);
     `checked` holds ticked session names.  `places` maps line indices to
     `(row, cells)` for menu's matrix helpers, and `targets` lists distinct
     stable identities: `("all",)`, `("group", key)`, `("only", key)`, `("session", name)`.
@@ -125,10 +142,7 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
     for gkey, members in groups.items():
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)
         targets.extend((gtarget, otarget))
-        label = headings[gkey]
-        efforts = {e for _, e, _, _ in members} if is_model else set()
-        shared = next(iter(efforts)) if len(efforts) == 1 else ""
-        tail = f" {shared} ({len(gnames)})" if shared and shared != "none" else f" ({len(gnames)})"
+        label, tail, varies = headings[gkey]
         head_mark = _mark(sum(n in ticked for n in gnames), len(gnames))
         head = f"{head_mark} {terminal.styled(label, 'bold')}{terminal.styled(tail, 'muted')}"
         only_plain, only = f"Only {label}", terminal.styled(f"Only {label}", "muted")
@@ -145,7 +159,7 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
                                [effort, builds, reviews, []])[3].append(name)
         for effort, builds, reviews, rnames in rosters.values():
             if is_model:
-                clauses = ([f"effort: {effort or 'default'}"] if len(efforts) > 1 else []) + [
+                clauses = ([f"effort: {effort or 'default'}"] if varies else []) + [
                     f"builds: {_format_role(labels, builds)}", f"reviews: {_format_role(labels, reviews)}"]
                 joined = sep.join(clauses)
                 for text in ([joined] if terminal.cells(joined) <= inner

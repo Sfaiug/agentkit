@@ -40,7 +40,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         self.applied("acme-api", "acme-web")
 
     def test_only_selects_every_roster_of_one_model(self):
-        self.page("Down", "Down", "Space")
+        self.page("Down", "Right", "Space")
         self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("3", "2")
                        and "› Only Fable 5.1" in screen)
         self.applied("acme-api", "acme-web")
