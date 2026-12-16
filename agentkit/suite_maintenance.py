@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 import re
 import subprocess
 
-from . import config, gitcall
+from . import config, local_objects
 
 _REGULAR = ("100644", "100755")
 
@@ -37,49 +37,54 @@ def expensive(cwd, tree, report):
     for name in names:
         depth = sum(str(parent) in selected for parent in PurePosixPath(name).parents)
         batches.setdefault(depth, []).append(name)
+    tree = tree.lower()
+    digest = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
+    empty = digest.hexdigest()
     blobs = {}
-    for batch in batches.values():
-        found = _blobs(cwd, tree.lower(), batch)
-        if found is None:
-            return None
-        blobs.update(found)
+    try:
+        with local_objects.reader(cwd, digest.name) as (git, matches_format):
+            # Git supplies the empty tree even without an object on disk. Only the
+            # checkout's hash format can tell us whether this ID belongs here.
+            if tree == empty:
+                return [] if matches_format() else None
+            for batch in batches.values():
+                found = _blobs(git, empty, tree, batch)
+                if found is None:
+                    return None
+                blobs.update(found)
+    except (config.Error, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return None
     return [(name, blobs[name], unique[name]) for name in names if name in blobs]
 
 
-def _blobs(cwd, tree, names):
+def _blobs(git, empty, tree, names):
     # Unlike ls-tree, diff-tree --stdin takes two actual trees and identifies both even
     # when no paths match. Comparing with the empty tree gives each file's mode and oid.
-    empty = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0").hexdigest()
     pair = f"{empty} {tree}\n".encode()
-    args = ["git", "diff-tree", "--stdin", "-z", "--no-renames", "--no-relative"]
+    args = ["diff-tree", "--stdin", "-z", "--no-renames", "--no-relative"]
     if names:
         args.extend(["-r", "--"])
         args.extend(b":(top,literal)" + name.encode() for name in names)
         args.extend(b":(top,exclude,literal)" + name.encode() + b"/" for name in names)
     else:
         args.append("-s")
-    env = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
-                         "GIT_ICASE_PATHSPECS"))
-    env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
-    try:
-        # Git echoes unrecognized input (e.g. short IDs) unchanged. Only resolved
-        # trees come back in canonical lowercase.
-        child = {k: v for k, v in (gitcall.tool_env() | env).items() if v is not None}
-        result = subprocess.run(args, cwd=cwd, env=child, input=pair.upper(), capture_output=True,
-                                timeout=gitcall.local_cap())
-        if not result.stdout.startswith(pair):
-            return None
-        if result.returncode:
-            # A partial clone may lack a selected directory. diff-tree opens it even
-            # with its children excluded. With the tree ID confirmed, list only the entries.
-            if not names:
-                return None
-            listing = gitcall.git_bytes(cwd, "--literal-pathspecs", "ls-tree", "-z", "--full-tree",
-                                        tree, "--", *(name.encode() for name in names), env=env)
-            entries = (entry.partition("\t") for entry in listing.split("\0"))
-            return {path: meta.split()[2] for meta, _, path in entries if meta.startswith(_REGULAR)}
-    except (config.Error, OSError, subprocess.TimeoutExpired):
+    # Git echoes unrecognized input (e.g. short IDs) unchanged. Only resolved
+    # trees come back in canonical lowercase.
+    result = git(*args, input=pair.upper())
+    if not result.stdout.startswith(pair):
         return None
+    if result.returncode:
+        # A partial clone may lack a selected directory. diff-tree opens it even
+        # with its children excluded. With the tree ID confirmed, list only the entries.
+        if not names:
+            return None
+        result = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--",
+                     *(name.encode() for name in names))
+        if result.returncode:
+            return None
+        listing = result.stdout.decode("utf-8", "surrogateescape")
+        entries = (entry.partition("\t") for entry in listing.split("\0"))
+        return {path: meta.split()[2] for meta, _, path in entries if meta.startswith(_REGULAR)}
     fields = iter(result.stdout[len(pair):].decode("utf-8", "surrogateescape").split("\0"))
     blobs = {}
     for meta, path in zip(fields, fields):

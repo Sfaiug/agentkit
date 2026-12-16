@@ -137,10 +137,27 @@ class CostlyFiles(Sandbox):
                 (self.tree.upper(), present, [self.row("z", 2)])):
             with self.subTest(tree=tree):
                 self.assertEqual(expensive(self.repo, tree, report), expected)
-        repo = self.root / "sha256"
-        self.git("init", "-q", "--object-format=sha256", str(repo))
-        tree = gitcall.git(repo, "write-tree")
-        self.assertIsNone(expensive(repo, tree[:40], present))
+
+    def test_only_the_checkouts_object_format_identifies_even_the_empty_tree(self):
+        present = {"z": 2}, {}, 2, 2
+        repeats = {}, {"z": (2, 4)}, 4, 2
+        empty = {}
+        for algorithm in ("sha1", "sha256"):
+            repo = self.root / algorithm
+            self.git("init", "-q", f"--object-format={algorithm}", str(repo))
+            empty[repo] = gitcall.git(repo, "write-tree")
+            (repo / "z").touch()
+            gitcall.git(repo, "add", "z")
+            tree = gitcall.git(repo, "write-tree")
+            blob = gitcall.git(repo, "rev-parse", f"{tree}:z")
+            self.assertEqual(expensive(repo, tree, present), [("z", blob, 2)])
+            self.assertEqual(expensive(repo, tree, repeats), [])
+            if algorithm == "sha256":
+                self.assertIsNone(expensive(repo, tree[:40], present))
+                self.assertIsNone(expensive(repo, empty[repo][:40], present))
+        for repo in empty:
+            for source, tree in empty.items():
+                self.assertEqual(expensive(repo, tree, present), [] if source == repo else None)
 
 
 if __name__ == "__main__":
