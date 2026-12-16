@@ -36,11 +36,12 @@ def mark_columns(line):
     return [mark.start() for mark in re.finditer("[●○■□]", line)]
 
 
-def change_opus(term, expected):
+def change_opus(term, effort):
     term.keys("Right", "Space")
-    # A slow save replaces the table. The key line returns after both model rows.
+    # A slow save hides the table. On a fast save tmux can show the mark before its effort.
     return term.wait(lambda screen: "esc back" in screen
-                     and expected in model_line(screen, "Opus 5.5"))
+                     and "■" in (opus := model_line(screen, "Opus 5.5"))
+                     and effort in opus)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -95,7 +96,7 @@ class ColumnsStayInPlace(unittest.TestCase):
         term_all.keys("Escape")
 
         # marking Opus for builds and stepping its effort leaves every head, mark and effort put
-        marked = change_opus(term_one, "■")
+        marked = change_opus(term_one, "low")
         self.assertEqual(heads_line(marked), heads_all)
         self.assertEqual(mark_columns(model_line(marked, "Opus 5.5")), mark_columns(opus_all))
         self.assertEqual(re.search("[━─]+", model_line(marked, "Opus 5.5")).start(), bars_all[1])
@@ -117,7 +118,7 @@ class ColumnsStayInPlace(unittest.TestCase):
         self.assertEqual(mark_columns(model_line(mid, "Haiku 4.5")), mid_marks)
         haiku_effort = model_line(mid, "Haiku 4.5").index("none")
 
-        mid_marked = change_opus(term_mid, "■")
+        mid_marked = change_opus(term_mid, "low")
         self.assertIsNone(re.search("[━─]", model_line(mid_marked, "Opus 5.5")), mid_marked)
         self.assertEqual(heads_line(mid_marked), mid_heads)
         self.assertEqual(mark_columns(model_line(mid_marked, "Opus 5.5")), mid_marks)
