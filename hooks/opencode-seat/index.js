@@ -194,14 +194,15 @@ function recorded(stop) {
 function otherSession(sessionID) {
   const seat = process.env.AGENTKIT_SESSION;
   if (!seat) return false;
-  return spawnSync("python3", ["-c", `
+  const repo = fileURLToPath(new URL("../../", import.meta.url));
+  return spawnSync("python3", ["-I", "-c", `
 import sys
+sys.path.insert(0, sys.argv[1])
 from agentkit import config
 from agentkit.harness import opencode
-owned = opencode.conversation(config.resolved_record(sys.argv[1]) or {})
-sys.exit(0 if owned and owned != sys.argv[2] else 1)
-`, seat, sessionID], { cwd: fileURLToPath(new URL("../../", import.meta.url)),
-    stdio: "ignore", timeout: 5000 }).status === 0;
+owned = opencode.conversation(config.resolved_record(sys.argv[2]) or {})
+sys.exit(0 if owned and owned != sys.argv[3] else 1)
+`, repo, seat, sessionID], { stdio: "ignore", timeout: 5000 }).status === 0;
 }
 
 // The fact one harness event becomes, or null when the seat does not report it.  With a `said`

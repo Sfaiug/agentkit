@@ -136,7 +136,9 @@ class OpencodeLiveQuestions(Sandbox):
         self.write_db(OPEN)
         finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")
-        for composer in (finished, PROMPT, QUOTED_DRAFT):
+        quoted = finished.replace("or subscribe", "Use esc interrupt to stop an in-flight turn, or subscribe")
+        self.assertNotEqual(quoted, finished)
+        for composer in (finished, quoted, PROMPT, QUOTED_DRAFT):
             for pane in (composer, "", "  "):
                 self.assertEqual(self.look(pane)["word"], "working")
             self.assertEqual(self.card_pass(), [])
@@ -149,6 +151,8 @@ class OpencodeLiveQuestions(Sandbox):
         (self.root / ".agentkit").mkdir()
         (self.root / ".agentkit/state").symlink_to(config.STATE, target_is_directory=True)
         env = dict(os.environ, **opencode.launched(SEAT, self.root, SESSION), AGENTKIT_SESSION=SEAT, TMUX="")
+        env.pop("PYTHONPATH", None)
+        env["PYTHONSAFEPATH"] = "1"
         receipt = opencode.path_for(config.session_record(SEAT)) / "session"
         self.write_db(OPEN)
         driver = """

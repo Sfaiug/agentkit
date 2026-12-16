@@ -166,8 +166,8 @@ widest = 120
 # chrome too; the asking rule below matches first, so it never reads as a prompt.
 composer = '[┃╹].*'
 # A finished or fresh tab shows the ordinary mode/model bar and bottom border in
-# place of the question. A clipped dialog can share its left edge alone.
-card_hidden = '^┃ +[\w-]+(?: [\w-]+)* · \S.*\n╹▀+(?:\n[^┃╹\n].*)*\Z'
+# place of the question. Only an interrupt hint below that border is a spinner.
+card_hidden = '^┃ +[\w-]+(?: [\w-]+)* · \S.*\n╹▀+(?:\n(?!.*esc interrupt)[^┃╹\n].*)*\Z'
 # Ctrl-X then E hands the composer to $VISUAL, ak's editor (2.0.32), in one write: it drops a
 # Ctrl-X typed alone while it opens a new session
 editor = ["C-x", "e"]
