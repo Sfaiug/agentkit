@@ -197,23 +197,37 @@ class DeliveryProjectMatch(LiveRuns):
                 self.capture(src, existing, receipt)
                 self.assertEqual(record.read_state(existing)["plan_line"], want)
 
-        # A nested clone that loses .git after capture_launch refuses instead of falling into Alpha.
+        # A nested clone whose .git disappears or turns empty after capture_launch refuses.
         nested = self.alpha / "vendor" / "beta"
         nested.parent.mkdir()
         self.git(self.root, "clone", "-q", self.beta, nested)
         self.git(nested, "update-ref", config.RULES_REF, "HEAD")
         self.write_plan(line("Legacy Beta", "beta"))
         nested_md = self.write_task("nested.md", nested)
+        backup, real_preflight = self.root / "beta-git-backup", run.preflight
+        for target, empty in (("capture_launch", False), ("capture_launch", True), ("preflight", True)):
+            with self.subTest(stage=target, empty_git=empty):
+                self.clear()
+                real = real_capture if target == "capture_launch" else real_preflight
 
-        def drop_git(*args, **kwargs):
-            result = real_capture(*args, **kwargs)
-            (nested / ".git").rename(self.root / "beta-git-backup")
-            return result
+                def break_git(*args, **kwargs):
+                    if target == "preflight":
+                        (nested / ".git").rename(backup)
+                        (nested / ".git").mkdir()
+                        return real(*args, **kwargs)
+                    result = real(*args, **kwargs)
+                    (nested / ".git").rename(backup)
+                    if empty:
+                        (nested / ".git").mkdir()
+                    return result
 
-        with chdir(self.alpha), patch.object(run, "capture_launch", side_effect=drop_git):
-            with self.assertRaisesRegex(config.Error, "is not a git repository"):
-                run.main([str(nested_md), "--bg"])
-        self.assertEqual(record.read_state(record.run_dirs()[0])["state"], "error")
+                with chdir(self.alpha), patch.object(run, target, side_effect=break_git):
+                    with self.assertRaisesRegex(config.Error, "is not a git repository"):
+                        run.main([str(nested_md), "--bg"])
+                self.assertEqual(record.read_state(record.run_dirs()[0])["state"], "error")
+                if empty:
+                    (nested / ".git").rmdir()
+                backup.rename(nested / ".git")
 
     def test_failed_checkout_cannot_grant_scratch(self):
         self.write_plan(*self.plans[:2])

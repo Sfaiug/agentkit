@@ -108,8 +108,13 @@ def receipt_repo(receipt, task_path=None):
     if not receipt["repo"]:
         return None
     repo = Path(receipt["repo"])
-    if task_path is not None and not (repo / ".git").exists():
-        raise config.Error(f"{task_path}: repo {repo} is not a git repository")
+    if task_path is not None:
+        try:
+            gitcall.common_dir(repo, env=gitcall.project_env(repo))
+        except Stopped:
+            raise
+        except (config.Error, OSError):
+            raise config.Error(f"{task_path}: repo {repo} is not a git repository") from None
     return repo
 
 
