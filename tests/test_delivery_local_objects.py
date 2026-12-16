@@ -12,31 +12,62 @@ from agentkit import gitcall
 from agentkit.suite_maintenance import expensive
 
 
+def git(repo, *args, env=None):
+    # A caller's URL rewrites must never take a fixture clone off this machine.
+    clean = dict.fromkeys(k for k in os.environ if k.startswith("GIT_") and k != "GIT_DEFAULT_HASH")
+    clean.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+    return gitcall.git(repo, *args, env=clean | (env or {}))
+
+
 class LocalObjects(Sandbox):
     def setUp(self):
         super().setUp()
         self.source = self.root / "source"
-        gitcall.git(self.root, "init", "-q", str(self.source))
+        git(self.root, "init", "-q", str(self.source))
         (self.source / "dir").mkdir()
         (self.source / "dir/test").touch()
         (self.source / "[case]").write_bytes(b"case")
-        gitcall.git(self.source, "add", ".")
-        gitcall.git(self.source, "commit", "-qm", "base", env=gitcall.STAMP)
-        self.tree = gitcall.git(self.source, "rev-parse", "HEAD^{tree}")
-        self.row = ("[case]", gitcall.git(self.source, "rev-parse", "HEAD:[case]"), 2)
+        git(self.source, "add", ".")
+        git(self.source, "commit", "-qm", "base", env=gitcall.STAMP)
+        self.tree = git(self.source, "rev-parse", "HEAD^{tree}")
+        self.row = ("[case]", git(self.source, "rev-parse", "HEAD:[case]"), 2)
         self.report = {"[case]": 2}, {}, 2, 1
 
     def test_linked_checkout_borrows_through_the_common_stores_alternate(self):
-        shared, linked = self.root / "shared:store", self.root / "linked"
-        gitcall.git(self.root, "clone", "-q", "--shared", str(self.source), str(shared))
-        gitcall.git(shared, "worktree", "add", "-q", "--detach", str(linked))
+        shared = self.root / "shared:store"
+        linked = self.root / os.fsdecode("linked\u00a0".encode())
+        git(self.root, "clone", "-q", "--shared", str(self.source), str(shared))
+        git(shared, "worktree", "add", "-q", "--detach", str(linked))
         alias = self.root / "alias"
         alias.symlink_to(linked)
         self.assertEqual(expensive(alias, self.tree, self.report), [self.row])
+        head, = (shared / ".git/worktrees").glob("*/HEAD")
+        head.unlink()
+        self.assertIsNone(expensive(alias, self.tree, self.report))
+
+    def test_trailing_space_in_a_git_pointer_names_a_different_store(self):
+        other = self.root / "other"
+        store = self.source / ".git "
+        git(self.root, "init", "-q", "--separate-git-dir", str(store), str(other))
+        (other / "[case]").touch()
+        git(other, "add", ".")
+        tree = git(other, "write-tree")
+        row = ("[case]", git(other, "rev-parse", f"{tree}:[case]"), 2)
+        self.assertIsNone(expensive(other, self.tree, self.report))
+        self.assertEqual(expensive(other, tree, self.report), [row])
+        (self.source / ".git/commondir").write_bytes(os.fsencode(store) + b"\n")
+        self.assertEqual(expensive(self.source, tree, self.report), [row])
+
+    def test_checkout_needs_its_head_even_when_the_objects_remain(self):
+        git(self.source, "read-tree", "--empty")
+        empty = git(self.source, "write-tree")
+        (self.source / ".git/HEAD").unlink()
+        for tree in (self.tree, empty):
+            self.assertIsNone(expensive(self.source, tree, self.report))
 
     def test_inherited_repository_and_config_cannot_supply_or_hide_evidence(self):
         empty = self.root / "empty"
-        gitcall.git(self.root, "init", "-q", str(empty))
+        git(self.root, "init", "-q", str(empty))
         for checkout, other, expected in ((empty, self.source, None), (self.source, empty, [self.row])):
             directory = str(other / ".git")
             objects = str(other / ".git/objects")
@@ -46,8 +77,10 @@ class LocalObjects(Sandbox):
                 with self.subTest(override=override), patch.dict(os.environ, override):
                     self.assertEqual(expensive(checkout, self.tree, self.report), expected)
 
-        partial = self.partial(1)
         bad = self.root / ".gitconfig"
+        bad.write_text('[url "https://example.invalid/"]\n insteadOf = file:///\n')
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(bad), GIT_ALLOW_PROTOCOL="file"):
+            partial = self.partial(1)
         bad.write_text("[invalid\n")
         with patch.dict(os.environ, GIT_CONFIG_SYSTEM=str(bad), GIT_CONFIG_GLOBAL=str(bad),
                         GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.abbrev", GIT_CONFIG_VALUE_0="bad",
@@ -59,17 +92,19 @@ class LocalObjects(Sandbox):
     def test_missing_or_ambiguous_store_cannot_borrow_from_another_checkout(self):
         # Splitting this checkout's store at the newline would expose the source's objects.
         ambiguous = self.source / ".git/objects\nextra"
-        gitcall.git(self.root, "init", "-q", str(ambiguous))
+        git(self.root, "init", "-q", str(ambiguous))
         for checkout in (None, "", self.source / "dir", self.source / "missing", ambiguous):
             self.assertIsNone(expensive(checkout, self.tree, self.report))
         (self.source / ".git/objects").rename(self.root / "gone")
         self.assertIsNone(expensive(self.source, self.tree, self.report))
+        (self.source / ".git/objects").symlink_to(self.root / "gone")
+        self.assertEqual(expensive(self.source, self.tree, self.report), [self.row])
 
     def partial(self, depth):
         repo = self.root / f"partial-{depth}"
-        gitcall.git(self.source, "config", "uploadpack.allowFilter", "true")
-        gitcall.git(self.root, "clone", "-q", "--no-checkout", f"--filter=tree:{depth}",
-                    self.source.as_uri(), str(repo))
+        git(self.source, "config", "uploadpack.allowFilter", "true")
+        git(self.root, "clone", "-q", "--no-checkout", f"--filter=tree:{depth}",
+            self.source.as_uri(), str(repo))
         return repo
 
     def test_missing_objects_never_launch_fetch_even_on_old_git(self):

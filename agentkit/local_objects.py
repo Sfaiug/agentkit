@@ -18,11 +18,15 @@ from . import gitcall, retention
 def reader(checkout, algorithm):
     if not checkout:
         raise ValueError("missing checkout")
-    common = retention.common_directory(Path(checkout).resolve(strict=True))
-    objects = common / "objects"
+    checkout = Path(checkout).resolve(strict=True)
+    common = retention.common_directory(checkout)
+    # HEAD belongs to the individual worktree, even when refs and objects are shared.
+    if not (retention.git_directory(checkout) / "HEAD").is_file() or not (common / "refs").is_dir():
+        raise ValueError("incomplete Git checkout")
+    objects = (common / "objects").resolve(strict=True)
     # Each line names one alternate. Never turn a checkout name into a second store.
     path = os.fsencode(objects)
-    if b"\n" in path or b"\r" in path or not objects.is_dir() or not retention.safe(objects):
+    if b"\n" in path or b"\r" in path or not objects.is_dir():
         raise ValueError("invalid Git object directory")
 
     with tempfile.TemporaryDirectory() as scratch:
