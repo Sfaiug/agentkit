@@ -138,5 +138,19 @@ esac
         self.assertNotIn("config", [c[0] for c in home.calls("npm")])
 
 
+    def test_minimal_opensuse_client_updates_aliases_without_cmp(self):
+        home = self.machine("zypper", "cmp")
+        home.env["AK_PKG_SUDO"] = ""
+        home.refuse("sudo")
+        home.refuse("zypper")
+        first = installer.run(home, "--client", "acme-box")
+        self.assertEqual(first.code, 0, first.err)
+        self.assertNotIn("cmp:", first.err)
+        second = installer.run(home, "--client", "acme-box")
+        self.assertEqual(second.code, 0, second.err)
+        self.assertNotIn("cmp:", second.err)
+        self.assertIn("aliases already current", second.out)
+
+
 if __name__ == "__main__":
     unittest.main()

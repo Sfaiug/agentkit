@@ -956,7 +956,14 @@ if [ "$OS" = Darwin ]; then
   printf '%s\n' '[[ -o interactive ]] && command -v ak >/dev/null 2>&1 && { ak macbridge --reader >/dev/null 2>&1 &! }' >>"$tmp"
 fi
 printf '%s\n' '# end agentkit aliases' >>"$tmp"
-if cmp -s -- "$tmp" "$rc"; then
+same_file() {
+  if have cmp; then
+    cmp -s -- "$1" "$2"
+  else
+    python3 -c 'import pathlib, sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() == pathlib.Path(sys.argv[2]).read_bytes() else 1)' "$1" "$2"
+  fi
+}
+if same_file "$tmp" "$rc"; then
   rm -f -- "$tmp"
   echo "yolo: $rc aliases already current"
 else
