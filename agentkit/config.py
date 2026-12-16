@@ -1603,9 +1603,12 @@ def model(cfg, name):
 
 
 def launch_model(cfg, name, role=None):
-    """Resolve `name` as `model` does and refuse non-text harness, model ID or role effort
-    before starting a turn or saving new role choices against it."""
+    """Resolve `name` as `model` does and refuse a missing provider table or non-text harness,
+    model ID or role effort before starting a turn or saving new role choices against it."""
     entry = model(cfg, name)
+    if not isinstance(cfg["providers"].get(entry["provider"]), dict):
+        raise Error(f"~/.agentkit/config.toml: [models.{name}].provider={entry['provider']!r} "
+                    "has no [providers.*] entry")
     for field in ("harness", "model"):
         if not isinstance(entry[field], str):
             raise Error(f"~/.agentkit/config.toml: [models.{name}].{field} must be text")

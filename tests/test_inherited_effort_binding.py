@@ -195,6 +195,14 @@ class InheritedEfforts(Sandbox):
                     cfg["models"]["a"][field] = 42
                     with self.assertRaisesRegex(config.Error, message):
                         orch.command(cfg, "a")
+            cfg = config.load()
+            cfg["providers"]["acme"] = 1
+            out = self.root / "turn-scalar-provider"
+            with self.assertRaisesRegex(config.Error, r"\[models\.a\]\.provider='acme' has no"):
+                worker.call(cfg, "a", "", self.root, out)
+            self.assertFalse((out / "pending").exists())
+            with self.assertRaisesRegex(config.Error, r"\[models\.a\]\.provider='acme' has no"):
+                orch.command(cfg, "a")
 
     def test_malformed_spare_and_historical_writer_keep_valid_picks_and_evidence(self):
         cfg = {
