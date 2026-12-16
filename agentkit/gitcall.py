@@ -610,8 +610,8 @@ def reviewer_checkout(wt, out_dir, log):
     checkout.parent.mkdir(parents=True, exist_ok=True)
 
     def copy_files(source, destination):
+        destination.mkdir(exist_ok=True)
         with os.scandir(source) as entries:
-            destination.mkdir(exist_ok=True)
             for entry in entries:
                 if source == wt and (entry.name == ".git" or entry.name.startswith(SANDBOX_PREFIX)):
                     continue
@@ -623,8 +623,17 @@ def reviewer_checkout(wt, out_dir, log):
                         try:
                             shutil.copy2(entry.path, target, follow_symlinks=False)
                         except OSError:
-                            # Remove any partial bytes written before copy2 failed.
-                            target.unlink(missing_ok=True)
+                            # Remove any partial bytes written before copy2 failed; retry once
+                            # on a transient unlink error and never swallow a leftover partial file.
+                            for attempt in range(2):
+                                try:
+                                    target.unlink(missing_ok=True)
+                                    break
+                                except OSError as exc:
+                                    if attempt:
+                                        raise config.Error(
+                                            f"could not remove partial review file {target}: {exc}"
+                                        ) from exc
                             raise
                     else:
                         log(f"WARN skipped {entry.path} in review checkout: not a regular file or link")

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import gitcall
+from agentkit import config, gitcall
 
 SANDBOX = f"{gitcall.SANDBOX_PREFIX}fixture"
 
@@ -165,6 +165,67 @@ class FreshReviewerCopy(unittest.TestCase):
             self.assertEqual((os.listdir(other_round), work(first, exact=True)), ([], first_state))
         self.assertEqual((os.listdir(self.round), work(repo, exact=True)),
                          (["reviewer-changes.patch"], before))
+
+    def test_partial_cleanup_handles_transient_and_permanent_unlink_errors(self):
+        repo = self.make_repo()
+        (repo / "build").mkdir()
+        artifact = repo / "build/flaky.o"
+        artifact.write_bytes(b"transient object\n")
+        before = work(repo, exact=True)
+        partial = self.round / "review-checkout/build/flaky.o"
+        real_copyfile, real_unlink = shutil.copyfile, os.unlink
+
+        def partial_failure(src, dst, *args, **kwargs):
+            if Path(src) == artifact:
+                Path(dst).write_bytes(b"partial")
+                raise OSError(errno.EIO, "copy I/O error", str(src))
+            return real_copyfile(src, dst, *args, **kwargs)
+
+        failures = [1]
+
+        def flaky_unlink(path, *args, **kwargs):
+            if Path(path) == partial and failures[0]:
+                failures[0] -= 1
+                raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), str(path))
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(shutil, "copyfile", partial_failure), \
+                patch.object(os, "unlink", flaky_unlink), \
+                gitcall.reviewer_checkout(repo, self.round / "reviewer",
+                                          self.logs.append) as checkout:
+            self.assertFalse(os.path.lexists(checkout / "build/flaky.o"))
+            self.assertEqual((checkout / "work.txt").read_text(), "ordinary work\n")
+        self.assertTrue(any("WARN" in line and "copy I/O error" in line
+                            for line in self.logs), self.logs)
+
+        failures[0] = 2
+        with patch.object(shutil, "copyfile", partial_failure), \
+                patch.object(os, "unlink", flaky_unlink), \
+                self.assertRaises(config.Error):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append):
+                self.fail("partial checkout must not be yielded when unlink fails")
+        self.assertEqual((os.listdir(self.round), work(repo, exact=True)), ([], before))
+
+    def test_unlistable_directory_remains_present_for_relative_links(self):
+        repo = self.make_repo()
+        spool = repo / "spool"
+        spool.mkdir(mode=0o300)
+        self.addCleanup(spool.chmod, 0o700)
+        (repo / "build-output").symlink_to("spool")
+        real_scandir = os.scandir
+
+        def deny_spool(path):
+            if not isinstance(path, int) and Path(path) == spool:
+                raise PermissionError(errno.EACCES, "permission denied", str(spool))
+            return real_scandir(path)
+
+        with patch.object(os, "scandir", deny_spool), \
+                gitcall.reviewer_checkout(repo, self.round / "reviewer",
+                                          self.logs.append) as checkout:
+            self.assertTrue((checkout / "spool").is_dir())
+            self.assertEqual(os.readlink(checkout / "build-output"), "spool")
+            (checkout / "build-output/result.txt").write_text("ok\n")
+        self.assertTrue(any("WARN" in line and str(spool) in line for line in self.logs), self.logs)
 
 
 if __name__ == "__main__":
