@@ -97,7 +97,7 @@ def _check_new(cfg, marks, role, name, levels, prior, path):
         raise config.Error(f"{path} needs a configured model marked for that role")
     if added := [word for word in levels if word not in prior]:
         # words accepted once stay accepted when a later listing drops them
-        entry = config.model(cfg, name)
+        entry = config.launch_model(cfg, name)
         allowed = config.efforts(entry["harness"], entry["model"],
                                  lambda harness: config.catalog_held(harness, cfg))
         for word in added:

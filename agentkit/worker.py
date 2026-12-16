@@ -816,7 +816,9 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     `where(workspace)` gives the line that opens the prompt, read as the prompt is written:
     the checkout can move until then, during the login check and between attempts alike.
     """
-    entry = config.model(cfg, model_name)
+    effort_role = "reviewer" if role.startswith("reviewer") else "executor"
+    entry = config.launch_model(cfg, model_name, effort_role)
+    effort = config.role_effort(entry, effort_role)
     adapter = config.adapter(entry["harness"])
     extra = {}
     if entry["harness"] == "claude":
@@ -850,7 +852,6 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     prompt = out_dir / "prompt.md"
     line = where(workspace)
     prompt.write_text(f"{preamble}\n\n{line}\n\n{body}" if line else f"{preamble}\n\n{body}")
-    effort = config.role_effort(entry, "reviewer" if role.startswith("reviewer") else "executor")
     cmd = [str(adapter), "run", entry["model"], effort, str(workspace), str(prompt), str(out_dir)]
     if session:
         cmd.append(session)

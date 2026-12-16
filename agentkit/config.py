@@ -1594,9 +1594,28 @@ def model(cfg, name):
     for field in ("harness", "model", "effort", "provider"):
         if not isinstance(entry, dict) or field not in entry:
             raise Error(f"~/.agentkit/config.toml: [models.{name}] is missing {field!r}")
-    if not isinstance(entry["provider"], str) or entry["provider"] not in cfg["providers"]:
+    if not isinstance(entry["provider"], str):
+        raise Error(f"~/.agentkit/config.toml: [models.{name}].provider must be text")
+    if entry["provider"] not in cfg["providers"]:
         raise Error(f"~/.agentkit/config.toml: [models.{name}].provider={entry['provider']!r} "
                     "has no [providers.*] entry")
+    return entry
+
+
+def launch_model(cfg, name, role=None):
+    """Resolve `name` as `model` does and refuse a missing provider table or non-text harness,
+    model ID or role effort before starting a turn or saving new role choices against it."""
+    entry = model(cfg, name)
+    if not isinstance(cfg["providers"].get(entry["provider"]), dict):
+        raise Error(f"~/.agentkit/config.toml: [models.{name}].provider={entry['provider']!r} "
+                    "has no [providers.*] entry")
+    for field in ("harness", "model"):
+        if not isinstance(entry[field], str):
+            raise Error(f"~/.agentkit/config.toml: [models.{name}].{field} must be text")
+    if role is not None:
+        key = ROLE_EFFORTS[role] if ROLE_EFFORTS[role] in entry else "effort"
+        if not isinstance(entry[key], str):
+            raise Error(f"~/.agentkit/config.toml: [models.{name}].{key} must be text")
     return entry
 
 

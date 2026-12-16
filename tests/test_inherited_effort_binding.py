@@ -1,11 +1,12 @@
 """A first personal save keeps accepted efforts only for the same configured model."""
 
+from copy import deepcopy
 import json
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config
+from agentkit import config, orch, staffing, transitions, usage, worker
 from agentkit.role_choices import FIELD
 
 
@@ -156,6 +157,131 @@ class InheritedEfforts(Sandbox):
         cfg = config.load()
         cfg["defaults"] = self.defaults
         self.refused(cfg)
+
+    def test_non_text_model_fields_are_refused_before_save_or_worker_startup(self):
+        self.home.write_text("max_runs = 3\n")
+        before = self.home.read_bytes()
+        cfg = config.load()
+        cfg["models"]["a"]["model"] = 42
+        cfg["defaults"][FIELD] = {"executor": {"a": ["high"]}}
+        with self.assertRaisesRegex(config.Error, r"\[models\.a\]\.model must be text"):
+            config.save(cfg)
+        self.assertEqual(self.home.read_bytes(), before)
+        with patch.object(config, "adapter", return_value=self.root / "unused"), \
+                patch.object(worker, "auth_ok", side_effect=AssertionError("checked auth")), \
+                patch.object(worker.hand_in, "start", side_effect=AssertionError("started turn")):
+            cases = [
+                ("harness", 42, "executor", r"\[models\.a\]\.harness must be text"),
+                ("model", 42, "executor", r"\[models\.a\]\.model must be text"),
+                ("model", 1 << 16000, "executor", r"\[models\.a\]\.model must be text"),
+                ("provider", 42, "executor", r"\[models\.a\]\.provider must be text"),
+                ("provider", 1 << 16000, "executor", r"\[models\.a\]\.provider must be text"),
+                ("effort", 42, "executor", r"\[models\.a\]\.effort must be text"),
+                ("exec_effort", 42, "executor", r"\[models\.a\]\.exec_effort must be text"),
+                ("review_effort", 42, "reviewer", r"\[models\.a\]\.review_effort must be text"),
+            ]
+            for index, (field, value, role, message) in enumerate(cases):
+                with self.subTest(worker=field, role=role, value=type(value).__name__):
+                    cfg = config.load()
+                    cfg["models"]["a"][field] = value
+                    out = self.root / f"turn-{index}"
+                    with self.assertRaisesRegex(config.Error, message):
+                        worker.call(cfg, "a", "", self.root, out, role=role)
+                    self.assertFalse((out / "pending").exists())
+            for field, message in (("model", r"\[models\.a\]\.model must be text"),
+                                   ("effort", r"\[models\.a\]\.effort must be text")):
+                with self.subTest(seat_command=field):
+                    cfg = config.load()
+                    cfg["models"]["a"][field] = 42
+                    with self.assertRaisesRegex(config.Error, message):
+                        orch.command(cfg, "a")
+            cfg = config.load()
+            cfg["providers"]["acme"] = 1
+            out = self.root / "turn-scalar-provider"
+            with self.assertRaisesRegex(config.Error, r"\[models\.a\]\.provider='acme' has no"):
+                worker.call(cfg, "a", "", self.root, out)
+            self.assertFalse((out / "pending").exists())
+            with self.assertRaisesRegex(config.Error, r"\[models\.a\]\.provider='acme' has no"):
+                orch.command(cfg, "a")
+
+    def test_malformed_spare_and_historical_writer_keep_valid_picks_and_evidence(self):
+        cfg = {
+            "providers": {"acme": {}, "bolt": {}},
+            "models": {
+                "a": dict(provider="acme", harness="echo", model="acme-a", effort="high"),
+                "spare": dict(provider="bolt", harness="echo", model=42, effort="high"),
+            },
+            "defaults": {"orchestrator": "a", "workers": ["a", "spare"],
+                         "reviewers": ["a", "spare"]},
+        }
+        self.home.write_text(config.dump(cfg))
+        loaded = config.load()
+        with patch.object(usage, "harness_unready",
+                          side_effect=lambda *a, **k: "not logged in" if k.get("provider") == "bolt" else None):
+            seen = usage.readiness(loaded, usage.Readings())
+        self.assertEqual(seen.harnesses[("echo", "bolt")], "not logged in")
+        spent = usage.Readings({"bolt": {"meters": [{"name": "week", "used": 100}]}})
+        for role, readings in (("executor", seen), ("reviewer", spent)):
+            with self.subTest(role=role):
+                self.assertEqual(staffing.ready_order(loaded, readings, role=role, quiet=True),
+                                 ["a"])
+        self.assertIsNone(staffing.run_refusal(loaded, seen, ["a"], want_exec="a",
+                                               want_review=False, reviewers=["spare"]))
+        entry = lambda provider: dict(provider=provider, harness="echo", model="default",
+                                      effort="high")
+        hist = {"models": {"builder": entry("acme"), "same": entry("acme"),
+                           "other": entry("bolt")},
+                "providers": {"acme": {}, "bolt": {}}}
+        state = {**config.run_marks(hist, None), "executor": "builder", "reviewer": "same",
+                 "workers": ["builder"], "reviewers": ["same", "other"],
+                 "review_pending": {"round": 1}}
+        current = deepcopy(hist)
+        current["models"]["builder"]["model"] = 42
+        with patch.object(config, "current_session", return_value=None):
+            self.assertEqual(staffing.resume_models(current, {}, state), ("builder", "other"))
+        completed = {**state, "reviewer": "other", "state": "done", "verdict": "PASS",
+                     "review": dict(executor="builder", executor_provider="acme",
+                                    reviewer="other", reviewer_provider="bolt",
+                                    returncode=0, verdict="PASS", done_when=True)}
+        self.assertTrue(transitions.review_pass(completed, current, ended=True))
+        self.assertEqual(transitions.history_ending(completed, current)["review_pair"],
+                         "other provider")
+
+    def test_non_text_efforts_preserve_saved_seat_efforts_history_and_repairs(self):
+        base = {
+            "providers": {"acme": {}},
+            "models": {"a": dict(provider="acme", harness="echo", model="acme-a",
+                                 effort="high", exec_effort="high", review_effort="low")},
+            "defaults": {"orchestrator": "a", "workers": ["a"],
+                         FIELD: {"executor": {"a": self.pair}}},
+        }
+        self.home.write_text(config.dump(base))
+        config.save_session(config.load(), "acme", "a", ["a"])
+        for field in ("effort", "exec_effort", "review_effort"):
+            with self.subTest(seat=field):
+                bad = {**base, "models": {"a": {**base["models"]["a"], field: 42}}}
+                self.home.write_text(config.dump(bad))
+                current = config.load()
+                held = config.load_session(current, "acme")
+                self.assertEqual(config.model(config.at_efforts(current, held), "a"),
+                                 base["models"]["a"])
+        for field, role, want in (("effort", "executor", "high"),
+                                  ("exec_effort", "reviewer", "low"),
+                                  ("review_effort", "executor", "high")):
+            with self.subTest(record=field):
+                state = {"efforts": {"a": {**config.efforts_of(base["models"]["a"]), field: 42}}}
+                config.record_role(base, state, role, "a")
+                self.assertEqual(tuple(state.get(f"{role}_{k}") for k in ("harness", "model", "effort")),
+                                 ("echo", "acme-a", want))
+        for field in ("effort", "exec_effort", "review_effort"):
+            with self.subTest(repair=field):
+                self.home.write_text("max_runs = 3\n")
+                self.shipped.write_text(config.dump(
+                    {**base, "models": {"a": {**base["models"]["a"], field: 42}}}))
+                repair = config.load()
+                repair["models"]["a"][field] = base["models"]["a"][field]
+                config.save(repair)
+                self.assertEqual(config.load()["defaults"][FIELD], base["defaults"][FIELD])
 
 
 if __name__ == "__main__":
