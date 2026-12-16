@@ -186,6 +186,7 @@ class DoctorClosedRuns(unittest.TestCase):
                 info = path.stat()
                 path.write_text(json.dumps(state))
                 os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            (home.path / ".agentkit/runs/restored").symlink_to("restored")
             code, parses, out = doctor()
             self.assertTrue((code, parses) == (0, 2) and "1 ending owed" in out
                             and "suite turns holding now" in out, (code, parses, out))

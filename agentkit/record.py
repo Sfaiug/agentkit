@@ -165,12 +165,23 @@ def round_shown(state):
     return max(done, begun) if state.get("rounds") and begun > state["rounds"] else done
 
 
-def run_dirs():
+def run_paths(path):
     # Sorted as strings: comparing thousands of Paths was most of a tick's reads of the runs.
+    paths = []
+    with os.scandir(path) as entries:
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    paths.append(entry.path)
+            except OSError:
+                continue
+    paths.sort()
+    return paths
+
+
+def run_dirs():
     try:
-        with os.scandir(config.RUNS) as entries:
-            return [Path(name) for name in sorted(entry.path for entry in entries
-                                                  if entry.is_dir())]
+        return [Path(name) for name in run_paths(config.RUNS)]
     except FileNotFoundError:
         return []
 
