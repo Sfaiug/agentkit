@@ -261,9 +261,9 @@ def _orchestrated(by_seat, wrote):
 def counted(usage=None, seats=None, *, until=None, with_own=False):
     """{"since", "until", "teams", "crews", "sizes", "own_sizes", "first_issues", "rounds",
     "extra_rounds", "usage", "seats"}.  The window, then per team, most tasks first, each role's
-    {"name", "effort", "harness", "model"} from its first run (reviewer effort from its first
-    review, else the row's where the run never reached a review), and per crew the same of each
-    role's {"name", "effort"} alone, each with its tasks, those
+    {"name", "effort", "harness", "model"} from its first run, except that its first review
+    supplies the reviewer's effort and, where it recorded either, both harness and model.
+    Each crew holds just the names and efforts.  Each team and crew counts its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
     `PASS` (`first_pass`), live tasks with a positive `landing_breaks` on any run (`broke`),
@@ -299,7 +299,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     changes = {}
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
-    reviewed, first_efforts, disputes = history._reviews_read()
+    reviewed, first_reviews, disputes = history._reviews_read()
     # own_teams: as `teams` but with the first review's effort alone (None where never reviewed),
     # and the `outcomes` its tasks touched, {(session, line): (earliest task's orchestrator,
     # lived by any task)}
@@ -328,9 +328,13 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if _whole(row.get("round"), 1)]
                   for run in task]
         first_review = min(by_run[0], key=lambda row: row["round"], default=None)
-        reviewed_effort = first_efforts.get(task[0]["run_id"])
-        first = {**task[0], "reviewer_effort": first_efforts.get(
-            task[0]["run_id"], task[0].get("reviewer_effort"))}
+        first = task[0].copy()
+        review = first_reviews.get(first["run_id"], {})
+        if review:
+            first["reviewer_effort"] = review.get("effort")
+            harness, model = recorded(review.get("harness")), recorded(review.get("model"))
+            if _whole(review.get("round"), 1) and (harness or model):
+                first.update(reviewer_harness=harness, reviewer_model=model)
         named = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
                  for role in ROLES}
         roles = {role: {**did, "harness": first.get(f"{role}_harness"),
@@ -339,8 +343,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run; one
         # reviewed at no recorded effort is `reviewed`, so it counts under no marked effort
-        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort,
-                                           "reviewed": task[0]["run_id"] in first_efforts}}
+        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": review.get("effort"),
+                                           "reviewed": bool(review)}}
         # A name alone cannot identify yesterday's worker model. Keep it distinct from a role
         # nobody was assigned, which can match a team configured without that role.
         for role in USAGE_ROLES:

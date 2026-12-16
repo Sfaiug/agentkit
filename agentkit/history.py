@@ -1251,9 +1251,9 @@ def reviewed_runs(harness, model):
 
 
 def _reviews_read():
-    """({run_id: [dict(row), ...]}, {run_id: effort}, {run_id: (disputed, taken_back)}) from one
-    transaction of `reviews` and `findings`: each run's review rows in the order written, the
-    effort of the first row SQLite's `ORDER BY round, rowid` picks, and its answered disputes
+    """({run_id: [dict(row), ...]}, {run_id: dict(row)}, {run_id: (disputed, taken_back)}) from
+    one transaction of `reviews` and `findings`: each run's review rows in the order written,
+    the first row SQLite's `ORDER BY round, rowid` picks, and its answered disputes
     (`findings` rows whose `outcome` is a text, and of them those `conceded` or `dropped`);
     ({}, {}, {}) where the database cannot answer, and no disputes where `findings` cannot be
     read."""
@@ -1271,7 +1271,7 @@ def _reviews_read():
                 for rank, *values in cursor:
                     row = dict(zip(columns, values))
                     if rank == 1:
-                        first[row["run_id"]] = row.get("effort")
+                        first[row["run_id"]] = row
                     by_run.setdefault(row["run_id"], []).append(row)
                 try:
                     disputes = {run_id: (disputed, taken_back)

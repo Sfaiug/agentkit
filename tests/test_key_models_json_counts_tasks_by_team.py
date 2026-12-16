@@ -98,8 +98,8 @@ def history(home, runs, reviews, findings=None):
 
 def raw_history(home, runs, reviews, findings=None):
     """The Home's history.db holding `runs`, in RUN's columns and any other a row names, a review
-    per (run_id, round, effort[, verdict, blocking]) of `reviews`, and, where given, a finding per
-    (run_id, outcome) of `findings`."""
+    per (run_id, round, effort[, verdict, blocking[, harness, model]]) of `reviews`, and, where
+    given, a finding per (run_id, outcome) of `findings`."""
     columns = [*RUN, *sorted({column for row in runs for column in row} - RUN.keys())]
     connection = sqlite3.connect(home.path / ".agentkit/history.db")
     with connection:
@@ -112,9 +112,11 @@ def raw_history(home, runs, reviews, findings=None):
         for index, (run_id, round, effort, *rest) in enumerate(reviews):
             verdict = rest[0] if rest else "PASS"
             blocking = rest[1] if len(rest) > 1 else 0
-            rows.append((run_id, f"{run_id}-{index}", blocking, round, verdict, effort))
+            harness, model = rest[2:] or (None, None)
+            rows.append((run_id, f"{run_id}-{index}", harness, model, blocking, round,
+                         verdict, effort))
         connection.executemany(
-            "INSERT INTO reviews VALUES (?, ?, 'codex', 'crux-2', ?, 0, 0, ?, ?, ?)", rows)
+            "INSERT INTO reviews VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)", rows)
         if findings is not None:
             connection.execute("CREATE TABLE findings (run_id, review_id, round, path, line, "
                                "handed, kind, proof, commit_exit, base_exit, replayed, reason, "
