@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -27,7 +28,8 @@ class CombinedEvidence(unittest.TestCase):
                          "merged": True, "merge_sha": sha, "round_summaries": [{"files": 2}],
                          "pr": f"https://github.com/{repo}/pull/{number}", **fields}
                 (directory / "run.json").write_text(json.dumps(state))
-                db.execute("INSERT INTO runs (run_id, repo, task_files) VALUES (?, 'reports', ?)",
+                db.execute("INSERT INTO runs (run_id, repo, task_files) "
+                           "VALUES (?, 'reports', CAST(? AS TEXT))",
                            (name, json.dumps(paths) if isinstance(paths, list) else paths))
 
             run("daily", "1/", "a" * 40, [*shared, "one", "one", "two"],
@@ -46,8 +48,9 @@ class CombinedEvidence(unittest.TestCase):
             run("damaged", 10, "c" * 40, '["reports.py"')
             run("mixed", 11, "d" * 40, ["reports.py", []])
             run("missing", 12, "e" * 40, None)
-            run("bad-bytes", 13, "f" * 40)
-            db.execute("UPDATE runs SET task_files=CAST(x'FF' AS TEXT) WHERE run_id='bad-bytes'")
+            run("bad-bytes", 13, "f" * 40, b"\xff")
+            run("bad-encoding", 15, "e" * 40, '["reports.py"]'.encode("utf-16-le"))
+            run("bad-surrogate", 16, "f" * 40, b'["caf\xed\xb3\xa9"]')
 
         def turn(_cfg, _model, ask, workspace, out, **_kw):
             rows = (workspace / "overlap.jsonl").read_text().splitlines()
@@ -75,6 +78,17 @@ class CombinedEvidence(unittest.TestCase):
             done_check.gaps(self.cfg, "lagoon", self.record())
         check.assert_called_once()
         connect.assert_called_once_with(readonly=True)
+
+    def test_selection_larger_than_sqlite_variable_limit(self):
+        names = [f"run-{n}" for n in range(1000)]
+        with closing(history._connect()) as db, db:
+            db.executemany("INSERT INTO runs (run_id, task_files) VALUES (?, ?)",
+                           [(name, '["reports.py"]') for name in (names[0], names[-1])])
+        with closing(history._connect(readonly=True)) as db, \
+                patch.object(history, "_connect", return_value=db):
+            db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+            self.assertEqual(dict(history.task_files(names)),
+                             {names[0]: ["reports.py"], names[-1]: ["reports.py"]})
 
     def test_missing_history_leaves_the_index_empty(self):
         runs = {name: {"merged": True, "merge_sha": name * 40,

@@ -1684,20 +1684,24 @@ def get(run_id):
 
 def task_files(run_ids):
     """Each available build-side path list for the selected runs."""
+    ids = tuple(run_ids)
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            # Decode per row so even invalid UTF-8 cannot lose the next run's list.
-            for run, raw in db.execute(
-                    "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
-                    f"WHERE run_id IN ({','.join('?' * len(run_ids))}) "
-                    "AND typeof(task_files)='text'", tuple(run_ids)):
-                try:
-                    paths = json.loads(raw)
-                except (ValueError, RecursionError):
-                    continue
-                if isinstance(paths, list) and all(
-                        isinstance(p, str) and p and "\0" not in p for p in paths):
-                    yield run, paths
+            db.execute("BEGIN")  # One snapshot even when the selection needs several queries.
+            limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+            db.text_factory = bytes  # Decode each row strictly before JSON can guess its encoding.
+            for start in range(0, len(ids), limit):
+                batch = ids[start:start + limit]
+                for run, raw in db.execute(
+                        "SELECT run_id, task_files FROM runs WHERE typeof(task_files)='text' "
+                        f"AND run_id IN ({','.join('?' * len(batch))})", batch):
+                    try:
+                        paths = json.loads(raw.decode())
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(paths, list) and all(
+                            isinstance(p, str) and p and "\0" not in p for p in paths):
+                        yield run.decode(), paths
     except (OSError, sqlite3.Error):
         return
 
