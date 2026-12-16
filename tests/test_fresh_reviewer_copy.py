@@ -227,6 +227,25 @@ class FreshReviewerCopy(unittest.TestCase):
             (checkout / "build-output/result.txt").write_text("ok\n")
         self.assertTrue(any("WARN" in line and str(spool) in line for line in self.logs), self.logs)
 
+    def test_overlong_destination_path_is_skipped_without_aborting_review(self):
+        repo = self.make_repo()
+        handoff = self.round / "review-checkout"
+        limit = os.pathconf(self.root, "PC_PATH_MAX")
+        depth = (limit - len(os.fsencode(handoff)) - 16) // 201
+        nested = Path(*(["d" * 200] * depth))
+        name_len = limit - len(os.fsencode(handoff / nested)) - 1
+        artifact = nested / ("o" * (name_len - 2) + ".o")
+        (repo / nested).mkdir(parents=True)
+        (repo / artifact).write_bytes(b"overlong untracked build data")
+
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer",
+                                       self.logs.append) as checkout:
+            self.assertEqual((checkout / "work.txt").read_text(), "ordinary work\n")
+            self.assertTrue((checkout / nested).is_dir())
+            self.assertEqual(os.listdir(checkout / nested), [])
+        self.assertTrue(any("WARN skipped " in line and str(repo / artifact) in line
+                            for line in self.logs), self.logs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

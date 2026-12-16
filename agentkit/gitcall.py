@@ -8,6 +8,7 @@ The run's child environment, depth and logger live here too, as every leaf start
 """
 
 import codecs
+import errno
 import fcntl
 import hashlib
 import json
@@ -630,6 +631,8 @@ def reviewer_checkout(wt, out_dir, log):
                                     target.unlink(missing_ok=True)
                                     break
                                 except OSError as exc:
+                                    if exc.errno in (errno.ENAMETOOLONG, errno.ENOTDIR):
+                                        break
                                     if attempt:
                                         raise config.Error(
                                             f"could not remove partial review file {target}: {exc}"
