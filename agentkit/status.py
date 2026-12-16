@@ -935,9 +935,10 @@ def cmd_status(argv):
 
 def tests_status():
     """An on-demand audit of existing records; proposals never change files."""
-    from . import suite_times, terminal
-    repo = Path(gitcall.git(Path.cwd(), "rev-parse", "--show-toplevel"))
-    times = suite_times.read(suite_times.handed(repo))
+    from . import landing_report, suite_times, terminal
+    cwd = Path.cwd()
+    repo = Path(gitcall.git(cwd, "rev-parse", "--show-toplevel"))
+    times = suite_times.read(suite_times.handed(cwd))
     reds, target, days = history.test_audit(repo.name)
     rows = []
     for name in times.keys() | reds.keys():
@@ -967,6 +968,9 @@ def tests_status():
         else:
             for i, name in enumerate(terminal.wrap(row[0], widths[0])):
                 lines.append(terminal.table_row([name, *(row[1:] if i == 0 else [""] * 5)], widths))
+    landing = landing_report.render(cwd, room)
+    if landing:
+        lines[:0] = [*landing, *([""] if lines else [])]
     summary = f"{repo.name} tests: {len(rows)} files, {days:.1f} days of rows"
     if summary not in terminal.header_line(summary, time.strftime("%H:%M")):
         lines[:0] = terminal.wrap(summary, room)
