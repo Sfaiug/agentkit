@@ -42,7 +42,7 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             def spend():
                 state["left"], state["now"] = spend_left, back
                 on_spent()
-            return [("spend a reset", spend)]
+            return {("spend", None): spend}
 
         def matrix(title, body, places, rows, here, top, note, keys, *, moves, **kwargs):
             terminal.lit([title, "", *body], {})
