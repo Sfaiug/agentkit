@@ -541,11 +541,12 @@ def default_base(repo, log):
     """The repository's default branch -- what `origin/HEAD` points at -- as `origin/<branch>`.
 
     Not the current branch: a run started while something else is checked out still belongs on,
-    and merges into, the branch the repo calls default.  Asked of `repo`'s own repository
-    (`project_env`): a checkout whose `.git` went away fails here rather than setting the
-    `origin/HEAD` of a repository it sits inside.
+    and merges into, the branch the repo calls default.  Git looks for no repository above
+    `repo`: a checkout whose `.git` went away fails here rather than setting the `origin/HEAD`
+    of one it sits inside.  The rest of git's environment is the caller's, as the fetch before
+    this had it, so a remote that fetch reached through it answers `set-head` too.
     """
-    env = project_env(repo)
+    env = {"GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(repo))}
     for attempt in (1, 2):
         head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
                    check=False, env=env)

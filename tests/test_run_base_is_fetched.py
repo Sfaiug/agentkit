@@ -114,6 +114,16 @@ class RunBaseIsFetched(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "symbolic-ref", "-q",
                                          "refs/remotes/origin/HEAD"]).returncode, 1)
 
+    def test_the_default_branch_is_asked_of_origin_as_the_caller_s_git_config_reaches_it(self):
+        self.git(self.repo, "remote", "set-head", "origin", "--auto")
+        self.git(self.repo, "remote", "set-head", "origin", "--delete")
+        self.git(self.repo, "checkout", "-q", "-b", "dev")
+        gone = self.root / "gone.git"
+        self.git(self.repo, "remote", "set-url", "origin", str(gone))
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": str(gone),
+                                     "GIT_CONFIG_KEY_0": f"url.{self.origin}.insteadOf"}):
+            self.assertEqual(gitcall.default_base(self.repo, self.logs.append), "origin/main")
+
     def test_the_target_is_fetched_beside_the_base(self):
         # the target's declared suite is read from origin/<target>: a stale one drops a check
         self.git(self.origin, "update-ref", "refs/heads/dev", self.stale)
