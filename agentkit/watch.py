@@ -1156,7 +1156,8 @@ def _rule(entry, path):
             "rows": _pattern(entry.get("rows"), path, re.M),
             # that pattern reads every content row of the capture, not the `lines` of its tail:
             # what a harness draws without a cap, a queue or a composer, can push the row it
-            # starts on above any tail; nothing else of the rule reads past the tail
+            # starts on above any tail; `raw_rows` then reads only the raw rows it matched, and
+            # nothing else of the rule reads past the tail
             "whole": bool(entry.get("whole")),
             "raw_rows": _pattern(entry.get("raw_rows"), path, re.M),
             "newest": _pattern(entry.get("newest"), path), "chrome": bool(entry.get("at_composer")),
@@ -2472,7 +2473,7 @@ def screen_rule(harness, pane):
         if (above and not above[0].isspace() and above[0] not in "│┃║"
                 and not re.match(rf"[>{PROMPT}]", above) and not drawn_rule(above.strip())):
             newest = lines[-2]
-    bright_lines = None
+    bright_lines = whole_raws = whole_plain = None
     for rule in chrome["rules"]:
         region = lines[-rule["lines"]:]
         raws = raw_lines[-rule["lines"]:]
@@ -2482,10 +2483,18 @@ def screen_rule(harness, pane):
         low = together.lower()
         # a `whole` rule's rows read every content row of the capture this was handed, as drawn,
         # and bind it before anything else of it is read, a composer rule's too
-        read = rule["rows"] and rule["rows"].search("\n".join(
-            strip_sgr(raw).rstrip() for raw in _content_rows(pane)) if rule["whole"] else together)
-        if rule["whole"] and not read:
-            continue
+        if rule["whole"] and whole_raws is None:
+            whole_raws = _content_rows(pane)
+            whole_plain = "\n".join(strip_sgr(raw).rstrip() for raw in whole_raws)
+        read = rule["rows"] and rule["rows"].search(whole_plain if rule["whole"] else together)
+        if rule["whole"]:
+            if not read:
+                continue
+            if rule["raw_rows"]:
+                start = whole_plain.count("\n", 0, read.start())
+                end = whole_plain.count("\n", 0, max(read.start(), read.end() - 1)) + 1
+                if not rule["raw_rows"].search("\n".join(whole_raws[start:end])):
+                    continue
         if rule["id"] in ("prompt.draft", "prompt.suggestion"):
             if rule["none"] and any(mark in low for mark in rule["none"]):
                 continue
@@ -2565,7 +2574,8 @@ def screen_rule(harness, pane):
                 or (rule["none"] and any(mark in low for mark in rule["none"]))
                 or (rule["row"] and not drawn)
                 or (rule["rows"] and not read)
-                or (rule["raw_rows"] and not rule["raw_rows"].search("\n".join(raws)))
+                or (not rule["whole"] and rule["raw_rows"]
+                    and not rule["raw_rows"].search("\n".join(raws)))
                 or (rule["newest"] and not rule["newest"].search(newest))
                 or (rule["chrome"] and not chrome_line(chrome, lines[-1]))):
             continue

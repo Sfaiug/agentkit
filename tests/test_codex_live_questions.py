@@ -1,0 +1,169 @@
+"""Codex's native questions read `needs you` while they are on its screen, its turn running on.
+
+The panes are Codex 0.177.4's, captured on a real seat with blank rows left out and names
+invented: `request_user_input_async` questions queued over the composer, and opened in its place.
+Read through the look, the ladder and the card pass over the seat's `UserPromptSubmit` fact; a
+sandbox HOME, a fixed clock, tmux and Discord faked.
+"""
+
+import os
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config, notify, orch, record, watch
+
+SEAT = "fix-api"
+WORKING = "◦ Working (7s • esc to interrupt)"
+COMPOSER = ["─" * 59, "› Ask Codex to do anything", "─" * 59,
+            "  GPT-6.3-Astra medium · ~/code · Test native question UI",
+            "  ← for agents · ? for shortcuts"]
+BARE = COMPOSER[1:2] + COMPOSER[3:]      # drawn without its rules, on another terminal
+QUEUED = ["• Queued follow-up inputs", "  ? 2 questions", "    shift+← to answer"]
+OPEN = ["• Queued follow-up inputs", "  Which shape?", "    1. Circle", "    2. Square",
+        "  › 3. Other"]
+HINT = "  enter submit   ^] skip   shift+→ main prompt"
+# a reply streaming in over them, as drawn: the status line gone, the footer offers esc
+STREAMING = ["• Here are the draft notes.", "\x1b[2m• \x1b[0mQueued follow-up inputs",
+             "\x1b[2m  ? \x1b[0;1m\x1b[38;5;75m1 question",
+             "\x1b[0m    \x1b[1mshift+←\x1b[0;2m to answer", "─" * 42,
+             "› Add the parser smoke check too", "─" * 42, "  GPT-6.3-Astra medium · ~/code…",
+             "\x1b[39m  \x1b[1mtab\x1b[0m to queue message · \x1b[1mesc\x1b[0m to interrupt"]
+TALL_STREAMING = [*STREAMING[:6], *["  and keep the tail check"] * 19, *STREAMING[6:]]
+# a real 30-column composer whose streaming footer shortens to `tab to queue`
+NARROW_RULE = "\x1b[38;5;244m" + "─" * 30
+NARROW_COMPOSER = [NARROW_RULE, "\x1b[1m\x1b[39m›\x1b[0m Add a parser smoke check", NARROW_RULE,
+                   "\x1b[39m  \x1b[38;5;223mGPT-5.5 default\x1b[39m · \x1b[38;5;151m~"
+                   "\x1b[39m · \x1b[38;5;116mInspe…", "\x1b[39m  \x1b[1mtab\x1b[0m to queue"]
+# a real streamed Markdown quote (including a bold count), not active controls
+BOLD_QUOTE = ["  ? \x1b[1m\x1b[38;5;211m1 question · 16s", "\x1b[0m    shift+← to answer"]
+PANES = {
+    "counting": [WORKING, QUEUED[0], "  ? 1 question · 16s", QUEUED[2], *COMPOSER],
+    "recounting": [WORKING, QUEUED[0], "  ? 2 questions · 9s", QUEUED[2], *BARE],
+    "queued": [WORKING, *QUEUED, *COMPOSER],
+    # a draft taller than any tail and the status line wrapped under them in a narrow pane
+    "queued-drafting": [WORKING, *QUEUED, "─" * 42, "› For the checkout page, capitalize",
+                        "  enter submit on its button", *["  and so on"] * 14, "─" * 42,
+                        "  GPT-6.3-Astra medium · ~/code · Test", "  native question UI",
+                        "  tab to queue message"],
+    "streaming": STREAMING,
+    "streaming-drafting": TALL_STREAMING,
+    "streaming-narrow": ["\x1b[2m• \x1b[0mHere are the draft notes.", *STREAMING[2:4],
+                         *NARROW_COMPOSER],
+    "streaming-recoloured": [*STREAMING[:2], "\x1b[2m  ? \x1b[0;1;36m1 question · 16s",
+                             *STREAMING[3:]],
+    "queued-jobs": ["◦ Waiting for background terminal (1m 02s • esc to interrupt)",
+                    "  └ sleep 600", QUEUED[0], "  ? 1 question", QUEUED[2], *BARE],
+    "open": [WORKING, *OPEN, HINT + "   shift+← next question"],
+    "open-last": [WORKING, *OPEN, HINT],
+    "open-styled": [WORKING, *OPEN, "\x1b[0m  \x1b[1menter\x1b[0;2m submit   ^] skip"
+                    "   shift+→ main prompt"],
+    "open-narrow": [WORKING, *OPEN, "  enter submit   ^] skip", "  shift+→ main prompt"],
+    "worked-on": [WORKING, *COMPOSER],
+}
+NOT_ASKING = {
+    "old transcript": [*QUEUED, "• Ran sleep 5", WORKING, *BARE],
+    "old opened transcript": [*OPEN[1:], HINT, "• Ran sleep 5", WORKING, *BARE],
+    "drafted quote": [WORKING, "› Why does it show", *QUEUED[1:], *BARE[1:]],
+    "drafted hint": [WORKING, "› What is", HINT, *BARE[1:]],
+    # a reply streaming them in plain ink, the footer offering esc as no status line does
+    "streamed quote": ["› Show the queued questions", *QUEUED, COMPOSER[0], "› Tidy the parser",
+                       COMPOSER[2], "  tab to queue message · esc to interrupt"],
+    "streamed bold quote": [*STREAMING[:2], *BOLD_QUOTE, *STREAMING[4:]],
+    "streamed bold quote above draft": [*STREAMING[:2], *BOLD_QUOTE, *TALL_STREAMING[4:]],
+    "narrow streamed bold quote": ["\x1b[2m• \x1b[0mHere are the draft notes.", *BOLD_QUOTE,
+                                   *NARROW_COMPOSER],
+    "streamed bold quote after earlier controls": [
+        *STREAMING[2:4], "• Answered earlier.", *STREAMING[1:2], *BOLD_QUOTE, *STREAMING[4:]],
+    "streamed bold quote with styled draft copy": [
+        *STREAMING[:2], *BOLD_QUOTE, *STREAMING[4:6], *STREAMING[2:4], *STREAMING[6:]],
+    "streamed bold key without dim": [
+        *STREAMING[:2], BOLD_QUOTE[0], "\x1b[0m    \x1b[1m\x1b[38;5;211mshift+←\x1b[0m to answer",
+        *STREAMING[4:]],
+    "continued work": PANES["worked-on"],
+    "plain queued input": [WORKING, QUEUED[0], "  ↳ Also update the changelog",
+                           "    alt+↑ edit", *COMPOSER],
+}
+
+
+class CodexLiveQuestions(Sandbox):
+    def setUp(self):
+        super().setUp()
+        config.save_session(self.cfg, SEAT, "astra", ["astra"], {"cwd": str(self.root)})
+        self.posts, self.now = [], 10000
+        self.fact = {"session": SEAT, "event": "UserPromptSubmit", "kind": "", "text": "",
+                     "at": self.now}
+
+        def post(payload, files, message, receipt):
+            self.posts.append(payload["content"])
+            receipt.update(status="disabled", message_id=str(len(self.posts)), webhook="sink")
+            return 0
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AGENTKIT_SESSION": SEAT, "AGENTKIT_DISCORD_WEBHOOK": "off", "AK_NOTIFY_SINK": "off",
+            "AK_RUN_ROLE": ""}))
+        self.stack.enter_context(patch.object(notify, "post", side_effect=post))
+        self.stack.enter_context(patch.object(notify, "terminal_notice"))
+        self.stack.enter_context(patch.object(orch, "tmux_out", return_value=(0, "")))
+        self.stack.enter_context(patch.object(orch, "listing", return_value=[
+            {"name": SEAT, "attached": False}]))
+        self.stack.enter_context(patch.object(
+            watch, "seat_model", side_effect=lambda *_a, **_k: ("codex", "acme")))
+
+    def looked(self, name, pane=None):
+        """The seat's word and reason after a fresh look at that pane, then the card pass."""
+        self.now += notify.CARD_WAIT
+        drawn = "\n".join(pane or PANES[name]) + "\n"
+        with patch.object(watch.time, "time", return_value=self.now), \
+                patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", return_value=drawn):
+            answer = watch.announce_state({"name": SEAT, "attached": False}, cfg=self.cfg,
+                                          look=True, auth_out={}, gh_out={}, token_out={})
+            notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
+        return answer["word"], answer["reason"]
+
+    def test_only_the_controls_codex_draws_ask(self):
+        for name, rows in NOT_ASKING.items():
+            self.assertEqual(self.looked(name, rows)[0], "working", name)
+        self.assertEqual(self.posts, [])
+
+    def test_its_questions_need_the_owner_while_drawn_and_page_once(self):
+        # a run of the seat's own goes on meanwhile
+        (config.RUNS / "acme-parser").mkdir(parents=True)
+        record.save_state(config.RUNS / "acme-parser", {
+            "run_id": "acme-parser", "state": "running", "launched_session": SEAT,
+            "started_at": self.now, "finished_at": None})
+        for name, reason in (("counting", "? 1 question · 16s"),
+                             ("recounting", "? 2 questions · 9s"),
+                             ("queued", "? 2 questions"), ("queued-jobs", "? 1 question"),
+                             ("queued-drafting", "? 2 questions"), ("streaming", "? 1 question"),
+                             ("streaming-drafting", "? 1 question"),
+                             ("streaming-narrow", "? 1 question"),
+                             ("streaming-recoloured", "? 1 question · 16s"),
+                             ("open", "enter submit ^] skip shift+→ main prompt shift+← next"
+                                      " question"), ("open-narrow", "enter submit ^] skip"),
+                             ("open-styled", "enter submit ^] skip shift+→ main prompt"),
+                             ("open-last", "enter submit ^] skip shift+→ main prompt")):
+            self.assertEqual(self.looked(name), ("needs you", reason), name)
+        self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+        # the last answered, or a later one skipped, and its turn works on
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(self.looked("open")[0], "needs you")
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+
+    def test_whole_raw_rows_binds_prompt_rules_too(self):
+        for rule_id, state, prompt in (("prompt.draft", "draft", "› Write tests"),
+                                       ("prompt.suggestion", "at_prompt", "› \x1b[2mWrite tests")):
+            rules = {"rule": [{"id": rule_id, "state": state, "whole": True, "lines": 2,
+                               "rows": r"^Composer controls\n(?:  hint\n){20}› Write tests\Z",
+                               "raw_rows": r"\A\x1b\[1mComposer controls\x1b\[0m\n"}]}
+            with patch.object(watch.config, "manifest", return_value=rules):
+                self.assertEqual(watch.screen_state(
+                    "acme", "\x1b[1mComposer controls\x1b[0m\n" + "  hint\n" * 20 + prompt)[0],
+                    state, rule_id)
+                self.assertIsNone(watch.screen_state(
+                    "acme", "Composer controls\n" + "  hint\n" * 20 + prompt)[0], rule_id)
+
+
+if __name__ == "__main__":
+    unittest.main()
