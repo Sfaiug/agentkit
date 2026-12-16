@@ -1,12 +1,13 @@
 """A child StopFailure reporting no work leaves the parent turn and its background work intact.
 
-Only a child `StopFailure` with a missing or empty background task list (`background_tasks` or
-`backgroundTasks`) is marked `child` in `hook-<seat>.json`.  Under the hook record lock
-(`config.record_hook_fact`), a standing parent fact -- a `UserPromptSubmit`, a `Stop` holding
-background work, or a `StopFailure` with its own evidence or even blank -- keeps ownership of its
-`event`, `kind`, `at`, `text`, `error`, and `holds` against such a child, including when the
-parent was heard earlier and finishes writing after the child.  Without a standing parent, the
-standalone blank child report stays, marked `child` so real blank parent failures are not hidden.
+A child `StopFailure` is marked `child` in `hook-<seat>.json`; only one with a missing or empty
+background task list (`background_tasks` or `backgroundTasks`) yields to parent facts under the
+hook record lock (`config.record_hook_fact`).  A standing parent fact -- a `UserPromptSubmit`, a
+`Stop` holding background work, or a `StopFailure` with its own evidence or even blank -- keeps
+ownership of its `event`, `kind`, `at`, `text`, `error`, and `holds` against such a child,
+including when the parent was heard earlier and finishes writing after the child.  Without a
+standing parent, the standalone blank child report stays, marked `child` so real blank parent
+failures are not hidden.  Nonempty child work keeps its existing timestamp ordering.
 Black-box: Claude's registered hooks fired in a temporary Home (`tests/fixtures/hookdrive.py`).
 """
 
@@ -214,12 +215,16 @@ class SubscriptionChildParent(unittest.TestCase):
                                   env={"PYTHONPATH": self.pypath, "CLOCK": "2002.0"})
                 self.assertEqual(after, fact)
 
-        seat = self.seat()
-        busy = self.fire("StopFailure", {"agent_id": "a1", "background_tasks": [MONITOR],
-                                         **CHILD_BILLING}, seat)
-        self.assertEqual((busy["event"], busy["text"], busy.get("error"),
-                          busy.get("holds"), busy.get("child")),
-                         ("StopFailure", "", None, ["monitor"], None))
+        working = {"agent_id": "a1", "background_tasks": [SUBAGENT], **CHILD_BILLING}
+        finished = {"agent_id": "a1", "backgroundTasks": []}
+        for order in ("parent-first", "child-first"):
+            with self.subTest(f"child work cleared: {order}"):
+                seat = self.seat()
+                fact = self.race(order, "StopFailure", working, finished, seat)
+                self.assertEqual((fact["event"], fact["kind"], fact["at"], fact["text"],
+                                  fact.get("error"), fact.get("holds"), fact.get("child")),
+                                 ("StopFailure", "", 2001.0, "", None, None, True))
+                self.assertEqual(self.cut_off(seat), (None, None))
 
         prev = self.home.root / "prev"
         shutil.copytree(ROOT / "hooks", prev / "hooks")

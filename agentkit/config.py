@@ -3134,9 +3134,9 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
             standing = None
         standing = standing if isinstance(standing, dict) else {}
         incoming_child, standing_child = bool(fact.get("child")), bool(standing.get("child"))
-        if incoming_child and standing and not standing_child:
+        if incoming_child and not fact.get("holds") and standing and not standing_child:
             return
-        if not incoming_child and standing_child:
+        if not incoming_child and standing_child and not standing.get("holds"):
             standing = {}
         at = standing.get("at")
         if (isinstance(at, (int, float)) and not isinstance(at, bool) and at > fact["at"]
