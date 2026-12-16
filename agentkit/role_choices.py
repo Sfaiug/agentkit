@@ -25,6 +25,11 @@ def _words(levels):
             and all(isinstance(word, str) and word.strip() for word in levels))
 
 
+def _stored(levels):
+    # Seat choices may carry any legacy scalar string effort beside newly ticked nonblank ones.
+    return isinstance(levels, list) and bool(levels) and all(isinstance(word, str) for word in levels)
+
+
 def _valid(levels):
     return _words(levels) and len(set(levels)) == len(levels)
 
@@ -37,7 +42,7 @@ def _table(record, role):
 
 def _choices(record, role):
     return {name: list(dict.fromkeys(levels)) for name, levels in _table(record, role).items()
-            if isinstance(name, str) and _words(levels)}
+            if isinstance(name, str) and _stored(levels)}
 
 
 def _effort(entry, role):
