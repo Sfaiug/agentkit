@@ -1,8 +1,8 @@
 """`Your runs` and `Limits` on `c` wait on the home's run history off the drawing thread:
 each shows its own title in the header, `reading what your runs did` beside the spinner under
-it, no `esc back`, and the header rule's rainbow gliding past `motion.WAIT` with its characters
-unchanged; keys typed during the wait are let go, and once the read lands each page settles on
-what a home never held settles on, with nothing those keys would have done.
+it, and the header rule's rainbow gliding past `motion.WAIT` with its characters unchanged.
+Only Your runs offers `esc back`. Other keys are let go, and once the read lands each page
+settles on what a home never held settles on, with nothing those keys would have done.
 
 The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: `AK_BIN` in a
 true-colour terminal (tests/fixtures/akterm.py) with `AK_MOTION_CLOCK` held, over an unfinished
@@ -116,7 +116,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         self.assertRegex(shown[0], rf"^{re.escape(head)} +\d\d:\d\d$")
         self.assertTrue(any(re.fullmatch(rf"  [{SPINNER}] {re.escape(doing)}", line)
                             for line in shown[2:]), screen)
-        self.assertNotIn("esc back", screen)
+        self.assertEqual("esc back" in screen, head == YOUR_RUNS, screen)
 
     def verify_page(self, open_page, head, ready, dropped):
         unheld, _ = self.home(held=False)
@@ -159,7 +159,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
             term.wait("› Your runs")
             term.keys("Enter")
         term = self.verify_page(open_your_runs, YOUR_RUNS,
-                                lambda s: "esc back" in s and "REVIEWER" in s, ("Escape", "j"))
+                                lambda s: "esc back" in s and "REVIEWER" in s, ("Space", "j"))
         # ↓ and Space, read after any key let through from the wait, unmark the builder, where such a
         # `j` would have them unmark the reviewer; the clock a second on at each look ends whatever
         # motion they start, whenever they are read

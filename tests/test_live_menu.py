@@ -224,8 +224,8 @@ class LiveMenu(Sandbox):
             self.assertEqual(menu.wait_key("> ", menu.TICK), "q")  # not stranded in a buffer
         self.assertLess(time.monotonic() - began, 5)
         # and `orch` asks its own questions through the same reader, for the same reason
-        self.assertNotIn("input(", (REPO / "agentkit/orch.py").read_text())
-        self.assertEqual((REPO / "agentkit/menu.py").read_text().count("input("), 0)
+        for path in ("agentkit/orch.py", "agentkit/menu.py"):
+            self.assertNotRegex((REPO / path).read_text(), r"\binput\(", path)
 
     def test_a_name_with_an_accent_in_it_survives_the_pipe_that_typed_it(self):
         """The gathering is in bytes: half of an `é` is not a character, and not a `?` either."""
