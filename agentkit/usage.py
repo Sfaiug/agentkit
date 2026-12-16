@@ -1650,7 +1650,7 @@ def _worker_rank(account, reading, cfg=None, model=None):
         read = {config.model(cfg, model)["provider"]: reading}
         spent, credits = model_exhausted(cfg, model, read)[0], on_credits(cfg, model, read)
         unknown = bool(reading.get("error")) or _stale(reading, time.time())
-        low, budget = unknown or model_low(cfg, model, read), model_budget(cfg, model, read)[0]
+        low, budget = unknown or bool(model_low(cfg, model, read)), model_budget(cfg, model, read)[0]
         # The meters themselves, not their names: two caps of different scopes may share one.
         gating = _gating_meters(cfg, model, read)[0]
         kept = not any(m not in gating and m.get("used", 0) >= 100
@@ -2173,11 +2173,19 @@ def model_exhausted(cfg, name, providers, *, reading=None):
 
 
 def running_low(meters, every):
-    """Whether one of these meters, the 5h session window too, has less room than LOW_FLOOR or
-    than its own drain so far eats in `every` seconds, until ak reads it again: what one turn
-    will spend nobody knows before it ends, and the drain read so far is what there is."""
-    return any(100.0 - m["used"] < max(LOW_FLOOR, (_rate(m) or 0.0) * every / 3600.0)
-               for m in meters if _number(m.get("used")) is not None)
+    """How low these meters run: 0 when none runs low, else higher the less the tightest meter
+    has left, capped where nothing is left.
+
+    A meter, the 5h session window too, runs low when it has less room than LOW_FLOOR or than
+    its own drain so far eats in `every` seconds, until ak reads it again: what one turn will
+    spend nobody knows before it ends, and the drain read so far is what there is.  What is
+    left is the least whole percent left on any of these meters, 0% at or past 100% used.
+    """
+    valid = [(m, left) for m in meters if (left := _left(m.get("used"))) is not None]
+    if not any(100.0 - m["used"] < max(LOW_FLOOR, (_rate(m) or 0.0) * every / 3600.0)
+               for m, _ in valid):
+        return 0
+    return 101 - round(min(left for _, left in valid))
 
 
 def model_low(cfg, name, providers):
@@ -2275,10 +2283,11 @@ def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=No
                repo=None, skip=(), reviewers=None, draw=None):
     """The workers for a role in an order drawn from a text, the role and each one's name alone,
     a model on credits (`on_credits`) after every one with a window left, low or not, and within
-    each of those one running low (`model_low`) after every one that is not; nothing else orders
-    them, and the lab rule over it is `staffing.best_pair`'s.  One whose meters report nothing
-    is not running low, and where every one runs low the draw alone orders them: nothing waits
-    for a meter that is not spent.  The owner, 24 Nov 2026: "exec if
+    each of those one running low (`model_low`) after every one that is not, with more left first
+    among those running low; nothing else orders them, and the lab rule over it is
+    `staffing.best_pair`'s.  One whose meters report nothing is not running low; among those not
+    running low, and among those running low with the same whole percent left, the draw alone
+    orders them: nothing waits for a meter that is not spent.  The owner, 24 Nov 2026: "exec if
     multiple, then choose randomly 50/50 no preferance".  The text is `AK_PICK_DRAW` where the
     environment sets it, the tests' seam, else `draw`, else the id of the run this thread serves
     (`gitcall._RUN_CONTEXT`): so every pick for one run, in whichever process, gives one order,

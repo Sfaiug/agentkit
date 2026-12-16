@@ -67,6 +67,61 @@ class StartsOffLow(unittest.TestCase):
         self.assertEqual(usage.pick_order(self.cfg, readings, ["opus", "astra"], quiet=True, draw=""),
                          ["astra", "opus"])
 
+    def test_among_low_models_pick_order_puts_more_left_first_without_changing_login_choice(self):
+        # running_low returns 0 when not low, higher the less left, capped at 0% left
+        week = lambda used: {"name": "weekly", "used": used, "window_secs": 604800,
+                             "resets_at": self.now + 3 * 86400}
+        self.assertEqual(usage.running_low([week(90)], 60), 0)
+        self.assertLess(usage.running_low([week(96)], 60), usage.running_low([week(99)], 60))
+        self.assertLess(usage.running_low([week(99)], 60), usage.running_low([week(100)], 60))
+        self.assertEqual(usage.running_low([week(100)], 60), usage.running_low([week(102)], 60))
+        # tightest gating meter sets what a model has left
+        self.assertEqual(usage.running_low([week(40), {**week(99), "name": "session"}], 60),
+                         usage.running_low([week(99)], 60))
+
+        draws = ("20261125-1000-acme-retry", "20261125-1001-acme-retry")
+        def order(opus_used, astra_used, *, credits=0, opus_session=None):
+            opus_meters = [usage._normalized(week(opus_used), self.now)]
+            if opus_session is not None:
+                opus_meters.append(usage._normalized(
+                    {"name": "session", "used": opus_session, "window_secs": usage.SESSION_SECS,
+                     "resets_at": self.now + usage.SESSION_SECS - 3600}, self.now))
+            readings = {
+                "anthropic": {"provider": "anthropic", "resets": 0, "error": None,
+                              "credits": credits, "meters": opus_meters},
+                "openai": {"provider": "openai", "resets": 0, "error": None, "credits": credits,
+                           "meters": [usage._normalized(week(astra_used), self.now)]},
+            }
+            return [usage.pick_order(self.cfg, readings, ["opus", "astra"], quiet=True, draw=d)
+                    for d in draws]
+
+        # both low, different left: more left wins under both draws
+        self.assertEqual(order(99, 96), [["astra", "opus"], ["astra", "opus"]])
+        self.assertEqual(order(40, 96, opus_session=99), [["astra", "opus"], ["astra", "opus"]])
+        # tied low (1% each), tied at/past 100% on credits, or neither low: draw orders them
+        self.assertEqual({tuple(o) for o in order(99, 99)},
+                         {("opus", "astra"), ("astra", "opus")})
+        self.assertEqual({tuple(o) for o in order(100, 102, credits=12)},
+                         {("opus", "astra"), ("astra", "opus")})
+        self.assertEqual({tuple(o) for o in order(40, 90)},
+                         {("opus", "astra"), ("astra", "opus")})
+
+        # login choice still reads model_low only as low or not: spare at 99% beats default at 96%
+        # for a worker turn, and seat order still follows weekly budget rather than how low
+        def login(session_used, weekly_used):
+            return {"provider": "anthropic", "meters": [
+                usage._normalized({"name": "session", "used": session_used,
+                                   "window_secs": usage.SESSION_SECS,
+                                   "resets_at": self.now + usage.SESSION_SECS - 3600}, self.now),
+                usage._normalized(week(weekly_used), self.now),
+            ]}
+        accounts = {"default": login(96, 80), "second": login(99, 20)}
+        (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": self.now, "providers": {
+            "anthropic": {**accounts["default"], "accounts": accounts}}}))
+        collected = usage.collect(self.cfg)["anthropic"]["accounts"]
+        self.assertEqual(usage.account(self.cfg, "anthropic", model="opus")[0], "second")
+        self.assertEqual(orch.account_order(self.cfg, "opus", collected), ["second", "default"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -72,11 +72,21 @@ class ReviewersBesideWriters(Sandbox):
         self.assertEqual(self.logs, [])     # neither is left out of the pick returned
 
     def test_one_running_low_stands_behind_the_rest_unless_they_run_low_too(self):
-        for used, ranked in ((40, ["opus", "fable", "astra"]), (97, ["astra"])):
-            with self.subTest(acme=used):
-                self.providers = meters(acme=used, beta=97)
+        for used, beta, ranked in ((40, 97, ["opus", "fable", "astra"]),
+                                   (97, 97, ["astra"]),
+                                   (96, 99, ["astra"])):
+            with self.subTest(acme=used, beta=beta):
+                self.providers = meters(acme=used, beta=beta)
                 order = self.pick(None, ["opus"])
                 self.assertEqual(staffing.reviewer_order(self.cfg, ["opus"], order), ranked)
+        # Among reviewers all running low, reviewer_order and best_pair still prefer another lab
+        # even when pick_order put the writer's lab first for having more left.
+        self.providers = meters(acme=96, beta=99)
+        unfiltered = self.pick(None)
+        self.assertEqual(unfiltered, ["opus", "fable", "astra"])
+        self.assertEqual(staffing.reviewer_order(self.cfg, ["opus"], unfiltered),
+                         ["astra", "opus", "fable"])
+        self.assertEqual(staffing.best_pair(self.cfg, ["opus"], unfiltered), ("opus", "astra"))
 
     def test_a_resume_handing_the_build_over_pairs_it_with_one_not_running_low(self):
         self.providers = meters(acme=40, beta=97)
