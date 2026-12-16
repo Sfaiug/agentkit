@@ -169,6 +169,15 @@ main() {
   # The seat's name is one component of a path here as it is everywhere else.
   case "$seat" in */*|.|..|"") return 0 ;; esac
   jq=$(command -v jq) || return 0
+  # A Codex side chat's event is none of the seat's (agentkit/harness/codex.py `side`), read
+  # here, where every Codex seat's hooks come, those launched before this check too.  Only they
+  # carry AGENTKIT_CODEX_CAPTURE: Muse and Grok Build name no transcript for a seat's own
+  # conversation either.
+  if [[ -n ${AGENTKIT_CODEX_CAPTURE:-} ]] &&
+    "$jq" -e 'has("transcript_path") and .transcript_path == null' <<<"$payload" >/dev/null 2>&1
+  then
+    return 0
+  fi
   event=$("$jq" -r '.hook_event_name // "Stop"' <<<"$payload" 2>/dev/null) || event=Stop
   "$jq" -e -f "${BASH_SOURCE[0]%/*}/sub-agent.jq" <<<"$payload" >/dev/null 2>&1 && sub=true
   # A sub-agent's own turn is not the seat's: written down, it would be a turn that never ends,

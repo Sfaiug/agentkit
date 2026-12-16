@@ -4,8 +4,8 @@ its turn, is told its news, asks or answers, and is judged against its plan.
 Codex 0.177.4 fires an ephemeral side chat's hooks with a session of its own and
 `"transcript_path": null`, the seat's own thread with its rollout's path; a payload lacking the
 field, an older Codex's, is the seat's.  Black-box: the commands a Codex seat registers
-(tools/codex-seat.py), fired in its pane in a disposable Home, judged by what they print and
-leave under ~/.agentkit.
+as a seat launched before the change has them too, fired in its pane with its launch receipt
+in a disposable Home, judged by what they print and leave under ~/.agentkit.
 """
 
 import json
@@ -35,8 +35,8 @@ class CodexSideChat(unittest.TestCase):
         self.seat = Seat(home, "acme", model="astra", screen="codex-prompt-pane.txt", composer="›",
                          planned=True, record={"codex_launch": token, "conversation": THREAD,
                                                "transcript": str(self.rollout)})
-        home.write(f".agentkit/state/codex-launch-{token}.json",
-                   {"launch": token, "cwd": str(self.seat.cwd)})
+        self.receipt = home.write(f".agentkit/state/codex-launch-{token}.json",
+                                  {"launch": token, "cwd": str(self.seat.cwd)})
         home.write(self.rollout, json.dumps({"type": "session_meta", "payload": {
             "id": THREAD, "cwd": str(self.seat.cwd), "thread_source": "user"}}) + "\n")
         self.hooks = Hooks(home, "codex")
@@ -46,7 +46,8 @@ class CodexSideChat(unittest.TestCase):
         named = {} if older else {"transcript_path": None if thread == SIDE else str(self.rollout)}
         fired = self.hooks.fire(event, {"session_id": thread, "cwd": str(self.seat.cwd),
                                         "turn_id": str(uuid.uuid4()), **named, **payload},
-                                seat="acme", pane=self.seat, finished=True)
+                                seat="acme", pane=self.seat, finished=True,
+                                env={"AGENTKIT_CODEX_CAPTURE": str(self.receipt)})
         self.assertEqual(fired.code, 0, fired.err)
         return fired
 
@@ -74,7 +75,7 @@ class CodexSideChat(unittest.TestCase):
         self.aside(("UserPromptSubmit", {"prompt": "What is 2 + 2?"}),
                    *[("Stop", {"last_assistant_message": "4", "stop_hook_active": n > 0})
                      for n in range(3)],
-                   ("Interrupt", {}))
+                   ("Interrupt", {}), ("PermissionRequest", {"tool_name": "Bash"}))
         judged = self.fire("Stop", THREAD, **stop).said
         self.assertEqual([said["decision"] for said in judged], ["block"])
         asked = self.fire("PreToolUse", THREAD, tool_name="request_user_input_async",
