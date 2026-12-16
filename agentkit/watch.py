@@ -9958,19 +9958,52 @@ def after_merge_target(run_state):
     return target.removeprefix("origin/") or "main"
 
 
-def after_merge_sha(pr_url, run_state, log):
+def _full_oid(value):
+    return (isinstance(value, str)
+            and bool(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value))
+            and bool(value.strip("0")))
+
+
+def _branch_name(value):
+    if (not isinstance(value, str) or not value or value == "HEAD"
+            or value.startswith(("-", "/")) or value.endswith(("/", "."))
+            or "//" in value or ".." in value or "@{" in value
+            or any(ord(c) <= 0x20 or ord(c) == 0x7f or c in "~^:?*[\\" for c in value)):
+        return False
+    return not any(part.startswith(".") or part.endswith(".lock") for part in value.split("/"))
+
+
+def after_merge_sha(pr_url, run_state, log, *, verdict=None):
     """The merge commit to follow: the record's own, else the PR's on GitHub, else None.
 
-    A `gh` that cannot say costs this tick for this run, never a notice: the next tick
-    asks again.
+    A pending delivery (`delivery_sha` without `merge_sha`) only accepts a full nonzero commit OID
+    when GitHub reports `MERGED` for that exact head and `after_merge_target`. A `gh` that cannot
+    confirm costs this tick for this run, never a notice: the next tick asks again.
     """
     if sha := run_record.merge_sha(run_state):
         return sha
-    data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", "mergeCommit")
+    delivery = run_record.text(run_state, "delivery_sha")
+    delivery = delivery.strip() if delivery else None
+    fields = "mergeCommit,state,headRefOid,baseRefName" if delivery else "mergeCommit"
+    data, why = gh_json(config.RUNS, "pr", "view", pr_url, "--json", fields)
     oid = None
     if isinstance(data, dict) and isinstance(data.get("mergeCommit"), dict):
         oid = data["mergeCommit"].get("oid")
-    if isinstance(oid, str) and oid.strip():
+    if delivery:
+        if isinstance(data, dict) and not why:
+            state, head, base = data.get("state"), data.get("headRefOid"), data.get("baseRefName")
+            target = after_merge_target(run_state)
+            if state == "MERGED" and head == delivery and base == target and _full_oid(oid):
+                return oid
+            if verdict is not None:
+                if state == "OPEN":
+                    verdict.append("pending")
+                elif state == "CLOSED" or (
+                        state == "MERGED" and _full_oid(head) and _branch_name(base)
+                        and (head != delivery or base != target)):
+                    verdict.append("ignored")
+            return None
+    elif isinstance(oid, str) and oid.strip():
         return oid.strip()
     log(f"WARN {pr_url}: cannot read its merge commit: {' '.join((why or '').split())[:160]}")
     return None
@@ -10226,10 +10259,11 @@ def after_merge_checks(state, dry_run, log, now=None):
                 statuses.append((finished, name, run_dir, st, st.get("merge_sha"), pr_url,
                                  "passed", None, None))
                 continue
-            sha = after_merge_sha(pr_url, st, log)
+            verdict = []
+            sha = after_merge_sha(pr_url, st, log, verdict=verdict)
             if sha is None:
                 statuses.append((finished, name, run_dir, st, None, pr_url,
-                                 "unknown", None, None))
+                                 verdict[0] if verdict else "unknown", None, None))
                 continue
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
