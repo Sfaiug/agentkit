@@ -1,4 +1,4 @@
-"""Among builders running low, the one with more left builds first under every draw."""
+"""With both models marked for both roles and running low, the one with more left does both."""
 
 import sys
 from pathlib import Path
@@ -27,10 +27,10 @@ class MoreLeftFirstAmongLow(unittest.TestCase):
                 launch = home.ak("run", str(task), "--bg",
                                  env={"AGENTKIT_SESSION": seat.name, "AK_PICK_DRAW": draw})
                 self.assertEqual(launch.code, 0, launch.out + launch.err)
-                self.assertIn("(astra/opus)", launch.out)
+                self.assertIn("(astra/astra, self-reviewed)", launch.out)
                 log = taskfile.only_run(home) / "log.txt"
                 until_true(lambda: " executor=" in log.read_text())
-                self.assertIn(" executor=astra reviewer=opus ", log.read_text())
+                self.assertIn(" executor=astra reviewer=astra ", log.read_text())
 
 
 if __name__ == "__main__":
