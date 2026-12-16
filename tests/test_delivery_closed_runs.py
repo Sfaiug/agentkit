@@ -157,28 +157,27 @@ class DoctorClosedRuns(unittest.TestCase):
             akconfig.write(home, ["opus"])
             home.ticked()
             old, pid = (now := time.time()) - 2 * 86400, os.getpid()
-            settled = ({"handed_back": now - 86400}, {"reported": True}, {"state": "stopped"}, {"handed_back": True})
-            for n in range(PAST):
-                home.write(f".agentkit/runs/past-{n:03}/run.json", {"run_id": f"past-{n:03}",
-                    "state": "pass", "started_at": old - n, "finished_at": old, **settled[n % 4]}, ago=600)
+            hint = home.path / ".agentkit/state" / closed_runs.HINT
             probe = ("import io, json, resource, sys; from contextlib import redirect_stdout; "
                      "from unittest.mock import patch; from agentkit import record, watch\n"
                      "resource.setrlimit(resource.RLIMIT_AS, (256 << 20,) * 2)\n"
                      "with patch.object(record, '_parsed', wraps=record._parsed) as p, "
                      "redirect_stdout(io.StringIO()) as o: print(json.dumps([watch.doctor([]), p.call_count, o.getvalue()]), file=sys.__stdout__)")
-
             def doctor():
                 done = home.run(sys.executable, "-c", probe, env={"PYTHONPATH": str(REPO)})
                 self.assertEqual(done.code, 0, done.out + done.err)
                 return json.loads(done.out)
-
+            self.assertTrue(doctor()[:2] == [0, 0] and not hint.exists())
+            settled = ({"handed_back": now - 86400}, {"reported": True}, {"state": "stopped"}, {"handed_back": True})
+            for n in range(PAST):
+                home.write(f".agentkit/runs/past-{n:03}/run.json", {"run_id": f"past-{n:03}",
+                    "state": "pass", "started_at": old - n, "finished_at": old, **settled[n % 4]}, ago=600)
             self.assertEqual(doctor()[:2], [0, PAST])
-            code, parses, out = doctor()
-            self.assertEqual((code, parses), (0, 0))
+            self.assertEqual((warm := doctor())[:2], [0, 0])
             self.assertIn("runs  0 started in the last day · 0 ended · 0 going · 0 endings owed",
-                          out.splitlines())
+                          warm[2].splitlines())
             self.assertIn("gates  admission never held · suite turns never held · memory never held",
-                          out.splitlines())
+                          warm[2].splitlines())
             for name, state in (
                 ("past-000", {"run_id": "past-000", "state": "running", "started_at": old,
                               **owner(pid), "gate_turn": {"pid": pid, "since": now - 20, "of": "acme"}}),
@@ -190,7 +189,7 @@ class DoctorClosedRuns(unittest.TestCase):
             code, parses, out = doctor()
             self.assertTrue((code, parses) == (0, 2) and "1 ending owed" in out
                             and "suite turns holding now" in out, (code, parses, out))
-            with (home.path / ".agentkit/state" / closed_runs.HINT).open("wb") as file:
+            with hint.open("wb") as file:
                 file.write(b"torn")
                 file.truncate(1024 ** 3)
             code, parses, out = doctor()

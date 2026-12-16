@@ -80,7 +80,8 @@ def pending(since, *, remember=False):
         if entry is not None:
             settled[directory.name] = entry
     # compared as JSON written alike: a start of 1000.0 equals 1000, yet digests otherwise
-    if remember and hashlib.sha256(kept := json.dumps(settled, sort_keys=True).encode()).digest() != held:
-        with suppress(OSError):
+    with suppress(OSError):
+        if (remember and (settled or held is not None or path.exists() or path.is_symlink())
+                and hashlib.sha256(kept := json.dumps(settled, sort_keys=True).encode()).digest() != held):
             orch.replace_file(path, kept)
     return found
