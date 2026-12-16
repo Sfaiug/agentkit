@@ -571,6 +571,78 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 # --- the merge pipeline: PASS -> origin -> a PR -> its checks -> merged -----
 
 
+def landed(url, origin, sha, target, source, current, *, revert):
+    """Does this REST reply confirm the delivery for adding revert instructions or deleting
+    the branch? A reviewed source pins both the branch and its repository before the merge."""
+    def sendable(value):
+        return isinstance(value, str) and b"\0" not in value.encode()
+
+    def branch(ref):
+        # Git excludes ASCII controls and spaces, but takes Unicode, including joiners.
+        return (sendable(ref) and ref.strip() and ref != "HEAD" and not ref.startswith("-")
+                and not ref.endswith(".") and ".." not in ref and "@{" not in ref
+                and not re.search(r"[\x00-\x20\x7f~^:?*\\[]", ref)
+                and all(part and not part.startswith(".") and not part.endswith(".lock")
+                        for part in ref.split("/")))
+
+    def commit(value):
+        return isinstance(value, str) and re.fullmatch(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", value)
+
+    def identity(repo):
+        name, clone = repo["full_name"], repo["clone_url"]
+        if (not isinstance(name, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", name, re.ASCII)
+                or any(part in (".", "..") for part in name.split("/"))
+                or not sendable(clone)):
+            raise ValueError
+        # GitHub ignores case. Two bare origins on disk can share the entire owner/name.
+        if clone.startswith("/"):
+            if not clone.rstrip("/").removesuffix(".git").lower().endswith(f"/{name.lower()}"):
+                raise ValueError
+            return name.lower(), clone
+        if clone.lower() != f"https://{pr.netloc}/{name}.git".lower():
+            raise ValueError
+        return name.lower(), remote_key(clone)
+
+    try:
+        if (not sendable(url) or not PR_URL.fullmatch(url.removesuffix("/"))
+                or not sendable(origin) or type(revert) is not bool):
+            return False
+        _, owner, name, number = pr_parts(url)
+        pr = urlsplit(url)
+        if not re.fullmatch(r"[\w.-]+(?::[0-9]+)?", pr.netloc, re.ASCII) or pr.port == 0:
+            return False
+        # A relative path can itself spell the normalized host/owner/name.
+        if not origin.startswith("/") and (
+                not re.fullmatch(r"(?:https://|ssh://|[^/:\s]+:(?!//))[^\s?#]+", origin)
+                or urlsplit(origin).port == 0):
+            return False
+        ours = gitcall.owner_name(origin), origin if origin.startswith("/") else remote_key(origin)
+        base, head = current["base"], current["head"]
+        if ours[0] != f"{owner}/{name}".lower() or identity(base["repo"]) != ours:
+            return False
+        if (type(current["number"]) is not int or current["number"] <= 0
+                or str(current["number"]) != number or current["state"] != "closed"
+                or current["merged"] is not True or not commit(current["merge_commit_sha"])
+                or not commit(sha) or head["sha"] != sha or not branch(target) or base["ref"] != target):
+            return False
+        if revert and current["body"] is not None and not sendable(current["body"]):
+            return False
+
+        if isinstance(source, str):
+            ref, expected = source, ours
+        else:
+            ref, expected = source["ref"], identity(source["repo"])
+        if not branch(ref) or head["ref"] != ref:
+            return False
+        fork = expected[0] != ours[0]
+        if fork:
+            # A fork can share the target's branch name, and may since have been deleted.
+            return revert and (head["repo"] is None or identity(head["repo"]) == expected)
+        return ref != target and expected == ours and identity(head["repo"]) == ours
+    except (KeyError, TypeError, ValueError):    # missing fields, wrong JSON shapes, bad URLs or UTF-8
+        return False
+
+
 def merged(lp, url, method, current=None):
     """Record the PR as merged, with what proving it live stands on, then delete its head
     branch; True, for the merge step to return.
