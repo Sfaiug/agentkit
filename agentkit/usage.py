@@ -2021,6 +2021,21 @@ def _stale(prov, now):
                                               or not 0 <= now - since <= PROBE_TRUSTED_FOR)
 
 
+def failed_without_window(cfg, name, prov, now):
+    """Whether `prov`, one login's reading, records a failed refresh (`error`, `probe_error`)
+    and keeps no window gating `name` that still answers at `now`: it is `_stale`, or no meter
+    of it gating `name` is `legible` -- a `none` kept beside the failure included.  Such a
+    reading says nothing of what the login has left.  One that never failed, a meterless
+    answer, and a failure beside a current window gating `name` -- a 429 on a week still
+    trusted, a warning about another cap -- answer False."""
+    if not isinstance(prov, dict) or not (prov.get("error") or prov.get("probe_error")):
+        return False
+    meters = [m for m in legible(prov, now) if isinstance(m.get("name"), str)]
+    provider = config.model(cfg, name)["provider"]
+    return _stale(prov, now) or not _gating_meters(cfg, name, {provider: {"meters": meters}},
+                                                    now)[0]
+
+
 def _budget(prov, weekly, now=None):
     """(budget, unknown reason), using current window time rather than cached elapsed%.
     A usage-limit reset in hand adds nothing: ak never spends one by itself."""

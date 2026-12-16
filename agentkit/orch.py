@@ -281,22 +281,25 @@ def account_order(cfg, model, readings, first=None):
     running low (`usage.model_low`) only after every one that is not.  Its room and running
     low are past the part of its week held for another model's cap, but it is spent only as
     read (`usage.unheld`): a seat spends that part where every login runs low, waiting on none.
+    Of logins alike in all that, one whose failed refresh left no window to trust
+    (`usage.failed_without_window`) comes after one that did not, `first` too: its pull had
+    opened a new seat on a home answering a 429 with no meter, past a spare with room.
     """
     provider = config.model(cfg, model)["provider"]
+    if first is None:
+        first = (cfg["providers"].get(provider) or {}).get("seat_account", config.DEFAULT_ACCOUNT)
+    now = time.time()
 
     def rank(account):
         providers = {provider: readings[account]}
         amount, unknown = usage.model_budget(cfg, model, providers)
-        return (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
+        room = (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
                 usage.on_credits(cfg, model, providers),
-                bool(usage.model_low(cfg, model, providers)), unknown is not None, -amount)
+                bool(usage.model_low(cfg, model, providers)))
+        return (*room, usage.failed_without_window(cfg, model, readings[account], now),
+                any(room) or account != first, unknown is not None, -amount)
     accounts = config.accounts(cfg, provider) or list(readings)
-    ordered = sorted((a for a in accounts if a in readings), key=rank)
-    if first is None:
-        first = (cfg["providers"].get(provider) or {}).get("seat_account", config.DEFAULT_ACCOUNT)
-    if first in ordered and not any(rank(first)[:3]):
-        ordered = [first, *(a for a in ordered if a != first)]
-    return ordered
+    return sorted((a for a in accounts if a in readings), key=rank)
 
 
 def command(cfg, name, conversation=None, fresh=False, account=None, rulebook=None, line=None,
