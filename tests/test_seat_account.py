@@ -1374,17 +1374,19 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
     def test_a_recorded_harness_spinner_only_rearms_matching_failed_turn_words(self):
         prior = "Claude AI usage limit reached|1800003600"
         self.pane = "✻ Moonwalking… (10s · ↓ 207 tokens)\n\n❯"
-        self.meters(20, 20)
-        for label, text, want in (
+        for label, kind, text, want in (
                 ("other failure words with older quota error in record",
-                 "API Error: 529 Overloaded", (0, False)),
+                 "", "API Error: 529 Overloaded", (0, False)),
                 ("matching quota failure words with spinner still drawn",
-                 prior, (1, True))):
+                 "", prior, (1, True)),
+                ("matching quota failure words with running subagent and spinner still drawn",
+                 "background", prior, (1, True))):
             with self.subTest(label):
+                self.meters(20, 20)
                 config.hook_facts_path(NAME).unlink(missing_ok=True)
                 config.write_latch(config.stop_path(NAME), {"turn": self.now - 2})
-                config.record_hook_fact(NAME, {"session": NAME, "event": "StopFailure", "kind": "",
-                                               "at": self.now - 1, "text": text})
+                config.record_hook_fact(NAME, {"session": NAME, "event": "StopFailure",
+                                               "kind": kind, "at": self.now - 1, "text": text})
                 watch.look_at(self.seat, cfg=self.cfg, pane=self.pane, now=self.now)
                 watch.seat_write(NAME, usage_wait=None,
                                  usage_refusal={"line": prior, "handled": True,
