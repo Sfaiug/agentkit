@@ -281,10 +281,11 @@ def account_order(cfg, model, readings, first=None):
     running low (`usage.model_low`) only after every one that is not.  Its room and running
     low are past the part of its week held for another model's cap, but it is spent only as
     read (`usage.unheld`): a seat spends that part where every login runs low, waiting on none.
-    A login leading on a failed refresh that left no window to trust for `model`
-    (`usage.failed_without_window`) goes after every one with room whose reading is
+    For a new seat, a login leading on a failed refresh that left no window to trust for
+    `model` (`usage.failed_without_window`) goes after every one with room whose reading is
     `usage.trusted_for` it: it leads on being home alone, which had put a home answering a
-    429 with no meter before a spare with room.
+    429 with no meter before a spare with room.  A seat's own home keeps its lead: whether an
+    open seat leaves it is the watcher's to judge.
     """
     provider = config.model(cfg, model)["provider"]
 
@@ -296,12 +297,13 @@ def account_order(cfg, model, readings, first=None):
                 bool(usage.model_low(cfg, model, providers)), unknown is not None, -amount)
     accounts = config.accounts(cfg, provider) or list(readings)
     ordered = sorted((a for a in accounts if a in readings), key=rank)
-    if first is None:
+    opening = first is None
+    if opening:
         first = (cfg["providers"].get(provider) or {}).get("seat_account", config.DEFAULT_ACCOUNT)
     if first in ordered and not any(rank(first)[:3]):
         ordered = [first, *(a for a in ordered if a != first)]
     now = time.time()
-    if ordered and usage.failed_without_window(cfg, model, readings[ordered[0]], now):
+    if opening and ordered and usage.failed_without_window(cfg, model, readings[ordered[0]], now):
         ordered.sort(key=lambda a: any(rank(a)[:3])
                      or not usage.trusted_for(cfg, model, readings[a], now))
     return ordered

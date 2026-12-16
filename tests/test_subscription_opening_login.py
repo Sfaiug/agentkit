@@ -53,6 +53,9 @@ class OpeningLogin(Sandbox):
                 readings = {"home": home, "spare": spare}
                 self.assertEqual(self.tries(readings), ["spare", "home"])
                 self.assertEqual(orch.account_order(self.cfg, "opus", readings), ["spare", "home"])
+                # a seat already open there keeps its order: moving one is not this step's
+                self.assertEqual(orch.account_order(self.cfg, "opus", readings, "home"),
+                                 ["home", "spare"])
         # read again, with less room than the spare and a logged_in no probe has asked since
         back = {**usage._kept(home, {"meters": [meter(60)], "error": None}, NOW),
                 "logged_in": False}
