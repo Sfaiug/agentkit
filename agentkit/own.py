@@ -308,6 +308,10 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
                          if role == "orchestrator" else {})}
                 for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
+        # A press selects one orchestrator, even when several open marked. Only the
+        # sole selection has no action. This is a screen control, outside the JSON rows.
+        if not all_rows and role == "orchestrator" and len(in_use) == 1:
+            rows[next(iter(in_use))]["sole"] = True
         # A task's turns may run another model than its run recorded (a handover, a relaunch, a
         # seat's other release), so a row's role takes what its own model took; a name standing
         # in for a harness's pick has no model to tell by and keeps all.  The owner, told on
@@ -336,9 +340,9 @@ def flip(now, role, row):
 
 
 def same_orchestrator(role, row):
-    """Whether `role`'s `row` (by_role's) is already the orchestrator drawn in use, so no press
+    """Whether `role`'s `row` (by_role's) is the only orchestrator drawn in use, so no press
     acts on it (`lines`, menu._your_runs)."""
-    return role == "orchestrator" and bool(row["in_use"])
+    return role == "orchestrator" and row.get("sole", False)
 
 
 def sizes(heading, heads, rows):

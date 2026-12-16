@@ -2,13 +2,15 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, ledger, matrix, menu, own
+from agentkit import config, ledger, matrix, menu, own, terminal
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
@@ -79,6 +81,33 @@ reviewer = { acme = ["high"] }
         self.assertEqual(menu.team_over(self.cfg, self.record), (now, opened))
         self.assertEqual(self.cfg, before)
 
+    def test_either_marked_orchestrator_can_take_the_page_mark_alone(self):
+        before = copy.deepcopy(self.cfg)
+        keys = iter(terminal.Key(key) for key in ("down", "space", "up", "space", "esc"))
+        count = (None, None, {"month": {}, "currency": "USD"}, self.tasks(), {})
+
+        def read(*args, **kwargs):
+            return next(keys)
+
+        with patch.dict(os.environ, {"COLUMNS": "160", "LINES": "40"}), \
+                patch.object(menu, "runs_mark", return_value=()), \
+                patch.object(menu, "waited", return_value=count), patch.object(menu, "blink"), \
+                patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
+                patch.object(terminal, "on_screen", return_value=[]), \
+                patch.object(terminal, "frame", return_value={}) as frame, \
+                patch.object(own, "by_role", wraps=own.by_role) as reports:
+            menu._your_runs(self.cfg, None, self.record, {}, None, SimpleNamespace(fd=None), None, None)
+
+        def clickable(draw):
+            return [cells[0][1] for (role, _), cells, line in draw.kwargs["places"].values()
+                    if role == "orchestrator" and line == 0]
+
+        self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
+                          for call in reports.call_args_list], [["high", "xhigh"], ["xhigh"], ["high"]])
+        self.assertEqual(clickable(frame.call_args_list[0]), [1, 1])
+        self.assertEqual(clickable(frame.call_args), [0, 1])
+        self.assertEqual(self.cfg, before)
+
     def test_models_and_json(self):
         done = self.home.ak("models", env={**ENV, "COLUMNS": "120"})
         self.assertEqual(done.code, 0, done.err)
@@ -95,6 +124,37 @@ reviewer = { acme = ["high"] }
             ("high", True, 1, 1), ("xhigh", True, 1, 0), ("low", False, 1, 1),
             (None, False, 1, 0), ("high", False, 1, 1)])
         self.assertEqual(report["executor"][-1]["model"], "gale")
+
+    def test_removed_main_leaves_the_running_seats_own_effort(self):
+        seat = {"orchestrator": "acme", "back_to": "gale", "workers": ["acme"],
+                "efforts": {"acme": {"effort": "xhigh", "review_effort": "high"}}}
+        self.home.write(".agentkit/state/session-fix-api.json", seat)
+        self.assertEqual(menu.team_over(self.cfg, seat)[1]["orchestrator"],
+                         {("codex", "acme-1", None, "xhigh"): True})
+        self.assertEqual(seat["back_to"], "gale")
+        done = self.home.ak("models", "--json", env={**ENV, "AGENTKIT_SESSION": "fix-api"})
+        self.assertEqual(done.code, 0, done.err)
+        used = [row for row in json.loads(done.out)["own"]["orchestrator"] if row["in_use"]]
+        self.assertEqual([(r["model"], r["effort"], r["tasks"]) for r in used], [("acme-1", "xhigh", 1)])
+
+    def test_blank_reviewer_leaves_both_builder_efforts_unconstrained_in_every_view(self):
+        seat = {"orchestrator": "acme", "workers": ["acme"],
+                "efforts": {"acme": {"effort": "high", "review_effort": ""}},
+                "role_choices": {"executor": {"acme": ["high", "xhigh"]}}}
+        now, opened = menu.team_over(self.cfg, seat)
+        page = own.by_role(self.tasks(), opened, {}, self.cfg, now)
+        self.assertEqual(rows(page, "executor"), [("high", True, 2, 1), ("xhigh", True, 1, 0)])
+        self.home.write(".agentkit/state/session-fix-api.json", seat)
+        env = {**ENV, "AGENTKIT_SESSION": "fix-api", "COLUMNS": "120"}
+        text = self.home.ak("models", env=env)
+        self.assertEqual(text.code, 0, text.err)
+        self.assertEqual(text.out.splitlines()[0], "Your team now: 3 tasks")
+        done = self.home.ak("models", "--json", env=env)
+        self.assertEqual(done.code, 0, done.err)
+        report = json.loads(done.out)["own"]
+        self.assertEqual(rows(report, "executor")[:2], rows(page, "executor"))
+        self.assertEqual(report["team"]["tasks"], 3)
+        self.assertIn((None, False, 0, 0), rows(report, "reviewer"))
 
     def test_empty_roles_ignore_stale_choices_and_do_not_filter(self):
         teams = self.tasks()
