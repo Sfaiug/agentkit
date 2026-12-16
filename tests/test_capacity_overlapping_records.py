@@ -145,13 +145,17 @@ class OverlappingRecords(Sandbox):
         self.keep(parsed._stamp(self.path.stat()), {"state": "running"})
         imported = {"state": "pass", "round": 3}
         fresh = self.write("run.new", imported, 3)
-        fresh_info = fresh.stat()
-        with self.on_stat(self.fail_after(lambda: (
-                fresh.replace(self.path), self.forget(),
-                self.keep(parsed._stamp(fresh_info), imported)))):
+
+        def fail_after_import(lookup):
+            fresh.replace(self.path)
+            self.forget()
+            self.keep(parsed._stamp(lookup()), imported)
+            raise FileNotFoundError(self.path)
+
+        with self.on_stat(fail_after_import):
             self.assertIsNone(self.shared())
         self.assertIs(self.read(opens=0), imported)
-        self.check_kept(imported, fresh_info)
+        self.check_kept(imported, self.path.stat())
 
     def test_confirmed_store_fills_empty_cache_after_concurrent_forget(self):
         self.read()
