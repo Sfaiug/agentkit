@@ -1,4 +1,4 @@
-"""A lightweight waiter's scheduled reads of `.slots.queue` neither hang nor crash on a snapshot
+"""Admission and lightweight waiters neither hang nor crash on a snapshot of `.slots.queue`
 they cannot use: a FIFO in its place, with or without a writer holding a usable-looking line, or
 JSON too deep to parse.  Such a snapshot has the run behind nobody and no offset, and the next
 usable one is read as before.  A stamp or entry damaged, too large for a float or for int's digit
@@ -17,10 +17,11 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import waiter
+from agentkit import config, gate, waiter
 from test_a_stale_queue_wakes_one_waiter import AT, LINE, POLL
 
-USABLE = json.dumps({"at": AT, "queue": LINE})
+USABLE = json.dumps({"at": AT, "running": 1, "queue": LINE})
+EMPTY = (0.0, 0, [], 0.0, [], {}, 0.0)
 DEEP = "[" * 100_000 + "]" * 100_000
 HUGE = "9" * 4301       # past a float's range and the digits Python turns into an int by default
 
@@ -30,6 +31,7 @@ class WaiterRead(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-waiter-read-", dir=REPO)
         self.addCleanup(tmp.cleanup)
         self.queue = Path(tmp.name) / ".slots.queue"
+        self.enterContext(patch.object(config, "RUNS", self.queue.parent))
         real = os.open
 
         def nonblocking(path, flags, *args, **kwargs):
@@ -68,8 +70,10 @@ class WaiterRead(unittest.TestCase):
             with self.subTest(name):
                 unusable()
                 self.assertEqual(self.reads(), (False, None))
+                self.assertEqual(gate.slot_queue(), EMPTY)
                 self.write(USABLE)
                 self.assertEqual(self.reads(), (True, POLL / len(LINE)))
+                self.assertEqual(gate.slot_queue()[:3], (AT, 1, LINE))
 
     def test_a_damaged_stamp_or_entry_leaves_the_line_and_its_offsets(self):
         ids = ", ".join(map(json.dumps, LINE))
@@ -79,7 +83,10 @@ class WaiterRead(unittest.TestCase):
                 ("stamp past int's digits", HUGE, 0, 0), ("stamp a word", '"soon"', 0, 0),
                 ("stamp null", "null", 0, 0)):
             with self.subTest(name):
-                self.write(f'{{"at": {at}, "queue": [{ids}, 12, null, {entry}], "took": [{took}]}}')
+                self.write(f'{{"at": {at}, "running": 1, "queue": [{ids}, 12, null, {entry}], '
+                           f'"took": [{took}]}}')
+                if at != AT:
+                    self.assertEqual(gate.slot_queue(), EMPTY)
                 self.assertEqual([self.reads(run_id) for run_id in LINE],     # 3 entries more
                                  [(0 < place and at == AT, POLL * place / (len(LINE) + 3))
                                   for place in range(len(LINE))])
