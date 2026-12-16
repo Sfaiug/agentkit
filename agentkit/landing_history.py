@@ -8,6 +8,7 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 
 from collections.abc import Mapping, Set
 from contextlib import closing, contextmanager, suppress
+import hashlib
 import json
 import math
 import re
@@ -142,12 +143,19 @@ def _unique(pairs):
     return data
 
 
+def _text(raw, encoding):
+    try:
+        return raw.decode(encoding) if type(raw) is bytes else None
+    except (LookupError, ValueError):
+        return None
+
+
 def _parse_maintenance(raw, encoding, repository, suite, tree_sha, head_sha):
     """({path: (blob, seconds)}, total, pieces) from a passing check's stored timing report, or
     None unless every part is usable. A blob is only a claim until Git finds it at its path."""
     try:
-        data = json.loads(raw.decode(encoding), object_pairs_hook=_unique) if type(raw) is bytes else None
-    except (LookupError, ValueError, RecursionError):
+        data = json.loads(text, object_pairs_hook=_unique) if (text := _text(raw, encoding)) else None
+    except (ValueError, RecursionError):
         return None
     ids = tree_sha, head_sha
     if (type(data) is not dict or data.keys() != _REPORT
@@ -180,6 +188,59 @@ def _parse_maintenance(raw, encoding, repository, suite, tree_sha, head_sha):
         return (files, total, pieces) if math.fsum(s for _, s in files.values()) <= total else None
     except OverflowError:
         return None
+
+
+def spend(db, line, repository, command, since, until):
+    """{path: (blob, [(decision rowid, tree_sha, seconds, total, pieces), ...])} of each file timed
+    with one blob on at least two trees in a row by the latest passing full checks of `line` that
+    finished in [since, until), newest first and only the newest check of a tree. It reads the last
+    batch_replay.LIMIT of them from `db` and stops at the first without a usable report of
+    `command` in `repository`, or whose Git objects contradict a newer one's. A file it returns
+    is worth a look; that is no proof a test can be skipped or retired."""
+    if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
+            and type(command) is str):
+        return {}
+    try:
+        suite = hashlib.sha256(command.encode()).hexdigest()
+        with closing(db.cursor()) as cursor:
+            cursor.row_factory = None
+            (encoding,), = cursor.execute("PRAGMA encoding")
+            # Text as stored, in the database's encoding, whatever the caller's text_factory.
+            rows = cursor.execute(
+                "SELECT rowid, started_at, finished_at, after_check, through_check, "
+                "CASE typeof(tree_sha) WHEN 'text' THEN CAST(tree_sha AS BLOB) END, "
+                "CASE typeof(head_sha) WHEN 'text' THEN CAST(head_sha AS BLOB) END, "
+                "CASE typeof(maintenance) WHEN 'text' THEN CAST(maintenance AS BLOB) END "
+                "FROM landing_decisions WHERE line=? AND decision='check' AND outcome='pass' "
+                "AND finished_at>=? AND finished_at<? ORDER BY finished_at DESC, rowid DESC LIMIT ?",
+                (line, since, until, batch_replay.LIMIT)).fetchall()
+    except (UnicodeEncodeError, sqlite3.Error):  # also no table, or no column for a report, yet
+        return {}
+    encoding = encoding.decode() if type(encoding) is bytes else encoding
+    found, counted, roles = {}, 0, {}
+    for rowid, started, finished, after, through, *stored in rows:
+        tree, head = (_text(raw, encoding) for raw in stored[:2])
+        report = _parse_maintenance(stored[2], encoding, repository, suite, tree, head)
+        if not (report and batch_replay._in_order(started, finished)
+                and type(after) is int and type(through) is int and 0 <= after <= through - report[2]):
+            break
+        files, total, pieces = report
+        # Git names an object by its content, so one name is one kind of object, and a commit
+        # has one tree. A check under another hash width shares no blob, so ends every streak.
+        named = {tree: "tree", head: ("commit", tree), **{blob: "blob" for blob, _ in files.values()}}
+        repeated = tree in roles
+        if any(roles.setdefault(name, kind) != kind for name, kind in named.items()):
+            break
+        if repeated:
+            continue
+        if not counted:
+            found = {path: (blob, []) for path, (blob, _) in files.items()}
+        # A streak goes on while each tree counted so far timed its file with the same blob.
+        for path, (blob, seen) in found.items():
+            if len(seen) == counted and path in files and files[path][0] == blob:
+                seen.append((rowid, tree, files[path][1], total, pieces))
+        counted += 1
+    return {path: (blob, seen) for path, (blob, seen) in found.items() if len(seen) > 1}
 
 
 def _start(line, run_id, tree, batch, decision, head=None):
