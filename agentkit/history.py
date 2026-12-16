@@ -92,7 +92,10 @@ MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
               ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
               ("executor_harness", "TEXT"), ("executor_model", "TEXT"),
               ("reviewer_effort", "TEXT"), ("reviewer_harness", "TEXT"),
-              ("reviewer_model", "TEXT"))
+              ("reviewer_model", "TEXT"), ("first_approved_at", "REAL"),
+              ("first_approved_head", "TEXT"))
+# Columns of runs kept only to measure delivery (`delivery_latency`), left out of a run's status.
+MEASURES = ("first_approved_at", "first_approved_head")
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -620,6 +623,16 @@ def first_review(run_id, lines, *, log=None):
     _write(lambda connection: connection.execute(
         "UPDATE runs SET first_review_lines=COALESCE(first_review_lines,?) WHERE run_id=?",
         (lines, run_id)), log)
+
+
+def approved(run_id, at, head, *, log=None):
+    """Keep when ak first stood behind a PASS of this run and the commit it passed, together and
+    once: written as ak stands behind it, before any test chosen behind it runs or any verdict is
+    known, so a run stopped meanwhile keeps it.  NULL on a run never approved, or approved before
+    this was kept."""
+    _write(lambda connection: connection.execute(
+        "UPDATE runs SET first_approved_at=?, first_approved_head=? "
+        "WHERE run_id=? AND first_approved_at IS NULL", (at, head, run_id)), log)
 
 
 def _update(connection, run_id, fields):
@@ -1667,7 +1680,7 @@ def sample_rss(run_id, pid=None, *, log=None):
 
 
 def get(run_id):
-    """Return one row as a plain mapping for machine-readable run status."""
+    """Return one row as a plain mapping for machine-readable run status, but its `MEASURES`."""
     _ensure_tokens_recounted()
     try:
         with _LOCK:
@@ -1675,7 +1688,7 @@ def get(run_id):
             connection.row_factory = sqlite3.Row
             try:
                 row = connection.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
-                return dict(row) if row else None
+                return {key: row[key] for key in row.keys() if key not in MEASURES} if row else None
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

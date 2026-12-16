@@ -3,8 +3,9 @@ targets: a median of at most a minute, and 95 percent live within five minutes.
 
 The cohort counts each change once (`runs.change`, else a run's own id; never its folder, head,
 plan or pull request) from its earliest timed approval across all its attempts and heads, even
-one a later round overturned, through every repair, retry and deployment, to the first verified
-live moment of a passing attempt at or after it.  A change without one by `now` is unfinished:
+one a later round overturned or whose review never finished (a run's first, kept as ak stood
+behind it), through every repair, retry and deployment, to the first verified live moment of a
+passing attempt at or after it.  A change without one by `now` is unfinished:
 its age counts against every target it has passed.  Read from a history snapshot's `runs` and
 `reviews` alone, it cannot know an approval recorded without its time (an older install's, which
 gives no measurement at all), nor a change live that ak never verified live (a project without
@@ -49,19 +50,28 @@ def measure(db, since, until, now, project=None):
     """
     scope = " AND suite_repository_id = :project" if project is not None else ""
     try:
+        # a run's own first approval is one more to weigh, where its history keeps one
+        columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+        first = ", first_approved_at, first_approved_head" if {
+            "first_approved_at", "first_approved_head"} <= columns else ""
+        own = f" UNION ALL SELECT run_id{first} FROM attempts" if first else ""
+        # each change's live moments joined once to its first approval: a correlated MIN would
+        # read every attempt again for each change
         rows = db.execute(
-            f"WITH attempts AS (SELECT * FROM runs WHERE abs(started_at) < 9e999{scope}), "
-            f"firsts AS (SELECT {CHANGE} AS id, MIN(reviews.approved_at) AS approved "
-            "FROM attempts JOIN reviews USING (run_id) "
-            "WHERE typeof(reviews.reviewed_head_sha) = 'text' "
-            "AND length(reviews.reviewed_head_sha) IN (40, 64) "
-            "AND trim(reviews.reviewed_head_sha, '0123456789abcdefABCDEF') = '' "
-            "AND trim(reviews.reviewed_head_sha, '0') <> '' AND reviews.approved_at > 0 "
-            "AND reviews.approved_at BETWEEN attempts.started_at AND :now GROUP BY id) "
-            f"SELECT approved, (SELECT MIN(live_at) FROM attempts WHERE {CHANGE} = firsts.id "
-            "AND final_state = 'pass' AND live_at >= firsts.approved "
-            "AND live_at BETWEEN started_at AND :now) "
-            "FROM firsts WHERE approved >= :since AND approved < :until",
+            f"WITH attempts AS (SELECT run_id, started_at, change, final_state, live_at{first} "
+            f"FROM runs WHERE abs(started_at) < 9e999{scope}), "
+            "approvals AS (SELECT run_id, approved_at AS at, reviewed_head_sha AS head "
+            f"FROM reviews{own}), "
+            f"firsts AS (SELECT {CHANGE} AS id, MIN(at) AS approved "
+            "FROM attempts JOIN approvals USING (run_id) "
+            "WHERE typeof(head) = 'text' AND length(head) IN (40, 64) "
+            "AND trim(head, '0123456789abcdefABCDEF') = '' AND trim(head, '0') <> '' AND at > 0 "
+            "AND at BETWEEN attempts.started_at AND :now GROUP BY id), "
+            f"lives AS (SELECT DISTINCT {CHANGE} AS id, live_at FROM attempts "
+            "WHERE final_state = 'pass' AND live_at BETWEEN started_at AND :now) "
+            "SELECT approved, MIN(live_at) FROM firsts "
+            "LEFT JOIN lives ON lives.id = firsts.id AND live_at >= approved "
+            "WHERE approved >= :since AND approved < :until GROUP BY firsts.id",
             {"project": project, "since": since, "until": until, "now": now}).fetchall()
     except sqlite3.Error:
         return None

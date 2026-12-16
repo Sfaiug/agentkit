@@ -1782,6 +1782,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
                 approved_at = time.time()
         except config.Error:
             pass    # a git that cannot answer leaves the approval unknown, the verdict as it was
+    # and with the run at once: those tests may run long, and a run stopped meanwhile writes no review
+    if approved_at is not None:
+        history.approved(lp.state.get("run_id"), approved_at, at, log=lp.log)
     if verdict == "PASS" and not checkout_changed:
         failed_log = None
         if lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "cmds", None):

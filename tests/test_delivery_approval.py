@@ -1,4 +1,5 @@
-"""A review's history row keeps the commit it reviewed and when ak first stood behind its PASS.
+"""A review's history row keeps the commit it reviewed and when ak first stood behind its PASS,
+and its run the first such moment and commit, never moved by a later review.
 
 The moment is taken once the reviewer exited 0 with a PASS ak weighed, on checks that did not
 fail, the commit it was given verified and still in the checkout, clean, a PR's too: before any
@@ -8,7 +9,7 @@ FAIL.  A review whose PASS never stood has none; each review keeps its own.  In-
 faked, ak's clock counting reads.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 import shutil
@@ -82,7 +83,9 @@ class Loop:
         return self.round_dir / name
 
 
-class DeliveryApproval(unittest.TestCase):
+class Approving(unittest.TestCase):
+    """A loop to review in a temporary HOME whose history keeps its run, `fix-api`."""
+
     def setUp(self):
         root = Path(tempfile.mkdtemp(prefix=".ak-test-approval-", dir=REPO))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
@@ -117,8 +120,17 @@ class DeliveryApproval(unittest.TestCase):
         self.assertEqual(row["verdict"], verdict)
         return verdict, row["approved_at"], row["reviewed_head_sha"]
 
+    def first(self, run_id="fix-api"):
+        """The run's first approval: (first_approved_at, first_approved_head)."""
+        with closing(history._connect(readonly=True)) as db:
+            return db.execute("SELECT first_approved_at, first_approved_head FROM runs "
+                              "WHERE run_id = ?", (run_id,)).fetchone()
+
+
+class DeliveryApproval(Approving):
     def test_a_pass_is_approved_before_the_tests_behind_it_which_may_still_turn_it(self):
         pr = {"review_pr": "https://github.com/acme/api/pull/7", "head_sha": self.head}
+        kept = None
         for state, chosen, passed, verdict in (({}, None, True, "PASS"),
                                                ({}, ("sh suite.sh", ["a.py"]), True, "PASS"),
                                                ({}, ("sh suite.sh", ["a.py"]), False, "FAIL"),
@@ -131,6 +143,8 @@ class DeliveryApproval(unittest.TestCase):
                 self.assertIsNotNone(approved_at)
                 self.assertEqual(len(self.tested), bool(chosen or state))
                 self.assertTrue(all(approved_at < began for began in self.tested))
+                kept = kept or approved_at      # the first, whatever a later review becomes
+                self.assertEqual(self.first(), (kept, self.head))
 
     def test_a_pass_that_never_stood_is_never_approved(self):
         def moved(*_args, **_kw):
@@ -156,6 +170,7 @@ class DeliveryApproval(unittest.TestCase):
                 self.assertEqual(self.review(answer, ok=ok, chosen=("sh suite.sh", ["a.py"])),
                                  ("FAIL", None, self.head))
                 self.assertEqual(self.tested, [])
+        self.assertEqual(self.first(), (None, None))
 
     def test_a_pr_whose_checkout_changed_under_its_review_passes_unapproved(self):
         armed = []      # what befalls the checkout as the approval reads its files
@@ -206,10 +221,12 @@ class DeliveryApproval(unittest.TestCase):
                 run.git(self.lp.wt, "reset", "--hard", self.head)
                 self.assertEqual(self.review(answer), (verdict, None, self.head))
                 self.assertEqual(armed, [])
+        self.assertEqual(self.first(), (None, None))
 
     def test_a_scratch_review_has_no_commit_to_approve(self):
         self.lp.scratch, self.lp.validation = True, {}
         self.assertEqual(self.review(PASS), ("PASS", None, None))
+        self.assertEqual(self.first(), (None, None))
 
     def test_each_review_in_one_round_keeps_its_own_approval(self):
         first = self.review(PASS)

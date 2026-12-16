@@ -1,7 +1,8 @@
-"""`delivery_latency.measure` times each change once, from its first valid review approval across
-its runs and heads to its first verified live moment after it, counts an unfinished change as a
-miss of every deadline it is old enough for, and leaves newer changes out of both sides of a
-deadline; `summary` reads durations by nearest rank."""
+"""`delivery_latency.measure` times each change once, from its first valid approval across its
+runs and heads, a review's or a run's own first (one stopped before its review's verdict), to its
+first verified live moment after it, counts an unfinished change as a miss of every deadline it is
+old enough for, and leaves newer changes out of both sides of a deadline; `summary` reads
+durations by nearest rank."""
 
 import itertools
 import math
@@ -46,6 +47,11 @@ def run(db, run_id, started, *, change=None, state="pass", live=None, project="a
 def approve(db, run_id, at, head=ONE, verdict="PASS"):
     db.execute("INSERT INTO reviews (run_id, review_id, verdict, approved_at, reviewed_head_sha) "
                "VALUES (?, ?, ?, ?, ?)", (run_id, f"reviewer-{next(REVIEW_IDS)}", verdict, at, head))
+
+
+def first(db, run_id, at, head=ONE):
+    db.execute("UPDATE runs SET first_approved_at = ?, first_approved_head = ? WHERE run_id = ?",
+               (at, head, run_id))
 
 
 def acme(encoding="UTF-8"):
@@ -102,6 +108,27 @@ class Measure(unittest.TestCase):
                     "completed": {"count": 4, "median": 90, "p90": 300, "p95": 300, "max": 300},
                     "deadlines": {60: {"mature": 6, "live": 2}, 300: {"mature": 5, "live": 3}}})
 
+    def test_a_runs_first_approval_counts_with_or_without_its_review(self):
+        db = acme()
+        # never validly approved first: after now, before its start, on no real head, half kept
+        for n, (at, head) in enumerate(((2200, ONE), (1200, ONE), (1300, "0" * 40), (1300, "HEAD" * 10),
+                                        (1300, None), (None, ONE), ("soon", ONE))):
+            run(db, f"void-{n}", 1300, change="void", live=1310)
+            first(db, f"void-{n}", at, head)
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW, project="acme-1"),
+                         measure(acme(), SINCE, UNTIL, NOW, project="acme-1"))
+        run(db, "stopped", 1400, state="running")   # stopped in its chosen tests: no review row
+        first(db, "stopped", 1400)
+        run(db, "add-index", 1500, live=1560)       # its review's approval kept after its own
+        first(db, "add-index", 1500, TWO)
+        approve(db, "add-index", 1550)
+        run(db, "fix-api-3", 1060, change="fix-api", state="stopped")   # an earlier attempt's
+        first(db, "fix-api-3", 1080, TWO)
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW, project="acme-1"), {
+            "latencies": [40, 60, 60, 140, 300], "unfinished": [300, 700, 800],
+            "completed": {"count": 5, "median": 60, "p90": 300, "p95": 300, "max": 300},
+            "deadlines": {60: {"mature": 8, "live": 3}, 300: {"mature": 7, "live": 4}}})
+
     def test_evidence_counts_once_now_reaches_it(self):
         db = acme()
         earlier, later = (measure(db, SINCE, UNTIL, now, project="acme-1") for now in (1900, 2250))
@@ -124,6 +151,12 @@ class Measure(unittest.TestCase):
         self.assertIsNone(measure(db, SINCE, UNTIL, NOW))
         db.execute("DROP TABLE reviews")
         self.assertIsNone(measure(db, SINCE, UNTIL, NOW))
+
+    def test_a_history_keeping_no_first_approvals_reads_its_reviews(self):
+        db = snapshot("first_approved_at", "first_approved_head")
+        db.execute(LIVE_RUN)
+        approve(db, "fix-api", 1000)
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW)["latencies"], [10])
 
     def test_a_project_needs_runs_keeping_their_repository(self):
         db = snapshot("suite_repository_id")
