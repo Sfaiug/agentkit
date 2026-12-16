@@ -4,8 +4,7 @@ the lines `ak models` draws of it (`lines`).
 It hides which teams a row sums, and when a row says nothing yet.  A builder or reviewer
 matches a mark for its model at the same effort.  An unrecorded effort (none or blank) matches
 only a mark with no effort, but any effort for a reviewer whose task's first run never reached
-a review.  Where the team now holds no model for a role, only an unassigned role matches.  On
-`your runs` (`opened` given) a role with no model marked matches any recorded model or an
+a review.  A role with no model marked matches any recorded model or an
 unassigned role. A named role whose run recorded neither harness nor model matches no mark
 or row (`counted_as`).
 Only the builder and reviewer marks constrain what is counted.  A builder's row counts tasks
@@ -205,13 +204,12 @@ def counted_as(did, cfg):
     return None
 
 
-def ours(team, role, now, cfg, opened=None):
+def ours(team, role, now, cfg):
     """Whether `team` matches `now`'s marks for `role` by model and effort. A role with no
     recorded effort matches only a mark with no effort, except a reviewer of a task whose first
     run never reached review (not `reviewed`), which matches any effort for that model so the
     task stays in its builder's row. An unknown worker model matches no marks. Where `now` holds
-    none, an unassigned role matches, as does any recorded model on `your runs` (`opened`
-    given)."""
+    none, an unassigned role or any recorded model matches."""
     did = team[role]
     if did is None:
         return False
@@ -219,7 +217,7 @@ def ours(team, role, now, cfg, opened=None):
     # "when I ahve unselected all, I cant seem to reselct them, THis seems like a proper bug
     # we need fixed. Once in this state I cant manualyl ever go back."
     if not now[role]:
-        return opened is not None or did["name"] is None
+        return True
     ran, effort = model_of(did, cfg), recorded(did["effort"])
     if role == "reviewer" and effort is None and not did["reviewed"]:
         return any(mark[:3] == ran for mark in now[role])
@@ -228,7 +226,7 @@ def ours(team, role, now, cfg, opened=None):
 
 def teamed(teams, now, cfg, opened=None):
     """Teams matching the marks for `PAIR`, with or without an orchestrator."""
-    return [team for team in teams if all(ours(team, role, now, cfg, opened) for role in PAIR)]
+    return [team for team in teams if all(ours(team, role, now, cfg) for role in PAIR)]
 
 
 def model_row(one):
@@ -267,7 +265,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
             has = by_row.setdefault((harness, model, None, effort), [[], []])
             has[0] += seconds
             has[1] += gaps
-    chosen = teamed(teams, now, cfg, opened)
+    chosen = teamed(teams, now, cfg)
     # Each plan line belongs to the orchestrator row of its earliest task overall (never moved to
     # another orchestrator by builder or reviewer marks), counted once where that row has a task
     # in `chosen` for it, and credited if any task for it merged.
@@ -293,7 +291,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
                 continue
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
-            if all(ours(team, other, now, cfg, opened) for other in PAIR if other != role):
+            if all(ours(team, other, now, cfg) for other in PAIR if other != role):
                 did[one].append(team)
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]
