@@ -1,6 +1,6 @@
 """`a apply to current sessions` on new seats' `c` opens on a page of the sessions it changes, under
 the model each runs now.
-Two entries reading alike are two models, and `-` stands only for a record naming none.
+Two entries reading alike are two models, and a damaged record has its own group.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
 tests/fixtures/fakeadapter.py; this test fails against `/bin/false`.
@@ -29,10 +29,14 @@ SEATS = {"acme-api": {"model": "fable", "record": CALM},
              "efforts": {"fable": {"effort": "max"}, "opus": {"effort": "low"}}}}}
 PAGE = ["  Apply these models and efforts to 3 sessions?",
         "  acme-docs restarts on Fable 5.1 at xhigh.",
-        "› Fable 5.1  ■ 2 sessions",
+        "› ■ All (3)",
+        "  ■ Fable 5.1 (2)  Only Fable 5.1",
+        "    effort: xhigh · builds: Opus 5.5 xhigh · reviews: Opus 5.5 xhigh",
         "    ■ acme-api",
+        "    effort: max · builds: Opus 5.5 low · reviews: Fable 5.1 max",
         "    ■ acme-web",
-        "  6 Astra    ■ 1 session",
+        "  ■ 6 Astra low (1)  Only 6 Astra",
+        "    builds: 6 Astra low · reviews: 6 Astra low",
         "    ■ acme-docs"]
 PAGE_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ apply to 3   esc back"
 WIDE = "acme-checkout-flow-for-the-mobile-app-v2"     # 40 characters
@@ -108,17 +112,18 @@ class ApplyToAllListsItsSessions(Sessions):
     def test_a_seat_named_wider_than_its_line_keeps_to_its_own_row(self):
         self.up({WIDE: {"model": "fable", "record": CALM}}, size=(40, 30))
         shown = self.asked()
-        at = shown.index("› Fable 5.1  ■ 1 session")
+        self.assertIn("  ■ Fable 5.1 xhigh (1)  Only Fable 5.1", shown)
+        at = shown.index("    reviews: Opus 5.5 xhigh")
         self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", ""])
 
     def test_of_two_sessions_tmux_loses_only_the_resumable_one_stays(self):
         self.up({"acme-api": SEATS["acme-api"], "acme-web": {"model": "fable", "record": {
             **CALM, "conversation": None, "id_source": None, "resumable": False}}})
-        self.assertIn("› Fable 5.1  ■ 2 sessions", self.asked())
+        self.assertIn("  ■ Fable 5.1 xhigh (2)  Only Fable 5.1", self.asked())
         for name in self.seats:
             self.assertEqual(self.home.tmux("kill-session", "-t", f"={name}").code, 0)
-        self.term.keys("Down")
-        self.assertEqual(lines(self.term.wait("›   ■ acme-api"))[6:8], ["", PAGE_KEYS.replace("3", "1")])
+        self.term.keys("Down", "Down", "Down")
+        self.assertEqual(lines(self.term.wait("  › ■ acme-api"))[8:10], ["", PAGE_KEYS.replace("3", "1")])
 
     def test_enter_waits_for_the_whole_question_to_fit(self):
         self.up({f"acme-component-{n}-deployment-tools": SEATS["acme-docs"] for n in range(7)},
@@ -126,14 +131,14 @@ class ApplyToAllListsItsSessions(Sessions):
         before = self.records()
         self.term.keys("a")
         self.term.wait("Enlarge the terminal")
-        self.term.keys("Enter", "Down")
-        self.term.wait("›   ■ acme-component-0")
+        self.term.keys("Enter", "Down", "Down", "Down")
+        self.term.wait("› ■ acme-component-0")
         self.assertEqual(self.records(), before)
         self.term.resize(100, 30)
         self.term.wait("⏎ apply to 7")
         self.applied(*self.seats)
 
-    def test_entries_reading_alike_are_two_models_and_a_dash_no_entry(self):
+    def test_entries_reading_alike_and_a_damaged_record_have_distinct_controls(self):
         akconfig.write(self.home, {**MODELS, **{
             name: {"harness": "claude", "model": model} for name, model in (
                 ("early", "claude-nova-7-1-20251101"), ("late", "claude-nova-7-1-20251201"),
@@ -143,11 +148,11 @@ class ApplyToAllListsItsSessions(Sessions):
             ("acme-a", "early"), ("acme-b", "-"), ("acme-c", "late"), ("acme-d", ""),
             ("acme-e", ["unreadable"]))})
         shown = self.asked()
-        self.assertEqual([line.split() for line in shown[4:14]],
-                         [line.split() for line in (
-                             "› Nova 7.1 ■ 1 session", "■ acme-a", "Nova 8.0 ■ 1 session",
-                             "■ acme-b", "Nova 7.1 ■ 1 session", "■ acme-c",
-                             "Nova 9.0 ■ 1 session", "■ acme-d", "- ■ 1 session", "■ acme-e")])
+        self.assertEqual([line.split("Only ")[1] if "Only " in line else line.strip()
+                          for line in shown if "Only " in line or "■ acme-" in line],
+                         ["Nova 7.1 [early]", "■ acme-a", "Nova 8.0", "■ acme-b",
+                          "Nova 7.1 [late]", "■ acme-c", "Nova 9.0", "■ acme-d",
+                          "Unreadable record", "■ acme-e"])
 
 
 if __name__ == "__main__":

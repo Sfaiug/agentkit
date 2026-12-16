@@ -1,4 +1,4 @@
-"""Inline Choose sessions dropdown lines and targets for the config screen.
+"""Current sessions selector lines and targets for the config screen.
 
 Hides the two-level grouping of listed sessions: first by each seat's actual
 running orchestrator model (keeping unreadable records apart from real models),
@@ -18,6 +18,33 @@ def model_labels(cfg):
 
 def _model_label(labels, name):
     return terminal.plain(labels.get(name, ""), spaced=True).strip() or terminal.plain(name) or "-"
+
+
+def group_key(cfg, record):
+    name = record.get("orchestrator") if isinstance(record, dict) else None
+    if isinstance(name, str) and (name.strip() or name in cfg.get("models", {})):
+        return "model", name
+    return ("unreadable",)
+
+
+def _headings(groups, labels, room):
+    # Compare what the Only buttons say after wrapping, including any suffix we add.
+    def shown(label):
+        return " ".join(terminal.wrap(f"Only {label}", room))
+
+    headings = {key: _model_label(labels, key[1]) if key[0] == "model" else "Unreadable record"
+                for key in groups}
+    used = Counter(map(shown, headings.values()))
+    for key, label in sorted(headings.items()):
+        if key[0] == "model" and used[shown(label)] > 1:
+            base = f"{label} [{terminal.plain(key[1], spaced=True)}]"
+            candidate, number = base, 1
+            while shown(candidate) in used:
+                number += 1
+                candidate = f"{base} #{number}"
+            used[shown(candidate)] = 1
+            headings[key] = candidate
+    return headings
 
 
 def _running_effort(cfg, record, model):
@@ -44,12 +71,14 @@ def _mark(on, total):
     return terminal.styled(g[2 if on <= 0 else 0 if on >= total else 1], "dim" if on <= 0 else "accent")
 
 
-def _lit(text, active):
-    return terminal.selected(text, 1, terminal.cells(text)) if active else text
+def _lit(text, active, lead="  "):
+    if active and not terminal.colour_depth():
+        return lead[:-2] + terminal.highlight("  " + text, band=False)
+    return lead + (terminal.selected(text, 1, terminal.cells(text)) if active else text)
 
 
 def render(cfg, sessions, checked, *, labels, at=None, width=None):
-    """Return `(lines, places, targets)` for the inline Choose sessions dropdown.
+    """Return `(lines, places, targets)` for the current sessions selector.
 
     `sessions` is an ordered dict or `(name, record)` sequence of listed seats;
     `checked` holds ticked session names.  `places` maps line indices to
@@ -68,12 +97,12 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
 
     def emit(lead, hang, chip, text, style, target, mark=None):
         if len(lead) + terminal.cells(chip) <= room:
-            return add(lead + _lit(chip, at == target), [(len(lead) + 1, len(lead) + terminal.cells(chip), 0, target)])
+            return add(_lit(chip, at == target, lead), [(len(lead) + 1, len(lead) + terminal.cells(chip), 0, target)])
         for i, part in enumerate(terminal.wrap(text, max(1, room - len(hang))) or [text]):
             s = terminal.styled(part, style) if style else part
             piece = (f"{mark} {s}" if s else mark) if i == 0 and mark is not None else s
             p = lead if i == 0 else hang
-            add(p + _lit(piece, at == target), [(len(p) + 1, len(p) + terminal.cells(piece), 0, target)])
+            add(_lit(piece, at == target, p), [(len(p) + 1, len(p) + terminal.cells(piece), 0, target)])
 
     all_mark = _mark(len(ticked), len(items))
     targets.append(("all",))
@@ -83,23 +112,20 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
     groups = {}
     for name in items:
         rec = records[name]
-        orch = rec.get("orchestrator") if isinstance(rec, dict) else None
-        ok = isinstance(orch, str) and orch.strip()
-        groups.setdefault(("model", orch) if ok else ("unreadable",), []).append((
-            name, _running_effort(cfg, rec, orch) if ok else "",
+        key = group_key(cfg, rec)
+        ok = key[0] == "model"
+        groups.setdefault(key, []).append((
+            name, _running_effort(cfg, rec, key[1]) if ok else "",
             role_choices.marked(cfg, rec, "executor") if ok else None,
             role_choices.marked(cfg, rec, "reviewer") if ok else None))
 
     sep, inner = (" · " if terminal.utf8() else "  "), max(1, room - 4)
     canon = lambda ch: tuple(sorted((m, _sorted_efforts(es)) for m, es in ch.items()))
-    headings = {key: _model_label(labels, key[1]) if key[0] == "model" else "Unreadable record" for key in groups}
-    counts = Counter(headings.values())
+    headings = _headings(groups, labels, inner)
     for gkey, members in groups.items():
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)
         targets.extend((gtarget, otarget))
         label = headings[gkey]
-        if is_model and counts[label] > 1:
-            label += f" [{terminal.plain(gkey[1])}]"
         efforts = {e for _, e, _, _ in members} if is_model else set()
         shared = next(iter(efforts)) if len(efforts) == 1 else ""
         tail = f" {shared} ({len(gnames)})" if shared and shared != "none" else f" ({len(gnames)})"
@@ -108,7 +134,7 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
         only_plain, only = f"Only {label}", terminal.styled(f"Only {label}", "muted")
         gw, ow = terminal.cells(head), terminal.cells(only)
         if 2 + gw + 2 + ow <= room:
-            add(f"  {_lit(head, at == gtarget)}  {_lit(only, at == otarget)}",
+            add(_lit(head, at == gtarget) + _lit(only, at == otarget),
                 [(3, 2 + gw, 0, gtarget), (5 + gw, 4 + gw + ow, 0, otarget)])
         else:
             emit("  ", "    ", head, f"{label}{tail}", "bold", gtarget, head_mark)
@@ -132,15 +158,15 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
                 chip = f"{mark} {shown}" if shown else mark
                 w = terminal.cells(chip)
                 if parts and (w > inner or used + 2 + w > inner):
-                    add("    " + "".join(parts), spans)
+                    add("  " + "".join(parts), spans)
                     parts, spans, used = [], [], 0
                 if w > inner:
                     emit("    ", "      ", chip, shown, None, starget, mark)
                 else:
                     gap = 2 if used else 0
-                    parts.append(" " * gap + _lit(chip, at == starget))
+                    parts.append(_lit(chip, at == starget))
                     spans.append((5 + used + gap, 4 + used + gap + w, 0, starget))
                     used += gap + w
             if parts:
-                add("    " + "".join(parts), spans)
+                add("  " + "".join(parts), spans)
     return lines, places, targets

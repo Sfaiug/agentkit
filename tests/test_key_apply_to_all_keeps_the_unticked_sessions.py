@@ -32,11 +32,17 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         path.write_text(json.dumps(record))
 
     def test_a_model_unticked_keeps_its_sessions(self):
-        self.page("Down", "Down", "Down", "Space")
+        self.page("Down", "Down", "Down", "Down", "Down", "Space")
         self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("3", "2")
-                       and "› 6 Astra    □ 1 session" in lines(screen)
+                       and "› □ 6 Astra low (1)  Only 6 Astra" in lines(screen)
                        and "  No session restarts." in lines(screen)
                        and "    □ acme-docs" in lines(screen))
+        self.applied("acme-api", "acme-web")
+
+    def test_only_selects_every_roster_of_one_model(self):
+        self.page("Down", "Down", "Space")
+        self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("3", "2")
+                       and "› Only Fable 5.1" in screen)
         self.applied("acme-api", "acme-web")
 
     def test_enter_follows_a_rename_and_leaves_a_seat_added_since_the_draw_alone(self):
@@ -53,7 +59,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         self.home.write(".agentkit/state/session-acme-web.json",
                         {**self.seats["acme-web"].record, "created": 123})
         self.term.keys("Enter")
-        self.term.wait(lambda s: lines(s)[5] == "    ■ acme-web")
+        self.term.wait(lambda s: lines(s)[7] == "    ■ acme-web")
         self.assertEqual(self.records(), self.before)
 
     def test_enter_checks_new_seats_effort_again_before_restarting(self):
@@ -75,8 +81,8 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
     def test_only_enter_checks_the_panes_again_for_an_unchanged_selection(self):
         self.page()
         self.assertEqual(self.home.tmux("kill-pane", "-t", self.seats["acme-web"].pane).code, 0)
-        self.term.keys("Down")
-        self.assertEqual(lines(self.term.wait("›   ■ acme-api"))[2:4], PAGE[:2])
+        self.term.keys("Down", "Down", "Down")
+        self.assertEqual(lines(self.term.wait("  › ■ acme-api"))[2:4], PAGE[:2])
         self.term.keys("Enter")
         self.term.wait("acme-docs, acme-web restart on Fable 5.1 at xhigh.")
         self.assertEqual(self.records(), self.before)
