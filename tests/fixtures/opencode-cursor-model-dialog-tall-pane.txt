@@ -1,0 +1,44 @@
+   New session                   +
+
+  ┃
+  ┃  hi
+  ┃
+
+     You've used today's free messages. They reset at 5:51 AM.
+     Upgrade to OpenCode Go → /connect · Switch model → /models
+
+     Build · Big Pickle · 397ms
+
+
+                        Free models                                      esc
+                        Connect a provider for access to more models
+
+                        Search
+
+                    ┃ ▪ Big Pickle
+                        DeepSeek V4.1 Flash 1214 Free
+                        Muse Ember 1.1 Free
+                        SubQ Savant 1.4 Free
+                        Flint 1.1 Free
+                        Tidepool Alpha Free
+                        Hy4 flash Free
+                        Iceman Free
+                        Nemotron 3.5 Super VL Free
+                        MiMo-V2.6-Flash Free
+                        Nemotron 3.5 Lightning Free
+
+                        Text · 200K
+
+
+                        connect provider ctrl+a              favorite ctrl+f
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ~/work                                                         shift+tab agents  ctrl+p commands
+

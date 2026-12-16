@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox
-from fixtures.seats import chat, cursor_row
+from fixtures.seats import chat, cursor_read, reads_cursor
 from agentkit import (config, history, host, job as jobs, menu, notify, orch, questions, record,
                       run, stop, suite_times, watch)
 
@@ -82,8 +82,8 @@ class NudgeTurnRule(Sandbox):
             return 1, f"can't find pane: {target}"
         if args[0] == "capture-pane":
             return 0, self.pane
-        if args[-1] == "#{cursor_y}":
-            return 0, cursor_row(self.pane)
+        if reads_cursor(args):
+            return 0, cursor_read(self.pane)
         if args[0] == "send-keys" and "-l" in args:
             self.sent.append(args[-1])
             empty, row = TYPED[self.harness]    # the line sits in the composer until its Enter

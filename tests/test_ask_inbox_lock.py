@@ -22,7 +22,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, notify, orch, watch
-from fixtures.seats import cursor_row
+from fixtures.seats import cursor_read, reads_cursor
 
 PR = "https://example.test/acme/fix-api/pull/9"
 SHA = "abc123def4567890"
@@ -95,8 +95,8 @@ class AskInboxLock(unittest.TestCase):
             self.sent.append(args[-1])
             self.composer = args[-1] if "-l" in args else ""
         pane = self.pane() if callable(self.pane) else typed_into(self.pane, self.composer)
-        if args[-1] == "#{cursor_y}":
-            return 0, cursor_row(pane)
+        if reads_cursor(args):
+            return 0, cursor_read(pane)
         return 0, pane if args[0] == "capture-pane" else ""
 
     def ask(self, question=QUESTION):

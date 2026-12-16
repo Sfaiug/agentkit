@@ -173,7 +173,8 @@ card_hidden = '^┃ +[\w-]+(?: [\w-]+)* · \S.*\n╹▀+(?:\n[^┃╹\n].*)*\Z'
 editor = ["C-x", "e"]
 # It keeps the terminal cursor in that box while keys go there and moves it into a dialog it
 # opens over the transcript -- its models, commands, sessions, themes -- whose search takes what
-# is typed and whose Enter picks a row (2.0.32)
+# is typed and whose Enter picks a row (2.0.32); a dialog with no search, its free limit's,
+# hides it where it stood, in that box too (2.4.6, 16 Dec 2026)
 cursor = true
 # and the key hints under it: the working, resting and fresh footers all end on this --
 # and the release stamp alone on the fresh prompt's last line, `2.0.13` bottom-right --

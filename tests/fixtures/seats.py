@@ -32,10 +32,20 @@ def chat(closing):
     return lambda _name, **_kw: (plugin, {}, None, "conv")
 
 
-def cursor_row(pane):
-    """The row an OpenCode pane keeps its cursor on while keys go to its composer: the last row
-    of that composer's box (`watch.off_composer`)."""
-    return str(max(row for row, text in enumerate(pane.splitlines()) if text.lstrip()[:1] == "┃"))
+def cursor_read(pane):
+    """What tmux prints for `watch.pane_cursor`'s one request on an OpenCode pane at its prompt:
+    the cursor, shown on the composer's text row, the one under its box's top (2.0.32, 2.4.6),
+    then every row of the pane."""
+    edge = [text.lstrip()[:1] == "┃" for text in pane.splitlines()]
+    top = max(row for row, edged in enumerate(edge) if edged)
+    while top and edge[top - 1]:
+        top -= 1
+    return f"<cursor 1 {top + 1}>\n{pane}"
+
+
+def reads_cursor(args):
+    """Whether a tmux command is `watch.pane_cursor`'s one request."""
+    return args[0] == "display-message" and ";" in args
 
 
 class Seats(unittest.TestCase):
@@ -83,8 +93,8 @@ class Seats(unittest.TestCase):
             return 0, PANE      # naming no process: a mark is the line and the seat's birth
         if args[0] == "display-message" and args[-1].startswith("#{pane_tty}"):
             return 1, "no tty in this screen fixture"
-        if args[-1] == "#{cursor_y}":
-            return 0, cursor_row(self.pane)
+        if reads_cursor(args):
+            return 0, cursor_read(self.pane)
         if args[0] == "capture-pane":
             return 0, self.pane
         self.assertEqual(args[0], "send-keys")
