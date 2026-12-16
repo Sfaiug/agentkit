@@ -142,10 +142,6 @@ class ClosedRuns(Sandbox):
         for broken in ("{", "[]", '{"past-000": null}', "\0"):
             self.hint.write_text(broken)
             self.assertEqual(self.read()[0], self.cold, broken)
-        with self.hint.open("wb") as file:
-            file.write(b"torn")
-            file.truncate(1024 ** 3)                                # oversized sparse corrupt hint
-        self.assertEqual(self.read(), (self.cold, self.parses))     # hint skipped, not parsed
         self.hint.unlink()
         self.hint.mkdir()                                           # unreadable and unwritable
         self.assertEqual(self.read(remember=True)[0], self.cold)
@@ -164,12 +160,11 @@ class DoctorClosedRuns(unittest.TestCase):
                     "run_id": f"past-{n:03}", "state": "pass", "started_at": old - n,
                     "finished_at": old, **settled[n % len(settled)]}, ago=600)
             probe = (
-                "import io, json, resource; from contextlib import redirect_stdout; "
+                "import io, json, resource, sys; from contextlib import redirect_stdout; "
                 "from unittest.mock import patch; from agentkit import record, watch\n"
                 "resource.setrlimit(resource.RLIMIT_AS, (256 << 20,) * 2)\n"
                 "with patch.object(record, '_parsed', wraps=record._parsed) as p, "
-                "redirect_stdout(io.StringIO()) as out: code = watch.doctor([])\n"
-                "print(json.dumps([code, p.call_count, out.getvalue()]))")
+                "redirect_stdout(io.StringIO()) as o: print(json.dumps([watch.doctor([]), p.call_count, o.getvalue()]), file=sys.__stdout__)")
 
             def doctor():
                 done = home.run(sys.executable, "-c", probe, env={"PYTHONPATH": str(REPO)})
@@ -180,6 +175,8 @@ class DoctorClosedRuns(unittest.TestCase):
             code, parses, out = doctor()
             self.assertEqual((code, parses), (0, 0))
             self.assertIn("runs  0 started in the last day · 0 ended · 0 going · 0 endings owed",
+                          out.splitlines())
+            self.assertIn("gates  admission never held · suite turns never held · memory never held",
                           out.splitlines())
             for name, state in (
                 ("past-000", {"run_id": "past-000", "state": "running", "started_at": old,
@@ -193,8 +190,7 @@ class DoctorClosedRuns(unittest.TestCase):
                 os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
             code, parses, out = doctor()
             self.assertEqual((code, parses), (0, 2))
-            self.assertIn("1 ending owed", out)
-            self.assertIn("suite turns holding now", out)
+            self.assertTrue("1 ending owed" in out and "suite turns holding now" in out, out)
             with (home.path / ".agentkit/state" / closed_runs.HINT).open("wb") as file:
                 file.write(b"torn")
                 file.truncate(1024 ** 3)

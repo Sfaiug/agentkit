@@ -18,7 +18,6 @@ import math
 from . import config, handback, orch, record
 
 HINT = "closed-runs.json"
-HINT_MAX = 16 << 20     # ~100k settled entries; a corrupt or sparse file past this falls back
 
 
 def _number(value):
@@ -37,23 +36,26 @@ def _settled(state):
                  or handback.already_handed_back(state)))
 
 
+def _load_hint(path):
+    # A helper frame drops raw bytes and non-dict payloads before scanning; only a digest is kept.
+    with suppress(OSError, ValueError, RecursionError, MemoryError):
+        loaded = json.loads(config.read_regular(path))
+        held = hashlib.sha256(json.dumps(loaded, sort_keys=True).encode()).digest()
+        return (loaded if isinstance(loaded, dict) else {}), held
+    return {}, None
+
+
 def pending(since, *, remember=False):
     """Every run's (directory, record) as a fresh read of its run.json gives it, in
     `record.run_dirs` order, but for those settled that started before `since`; a record that
     cannot be read or parsed is skipped.  `remember` replaces the hint with what this read
     settled, when its entries differ; without it nothing is written."""
-    path, held, hint = config.STATE / HINT, None, {}
-    with suppress(OSError, ValueError, RecursionError, MemoryError):
-        raw = config.read_regular(path, HINT_MAX + 1)
-        if len(raw) <= HINT_MAX:
-            loaded = json.loads(raw)
-            held = json.dumps(loaded, sort_keys=True)
-            hint = loaded if isinstance(loaded, dict) else {}
+    hint, held = _load_hint(path := config.STATE / HINT)
     found, settled = [], {}
     for directory in record.run_dirs():
         try:
             data = config.read_regular(directory / "run.json")
-        except (OSError, MemoryError):
+        except OSError:
             continue
         entry = hint.get(directory.name)
         if not (isinstance(entry, list) and len(entry) == 2 and _number(entry[0])
@@ -62,7 +64,7 @@ def pending(since, *, remember=False):
                 # decoded as `record._state` reads a record, from the bytes digested; a policy
                 # no dict fails `config.rename_policy` with a TypeError or AttributeError
                 state = record._parsed(io.TextIOWrapper(io.BytesIO(data)).read())
-            except (ValueError, RecursionError, TypeError, AttributeError, MemoryError):
+            except (ValueError, RecursionError, TypeError, AttributeError):
                 continue
             if state is None:
                 continue
@@ -73,7 +75,8 @@ def pending(since, *, remember=False):
         if entry is not None:
             settled[directory.name] = entry
     # compared as JSON written alike: a start of 1000.0 equals 1000, yet digests otherwise
-    if remember and (kept := json.dumps(settled, sort_keys=True)) != held:
+    if remember and hashlib.sha256(
+            kept := json.dumps(settled, sort_keys=True).encode()).digest() != held:
         with suppress(OSError):
-            orch.replace_file(path, kept.encode())
+            orch.replace_file(path, kept)
     return found
