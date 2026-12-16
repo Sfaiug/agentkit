@@ -10,24 +10,28 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import run
+from agentkit import config, run
 
 
 class ExactCheckout(unittest.TestCase):
     def test_siblings_from_root_and_subdirectory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for suffix in ("", " ", "\n", "\r", "\ufffd", os.fsdecode(b"\xe9")):
+            invalid = os.fsdecode(b"\xe9")
+            for suffix in ("", " ", "\n", "\r", "\ufffd", invalid):
                 repo = root / ("project" + suffix)
                 subprocess.run(["git", "init", "-q", repo], check=True)
                 nested = repo / "src"
                 nested.mkdir()
-                for cwd in (repo, nested):
-                    with self.subTest(cwd=cwd), chdir(cwd):
-                        self.assertEqual(run.task_repo({}, root / "task.md"), repo)
                 env = {"GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(repo)}
-                with self.subTest(worktree=repo), chdir(root), patch.dict(os.environ, env):
-                    self.assertEqual(run.task_repo({}, root / "task.md"), repo)
+                for cwd, settings in ((repo, {}), (nested, {}), (root, env)):
+                    with self.subTest(repo=repo, cwd=cwd), chdir(cwd), patch.dict(os.environ, settings):
+                        if suffix == invalid:
+                            with self.assertRaisesRegex(config.Error, "UTF-8") as error:
+                                run.task_repo({}, root / "task.md")
+                            str(error.exception).encode()  # preflight must be able to log the refusal
+                        else:
+                            self.assertEqual(run.task_repo({}, root / "task.md"), repo)
 
 
 if __name__ == "__main__":

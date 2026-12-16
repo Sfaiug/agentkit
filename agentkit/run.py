@@ -101,7 +101,14 @@ def task_repo(meta, task_path, task_file=None):
         # "no repository here" is an answer; a git that never gave one must not be read as it,
         # or the work asked for in a checkout would quietly run in a scratch workspace instead
         raise Stopped(f"git rev-parse --show-toplevel failed: {err.strip()}")
-    return Path(out.removesuffix("\n")).resolve() if code == 0 else None
+    if code != 0:
+        return None
+    repo = Path(out.removesuffix("\n")).resolve()
+    try:
+        str(repo).encode()  # preflight writes the checkout path to the UTF-8 run log
+    except UnicodeEncodeError:
+        raise config.Error(f"Git checkout path is not valid UTF-8: {os.fsencode(repo)!r}") from None
+    return repo
 
 
 def receipt_repo(receipt, task_path=None):
