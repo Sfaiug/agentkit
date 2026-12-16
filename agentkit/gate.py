@@ -987,6 +987,7 @@ class _Pieces:
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
+        self.early = None
 
     def mine(self, there):
         if not there:
@@ -1037,7 +1038,8 @@ class _Pieces:
                     mine[:] = self.mine(there)[:1]
                     if mine:
                         self.waiting.remove(mine[0])
-                        self.out[mine[0]] = there
+                        if mine[0] != self.early:    # only first goes keep places waiting
+                            self.out[mine[0]] = there
                         full = not there and self.there > 0
                         self.cond.notify_all()    # the suite's wait for a turn here may end
                 return mine
@@ -1064,17 +1066,21 @@ class _Pieces:
         if self.hold and not self.waiting:
             self.hold.shed()
 
-    def done(self, index, back, turn, there):
+    def done(self, index, back, turn, there, repeat=False):
         """`back`, the exit of a piece `there` gave back, ends that place there."""
-        self.give(turn)
         with self.cond:
             del self.out[index]
+            # Reserve at most one repeat, before giving the turn back wakes its taker.
+            if repeat and self.early is None and self.waiting:
+                self.early = index
+                self.waiting.insert(0, index)
             if back:
                 self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
                     self.lost.setdefault(index, []).append(there)
                 self.there -= 1
             self.cond.notify_all()
+        self.give(turn)
 
 
 class _GateHold:
@@ -2301,13 +2307,15 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         home_reasons = {}
         prepared = getattr(_GATE_HELD, "prepared", None)
 
-        with ExitStack() as files:
-            results = []
+        with ExitStack() as files, ThreadPoolExecutor(max_workers=2 * count + 1) as pool:
+            early = None
+
             def over():
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
                     time.monotonic() >= deadline)
 
-            def attempt(shard, only=None, first=False, there=None, turn=None, why=None):
+            def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
+                        speculative=False):
                 """The piece of `shard`, or with `only` just those of its tests, as one share,
                 on the helper's `there` or on this host's `turn` (one taken when None), here for
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
@@ -2351,6 +2359,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 stops = []
 
                 def stopped(why, pid):
+                    if speculative and why == "silence":
+                        return    # this discarded go cannot explain a later suite stop
                     stops.append(why)
                     if why == "silence" and first:
                         silenced.add(shard)     # its siblings run on; it goes again after them
@@ -2380,6 +2390,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"AK_SHARD={label} on {there.alias}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
+                reported = [] if speculative and flaky is not None else flaky
                 own = {**env, "AK_SHARD": shard if only is None else "1/1"}
                 if own.get(worker.RUN_MARKER):
                     # A stop ends this piece's own processes, never a sibling's that runs on.
@@ -2391,14 +2402,19 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                        narrow=only is not None) as ended:
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
-                                                 "ran": ran, "flaky": flaky, "used": ended}
-                        code, _, killed = (worker.limited if there else worker.boxed)(
-                            helper.piece(there, shard, there_command)
-                            if there else ["bash", "-c", command],
-                            left, cwd=str(cwd), activity=Path(piece.name), output=stream,
-                            env=own, abort=abort,
-                            on_timeout=stopped, silence=silence if first else later or silence,
-                            **here, **kwargs)
+                                                 "ran": ran, "flaky": reported, "used": ended}
+                        try:
+                            code, _, killed = (worker.limited if there else worker.boxed)(
+                                helper.piece(there, shard, there_command)
+                                if there else ["bash", "-c", command],
+                                left, cwd=str(cwd), activity=Path(piece.name), output=stream,
+                                env=own, abort=abort,
+                                on_timeout=stopped, silence=silence if first else later or silence,
+                                **here, **kwargs)
+                        except (OSError, subprocess.SubprocessError):
+                            if not speculative:
+                                raise
+                            code, killed = None, False    # no process exit; retry after siblings
                         ended.update(exit=None if killed else code, repository_id=project,
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
@@ -2415,7 +2431,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             cancel.set()
                     if not there or code not in (*helper.GONE, helper.FULL):
                         observed(shard, code, killed)
-                    if not there and not killed and measure.starved(code, kills):
+                    if speculative:
+                        if code == SUITE_BUSY and not killed:
+                            return code, piece, killed, tests, ran    # goes gives back the hold
+                        # An interrupted or misdirected go still leaves its row and raw exit,
+                        # but the ordinary repeat is due and the first failure still stands.
+                        if (killed or not ran_to_end(code) or set(ran) != set(only)
+                                or bool(code) != bool(tests) or not set(tests) <= set(only)):
+                            return None
+                        if flaky is not None:
+                            flaky.extend(reported)
+                    elif not there and not killed and measure.starved(code, kills):
                         starved.add(shard)
                     else:
                         starved.discard(shard)
@@ -2443,13 +2469,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         finally:    # one that raised too, or a sibling waits for it
                             left.done(index, False, turn, None)
 
-                with ThreadPoolExecutor(max_workers=len(which)) as pool:
-                    try:
-                        for future in [pool.submit(place) for _ in which]:
-                            future.result()
-                    except BaseException:
-                        cancel.set()
-                        raise
+                try:
+                    for future in [pool.submit(place) for _ in which]:
+                        future.result()
+                except BaseException:
+                    cancel.set()
+                    raise
                 for index in left.waiting:    # stopped before it ran
                     results[index] = attempt(f"{index + 1}/{count}")
 
@@ -2481,25 +2506,42 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     return run
 
                 @stops_all
+                def repeat(shard, tests, turn):
+                    try:
+                        return attempt(shard, tests, turn=turn, speculative=True)
+                    finally:
+                        pieces_left.give(turn)
+
+                @stops_all
                 def place(there=None):    # a VM there ends with the piece it gives back
+                    nonlocal early
                     back = False
                     while not back and (taken := pieces_left.next(over, there)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
-                        result = attempt(shard, first=True, there=there, turn=turn,
-                                         why=full and "every place on the suite helper is taken")
-                        code = result[0]
-                        back = there and code in (*helper.GONE, helper.FULL) and not result[2]
-                        pieces_left.done(index, back and code, turn, there)
+                        if index == pieces_left.early:
+                            early = pool.submit(repeat, shard, results[index][3], turn)
+                            continue
+                        reserve = False
+                        try:
+                            result = attempt(shard, first=True, there=there, turn=turn,
+                                             why=full and "every place on the suite helper is taken")
+                            code, _, killed, tests, _ = result
+                            if there and code in (*helper.GONE, helper.FULL) and not killed:
+                                back = code
+                            else:
+                                results[index], where[index] = result, there
+                                reserve = (hold and not asks and not known and not there
+                                           and code == 1 and not killed and bool(tests))
+                        finally:
+                            pieces_left.done(index, back, turn, there, reserve)
                         if there and not back and flaky is not None:
                             flaky.extend(helper.failed(there, shard, "flaky") or [])
                         if there and code and log is not None:
                             home_reasons[shard] = f"helper {there.alias} {helper.failure(code)}"
-                        if not back:
-                            results[index], where[index] = result, there
-                        elif code == helper.SHORT and (least := helper.short(there)) and log:
+                        if back == helper.SHORT and (least := helper.short(there)) and log:
                             log(f"the suite helper's VMs of {there.memory_mb} MiB ran out of "
                                 f"memory: its next VMs get {least} MiB")
-                        elif code == helper.LOST and log:
+                        elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.
                             log(f"the suite helper {there.alias} lost AK_SHARD={shard}; it runs "
                                 "again on the first machine with room, this one included")
@@ -2571,28 +2613,27 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         pieces_left.there += vms
                     futures.extend(pool.submit(place, there) for _ in range(vms))
 
-                with ThreadPoolExecutor(max_workers=2 * count + 1) as pool:
-                    futures.extend(pool.submit(place) for _ in range(here))
-                    if away:
-                        run_there(away)
-                    if asks:
-                        futures.append(pool.submit(ask))
-                    try:
-                        while not (here or hold or pieces_left.defer) and waited():
-                            # Pieces there write the gate log meanwhile: the wait leaves it be.
-                            hold = _GATE_HELD.hold = _GATE_HELD.home(path=Path(os.devnull),
-                                                                     until=until)
-                            if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
-                                files.callback(let_go)
-                                hold.uneven, pieces_left.hold, env, here = (
-                                    True, hold, suite_env(), count)
-                                pieces_left.spare()    # its last may have started there meanwhile
-                                futures.extend(pool.submit(place) for _ in range(here))
-                        for future in futures:
-                            future.result()
-                    except BaseException:
-                        cancel.set()
-                        raise
+                futures.extend(pool.submit(place) for _ in range(here))
+                if away:
+                    run_there(away)
+                if asks:
+                    futures.append(pool.submit(ask))
+                try:
+                    while not (here or hold or pieces_left.defer) and waited():
+                        # Pieces there write the gate log meanwhile: the wait leaves it be.
+                        hold = _GATE_HELD.hold = _GATE_HELD.home(path=Path(os.devnull),
+                                                                 until=until)
+                        if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
+                            files.callback(let_go)
+                            hold.uneven, pieces_left.hold, env, here = (
+                                True, hold, suite_env(), count)
+                            pieces_left.spare()    # its last may have started there meanwhile
+                            futures.extend(pool.submit(place) for _ in range(here))
+                    for future in futures:
+                        future.result()
+                except BaseException:
+                    cancel.set()
+                    raise
 
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(
                 range(count), defer=not _home_tests())
@@ -2637,6 +2678,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             def wait_busy():
                 nonlocal hold, deadline, env
+                if early is not None:
+                    early.result()    # busy_turn releases even the turn the repeat runs on
                 queued = busy_turn(run_dir, activity, log, command, cwd)
                 deadline += queued
                 if on_wait is not None:
@@ -2698,7 +2741,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 if whole := [index for index in again if index not in named]:
                     attempts(whole)
             for index in pieces_left.waiting:    # stopped before it ran
-                results[index] = attempt(f"{index + 1}/{count}")
+                if results[index] is None:
+                    results[index] = attempt(f"{index + 1}/{count}")
             hold = getattr(_GATE_HELD, "hold", None)
             if hold is not None:
                 hold.alone()
@@ -2791,6 +2835,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 each from its first go would sit idle while most are settled by their named
                 tests."""
                 going, asked = {index: goes(index) for index in which}, {}
+                # A repeat still running when the initial pieces end is already one of
+                # the named goes. Its siblings can start beside it under the usual rule.
+                running = {early: pieces_left.early} if early and pieces_left.early in going else {}
 
                 def answer(index, ended=None):
                     try:
@@ -2806,32 +2853,32 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     looks at a time, the next once it has started, and one finding no room looks
                     again after a poll or a sibling's end.  Beside none a go starts without a
                     look; where the host shows no such count, one after another."""
-                    running = {}    # each go's piece, by its future
-                    with ThreadPoolExecutor(max_workers=len(which)) as pool:
-                        try:
-                            while True:
-                                ready = [index for index in sorted(going)
-                                         if asked[index] is not None
-                                         and index not in running.values()]
-                                if ready and (not running or (room := host.cpu_room()) is not None
-                                              and _fits(room, cpu) > 0):
-                                    running[pool.submit(attempt, f"{ready[0] + 1}/{count}",
-                                                        asked[ready[0]], turn=True)] = ready[0]
-                                elif not running:
-                                    return
-                                else:
-                                    # Answered in this thread, whose held turn a busy go's
-                                    # `wait_busy` gives back and takes again (`_GATE_HELD`).
-                                    for ended in wait(running, GATE_POLL if ready else None,
-                                                      FIRST_COMPLETED)[0]:
-                                        answer(running.pop(ended), ended.result())
-                        except BaseException:
-                            cancel.set()    # its siblings stop rather than wait out the limit
-                            raise
+                    try:
+                        while True:
+                            ready = [index for index in sorted(going)
+                                     if asked[index] is not None
+                                     and index not in running.values()]
+                            if ready and (not running or (room := host.cpu_room()) is not None
+                                          and _fits(room, cpu) > 0):
+                                running[pool.submit(attempt, f"{ready[0] + 1}/{count}",
+                                                    asked[ready[0]], turn=True)] = ready[0]
+                            elif not running:
+                                return
+                            else:
+                                # Answered in this thread, whose held turn a busy go's
+                                # `wait_busy` gives back and takes again (`_GATE_HELD`).
+                                for ended in wait(running, GATE_POLL if ready else None,
+                                                  FIRST_COMPLETED)[0]:
+                                    index, result = running.pop(ended), ended.result()
+                                    if result is not None and index in going:
+                                        answer(index, result)
+                    except BaseException:
+                        cancel.set()    # its siblings stop rather than wait out the limit
+                        raise
 
                 for index in which:
                     answer(index)
-                while going:
+                while going or running:
                     side_by_side()
                     if not going:
                         break
