@@ -10412,11 +10412,10 @@ def after_merge_checks(state, dry_run, log, now=None):
         close_health()
 
 
-def runs_health():
+def runs_health(runs, now):
     """The runs started in the last day: how many ended, how many are going, and each lost by
     name -- a dead loop (`dead_loop`) the tick's pass has had a tick to resume; then the endings
     owed, however old; and whether any is lost."""
-    now = time.time()
     try:
         tick = load_state()["tick"]
         took = tick["ended_at"] - tick["started_at"]
@@ -10425,7 +10424,7 @@ def runs_health():
     grace = max(180, 2 * took)   # cron's three-minute interval is the floor
     started = ended = 0
     owed, lost = [], []
-    for run_dir, state in run_record.runs():
+    for run_dir, state in runs:
         finished = state.get("finished_at")
         dated = isinstance(finished, (int, float)) and not isinstance(finished, bool)
         if handback.owes_ending(state):
@@ -10448,13 +10447,13 @@ def runs_health():
     return line, bool(lost)
 
 
-def gates_health():
+def gates_health(runs):
     """Gate use from the ledger, with live waits taking precedence over their last poll."""
     from . import gate
     now, holding = time.time(), set()
     last = history.gate_holds()
     behind = gate.slot_queue()[2][1:]
-    for _, state in run_record.runs():
+    for _, state in runs:
         if not run_record.process_active(state):
             continue
         if state.get("state") == "queued" and state.get("slot_waiting"):
@@ -10506,9 +10505,12 @@ def doctor(argv):
     print(orch.slice_line())
     tick, hung = tick_health()
     print(f"tick  {tick}", flush=True)
-    runs, stuck = runs_health()
+    from . import closed_runs
+    now = time.time()
+    recent = closed_runs.pending(now - 86400, remember=True)
+    runs, stuck = runs_health(recent, now)
     print(f"runs  {runs}", flush=True)
-    print(f"gates  {gates_health()}", flush=True)
+    print(f"gates  {gates_health(recent)}", flush=True)
     from . import night_review
     print(night_review.doctor_line(), flush=True)
     from . import machines
