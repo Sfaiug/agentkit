@@ -55,7 +55,7 @@ class MaintenanceHistory(Sandbox):
         kwargs = {"collect": collect} if collect else {}
         with patch.object(landing_history.time, "time", return_value=at) as clock:
             with landing_history.check(self.root / "fix-api", state, identity, decision, batch, **kwargs) as a:
-                a.outcome, a.marks, a.maintenance = outcome, list(marks) if isinstance(marks, tuple) else marks, maintenance
+                a.outcome, a.marks, a.maintenance = outcome, list(marks) if type(marks) is tuple else marks, maintenance
                 if body is not None: body(a, identity, state)
                 clock.return_value += step
 
@@ -68,9 +68,9 @@ class MaintenanceHistory(Sandbox):
             for decision in ("narrow", "probe", "hold"):
                 self.run_check(decision=decision, collect=True, maintenance=SAMPLE)
             mark.assert_not_called()
-        self.assertNotIn("maintenance", self.cols())
-        self.assertEqual(self.rows("SELECT decision, outcome, started_at, finished_at FROM landing_decisions ORDER BY rowid"),
-                         [(d, "pass", 10.0, 30.0) for d in ("check", "narrow", "probe", "hold")])
+        self.assertEqual(("maintenance" in self.cols(),
+                          self.rows("SELECT decision, outcome, started_at, finished_at FROM landing_decisions ORDER BY rowid")),
+                         (False, [(d, "pass", 10.0, 30.0) for d in ("check", "narrow", "probe", "hold")]))
 
     def test_opt_in_with_no_report_keeps_verdict_under_small_allocation_limit(self):
         self.run_check(at=1, collect=False, maintenance=None)
@@ -104,14 +104,11 @@ class MaintenanceHistory(Sandbox):
         self.run_check(at=90, collect=True, marks=_NoBoolMarks([0, 0]))
         self.run_check(at=120, collect=True, marks=(x for x in (0, 0)))
         with self.db() as db:
-            indexes = {r[0] for r in db.execute(
-                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='landing_decisions'")}
+            indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='landing_decisions'")}
         self.assertTrue("maintenance" in self.cols() and "ak_landing_batch_replay" in indexes)
-        all_rows = self.rows("SELECT decision, head_sha, after_check, through_check, batch_estimate, "
-                             "maintenance FROM landing_decisions ORDER BY rowid")
-        self.assertEqual([r[-1] for r in all_rows[:4]], [None, None, None, None])
-        self.assertEqual((all_rows[3][4], all_rows[4][:5], *(json.loads(r[5]) for r in all_rows[4:7])),
-                         (before_est, ("check", "head-1", 1, 3, None), SAMPLE, SAMPLE, SAMPLE))
+        all_rows = self.rows("SELECT decision, head_sha, after_check, through_check, batch_estimate, maintenance FROM landing_decisions ORDER BY rowid")
+        self.assertEqual(([r[-1] for r in all_rows[:4]], all_rows[3][4], all_rows[4][:5], *(json.loads(r[5]) for r in all_rows[4:7])),
+                         ([None, None, None, None], before_est, ("check", "head-1", 1, 3, None), SAMPLE, SAMPLE, SAMPLE))
 
     def test_older_sqlite_mode_attaches_valid_report_and_rejects_inverted_bounds(self):
         sql_seen, connect = [], history._connect
@@ -135,14 +132,17 @@ class MaintenanceHistory(Sandbox):
         for at, exc in ((70, RuntimeError("boom")), (100, KeyboardInterrupt("stop"))):
             with self.assertRaises(type(exc)):
                 self.run_check(at=at, collect=True, body=lambda *_, e=exc: (_ for _ in ()).throw(e))
+        InterruptMarks = type("InterruptMarks", (), {
+            "__iter__": lambda _s: iter((0, 0)),
+            "__class__": property(lambda _s: (_ for _ in ()).throw(KeyboardInterrupt("marks")))})
         InterruptDict = type("InterruptDict", (dict,),
                              {"items": lambda _s: (_ for _ in ()).throw(KeyboardInterrupt("enc"))})
-        with self.assertRaises(KeyboardInterrupt):
-            self.run_check(at=130, collect=True, maintenance=InterruptDict(SAMPLE))
-        self.assertNotIn("maintenance", self.cols())
-        self.assertEqual(self.rows("SELECT outcome, finished_at FROM landing_decisions ORDER BY rowid"),
-                         [("fail", 30.0), ("short", 60.0), ("pass", 70.0),
-                          ("pass", 70.0), ("pass", 100.0), ("pass", 150.0)])
+        for at, kw in ((130, {"maintenance": InterruptDict(SAMPLE)}), (160, {"marks": InterruptMarks()})):
+            with self.assertRaises(KeyboardInterrupt): self.run_check(at=at, collect=True, **kw)
+        self.assertEqual(("maintenance" in self.cols(),
+                          self.rows("SELECT outcome, finished_at FROM landing_decisions ORDER BY rowid")),
+                         (False, [("fail", 30.0), ("short", 60.0), ("pass", 70.0),
+                                  ("pass", 70.0), ("pass", 100.0), ("pass", 150.0), ("pass", 180.0)]))
 
     def test_bad_marks_and_bad_records_keep_verdict_without_second_read_or_migration(self):
         reads, real_mark, circular = [], landing_history._checks_mark, {}
@@ -174,12 +174,10 @@ class MaintenanceHistory(Sandbox):
         with patch.object(landing_history, "_checks_mark", side_effect=[real_mark(), None]):
             self.run_check(at=40, collect=True)
         def delete_row(*_):
-            with self.db() as db, db:
-                db.execute("DELETE FROM landing_decisions WHERE rowid=(SELECT MAX(rowid) FROM landing_decisions)")
+            with self.db() as db, db: db.execute("DELETE FROM landing_decisions WHERE rowid=(SELECT MAX(rowid) FROM landing_decisions)")
         with patch.object(landing_history, "_checks_mark", side_effect=[real_mark()]) as mark:
             self.run_check(at=50, collect=True, body=delete_row)
-            self.assertEqual(mark.call_count, 1)
-        self.assertNotIn("maintenance", self.cols())
+        self.assertEqual((mark.call_count, "maintenance" in self.cols()), (1, False))
         self.run_check(at=60, collect=True)
         real_record = landing_history._record_maintenance
         mutations = ("line='other'", "run_id='other'", "tree_sha='other'", "head_sha='other'",
@@ -219,8 +217,10 @@ class MaintenanceHistory(Sandbox):
         with patch.object(history, "_connect", side_effect=traced):
             self.run_check(at=70, collect=True)
         self.assertEqual(busy, [sqlite3.SQLITE_BUSY])
-        self.assertEqual(self.rows("SELECT outcome, finished_at, maintenance FROM landing_decisions ORDER BY rowid"),
-                         [("pass", 30.0, None), ("pass", 60.0, None), ("pass", 90.0, json.dumps(SAMPLE))])
+        self.assertEqual(
+            self.rows("SELECT decision, outcome, started_at, finished_at, maintenance FROM landing_decisions ORDER BY rowid"),
+            [("check", "pass", 10.0, 30.0, None), ("check", "pass", 40.0, 60.0, None),
+             ("check", "pass", 70.0, 90.0, json.dumps(SAMPLE))])
 
 
 if __name__ == "__main__":

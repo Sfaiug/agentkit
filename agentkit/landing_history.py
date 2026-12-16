@@ -180,17 +180,15 @@ def check(directory, state, identity, decision, batch, *, collect=False):
             if result.outcome != "short":
                 marks = result.marks
                 if normal and after is not None:
-                    valid = seen = False
-                    with suppress(Exception):
-                        valid = not isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set))
+                    seen, all_zero = False, True
                     for mark in marks:
                         seen = True
                         if not gate.ran_to_end(mark):
                             result.outcome = None
-                            valid = False
+                            all_zero = False
                             break
-                        valid = valid and type(mark) is int and mark == 0
-                    all_zero = valid and seen
+                        all_zero = all_zero and type(mark) is int and mark == 0
+                    all_zero = all_zero and seen
                 elif not all(map(gate.ran_to_end, marks)):
                     result.outcome = None
             updated = history._write(lambda db: db.execute(
@@ -199,7 +197,8 @@ def check(directory, state, identity, decision, batch, *, collect=False):
                 (finished, result.outcome, row)).rowcount)
             if updated == 1 and normal and after is not None:
                 with suppress(Exception):
-                    if all_zero and result.outcome == "pass":
+                    if (all_zero and result.outcome == "pass"
+                            and not isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set))):
                         report = getattr(result, "maintenance", None)
                         if isinstance(report, dict):
                             payload = json.dumps(report, allow_nan=False)
