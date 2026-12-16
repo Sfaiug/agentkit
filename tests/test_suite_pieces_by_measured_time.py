@@ -93,6 +93,17 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                         "PASS  tests/test_gone.py (9.0s)\n" + "acme output\n" * turns.OUT_CAP
                         + "x" * 3 * suite_times.LINE + "PASS  tests/test_big.py (99.0s)\n")
 
+    def test_measured_keeps_the_last_match_from_the_offset_even_in_a_partial_log(self):
+        log = self.sandbox / "piece.log"
+        self.assertEqual(suite_times.measured(log), {})
+        before = b"PASS  earlier (1s)\n"
+        log.write_bytes(before + b"PASS  file::part (2.1s)\nPASS  file::part (0s)\n"
+                        b"PASS  bad (oops)\nPASS  crlf (3s)\r\nPASS  \xff (4s)\n"
+                        + b"x" * suite_times.LINE + b"PASS  continuation (5s)\n"
+                        b"PASS  final (6.125s)")
+        self.assertEqual(suite_times.measured(log, len(before)),
+                         {"file::part": 0, "\ufffd": 4, "final": 6.125})
+
     def test_reported_times_need_no_landing_history(self):
         log = self.sandbox / "piece.log"
         log.write_text("PASS  tests/test_big.py (0.0s)\n")
