@@ -4,7 +4,7 @@ Owner, 29 Oct 2026: "The config screen's Machines page shows one line to paste o
 machine."  With its field open, `+ add a machine` shows tools/join.sh's line, fetched from this
 checkout's origin on its default branch, with the public half of a key pair ak makes the first
 time and keeps in its secrets.  Copied off the screen as a terminal copies it, at 80 columns as at
-240, it is one command, and pasted into bash it fetches that URL whatever a fork's branch is
+200, it is one command, and pasted into bash it fetches that URL whatever a fork's branch is
 named.  Every ssh to a machine config.toml names, the one asking a typed address and the tick's
 check alike, offers the keys SSH's own config gives the address, in its order, then that key, as
 the real ssh reads its words, and the first learns a host key it has not seen.
@@ -43,7 +43,7 @@ sys.exit(255)
 """
 ADD = "+ add a machine"
 LINE = re.compile(
-    r"^ *(\(s=\$\(curl -fsSL (?:--proto '=https' )?(\S+)\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\))$",
+    r"^ *(\(s=\$\(curl -fsSL (?:--proto '=https' )?(\S+)\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\)) *$",
     re.M,
 )
 TYPED = "ak@acme-new.example"
@@ -168,10 +168,14 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         self.assertEqual(self.opened()[2], key)
         self.leave()
 
-    def test_copied_at_80_columns_as_at_240_the_line_is_one_command(self):
+    def test_copied_at_80_columns_as_at_200_the_line_is_one_command(self):
         line = self.opened()[0]
         self.assertNotIn(line, self.term.screen())    # the terminal wraps it at 80 columns
         self.assertEqual(subprocess.run(["bash", "-n", "-c", line]).returncode, 0, line)
+        self.term.resize(200, 40)
+        self.term.wait(lambda screen: line[:min(len(line), 120)] in screen
+                       and (found := LINE.search(self.term.screen(copied=True)))
+                       and found[1] == line)
         self.term.resize(max(240, len(line) + 8), 40)
         self.term.wait(lambda screen: line in screen)
         self.assertEqual(LINE.search(self.term.screen(copied=True))[1], line)

@@ -51,7 +51,7 @@ NEVER = (("acme-off", False, "linux", 1), ("acme-mac", True, "macOS", 1),
 # The owner's ssh config: the alias config.toml names, and the owner's own key for every host.
 CONFIG = f"Host acme-known\n  HostName acme-known.{NET}\nHost *\n  IdentityFile {{own}}\n"
 LINE = re.compile(
-    r"^ *\(s=\$\(curl -fsSL (?:--proto '=https' )?\S+\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\)$",
+    r"^ *\(s=\$\(curl -fsSL (?:--proto '=https' )?\S+\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\) *$",
     re.M,
 )
 ADD = "+ add a machine"
