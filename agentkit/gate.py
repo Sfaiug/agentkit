@@ -380,11 +380,19 @@ def _in_swap(memory):
     return f" · {host._g(memory[4])} G in swap" if memory and memory[4] else ""
 
 
-def _free_reason(readings, minimum, starting=(0, 0)):
+def _free_reason(readings, minimum, starting=(0, 0), peak=None):
+    """Hold while available memory after starting growth falls below `minimum` or a measured `peak`.
+    `_strain` omits `peak` and `starting` so stall escapes check actual physical strain alone."""
     free = host._reading(readings, "free_mb", "mem_available_mb", "mem_available")
-    if minimum and free is not None and free - starting[0] < minimum:
+    if not (minimum and minimum > 0) or free is None:
+        return None, None
+    remaining = free - starting[0]
+    if remaining < minimum:
         return (f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
                 f"needs {host._g(minimum)} G", "memory")
+    if peak is not None and remaining < peak:
+        return (f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
+                f"a run needs {host._g(peak)} G", "memory")
     return None, None
 
 
@@ -424,7 +432,7 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     # that cannot answer (no /proc on macOS, no cgroup file in a container)
     # must not queue every run forever.  `starting` is what runs let in may still take
     # (`_starting`), counted against both memory gates.
-    reason, kind = _free_reason(readings, minimum, starting)
+    reason, kind = _free_reason(readings, minimum, starting, peak)
     if reason:
         return reason, kind
     load = host._reading(readings, "load", "load1", "load_1m")
