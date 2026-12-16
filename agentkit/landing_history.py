@@ -122,7 +122,7 @@ def _record_maintenance(db, payload, row, stack, head, started, finished, after,
 
 
 _REPORT = {"repository_id", "suite", "total", "pieces", "files"}
-# Git refuses a .git component in any ASCII case; .gıt and .GİT are ordinary names.
+# Git refuses a .git component in any ASCII case; .g\u0131t and .G\u0130T are ordinary names.
 _GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|\Z)", re.I | re.A)
 
 
@@ -263,6 +263,7 @@ def check(directory, state, identity, decision, batch, *, collect=False):
                     if (all_zero and result.outcome == "pass"
                             and not isinstance(marks, (str, bytes, bytearray, memoryview, Mapping, Set))):
                         report = getattr(result, "maintenance", None)
+                        # Stored as given: only its reader, _parse_maintenance, decides it is usable.
                         if isinstance(report, dict):
                             payload = json.dumps(report, allow_nan=False)
                             through = _checks_mark()
