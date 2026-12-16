@@ -77,9 +77,14 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.assertIsNone(self.read(RELEASE))
 
     def test_a_meter_disappearing_under_the_press_leaves_no_key(self):
+        self.draw(ACME, EXAMPLE)
         self.assertIsNone(self.read(PRESS))
-        self.draw()
-        self.assertIsNone(self.read(RELEASE))
+        self.assertEqual(self.read(MOVE), terminal.Key("point", "", COL + 1, 3))
+        self.assertEqual(self.read(test_menu_keys.DOWN), terminal.Key("down"))
+        self.draw()  # blank space under the still pointer, the seat on another line
+        self.assertIsNone(self.read(AFTER_MOVE))
+        self.assertFalse(terminal.away())
+        self.assertEqual(self.read(test_menu_keys.ENTER), terminal.Key("enter"))
 
     def test_an_unpaired_release_on_an_ordinary_row_is_still_other(self):
         self.assertEqual(self.read(b"\x1b[<0;4;6m"), terminal.Key("other"))
