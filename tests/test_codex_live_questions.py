@@ -256,6 +256,91 @@ class CodexLiveQuestions(Sandbox):
                 notify.retry_pending(log=lambda _: None)
             self.assertEqual(card_event()["question_ids"], [id5a])
 
+    def test_one_delivery_per_pending_question(self):
+        seat, mode = {"name": SEAT, "attached": False}, ["delivered"]
+        def stub(payload, _files, _message, receipt):
+            self.posts.append(payload["content"])
+            receipt.update(status=mode[0], message_id=str(len(self.posts)), webhook="sink")
+            return 0
+        def keep_only(*pairs):
+            watch.seat_write(SEAT, unasked=None)
+            for text, qid in pairs:
+                watch.keep(SEAT, text, question_id=qid)
+        def step(rows, *, fact=None):
+            self.now += notify.CARD_WAIT
+            with patch.object(watch, "hook_facts", return_value=fact or self.fact), \
+                    patch.object(orch, "launch_pane", return_value="%7"), \
+                    patch.object(watch, "pane_text", return_value="\n".join(rows) + "\n"):
+                ans = watch.announce_state(seat, cfg=self.cfg, look=True,
+                                           auth_out={}, gh_out={}, token_out={})
+                notify.transition(SEAT, now=self.now, seat=seat)
+            return ans["word"]
+        episode = lambda rows, *, fact=None: (step(rows, fact=fact), step(rows, fact=fact))[1]
+        counts = lambda: (len(self.posts), len(list(notify.outbox().glob("*.json"))),
+                          notify._card_read(SEAT).get("sent"))
+
+        with patch.object(notify, "post", side_effect=stub), \
+                patch.object(watch.time, "time", side_effect=lambda: self.now), \
+                patch.object(notify.time, "time", side_effect=lambda: self.now):
+            id1a, id1b = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
+            keep_only(("Which shape?", id1a), ("Which colour?", id1b))
+            # Disabled and pending-retired-without-delivery are not proof of delivery.
+            for non_delivered in ("disabled", "pending"):
+                mode[0] = non_delivered
+                episode(PANES["queued"])
+                self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")),
+                                 ("working", None))
+            mode[0] = "delivered"
+            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, True)))
+
+            # Multiple card gaps and intermediate words produce no duplicate or extra event.
+            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]),
+                             ("working", [id1a, id1b]))
+            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, False)))
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
+            self.assertEqual(step(PANES["worked-on"]), "out of usage")
+            watch.seat_write(SEAT, usage_wait=None)
+            self.assertEqual((episode(PANES["open"]), counts()), ("needs you", (3, 3, False)))
+
+            # Remaining subset stays quiet; plain Stop question isn't on UI; extra visible UI question alerts.
+            notify.answered(SEAT, self.now, replies=[id1b])
+            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]),
+                             ("working", [id1a]))
+            keep_only(("Which shape?", id1a), ("Plain question?", None))
+            self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (3, 3, False)))
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            self.assertEqual((episode(PANES["open-last"]), counts()), ("needs you", (3, 3, False)))
+            self.assertEqual((step(PANES["open"]), counts()), ("needs you", (4, 4, True)))
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (5, 5, True)))
+
+            # Crossing UI -> Stop on the same id does not repeat; a mixed chat notice does.
+            keep_only(("Which shape?", id1a))
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            stop = {"session": SEAT, "event": "Stop", "kind": "", "text": "", "at": self.now}
+            self.assertEqual((episode(COMPOSER, fact=stop), counts()), ("needs you", (5, 5, False)))
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", "Plain follow-up?")
+            self.assertEqual((step(COMPOSER, fact=stop), counts()), ("needs you", (6, 6, True)))
+
+            # Clearing prunes delivered ids; retry-delivered suppresses; a later new id alerts.
+            notify.clear(SEAT)
+            self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")),
+                             ("working", None))
+            id2, id3 = codex.question_id("call_2", 0), codex.question_id("call_3", 0)
+            keep_only(("Which port?", id2))
+            mode[0] = "pending"
+            episode(PANES["counting"])
+            mode[0] = "delivered"
+            self.now += 100000
+            notify.retry_pending(log=lambda _: None)
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (8, 7, False)))
+            self.assertEqual(step(PANES["worked-on"]), "working")
+            keep_only(("Which port?", id2), ("Which host?", id3))
+            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (9, 8, True)))
+
 
 if __name__ == "__main__":
     unittest.main()
