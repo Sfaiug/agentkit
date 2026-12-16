@@ -71,6 +71,11 @@ class ReviewersBesideWriters(Sandbox):
         self.assertEqual(self.pick(None, ["opus"], self.logs.append), ["opus", "fable"])
         self.assertEqual(self.logs, [])     # neither is left out of the pick returned
 
+    def test_without_writers_the_pick_puts_low_reviewers_with_more_left_first(self):
+        self.providers = meters(acme=96, beta=99)
+        unfiltered = self.pick(None)
+        self.assertEqual(unfiltered, ["opus", "fable", "astra"])
+
     def test_how_low_a_reviewer_runs_counts_before_lab(self):
         own_first = ["opus", "fable", "astra"]
         other_first = ["astra", "opus", "fable"]
