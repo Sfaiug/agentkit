@@ -286,6 +286,14 @@ def read(path):
         return {}
 
 
+def written(path):
+    """When `path` was last written, in nanoseconds, or None where it is not there."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def save(path, data):
     # A private atomic file also prevents overlapping readers from seeing a partial result.
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=path.name + ".",
@@ -311,24 +319,24 @@ def cached():
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = time.time()
         quota = state / f"{STEM}.json"
-        try:
-            # Its time before its bytes: a refusal recorded in between is dated older, never newer.
-            recorded_at = quota.stat().st_mtime
-        except OSError:
-            recorded_at = None
+        before = written(quota)
         meters = [m for m in read(quota).get("meters", []) if m.get("resets_at", 0) > now]
         if meters:
-            return result(meters, measured_at=recorded_at)
+            # Dated by the record these meters came from, so one rewritten meanwhile has no age.
+            stable = before is not None and before == written(quota)
+            return result(meters, measured_at=before / 10**9 if stable else None)
         data = read(cache)
         if (0 <= now - data.get("fetched_at", 0) < CACHE_TTL
                 and isinstance(data.get("meters"), list)):
-            data.pop("fetched_at")
+            # Dated from its request's start, or where it was saved without one, from its save.
+            fetched = data.pop("fetched_at")
+            data["measured_at"] = data.pop("started_at", fetched)
             return data
         save(cache, result(error="Muse usage probe did not complete within its budget"))
+        data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        data = {**fresh(), "measured_at": now}
-        save(cache, data)
-        return data
+        save(cache, {**data, "started_at": now})
+        return {**data, "measured_at": now}
 
 
 if __name__ == "__main__":

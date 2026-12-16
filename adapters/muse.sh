@@ -359,17 +359,21 @@ usage)
   if [ -s "$QUOTA" ] &&
      jq -e --argjson now "$now" '[.meters[]? | select((.resets_at // 0) > $now)] | length > 0' \
         "$QUOTA" >/dev/null 2>&1; then
-    mtime=$(stat -c %Y "$QUOTA" 2>/dev/null \
-      || stat -f %m "$QUOTA" 2>/dev/null || true)
-    case "$mtime" in ''|*[!0-9]*) mtime="";; esac
-    if [ -n "$mtime" ] && jq -e --argjson now "$now" --argjson age "$((now - mtime))" \
+    written() { stat -c %.9Y "$QUOTA" 2>/dev/null || stat -f %Fm "$QUOTA" 2>/dev/null || true; }
+    mtime=$(written)
+    case "$mtime" in ''|*[!0-9.]*) mtime="";; esac
+    if [ -n "$mtime" ] && jq -e --argjson now "$now" --argjson age "$((now - ${mtime%.*}))" \
         '[.meters[]? | select((.resets_at // 0) > $now and (.window_secs // 0) > $age)] | length > 0' \
         "$QUOTA" >/dev/null 2>&1; then
-      # Its time, taken before these bytes: a refusal recorded in between is dated older, never
-      # newer, and no date the turn wrote into its report stands.
-      jq -c --argjson now "$now" --argjson age "$((now - mtime))" --argjson at "$mtime" \
+      answer=$(jq -c --argjson now "$now" --argjson age "$((now - ${mtime%.*}))" \
         '.meters |= map(select((.resets_at // 0) > $now and (.window_secs // 0) > $age))
-         | .measured_at = $at' "$QUOTA"
+         | del(.measured_at)' "$QUOTA")
+      # Dated by the record these bytes came from, so one rewritten meanwhile has no age, and
+      # no date the turn wrote into its report stands.
+      if [ "$(written)" = "$mtime" ]; then
+        answer=$(jq -c --argjson at "$mtime" '.measured_at = $at' <<<"$answer")
+      fi
+      printf '%s\n' "$answer"
       exit 0
     fi
     # Past its window the record would be read straight back by the probe helper below,

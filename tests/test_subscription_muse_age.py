@@ -64,8 +64,10 @@ class MuseAge(Sandbox):
             again = clock.return_value = finished + muse_usage.CACHE_TTL
             self.assertEqual(muse_usage.cached(), {**answer, "measured_at": again})
             self.assertEqual(connection.return_value.request.call_count, 2)
-            # The replacement's identical reading, now cached, cannot redate the earlier hit.
+            # The replacement's identical reading, now cached, cannot redate the earlier hit ...
             self.assertEqual(self.measured(hit), started)
+            # ... nor date the same reading where its answer does not say when it was read.
+            self.assertIsNone(self.measured({k: v for k, v in hit.items() if k != "measured_at"}))
         self.assertNotIn("fetched_at", answer)
         self.assertEqual(answer["plan"], "High Usage")
         return answer
@@ -80,29 +82,38 @@ class MuseAge(Sandbox):
         self.assertEqual(hit["meters"], [])
         self.assertEqual(hit["error"], "unknown: subscription frame carried no meters")
 
-    def test_a_quota_record_is_dated_by_its_time_before_its_bytes(self):
+    def test_a_quota_record_is_dated_only_by_the_record_it_was_read_from(self):
         quota = config.STATE / "usage-meta.second.json"
         spent = [{"name": "quota", "used": 100, "resets_at": time.time() + 3600,
                   "window_secs": 18000}]
-
+        newer = [{**spent[0], "resets_at": spent[0]["resets_at"] + 100}]
         read = muse_usage.read
 
         def record(meters, when):
             quota.write_text(json.dumps({"meters": meters}))
             os.utime(quota, (when, when))
 
-        def replaced_after_read(path):
-            data = read(path)
-            if path == quota:
-                record([{**spent[0], "resets_at": spent[0]["resets_at"] + 100}], 9010)
-            return data
-
-        record(spent, 9000)
-        with patch.object(muse_usage, "read", side_effect=replaced_after_read):
-            answer = muse_usage.cached()
-        self.assertEqual((answer["meters"], self.measured(answer)), (spent, 9000))
+        record(spent, 9000.25)
+        answer = muse_usage.cached()
+        self.assertEqual((answer["meters"], self.measured(answer)), (spent, 9000.25))
         # An answer that does not say when it was read has no age, whatever files hold.
         self.assertIsNone(self.measured({"meters": spent, "error": None}))
+        # A refusal recorded while the record is read leaves either version's meters undated.
+        for first, read_meters in ((True, newer), (False, spent)):
+            with self.subTest(replaced_before_read=first):
+                record(spent, 9000)
+
+                def rewritten(path):
+                    if path == quota and first:
+                        record(newer, 9010)
+                    data = read(path)
+                    if path == quota and not first:
+                        record(newer, 9010)
+                    return data
+
+                with patch.object(muse_usage, "read", side_effect=rewritten):
+                    answer = muse_usage.cached()
+                self.assertEqual((answer["meters"], self.measured(answer)), (read_meters, None))
 
 
 if __name__ == "__main__":

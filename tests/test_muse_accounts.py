@@ -258,15 +258,16 @@ class MuseAccounts(unittest.TestCase):
         self.configure()
         spent = self.meters(100)
         record = config.STATE / "usage-meta.json"
-        record.write_text(json.dumps(spent))
-        os.utime(record, (time.time() - 30,) * 2)
-        stamp = time.time() - 900
+        record.write_text(json.dumps({**spent, "measured_at": 1}))
+        recorded = int(time.time()) - 29.5
+        os.utime(record, (recorded, recorded))
+        stamp = time.time() - 60
         (config.STATE / "usage-meta-probe.json").write_text(
             json.dumps({"provider": "meta", "error": None, "fetched_at": time.time(),
-                        "measured_at": time.time(), **self.meters(50)}))
+                        **self.meters(50)}))
         (config.STATE / "usage-meta.second-probe.json").write_text(
-            json.dumps({"provider": "meta", "error": None, "fetched_at": time.time() - 60,
-                        "measured_at": stamp, **self.meters(30)}))
+            json.dumps({"provider": "meta", "error": None, "fetched_at": stamp,
+                        **self.meters(30)}))
         proc = self.adapter("usage", account="second")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
@@ -276,9 +277,9 @@ class MuseAccounts(unittest.TestCase):
         proc = self.adapter("usage", account="third")
         self.assertEqual(json.loads(proc.stdout)["error"],
                          "unknown: not logged in: Muse auth file is missing")
-        # the usual login reads today's record, dated by that record
+        # the usual login reads today's record, dated by that record's own time alone
         self.assertEqual(json.loads(self.adapter("usage").stdout),
-                         {**spent, "measured_at": int(record.stat().st_mtime)})
+                         {**spent, "measured_at": recorded})
         self.assertEqual(self.calls(), [])
 
         # and `ak usage` rows: the usual login's refusal is its own row's, so the turn moves on
