@@ -1557,7 +1557,7 @@ def save(cfg, defaults=None):
         if isinstance(defaults, dict) and field in defaults:
             marks = _effective(dict(defaults), offered(cfg), "[defaults]")
             previous = held
-            if held is None and home is not None:
+            if held is None and home is not None and role_choices.has_choices(defaults):
                 # A first save may be repairing an unrelated setting that load() refuses.
                 try:
                     _, source = _with_models(home)

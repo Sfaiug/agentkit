@@ -106,18 +106,29 @@ def _check_new(cfg, marks, role, name, levels, prior, path):
                                    f"expected one of {', '.join(allowed)}")
 
 
+def has_choices(record):
+    return any(_table(record, role) for role in config.ROLE_EFFORTS)
+
+
+def _bindings(cfg):
+    bindings = {}
+    for name in config.offered(cfg):
+        try:
+            entry = config.model(cfg, name)
+        except config.Error:
+            continue
+        # model_id also returns None for malformed ids, which cannot stand for the harness default.
+        if isinstance(entry["model"], str):
+            bindings[name] = entry["provider"], entry["harness"], config.model_id(entry)
+    return bindings
+
+
 def inherited(source, cfg):
     """Previous choices for keys that still run the same model on a first personal save."""
-    models = source.get("models")
-    if not isinstance(models, dict):
+    if not all(isinstance(source.get(key), dict) for key in ("models", "providers")):
         return None
-    same = set()
-    for name, entry in config.model_entries(cfg).items():
-        old = models.get(name)
-        if (isinstance(old, dict) and config.model_id(old) == config.model_id(entry)
-                and all(isinstance(old.get(key), str) and old[key] == entry.get(key)
-                        for key in ("provider", "harness"))):
-            same.add(name)
+    old = _bindings(source)
+    same = {name for name, binding in _bindings(cfg).items() if old.get(name) == binding}
     defaults = source.get("defaults")
     return {FIELD: {role: {name: levels for name, levels in _table(defaults, role).items() if name in same}
                     for role in config.ROLE_EFFORTS}}

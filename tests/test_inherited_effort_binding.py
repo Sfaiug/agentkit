@@ -29,12 +29,12 @@ class InheritedEfforts(Sandbox):
         for harness in ("echo", "other"):
             kept = config._kept(harness) / f"{config.DEFAULT_ACCOUNT}.json"
             kept.parent.mkdir(parents=True, exist_ok=True)
-            kept.write_text(json.dumps({"models": [{"id": f"acme-{name}", "efforts": efforts}
-                                                   for name in "abc"]}))
+            ids = ("acme-a", "acme-b", "acme-c", config.DEFAULT_MODEL)
+            kept.write_text(json.dumps({"models": [{"id": model, "efforts": efforts} for model in ids]}))
 
-    def refused(self, cfg, word="xhigh"):
+    def refused(self, cfg, message=r"\.a: unknown effort 'xhigh'"):
         before = self.home.read_bytes() if self.home.exists() else None
-        with self.assertRaisesRegex(config.Error, rf"\.a: unknown effort '{word}'"):
+        with self.assertRaisesRegex(config.Error, message):
             config.save(cfg)
         self.assertEqual(self.home.read_bytes() if self.home.exists() else None, before)
 
@@ -60,6 +60,36 @@ class InheritedEfforts(Sandbox):
         with patch.object(config, "catalog_held", side_effect=AssertionError):
             config.save(cfg)
         self.assertEqual(config.load()["defaults"][FIELD], self.defaults[FIELD])
+
+    def test_only_complete_models_can_share_accepted_words(self):
+        valid = dict(self.cfg["models"]["a"], model=config.DEFAULT_MODEL)
+        no_model = {k: v for k, v in valid.items() if k != "model"}
+        no_effort = {k: v for k, v in valid.items() if k != "effort"}
+        for old, new, error in (
+                (no_model, valid, "unknown effort 'xhigh'"),
+                (dict(valid, model=42), valid, "unknown effort 'xhigh'"),
+                (no_effort, valid, "unknown effort 'xhigh'"),
+                (valid, no_model, "missing 'model'"),
+                (valid, no_effort, "missing 'effort'")):
+            with self.subTest(old=old, new=new):
+                self.home.write_text("max_runs = 3\n")
+                self.cfg["models"]["a"] = old
+                self.shipped.write_text(config.dump(self.cfg))
+                cfg = config.load()
+                cfg["models"]["a"] = new
+                self.refused(cfg, error)
+
+    def test_empty_choices_need_no_extra_reads(self):
+        reads = []
+        for choices in ({}, {FIELD: {}}, {FIELD: {"executor": {}}}):
+            self.home.write_text("max_runs = 3\n")
+            cfg = config.load()
+            cfg["defaults"] = {"workers": ["a"], **choices}
+            with patch.object(config, "_read_toml", wraps=config._read_toml) as read:
+                config.save(cfg)
+            reads.append(sum(call.args == (self.shipped,) for call in read.call_args_list))
+            self.assertNotIn(FIELD, config.load()["defaults"])
+        self.assertEqual(reads, [reads[0]] * 3)
 
     def test_repair_does_not_need_a_valid_previous_config(self):
         cfg = config.load()
@@ -106,14 +136,14 @@ class InheritedEfforts(Sandbox):
         self.refused(cfg)
         del cfg["defaults"][FIELD]["reviewer"]
         cfg["defaults"][FIELD]["executor"]["a"].append("xhgih")
-        self.refused(cfg, "xhgih")
+        self.refused(cfg, "unknown effort 'xhgih'")
 
     def test_unsaved_choices_have_no_history(self):
         del self.defaults[FIELD]
         self.shipped.write_text(config.dump(self.cfg))
         cfg = config.load()
         cfg["defaults"][FIELD] = {"executor": {"a": ["high", "xhgih"]}}
-        self.refused(cfg, "xhgih")
+        self.refused(cfg, "unknown effort 'xhgih'")
         self.listed(self.pair)
         cfg["defaults"][FIELD]["executor"]["a"] = self.pair
         config.save(cfg)
