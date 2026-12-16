@@ -50,7 +50,10 @@ NEVER = (("acme-off", False, "linux", 1), ("acme-mac", True, "macOS", 1),
          ("acme-pal", True, "linux", 2), ("acme-known", True, "linux", 1))
 # The owner's ssh config: the alias config.toml names, and the owner's own key for every host.
 CONFIG = f"Host acme-known\n  HostName acme-known.{NET}\nHost *\n  IdentityFile {{own}}\n"
-LINE = re.compile(r"^ *curl -fsSL (?:--proto '=https' )?\S+ \| sudo bash -s -- '([^']+)' tailscale$", re.M)
+LINE = re.compile(
+    r"^ *\(s=\$\(curl -fsSL (?:--proto '=https' )?\S+\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\) *$",
+    re.M,
+)
 ADD = "+ add a machine"
 WORDS = ("Run this on a new Linux machine or Mac, then type above the address it prints, or for a "
          "Linux machine on your Tailscale network just press Enter and ak finds it:")
