@@ -202,9 +202,11 @@ usage)
   case $rc in 1) err "cannot create header file in $TMPD" ;;
               2) err "$AUTH has no tokens.access_token/account_id" ;; esac
   body=$(get "$API/usage")
+  rc=$?
   rm -f -- "$HF"
   code=${body##*$'\n'}; body=${body%$'\n'*}
   [ "$code" = 200 ] || err "HTTP ${code:-000} from chatgpt.com/backend-api/wham/usage$(expired "$code")"
+  [ "$rc" -eq 0 ] || err "curl exit $rc from chatgpt.com/backend-api/wham/usage"
   jq -c '{provider:"openai", error:null, meters:[
       {name:"primary_window",   w:.rate_limit.primary_window},
       {name:"secondary_window", w:.rate_limit.secondary_window} ]

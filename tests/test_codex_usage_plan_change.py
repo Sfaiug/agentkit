@@ -21,6 +21,7 @@ FAKE_CURL = (
     'printf "1\\n" >>"$HOME/curl-calls"\n'
     'cat "$HOME/usage"\n'
     'printf "\\n%s" "$(cat "$HOME/http-code")"\n'
+    'exit "$(cat "$HOME/curl-exit")"\n'
 )
 
 
@@ -31,11 +32,13 @@ class PlanChange(unittest.TestCase):
         home.write(".codex-second/auth.json", {"tokens": {"access_token": "dummy",
                                                           "account_id": "acme"}})
         home.write("http-code", "200")
+        home.write("curl-exit", "0")
         home.fake("curl", FAKE_CURL)
         return home
 
-    def _run_usage(self, home, body, *, http_code="200"):
+    def _run_usage(self, home, body, *, http_code="200", curl_exit=0):
         home.write("http-code", str(http_code))
+        home.write("curl-exit", str(curl_exit))
         home.write("usage", body)
         (home.path / "curl-calls").unlink(missing_ok=True)
         done = home.run("bash", str(REPO / "adapters/codex.sh"), "usage",
@@ -46,16 +49,18 @@ class PlanChange(unittest.TestCase):
 
     def test_usage_names_the_current_tier_only_when_reported(self):
         home = self._usage_home()
+        meter = {"primary_window": {"used_percent": 42, "reset_at": 4102444800}}
         named = ("plus", "promax", "prolite", "free", "free_workspace", "new_tier")
         ignored = (OMITTED, 1, True, False, [], {}, "", "  ", "unknown", "bad tier", "pro\n", "Plus")
         for tier in (*named, None, *ignored):
             with self.subTest(tier=tier):
                 extra = {} if tier is OMITTED else {"plan_type": tier}
-                data = self._run_usage(home, {**extra, "rate_limit": METERS, "credits": CREDITS})
+                data = self._run_usage(home, {**extra, "rate_limit": meter})
                 self.assertIsNone(data["error"])
-                self.assertEqual([(m["name"], m["used"], m["window_secs"]) for m in data["meters"]],
-                                 [("primary_window", 42, 18000), ("secondary_window", 17, 604800)])
-                self.assertEqual(data["credits"], 12.5)
+                self.assertEqual(data["meters"], [{"name": "primary_window", "used": 42,
+                                                   "resets_at": 4102444800,
+                                                   "window_secs": 604800}])
+                self.assertNotIn("credits", data)
                 if tier in named:
                     self.assertEqual(data.get("plan"), tier)
                 elif tier is None:
@@ -71,19 +76,20 @@ class PlanChange(unittest.TestCase):
         cached["fetched_at"] = 1000
         self.assertEqual(cached["plan"], "promax")
 
-        for label, body, http_code in (
-            ("omitted", {"rate_limit": METERS, "credits": CREDITS}, "200"),
-            ("unknown", {"plan_type": "unknown", "rate_limit": METERS}, "200"),
-            ("invalid string", {"plan_type": "bad tier", "rate_limit": METERS}, "200"),
-            ("malformed type", {"plan_type": 123, "rate_limit": METERS}, "200"),
-            ("null body", "null", "200"),
-            ("http error", {"plan_type": None, "rate_limit": METERS}, "500"),
-            ("unparsable body", "{bad json", "200"),
+        for label, body, http_code, curl_exit in (
+            ("omitted", {"rate_limit": METERS, "credits": CREDITS}, "200", 0),
+            ("unknown", {"plan_type": "unknown", "rate_limit": METERS}, "200", 0),
+            ("invalid string", {"plan_type": "bad tier", "rate_limit": METERS}, "200", 0),
+            ("malformed type", {"plan_type": 123, "rate_limit": METERS}, "200", 0),
+            ("null body", "null", "200", 0),
+            ("http error", {"plan_type": None, "rate_limit": METERS}, "500", 0),
+            ("partial transfer", {"plan_type": None, "rate_limit": METERS}, "200", 18),
+            ("unparsable body", "{bad json", "200", 0),
         ):
             with self.subTest(case=label):
-                fresh = self._run_usage(home, body, http_code=http_code)
+                fresh = self._run_usage(home, body, http_code=http_code, curl_exit=curl_exit)
                 self.assertNotIn("plan", fresh)
-                if label in ("http error", "unparsable body"):
+                if label in ("http error", "partial transfer", "unparsable body"):
                     self.assertTrue(fresh["error"])
                     self.assertEqual(fresh["meters"], [])
                 kept = usage._kept(cached, fresh, 1060)
