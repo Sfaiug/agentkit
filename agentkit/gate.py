@@ -1971,7 +1971,7 @@ class _SuiteMeasure:
         self.peak = self.baseline
         # a cap is the whole cgroup's, whoever else it holds
         self.cgroup = host.cgroup_path(relative) if (relative := host.process_cgroup()) else None
-        self.ooms = self.oom()
+        self.ooms, self.kills = self.oom(), self.oom("oom_kill")
         self.mem_mb = 0   # what `save` recorded
         self.lock = threading.Lock()
         self.started = time.monotonic()
@@ -1980,6 +1980,11 @@ class _SuiteMeasure:
         """How often this process's cgroup ran out of memory, or with `oom_kill` how many of
         its processes the kernel killed for it (`host.memory_events`)."""
         return host.memory_events(self.cgroup).get(event, 0) if self.cgroup is not None else 0
+
+    def short(self):
+        """Whether this process's cgroup ran out of memory, or the kernel killed in it for
+        memory, since this measure began."""
+        return self.oom() > self.ooms or self.oom("oom_kill") > self.kills
 
     def starved(self, code, kills):
         """Whether `code` is a SIGKILL while the kernel killed in this cgroup for memory more
@@ -2523,9 +2528,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # landing check cannot pass and no piece waiting starts, its confirmed
                         # tests kept whatever stops its later goes; a round's check runs them
                         # all, for its fixer to see every failure.  Not once the suite's cgroup
-                        # ran out of memory: a runner may name a test the kernel killed.
+                        # ran short of memory, as a runner may name a test the kernel killed,
+                        # nor once cancelled, asked last.
                         if (blamed and result and result[0] and ran_to_end(result[0])
-                                and not cancel.is_set() and measure.oom() <= measure.ooms):
+                                and not measure.short() and not cancel.is_set()):
                             if confirmed is not None:
                                 confirmed[shard] = result[3]
                             pieces_left.stop()

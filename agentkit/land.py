@@ -957,7 +957,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     anything else has them all `excused`; that red, or one `short`, is `interrupted` where a piece
     its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
     none: what the checks found then may be the host's, so it gets no `parts`, no later pass
-    keeps it and the bare tip answers it afresh (`_check_members`)."""
+    keeps it and the bare tip answers it afresh (`_check_members`).  So is a red its tests
+    confirmed alone beside a piece killed confirming none where the check, sure of that red,
+    started no more pieces, which left no exit (`gate.run_suite`'s `blamed`)."""
     from . import gate
     if ok or not marks:
         return {}
@@ -976,10 +978,11 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if not reds and any(code != 0 for code in codes.values()):
             landed += [test for tests in named.values() for test in tests]
             continue
+        killed = any(code is None and not named.get(share) for share, code in codes.items())
+        stopped = reds and own[reds[0]] and len(codes) < int(reds[0].split("/")[1])
         cut = {"interrupted": True} if over and any(
             not named.get(share) and not gate.ran_to_end(code) for share, code in codes.items()
-        ) else {}
-        killed = any(code is None and not named.get(share) for share, code in codes.items())
+        ) or killed and stopped else {}
         piece = reds[0] if reds and (not killed or cut and own[reds[0]]) else ""
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
             return {"command": cmd, "piece": piece, "short": True, **cut}

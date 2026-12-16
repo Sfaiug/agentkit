@@ -8,7 +8,6 @@ from contextlib import ExitStack
 import errno
 import fcntl
 from io import BytesIO
-import itertools
 import json
 import os
 from pathlib import Path
@@ -22,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, host, orch, prompts, roundloop, worker
+from agentkit import config, gate, gitcall, host, land, orch, prompts, roundloop, worker
 from agentkit import record
 from test_red_target import make_loop, make_repos
 
@@ -404,11 +403,17 @@ class SuitePieces(unittest.TestCase):
         # beside the target's own known red, failing again here, no early go runs
         code, text = self.local_split(known=["a"], blamed=True)
         self.assertEqual((code, self.confirmed, self.calls[2]), (1, {"1/4": ["a"]}, "3/4"), text)
-        # nor stops its siblings once the suite's cgroup ran out of memory
-        ran_out = itertools.chain([0], itertools.repeat(1))     # past the suite's start
-        with patch.object(gate._SuiteMeasure, "oom", side_effect=ran_out):
-            code, text = self.local_split(blamed=True)
-        self.assertEqual((code, self.confirmed, self.calls[2]), (1, {"1/4": ["a"]}, "alone"), text)
+        # nor stops its siblings once the suite's cgroup ran out of memory or killed for it
+        for event in ("oom", "oom_kill"):
+            reads = []
+
+            def oom(_measure, kind="oom", event=event, reads=reads):
+                reads.append(kind)
+                return int(kind == event and len(reads) > 2)     # 0 as the suite starts
+            with self.subTest(event=event), patch.object(gate._SuiteMeasure, "oom", oom):
+                code, text = self.local_split(blamed=True)
+                self.assertEqual((code, self.confirmed, self.calls[2]),
+                                 (1, {"1/4": ["a"]}, "alone"), text)
 
     def test_a_landing_check_keeps_the_red_that_started_no_more_pieces_past_a_later_stop(self):
         # 2/4 hits the ceiling once 1/4's early go, failing again alone, started no more pieces:
@@ -447,6 +452,10 @@ class SuitePieces(unittest.TestCase):
                 pieces=pieces, confirmed=confirmed, blamed=True)
         self.assertEqual((code, killed, sorted(started)), (1, True, ["1/4", "2/4", "alone"]))
         self.assertEqual((pieces, confirmed), ({"1/4": 1, "2/4": None}, {"1/4": ["a"]}))
+        # cut off beside it, that red still hands the target's tip its test
+        self.assertEqual(land.red_part([SUITE], [code], {SUITE: pieces}, {SUITE: confirmed}, SUITE,
+                                       False), {"command": SUITE, "piece": "1/4", "tests": ["a"],
+                                                "interrupted": True})
         self.assertIn("not started, AK_SHARD=1/4's failed tests having failed again alone: "
                       "AK_SHARD=3/4 AK_SHARD=4/4", text)
 
