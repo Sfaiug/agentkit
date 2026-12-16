@@ -1682,6 +1682,26 @@ def get(run_id):
         return None
 
 
+def task_files(run_ids):
+    """Each available build-side path list for the selected runs."""
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            # Decode per row so even invalid UTF-8 cannot lose the next run's list.
+            for run, raw in db.execute(
+                    "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
+                    f"WHERE run_id IN ({','.join('?' * len(run_ids))}) "
+                    "AND typeof(task_files)='text'", tuple(run_ids)):
+                try:
+                    paths = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(paths, list) and all(
+                        isinstance(p, str) and p and "\0" not in p for p in paths):
+                    yield run, paths
+    except (OSError, sqlite3.Error):
+        return
+
+
 def running():
     """The ids of the rows still marked running, none where the database cannot answer."""
     try:

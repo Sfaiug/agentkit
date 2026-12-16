@@ -25,6 +25,7 @@ import itertools
 import json
 import locale
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -54,16 +55,24 @@ ASK = """\
   on the same commit of the same project show the work was verified together.
   `live_at` is when ak confirmed the run live, in Unix seconds. A merge alone cannot prove
   a change is live. An unknown `live_at` proves neither success nor failure.
+- overlap.jsonl: one shared path and its runs per line, within a repository across distinct
+  PRs and merge commits. History's `task_files` lists are partial build-side observations.
+  They can come from an earlier head, even before a rebase, and differ from what merged.
+  Use overlap as a hint to inspect. Neither overlap nor its absence proves a gap or
+  shows the work is complete.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
 
 Read each message of the owner's where it stands in the conversation: a "yes" or "the second
-one" takes what the seat proposed just before. A gap is something the owner asked to be built or
-changed that no done plan line and no merged run delivered; a screen the owner will see that the
-work changed and no picture shows, quoting the ask that changed it; or a question or a request to
-explain that no reply of the seat's answered. Only the owner can drop or revise an ask.
-A later revision replaces the earlier ask.
+one" takes what the seat proposed just before. Only the owner can drop or revise an ask.
+A later revision replaces the earlier ask. Assess the combined outcome of done plan lines
+and merged runs against the latest request. Look for later changes that undid work the
+owner still wants.
+
+Report a gap when the combined work leaves a requested change missing, when the work changed
+a screen the owner will see and no picture shows it (quote the ask that changed it), or when
+the seat never answered a question or a request for an explanation.
 
 Hand in each gap separately, even when one quote covers several requests. Use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
@@ -345,6 +354,31 @@ def run_field(value):
     return value
 
 
+def overlaps(runs):
+    """Each listed run shares the path with a different PR at a different merge commit."""
+    merged = {}
+    for run, state in runs.items():
+        key = transitions.pr_key(state.get("pr"))
+        sha = (record.merge_sha(state) or "").lower()
+        if (state.get("merged") is True and key and sha.strip("0")
+                and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)):
+            merged[run] = ("/".join(key[:2]), key[2], sha)
+    if len(merged) < 2:
+        return ""
+    shared = {}
+    for run, paths in history.task_files(merged):
+        repo, pr, sha = merged[run]
+        for path in paths:
+            shared.setdefault((repo, path), {})[run] = (pr, sha)
+    lines = []
+    for (repo, path), edits in sorted(shared.items()):
+        names = sorted(run for run, (pr, sha) in edits.items()
+                       if any(p != pr and s != sha for p, s in edits.values()))
+        if names:
+            lines.append(json.dumps({"repo": repo, "path": path, "runs": names}) + "\n")
+    return "".join(lines)
+
+
 def gaps(cfg, name, launch):
     """The findings that quote the owner, the checker and the fingerprint of what it read.
     Only a check that found no gap counts towards a done (`keep`)."""
@@ -387,10 +421,12 @@ def gaps(cfg, name, launch):
             # the run or the seat holds no time, nothing proves that, so the run stays.
             created = launch.get("created") if isinstance(launch, dict) else None
             dated = type(created) in (int, float)
+            runs = {}
             for directory, state in record.runs():
                 launched = transitions.launched_at(state)
                 if (transitions.launched_session(state) == name
                         and not (dated and launched is not None and launched < created)):
+                    runs[directory.name] = state
                     task = directory / "task.md"
                     files[f"runs/{directory.name}.md"] = (
                         f"title: {state.get('title')}\nstate: {state.get('state')}\n"
@@ -401,6 +437,7 @@ def gaps(cfg, name, launch):
                         f"live_at: {state.get('live_at') or 'unknown'}\n"
                         f"PR: {state.get('pr') or 'none'}\n\n"
                         + (task.read_text(errors="replace") if task.is_file() else ""))
+            files["overlap.jsonl"] = overlaps(runs)
             for relative, text in files.items():
                 (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
                 (workspace / relative).write_bytes(text if isinstance(text, bytes)
