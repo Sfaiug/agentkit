@@ -14,7 +14,7 @@ from agentkit import config, gitcall, update, versions
 
 class StrictSuiteKey(LiveRuns):
     def test_inherited_git_directories_cannot_answer_for_another_checkout(self):
-        other = self.root / "other" / self.repo.name
+        other = self.root / os.fsdecode(b"caf\xc3\xa9\r") / self.repo.name
         linked = self.root / "linked"
         self.git(self.root, "clone", "-q", self.repo, other)
         self.git(other, "worktree", "add", "-q", "--detach", linked)
@@ -72,6 +72,19 @@ class StrictSuiteKey(LiveRuns):
         with self.assertRaises(config.Error):
             gitcall.repository_ids(nested, strict=True)
 
+    def test_a_mirror_under_dot_git_has_no_checkout(self):
+        backup = self.root / "backup"
+        self.git(self.root, "clone", "--mirror", "-q", self.repo, backup / ".git")
+        with self.assertRaises(config.Error):
+            gitcall.repository_ids(backup, strict=True)
+
+    def test_a_tag_named_head_cannot_stand_in_for_an_unborn_branch(self):
+        self.git(self.repo, "tag", "HEAD")
+        self.assertEqual(gitcall.repository_ids(self.repo, strict=True), gitcall.repository_ids(self.repo))
+        self.git(self.repo, "switch", "--orphan", "rewrite")
+        with self.assertRaises(config.Error):
+            gitcall.repository_ids(self.repo, strict=True)
+
     def test_an_explicit_key_cannot_rescue_a_broken_head(self):
         partial = self.root / "partial"
         self.git(self.root, "init", "-q", partial)
@@ -81,8 +94,15 @@ class StrictSuiteKey(LiveRuns):
         head = partial / ".git" / "HEAD"
         head.write_text(self.base + "\n")     # available only by fetching
         self.assertEqual(gitcall.repository_ids(partial), ("a" * 12, "a" * 12))
-        with self.assertRaises(config.Error):
+        popen = subprocess.Popen
+
+        def older_git(*args, env, **kw):
+            env.pop("GIT_NO_LAZY_FETCH", None)     # ignored by older Git
+            return popen(*args, env=env, **kw)
+
+        with patch.object(subprocess, "Popen", older_git), self.assertRaises(config.Error):
             gitcall.repository_ids(partial, strict=True)
+        self.assertFalse(any((partial / ".git/objects/pack").iterdir()))
         head.unlink()
         with self.assertRaises(config.Error):
             gitcall.repository_ids(partial, strict=True)
@@ -102,8 +122,10 @@ class StrictSuiteKey(LiveRuns):
             return (code, "", "failed") if cmd[-1] == name else call(cmd, **kw)
 
         for name, code, fallback in (("ak.repository", 128, default),
+                                     ("ak.repository", 1, default),
+                                     ("ak.suiteRepository", 1, ("a" * 12, "a" * 12)),
                                      ("ak.suiteRepository", None, ("a" * 12, "a" * 12))):
-            with self.subTest(name=name), patch.object(gitcall, "tool_run", fail):
+            with self.subTest(name=name, code=code), patch.object(gitcall, "tool_run", fail):
                 self.assertEqual(gitcall.repository_ids(self.repo), fallback)
                 with self.assertRaises(config.Error):
                     gitcall.repository_ids(self.repo, strict=True)
