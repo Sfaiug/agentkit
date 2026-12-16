@@ -138,9 +138,9 @@ class SessionRostersTest(unittest.TestCase):
                              (["  . All (0)"], [("all",)], {0: (("all",), [(3, 11, 0)])}))
             ls2, _, targets2 = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": []}),
                                                                  ("b", {"orchestrator": "fable", "workers": []})]), ["a"], width=40)
-            self.assertEqual(([terminal.plain(ln, spaced=True) for ln in ls2], targets2),
-                             (["  - All (2)", "  - Fable high (2)  Only Fable", "    builds: none  reviews: none", "    # a  . b"],
-                              [("all",), ("group", ("model", "fable")), ("only", ("model", "fable")), ("session", "a"), ("session", "b")]))
+            self.assertEqual([terminal.plain(ln, spaced=True) for ln in ls2],
+                             ["  - All (2)", "  - Fable high (2)  Only Fable", "    builds: none  reviews: none", "    # a  . b"])
+            self.assertEqual(targets2, [("all",), ("group", ("model", "fable")), ("only", ("model", "fable")), ("session", "a"), ("session", "b")])
         with patch.object(terminal, "colour_depth", return_value=24):
             lit_lines, lit_places, _ = session_rosters.render(
                 cfg, {"a": {"orchestrator": "fable", "workers": []}}, {"a"}, at=("only", ("model", "fable")), width=40)
