@@ -6,16 +6,22 @@ then by effective roster (running effort when it varies inside the group, plus
 marked builds and reviews via role_choices.marked).
 """
 
+import re
+
 from . import config, matrix, role_choices, terminal
 
 
 def _model_label(cfg, name):
-    # Use an explicit cfg label directly so in-memory renders skip manifest stats.
+    # Read only from cfg (no manifest I/O): explicit label, else spoken id in memory.
     entry = (cfg.get("models") or {}).get(name)
-    if isinstance(entry, dict) and isinstance(label := entry.get("label"), str) and (
-            clean := terminal.plain(label, spaced=True).strip()):
-        return clean
-    return terminal.plain(config.model_name(cfg, name), spaced=True).strip() or "-"
+    if isinstance(entry, dict):
+        label = entry.get("label")
+        text = label if isinstance(label, str) and label.strip() else (
+            config.spoken(re.sub(r"-[0-9]{8}$", "", model.rsplit("/", 1)[-1]), ())
+            if (model := config.model_id(entry)) is not None else name)
+        if clean := terminal.plain(text, spaced=True).strip():
+            return clean
+    return terminal.plain(name, spaced=True).strip() or "-"
 
 
 def _running_effort(cfg, record, model):
