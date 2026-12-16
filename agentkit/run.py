@@ -1350,6 +1350,9 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
                          # from the lander; a PR review's proof is its plan's lines
                          "base_proof": None if (opts or {}).get("--review-pr")
                                        else receipt.get("base_proof") or "owed"})
+        if match:
+            state["repo"] = str(repo) if repo else None
+            state["scratch"] = repo is None
         if job_id is not None:
             state["job_id"] = job_id
         if task_file is not None:
@@ -1496,7 +1499,8 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
         if taken:
             raise config.Error(taken)
         pr = opts.get("--review-pr")
-        checkout = (receipt_repo(receipt) if receipt and "scratch" in receipt
+        saved = {**(receipt or {}), **(run_record.read_state(run_dir) or {})}
+        checkout = (receipt_repo(saved) if "scratch" in saved
                     else launch_checkout(run_dir / "task.md", task_file, pr))
         numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:

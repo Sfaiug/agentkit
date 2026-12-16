@@ -142,6 +142,7 @@ class DeliveryProjectMatch(LiveRuns):
 
     def test_locked_claim_uses_current_source_and_saved_receipt(self):
         changing = self.write_task("changing.md", self.alpha)
+        alpha_other = self.o_md
         with patch.object(run, "check_seat_queue",
                           side_effect=lambda _: self.write_task("changing.md", self.beta)):
             self.assertEqual(run.main([str(changing), "--bg"]), 0)
@@ -150,9 +151,37 @@ class DeliveryProjectMatch(LiveRuns):
         self.assertEqual((st["plan_line"], st["repo"]), (self.b_line, str(self.beta)))
         self.assertIn(f"repo: {self.beta}", (run_dir / "task.md").read_text())
 
+        # Retargeting a repo alias after the locked claim cannot split repo from plan_line.
         self.clear()
-        stale = {changing.resolve(): self.a_line, self.o_md.resolve(): self.o_line}
-        step = jobs.read_job(self.make_job(changing, self.o_md, plan_lines=stale)[0])["tasks"][0]
+        alias, swapped = self.root / "current", self.root / "swapped"
+        alias.symlink_to(self.beta, target_is_directory=True)
+        aliased = self.write_task("aliased.md", alias)
+        real_capture = run.capture_launch
+
+        def retarget(*args, **kwargs):
+            result = real_capture(*args, **kwargs)
+            swapped.symlink_to(self.alpha, target_is_directory=True)
+            swapped.replace(alias)
+            return result
+
+        with chdir(self.alpha), patch.object(run, "capture_launch", side_effect=retarget):
+            self.assertEqual(run.main([str(aliased), "--bg"]), 0)
+        run_dir, = record.run_dirs()
+        st = record.read_state(run_dir)
+        self.assertEqual((st["plan_line"], st["repo"]), (self.b_line, str(self.beta)))
+
+        # Job launch: task switches Alpha -> Beta between CLI pre-check and job_create.
+        self.clear()
+        self.write_task("changing.md", self.alpha)
+        real_create = jobs.job_create
+
+        def switch_before_job(*args, **kwargs):
+            self.write_task("changing.md", self.beta)
+            return real_create(*args, **kwargs)
+
+        with patch.object(jobs, "job_create", side_effect=switch_before_job):
+            self.assertEqual(run.main([str(changing), str(alpha_other), "--in-order", "--bg"]), 0)
+        step = jobs.read_job(jobs.job_dirs()[0])["tasks"][0]
         self.assertEqual((step["plan_line"], step["repo"]), (self.b_line, str(self.beta)))
 
         for label, src, receipt, want in (
