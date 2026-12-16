@@ -1365,40 +1365,72 @@ def first_prompt(cmd):
     return cmd[:at], cmd[at:]
 
 
-def main(argv, launch=None):
-    if argv == ["capture"]:
-        try:
-            path = os.environ.get(CAPTURE_ENV)
-            if path:
-                capture(path, json.load(sys.stdin))
-        except ValueError:
-            pass
+def side(event):
+    """Is that hook's event a side conversation's?  Codex 0.177.4 names the rollout of each
+    thread it keeps (`transcript_path`), and none, as JSON null, for an ephemeral side chat
+    beside the seat's own: never a thread the seat owns (`proven`), it neither starts nor ends
+    the seat's turn, asks or answers it nothing, and is judged against no plan of its.  A payload
+    lacking the field, an older Codex's, is the seat's as ever."""
+    return isinstance(event, dict) and event.get("transcript_path", "") is None
+
+
+def hook(verb, payload):
+    """Every hook a seat's Codex runs comes in here, `payload` its event, and a side
+    conversation's goes no further (`side`).  `capture` keeps the launch's first thread,
+    `state` writes the event down (hooks/seat-state.sh), `stop` hands a Stop on to that and to
+    the end-of-turn rule, `ask` lets a question up (`ask`) and `answered` a call's end that
+    ends one (`answered`)."""
+    try:
+        event = json.loads(payload)
+    except ValueError:
+        event = None
+    if side(event):
         return 0
-    if argv == ["ask"]:
-        payload = sys.stdin.read()
-        try:
-            answer = ask(json.loads(payload))
-        except ValueError:
-            answer = None
+
+    def run(script=SEAT_STATE, **out):
+        # as if Codex ran the script itself: it, and the look it leaves running, hold what the
+        # hook was handed, so whoever ran the hook can wait for them
+        subprocess.run(["bash", str(config.REPO / script)], input=payload, text=True,
+                       close_fds=False, **out)
+    if verb == "capture" and os.environ.get(CAPTURE_ENV):
+        capture(os.environ[CAPTURE_ENV], event)
+    elif verb == "ask":
+        answer = ask(event)
         if answer:
             print(json.dumps(answer))
         else:
             # the call goes up, so the seat asks: written down only now, as a refused one asks
             # nothing; stdout is Codex's to read the decision from, and nothing else
-            try:
-                subprocess.run(["bash", str(config.REPO / SEAT_STATE)], input=payload, text=True,
-                               stdout=subprocess.DEVNULL)
-            except OSError:
-                pass
-        return 0
-    if argv == ["answered"]:
-        payload = sys.stdin.read()
+            with contextlib.suppress(OSError):
+                run(stdout=subprocess.DEVNULL)
+    elif verb == "answered":
+        with contextlib.suppress(OSError, config.Error):
+            if answered(event):
+                run()
+    elif verb == "stop":
+        # with the background work the seat holds (`in_flight`), read from its own app server,
+        # which runs this hook; where the server cannot say, as it came: unread work is no
+        # evidence of none
         try:
-            if answered(json.loads(payload)):
-                subprocess.run(["bash", str(config.REPO / SEAT_STATE)], input=payload, text=True)
-        except (OSError, ValueError, config.Error):
+            with (Path(os.environ["CODEX_HOME"]) / "connection.json").open() as fh:
+                client = Client(json.load(fh)["socket"])
+            try:
+                payload = json.dumps({**event, "background_tasks": in_flight(
+                    client, event["session_id"])})
+            finally:
+                client.close()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
             pass
-        return 0
+        run()
+        run(STOP_RULE)
+    elif verb == "state":
+        run()
+    return 0
+
+
+def main(argv, launch=None):
+    if len(argv) == 1 and argv[0] in ("capture", "state", "stop", "ask", "answered"):
+        return hook(argv[0], sys.stdin.read())
     rulebook = None
     if argv[:1] == ["--rulebook"] and len(argv) > 1:
         rulebook, argv = argv[1], argv[2:]
@@ -1434,29 +1466,29 @@ def main(argv, launch=None):
         if "--dangerously-bypass-hook-trust" in help_text:
             # CLI overrides form their own hook layer; existing configured hooks still run.
             # The help flag is a capability check only: never bypass trust for other hooks.
-            hooks = {"SessionStart": [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "capture"]), HOOK_TIMEOUT)]}
+            # Each hook is one of this file's verbs (`hook`), where a side conversation's
+            # event stops before it is written down, asks or is judged.
+            def verb(word):
+                return shlex.join([sys.executable, str(config.REPO / "tools/codex-seat.py"), word])
+            hooks = {"SessionStart": [(verb("capture"), HOOK_TIMEOUT)]}
             # The same launch carries the seat-state hooks: the events 0.153.x emits that say
             # what this seat is doing.  They go here rather than into ~/.codex/config.toml
             # because that file is the user's.  What each event means is
             # adapters/codex.toml's to say; that script only writes down what arrived.  A Stop
             # reaches it and the end-of-turn rule, the one that decides, with the background
-            # work the seat holds added (tools/codex-seat.py `stop_hook`).
+            # work the seat holds added.
             # The script also rides SessionStart, where a compaction (0.160's `compact` source)
             # leaves the seat holding its launch's rulebook again (`orch.rulebook_compacted`).
-            seat = (shlex.join(["bash", str(config.REPO / SEAT_STATE)]), HOOK_TIMEOUT)
+            seat = (verb("state"), HOOK_TIMEOUT)
             hooks.update((event, [seat]) for event in SEAT_EVENTS)
             hooks["Interrupt"] = [(seat[0], 3)]
             hooks["SessionStart"].append(seat)
-            hooks["Stop"] = [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "stop"]), HOOK_TIMEOUT)]
+            hooks["Stop"] = [(verb("stop"), HOOK_TIMEOUT)]
             # The seat's question goes to its owner through ak (`ask`). A Plan-mode question
             # going up is written down by it, once it lets the call through, and a call's end
             # only while the seat's record holds a question (`answered`).
-            hooks["PreToolUse"] = [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "ask"]), HOOK_TIMEOUT)]
-            hooks["PostToolUse"] = [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "answered"]), HOOK_TIMEOUT)]
+            hooks["PreToolUse"] = [(verb("ask"), HOOK_TIMEOUT)]
+            hooks["PostToolUse"] = [(verb("answered"), HOOK_TIMEOUT)]
             matchers = {"PreToolUse": QUESTIONS}
             os.environ[CAPTURE_ENV] = receipt
             for event, handlers in hooks.items():

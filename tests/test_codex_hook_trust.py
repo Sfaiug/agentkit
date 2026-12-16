@@ -79,8 +79,12 @@ class HookTrust(unittest.TestCase):
         # a Stop goes through the one that hands it on with the background work in flight
         self.assertEqual(len(installed["Stop"]), 1)
         self.assertTrue(installed["Stop"][0][0].endswith("tools/codex-seat.py stop"))
-        # a compaction's SessionStart reaches the seat's hook (`orch.rulebook_compacted`)
-        self.assertIn("hooks/seat-state.sh", installed["SessionStart"][-1][0])
+        # every hook enters through the seat's tool, where a side chat's event stops
+        # (`codex.hook`); a compaction's SessionStart reaches the seat's state hook
+        # (`orch.rulebook_compacted`)
+        self.assertTrue(all(command.split()[-2].endswith("tools/codex-seat.py")
+                            for handlers in installed.values() for command, _ in handlers))
+        self.assertTrue(installed["SessionStart"][-1][0].endswith("tools/codex-seat.py state"))
         # the seat's question tools, and only they: the one that waits for nobody goes to its
         # owner through ak, the Plan-mode dialog's is written down as the seat asking, by the
         # same hook once it lets the call through
