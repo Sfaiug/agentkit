@@ -12,7 +12,12 @@ from fixtures.sandbox import Sandbox
 from agentkit import box, config, history, worker
 
 CHILD = (
-    "import hashlib, json, resource\n"
+    "import hashlib, json, os, resource, sys\n"
+    "if len(sys.argv) > 1:\n"
+    "    fd = int(sys.argv[1])\n"
+    "    while os.read(fd, 1):\n"
+    "        pass\n"
+    "    os.close(fd)\n"
     "before = resource.getrusage(resource.RUSAGE_SELF)\n"
     "hashlib.pbkdf2_hmac('sha256', b'ak', b'box', 200_000)\n"
     "after = resource.getrusage(resource.RUSAGE_SELF)\n"
@@ -21,7 +26,14 @@ CHILD = (
     "    'total_cpu': after.ru_utime + after.ru_stime,\n"
     "}), flush=True)\n"
 )
-ORPHAN = f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {CHILD!r}])\n"
+# Keep write_fd open until os._exit(0) so the child cannot finish before the parent dies, and
+# skip Popen.__del__ so the parent never polls or reaps its child before exiting.
+ORPHAN = (
+    "import os, subprocess, sys\n"
+    "read_fd, write_fd = os.pipe()\n"
+    f"proc = subprocess.Popen([sys.executable, '-c', {CHILD!r}, str(read_fd)], pass_fds=(read_fd,))\n"
+    "os._exit(0)\n"
+)
 REAPED = f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {CHILD!r}], check=True)\n"
 HEAD = "a" * 40
 
