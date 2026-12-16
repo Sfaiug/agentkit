@@ -4185,7 +4185,8 @@ def _your_runs(cfg, session, selected, held, scope, hub, recount_r, recount_w):
                 now, opened = team_over(cfg, local, held)
                 marked = opened    # each mark pressed here put back as last pressed, in order
                 for (role, *one), on in pressed.items():
-                    if bool(marked[role].get(tuple(one))) != on:
+                    # Selecting an orchestrator also clears its other opening marks.
+                    if role == "orchestrator" or bool(marked[role].get(tuple(one))) != on:
                         marked = own.flip(marked, role, own.model_row(one))
             if recount_r is not None:
                 with suppress(OSError):
