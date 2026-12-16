@@ -173,16 +173,35 @@ class DeliveryVerifiedClock(HealthAfterMerge):
                 self.assertEqual(self.probes.call_count, 1)
 
     def test_clock_jumping_back_never_records_live_earlier_than_start(self):
-        directory = self.merged(self.declare("probe"))
+        for mode in ("first", "watcher_delayed", "follower_delayed"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                if mode == "watcher_delayed":
+                    self.merged(self.declare("earlier-probe"))
+                name = "run-b" if mode == "watcher_delayed" else "run-a"
+                directory = self.merged(self.declare("passing-probe"), name=name, age=500)
+                expected = NOW if mode == "first" else NOW + 25
 
-        def jump_back(*_a, **_kw):
-            self.now -= 10
-            return True, ""
+                def probe(_repo, _sha, command, **_kw):
+                    self.now += 25 if command == "earlier-probe" else -10
+                    return True, ""
 
-        self.probes.side_effect = jump_back
-        self.tick(now=NOW)
-        self.assertEqual(record.read_state(directory)["live_at"], NOW)
-        self.assertEqual(history.get("run-a")["live_at"], NOW)
+                self.probes.side_effect = probe
+                if mode == "follower_delayed":
+                    with record.record(directory) as current:
+                        current["health"] = {"command": "passing-probe"}
+                    actual_sha = watch.after_merge_sha
+
+                    def delayed_sha(*args, **kwargs):
+                        self.now += 25
+                        return actual_sha(*args, **kwargs)
+
+                    with patch.object(watch, "after_merge_sha", side_effect=delayed_sha):
+                        self.assertEqual(watch.follow_live(directory), 0)
+                else:
+                    self.tick(now=NOW)
+                self.assertEqual(record.read_state(directory)["live_at"], expected)
+                self.assertEqual(history.get(name)["live_at"], expected)
 
 
 def load_tests(loader, tests, pattern):

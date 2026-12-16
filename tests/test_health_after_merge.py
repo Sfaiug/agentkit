@@ -548,9 +548,8 @@ class HealthAfterMerge(unittest.TestCase):
         with record.record(directory) as current:
             current["health"] = {"command": "exit 1"}
         self.probes.return_value = False, "deployment missing"
-        clock = Mock(wraps=watch.time)
-        clock.time.side_effect = [NOW, NOW, NOW + watch.AFTER_MERGE_WINDOW + 1]
-        clock.sleep.return_value = None
+        clock = Clock(lambda _seconds: setattr(self, "now", NOW + watch.AFTER_MERGE_WINDOW + 1))
+        clock.time = lambda: self.now
         with patch.object(watch, "time", clock):
             self.assertEqual(watch.follow_live(directory), 0)
         self.assertEqual(self.probes.call_count, 1)

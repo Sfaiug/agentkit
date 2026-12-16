@@ -9864,14 +9864,13 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 return "pending", None, None
             probe = (key, sha)
             if probe not in probes:
-                if "clock" not in probes:
-                    probes["clock"] = (time.time(), now)
-                started, epoch = probes["clock"]
+                began = time.time()
+                started, epoch = probes.setdefault("clock", (began, now))
                 probes[probe] = health_command(st["repo"], sha, command,
                                                checked=(run_dir, None, "health", sha))
                 if probes[probe][0]:
-                    # Stamp completion of the passing health proof, never earlier than start.
-                    probes[(*probe, "at")] = epoch + max(0, time.time() - started)
+                    # Stamp completion of the passing health proof, never earlier than its start.
+                    probes[(*probe, "at")] = epoch + max(0, began - started, time.time() - started)
             passed, output = probes[probe]
             deployed = st.get("deployed")
             if deployed:
