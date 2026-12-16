@@ -42,12 +42,16 @@ def receipt_path(job_dir):
     return Path(job_dir) / "job.json"
 
 
-def read_job(job_dir):
+def _read_receipt(path):
     try:
-        state = json.loads((Path(job_dir) / "job.json").read_text())
+        state = json.loads(path.read_text())
         return state if isinstance(state, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
+
+
+def read_job(job_dir):
+    return _read_receipt(receipt_path(job_dir))
 
 
 def read_jobs():
@@ -57,12 +61,8 @@ def read_jobs():
     found = []
     for entry in sorted(config.JOBS.iterdir()) if config.JOBS.exists() else []:
         path = receipt_path(entry) if entry.is_dir() else entry
-        if path.suffix != ".json":
-            continue
-        try:
-            found.append(json.loads(path.read_text()))
-        except (OSError, ValueError):
-            continue
+        if path.suffix == ".json" and (job := _read_receipt(path)) is not None:
+            found.append(job)
     return found
 
 

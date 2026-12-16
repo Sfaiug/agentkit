@@ -56,8 +56,8 @@ class WaitingToDeliverIsIdle(Sandbox):
                 (notify, "terminal_notice", {}), (notify, "post", {"side_effect": self._post})):
             self.stack.enter_context(patch.object(mod, attr, **kw))
 
-    def _post(self, payload, _files, _message, receipt):
-        self.posts.append(payload["content"])
+    def _post(self, _payload, _files, message, receipt):
+        self.posts.append(message)
         receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
         return 0
 
@@ -154,6 +154,17 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.pane = QUIET
         self.assertEqual(self.wait_tick()[0], [line])
         self.assertIsNone(watch.news_owed(SEAT, []))
+
+    def test_unreadable_job_does_not_hide_the_next_seats_question(self):
+        broken = config.JOBS / "old-job"
+        broken.mkdir()
+        job.receipt_path(broken).write_text('{"tasks":' + "[" * 10000 + "null" + "]" * 10000 + "}")
+        watch.seat_write(OTHER, state="at_prompt", authority="screen", began=9000)
+        watch.seat_write(SEAT, state="asking", authority="screen", began=9000,
+                         evidence="Allow this command?")
+        with patch.object(orch, "listing", return_value=[{"name": OTHER}, self.seat]):
+            notify.tick_cards()
+        self.assertEqual(self.posts, [f"Needs you · {SEAT}: Allow this command?"])
 
     def test_active_work_revive_retry_and_live_wait_stay_working(self):
         self.hook("Stop")
