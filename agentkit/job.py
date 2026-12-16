@@ -247,10 +247,14 @@ def _ours(path, *beside):
 
 
 def job_source(path):
-    """The task text and what it asks for, from one complete read."""
-    text = path.read_text()
-    meta, body, title = taskfile.parse_task(path, text)
-    return text, meta, title, taskfile.done_when(body, path)
+    try:
+        text = path.read_text()
+    except UnicodeDecodeError as exc:
+        raise config.Error(f"{path}: {exc}") from exc
+    # An empty file or part of the opening fence cannot tell us the repo was omitted.
+    if "---".startswith(text.strip()):
+        raise config.Error(f"{path}: incomplete task")
+    return text
 
 
 def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
@@ -267,7 +271,8 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
         path = Path(raw).expanduser().resolve()
         if not path.is_file():
             raise config.Error(f"no such task file: {path}")
-        _, meta, title, cmds = job_source(path)
+        meta, body, title = taskfile.parse_task(path, job_source(path))
+        cmds = taskfile.done_when(body, path)
         infos.append({"path": path, "meta": meta, "title": title,
                       "name": path.name, "cmds": cmds})
     seen = {}
@@ -808,22 +813,20 @@ class RefusedTask(config.Error):
     would lack what it waited for, or one whose file now asks for what a launch refuses."""
 
 
-def job_checkout(task, meta=None):
+def job_checkout(task, text=None):
     """Check before picking models and again on the text being copied into a fresh run."""
     path = Path(task["task_file"])
     if "repo" not in task:  # older jobs chose their checkout at launch
         return run.launch_checkout(path)
     saved = run.receipt_repo(task)
-    preview = meta is None
     try:
-        if preview:
-            _, meta, _, _ = job_source(path)
-        current = run.task_repo(meta, path)
+        pairs, _ = taskfile.front_matter(path, job_source(path) if text is None else text)
+        current = run.task_repo(dict(pairs), path)
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, RuntimeError, ValueError) as exc:
         # A save in progress gives no answer. Launch checks the file again before copying it.
-        if preview:
+        if text is None:
             return saved
         raise RefusedTask(str(exc)) from exc
     if current != saved:
@@ -889,8 +892,10 @@ def job_start_task(cfg, job_dir, task, opts, log):
     if job_legacy_refusal(task):
         raise RefusedTask(job_legacy_refusal(task))
     task_path = Path(task["task_file"])
-    text, meta, title, cmds = job_source(task_path)
-    checkout = job_checkout(task, meta)
+    text = job_source(task_path)
+    checkout = job_checkout(task, text)
+    meta, body, title = taskfile.parse_task(task_path, text)
+    cmds = taskfile.done_when(body, task_path)
     refusal = job_refusal(cfg, meta, cmds, task_path, opts, checkout)
     if refusal:
         raise RefusedTask(refusal)
