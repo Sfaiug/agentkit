@@ -96,12 +96,12 @@ def task_repo(meta, task_path, task_file=None):
     checkout = task_project(None, str(task_file or task_path))
     if checkout:
         return checkout.resolve()
-    code, out, err = tool_run(["git", "rev-parse", "--show-toplevel"])
+    code, out, err = tool_run(["git", "rev-parse", "--show-toplevel"], decode=os.fsdecode)
     if stopped(code, err):
         # "no repository here" is an answer; a git that never gave one must not be read as it,
         # or the work asked for in a checkout would quietly run in a scratch workspace instead
         raise Stopped(f"git rev-parse --show-toplevel failed: {err.strip()}")
-    return Path(out.strip()).resolve() if code == 0 else None
+    return Path(out.removesuffix("\n")).resolve() if code == 0 else None
 
 
 def receipt_repo(receipt, task_path=None):
