@@ -66,9 +66,18 @@ def git(*args):
 
 def raw(branch, origin=None):
     """The URL of tools/join.sh on `branch` of `origin` (default: this checkout's origin)."""
-    origin = git("remote", "get-url", "origin") if origin is None else origin
-    owner_name = "/".join(origin.rstrip("/").removesuffix(".git")
-                          .replace(":", "/").split("/")[-2:]).lower()
+    origin = (git("remote", "get-url", "origin") if origin is None else origin).strip()
+    if scheme := re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", origin):
+        authority, _, path = re.split(r"[?#]", origin[scheme.end():], maxsplit=1)[0].partition("/")
+        hostport = authority.rpartition("@")[2]
+        host = (hostport[1:].partition("]")[0] if hostport.startswith("[")
+                else hostport.partition(":")[0])
+    elif scp := re.fullmatch(r"(?:[^/]+@)?(\[[^\]]+\]|[^:/]+):(?!//)(.*)", origin):
+        host, path = scp[1].strip("[]"), scp[2]
+    else:
+        host, path = "", origin
+    parts = [part for part in path.rstrip("/").removesuffix(".git").split("/") if part]
+    owner_name = "/".join(([host, *parts] if host else parts)[-2:]).lower()
     return f"https://raw.githubusercontent.com/{owner_name}/{branch}/tools/join.sh"
 
 
@@ -264,6 +273,16 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             ("http://mirror.example/agentkit.git", raw(branch, "http://mirror.example/agentkit.git"), False),
             ("ssh://git@[git.example]/acme/agentkit.git", raw(branch, "ssh://git@[git.example]/acme/agentkit.git"), False),
             ("https://mirror.example/acme/agentkit.git", raw(branch, "https://mirror.example/acme/agentkit.git"), False),
+            ("https://reader:example-password@code.example/ak-fork.git",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
+            ("https://reader@code.example/ak-fork.git",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
+            ("http://reader:example-password@mirror.example/agentkit.git",
+             f"https://raw.githubusercontent.com/mirror.example/agentkit/{branch}/tools/join.sh", False),
+            ("https://reader:example-password@code.example:8443/ak-fork.git?token=example-password#frag",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
+            ("reader:example-password@code.example:ak-fork.git",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
         ]
         for origin, want, is_mirror in cases:
             with self.subTest(origin=origin):

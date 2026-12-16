@@ -499,8 +499,21 @@ def round_commands(cmds, wt, target, *, scratch, landing):
 
 def owner_name(url):
     """`owner/name`, lowercase, of a clone's URL or path: a GitHub slug, and a local origin's
-    last two parts."""
-    return "/".join(url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")[-2:]).lower()
+    last two parts, without URL credentials, port, query or fragment."""
+    text = url.strip()
+    if scheme := re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", text):
+        authority, _, path = re.split(r"[?#]", text[scheme.end():], maxsplit=1)[0].partition("/")
+        hostport = authority.rpartition("@")[2]
+        host = (hostport[1:].partition("]")[0] if hostport.startswith("[")
+                else hostport.partition(":")[0])
+    elif scp := re.fullmatch(r"(?:[^/]+@)?(\[[^\]]+\]|[^:/]+):(?!//)(.*)", text):
+        host, path = scp[1].strip("[]"), scp[2]
+    else:
+        host, path = "", text
+    parts = [part for part in path.rstrip("/").removesuffix(".git").split("/") if part]
+    if host:
+        parts = [host, *parts]
+    return "/".join(parts[-2:]).lower()
 
 
 def slugify(title):
