@@ -28,10 +28,12 @@ class LegacyRoleEdit(Sandbox):
         kept.write_text(json.dumps({"models": [
             {"id": f"acme-{name}", "efforts": ["high"]} for name in ("one", "two", "three")]}))
 
-    def write_tiers(self, a, b, names=("one", "two", "three")):
+    def write(self, names=("one", "two", "three"), **tables):
         self.path.write_text(config.dump({
-            "models": {name: _model(name) for name in names}, "providers": {"acme": {}},
-            "tiers": {"A": a, "B": b, "pace_margin": 7}}))
+            "models": {name: _model(name) for name in names}, "providers": {"acme": {}}, **tables}))
+
+    def write_tiers(self, a, b, names=("one", "two", "three")):
+        self.write(names, tiers={"A": a, "B": b, "pace_margin": 7})
 
     def assert_saved(self, want):
         """The file holds `want` and the margin where the tiers were, and reads back as it."""
@@ -46,16 +48,35 @@ class LegacyRoleEdit(Sandbox):
         saved["models"].update({name: _model(name) for name in names})
         self.path.write_text(config.dump(saved))
 
-    def test_changing_reviewers_keeps_the_legacy_orchestrator_and_builders(self):
-        for b, builders in ((["two", "three"], ["two"]),
-                            (["three"], ["one"]),           # the first model, as load reads it
-                            (["removed", "two", "three"], ["two"])):
-            self.write_tiers(["three"], b)
-            config.save(config.load(), {"reviewers": ["one"]})
-            want = {"orchestrator": "three", "workers": builders, "reviewers": ["one"]}
-            self.assert_saved(want)
-            self.reintroduce("removed")
-            self.assertEqual(config.load()["defaults"], want)
+    def test_a_role_edit_keeps_the_legacy_roles_it_leaves(self):
+        for b, edit, roles in (
+                (["two", "three"], {"reviewers": ["one"]}, {"workers": ["two"]}),
+                (["three"], {"reviewers": ["two"]}, {"workers": ["one"]}),  # load's first model
+                (["removed", "two", "three"], {"reviewers": ["one"]}, {"workers": ["two"]}),
+                (["two", "three"], {"workers": ["one"]}, {"reviewers": ["two"]}),
+                (["two", "three"], {"orchestrator": "one"}, {"workers": ["two"]})):
+            want = {"orchestrator": "three", **roles, **edit}
+            for caller in (config.load, lambda: {"max_runs": 3}):
+                self.write_tiers(["three"], b)
+                config.save(caller(), edit)
+                self.assert_saved(want)
+                self.reintroduce("removed")
+                self.assertEqual(config.load()["defaults"], want)
+
+    def test_an_effort_edit_takes_the_team_the_file_means_over_a_stale_callers(self):
+        self.write(defaults={"orchestrator": "two", "workers": ["two"]})
+        stale = config.load()
+        for tables in ({}, {"tiers": {"A": [], "B": ["two"]}}):    # each means one for both roles
+            self.write(**tables)
+            before = self.path.read_bytes()
+            with self.assertRaisesRegex(config.Error, "marked for that role"):
+                config.save(stale, {FIELD: {"executor": {"two": ["high"]}}})
+            self.assertEqual(self.path.read_bytes(), before)
+            choice = {"executor": {"one": ["high"]}}
+            config.save(stale, {FIELD: choice})
+            want = {"orchestrator": "one", "workers": ["one"], FIELD: choice}
+            self.assertEqual((tomllib.loads(self.path.read_text())["defaults"],
+                              config.load()["defaults"]), (want, want))
 
     def test_a_caller_holding_only_settings_takes_the_team_from_the_file(self):
         for a, b, orchestrator, builder in ((["two"], ["two"], "two", "one"),

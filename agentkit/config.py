@@ -1545,6 +1545,8 @@ def save(cfg, defaults=None):
     a pair the file holds keeping its own while its model is unmarked.  A `defaults` of
     role_choices alone (role_choices.set_choices) replaces those roles in the file's latest
     config, `cfg` written only where there is no file yet, every pair in them needing its mark.
+    An edit given with a `cfg` holding no models, settings alone, goes over the config load
+    reads, file or shipped.
     """
     cfg.pop("turns_on_machines", None)      # the switch each machine's marks replaced (#2471)
     _work_in(cfg)
@@ -1561,13 +1563,12 @@ def save(cfg, defaults=None):
         if defaults is None:
             defaults = cfg.get("defaults") if held is None else held
         elif isinstance(defaults, dict):
-            base = cfg.get("defaults", {}) if held is None else held
-            if defaults.keys() == {field}:
+            choices_only = defaults.keys() == {field}
+            if choices_only:
                 explicit = defaults[field]
-                if path.exists():   # else a first write, of `cfg`
-                    cfg = _load(check_choices=False)
-                    _, source = _with_models(home)  # a settings-only file uses the shipped team
-                    base = _stored_defaults(source, base)
+            if "models" not in cfg or (choices_only and path.exists()):  # else `cfg` is written
+                cfg = _load(check_choices=False)
+            base = cfg.get("defaults", {}) if held is None else held
             if not isinstance(base, dict):
                 raise Error(f"cannot write {CONFIG_NAME}: [defaults] is not a table")
             if team := {"orchestrator", "workers"} <= defaults.keys():
