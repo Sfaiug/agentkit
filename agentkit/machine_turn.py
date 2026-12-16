@@ -145,16 +145,20 @@ def call(entry, cmd, cwd, out_dir, env, places, session, watch):
 
 def _room_here():
     """Has this host room for a turn? Its readings show its cores less its one-minute load leave a
-    turn's CPUs, its free memory less a turn's VM's stays above what a run needs to be admitted
-    here (gate.resource_limits), and any finite hard memory limit headroom fits that VM too;
-    config.Error where a config.toml is mid-edit."""
+    turn's CPUs, any finite positive caller CPU ceiling fits those CPUs too, its free memory less a
+    turn's VM's stays above what a run needs to be admitted here (gate.resource_limits), and any
+    finite hard memory limit headroom fits that VM too; config.Error where a config.toml is
+    mid-edit."""
     from . import gate    # here, not at the top: gate reaches this module through the worker
-    readings = host.host_readings()
-    cpus, load, free, headroom = (host._reading(readings, name) for name in (
-        "cpus", "load", "free_mb", "unit_memory_max_headroom_mb"))
+    readings = host.host_readings(caller_cpu_limit=True)
+    cpus, load, free, headroom, cpu_limit = (host._reading(readings, name) for name in (
+        "cpus", "load", "free_mb", "unit_memory_max_headroom_mb", "caller_cpu_limit"))
     need = helper.each_mb(MEMORY_MB, 0)
     finite = isinstance(headroom, int) or (headroom is not None and math.isfinite(headroom))
+    bounded = ((isinstance(cpu_limit, int) or (cpu_limit is not None and math.isfinite(cpu_limit)))
+               and cpu_limit > 0)
     return (None not in (cpus, load, free) and cpus - load >= CPUS
+            and (not bounded or cpu_limit >= CPUS)
             and free - need > gate.resource_limits(readings)[0]
             and (not finite or headroom >= need))
 
