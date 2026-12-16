@@ -1,0 +1,162 @@
+"""A first personal save keeps accepted efforts only for the same configured model."""
+
+import json
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config
+from agentkit.role_choices import FIELD
+
+
+class InheritedEfforts(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.home = config.HOME / config.CONFIG_NAME
+        self.shipped = self.root / "shipped.toml"
+        self.stack.enter_context(patch.object(config, "DEFAULT_CONFIG_NAME", self.shipped))
+        self.stack.enter_context(patch.object(config, "catalog", side_effect=AssertionError))
+        self.pair = ["high", "xhigh"]
+        self.defaults = {"orchestrator": "a", "workers": ["a", "b"],
+                         FIELD: {"executor": {"a": self.pair}}}
+        self.cfg = {"defaults": self.defaults, "providers": {"acme": {}, "bolt": {}},
+                    "models": {name: dict(provider="acme", harness="echo", model=f"acme-{name}",
+                                         effort="high") for name in "ab"}}
+        self.shipped.write_text(config.dump(self.cfg))
+        self.listed(["high"])
+
+    def listed(self, efforts):
+        for harness in ("echo", "other"):
+            kept = config._kept(harness) / f"{config.DEFAULT_ACCOUNT}.json"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            ids = ("acme-a", "acme-b", "acme-c", config.DEFAULT_MODEL)
+            kept.write_text(json.dumps({"models": [{"id": model, "efforts": efforts} for model in ids]}))
+
+    def refused(self, cfg, word="xhigh", *, missing=None):
+        before = self.home.read_bytes() if self.home.exists() else None
+        message = (rf"\[models\.a\] is missing '{missing}'" if missing
+                   else rf"\.a: unknown effort '{word}'")
+        with self.assertRaisesRegex(config.Error, message):
+            config.save(cfg)
+        self.assertEqual(self.home.read_bytes() if self.home.exists() else None, before)
+
+    def test_first_full_save_keeps_both_efforts(self):
+        for settings in (None, "max_runs = 3\n"):
+            with self.subTest(settings=settings):
+                if settings:
+                    self.home.write_text(settings)
+                cfg = config.load()
+                cfg["models"]["a"].update(effort="low", label="New", account="second")
+                with patch.object(config, "catalog_held", side_effect=AssertionError):
+                    config.save(cfg)
+                saved = config.load()
+                self.assertEqual(saved["defaults"][FIELD], self.defaults[FIELD])
+                self.assertEqual(saved["models"], cfg["models"])
+                self.assertEqual(saved.get("max_runs"), 3 if settings else None)
+
+    def test_the_harness_default_has_one_effective_id(self):
+        self.cfg["models"]["a"]["model"] = config.DEFAULT_MODEL
+        self.shipped.write_text(config.dump(self.cfg))
+        cfg = config.load()
+        cfg["models"]["a"]["model"] = ""
+        with patch.object(config, "catalog_held", side_effect=AssertionError):
+            config.save(cfg)
+        self.assertEqual(config.load()["defaults"][FIELD], self.defaults[FIELD])
+
+    def test_only_complete_models_can_share_accepted_words(self):
+        valid = dict(self.cfg["models"]["a"], model=config.DEFAULT_MODEL)
+        no_model = {k: v for k, v in valid.items() if k != "model"}
+        no_effort = {k: v for k, v in valid.items() if k != "effort"}
+        for old, new, missing in (
+                (no_model, valid, None),
+                (dict(valid, model=42), valid, None),
+                (no_effort, valid, None),
+                (valid, no_model, "model"),
+                (valid, no_effort, "effort")):
+            with self.subTest(old=old, new=new):
+                self.home.write_text("max_runs = 3\n")
+                self.cfg["models"]["a"] = old
+                self.shipped.write_text(config.dump(self.cfg))
+                cfg = config.load()
+                cfg["models"]["a"] = new
+                self.refused(cfg, missing=missing)
+
+    def test_empty_choices_need_no_extra_reads(self):
+        reads = []
+        for choices in ({}, {FIELD: {}}, {FIELD: {"executor": {}}}):
+            self.home.write_text("max_runs = 3\n")
+            cfg = config.load()
+            cfg["defaults"] = {"workers": ["a"], **choices}
+            with patch.object(config, "_read_toml", wraps=config._read_toml) as read:
+                config.save(cfg)
+            reads.append(sum(call.args == (self.shipped,) for call in read.call_args_list))
+            self.assertNotIn(FIELD, config.load()["defaults"])
+        self.assertEqual(reads, [reads[0]] * 3)
+
+    def test_repair_does_not_need_a_valid_previous_config(self):
+        cfg = config.load()
+        self.home.write_text("money = []\n")
+        with self.assertRaisesRegex(config.Error, "money"):
+            config.load()
+        config.save(cfg)
+        self.assertEqual(config.load()["defaults"][FIELD], self.defaults[FIELD])
+
+    def test_repair_cannot_keep_words_from_a_malformed_pair(self):
+        cfg = config.load()
+        self.defaults[FIELD]["executor"]["a"] = ["xhigh", "xhigh"]
+        self.shipped.write_text(config.dump(self.cfg))
+        self.refused(cfg)
+
+    def test_each_part_of_the_binding_matters_and_only_for_its_own_model(self):
+        self.home.write_text("max_runs = 2\n")
+        self.defaults[FIELD]["executor"]["b"] = self.pair
+        self.shipped.write_text(config.dump(self.cfg))
+        for key, value in (("model", "acme-c"), ("provider", "bolt"), ("harness", "other")):
+            with self.subTest(key=key):
+                cfg = config.load()
+                cfg["models"]["a"][key] = value
+                self.refused(cfg)
+        cfg = config.load()
+        cfg["models"]["a"]["model"] = "acme-c"
+        cfg["defaults"][FIELD]["executor"]["a"] = ["high"]
+        config.save(cfg)
+        self.assertEqual(config.load()["defaults"][FIELD],
+                         {"executor": {"a": ["high"], "b": self.pair}})
+
+    def test_choices_only_compares_the_models_after_refresh(self):
+        self.home.write_text("max_runs = 3\n")
+        stale = config.load()
+        stale["models"]["a"]["model"] = "acme-c"
+        config.save(stale, {FIELD: self.defaults[FIELD]})
+        saved = config.load()
+        self.assertEqual(saved["models"], self.cfg["models"])
+        self.assertEqual(saved["defaults"][FIELD], self.defaults[FIELD])
+
+    def test_new_words_and_roles_need_the_listing(self):
+        cfg = config.load()
+        cfg["defaults"][FIELD]["reviewer"] = {"a": self.pair}
+        self.refused(cfg)
+        del cfg["defaults"][FIELD]["reviewer"]
+        cfg["defaults"][FIELD]["executor"]["a"].append("xhgih")
+        self.refused(cfg, "xhgih")
+
+    def test_unsaved_choices_have_no_history(self):
+        del self.defaults[FIELD]
+        self.shipped.write_text(config.dump(self.cfg))
+        cfg = config.load()
+        cfg["defaults"][FIELD] = {"executor": {"a": ["high", "xhgih"]}}
+        self.refused(cfg, "xhgih")
+        self.listed(self.pair)
+        cfg["defaults"][FIELD]["executor"]["a"] = self.pair
+        config.save(cfg)
+        self.assertEqual(config.load()["defaults"][FIELD], cfg["defaults"][FIELD])
+
+    def test_home_models_without_defaults_inherit_nothing(self):
+        self.home.write_text(config.dump({k: v for k, v in self.cfg.items() if k != "defaults"}))
+        cfg = config.load()
+        cfg["defaults"] = self.defaults
+        self.refused(cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

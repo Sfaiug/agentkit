@@ -106,6 +106,34 @@ def _check_new(cfg, marks, role, name, levels, prior, path):
                                    f"expected one of {', '.join(allowed)}")
 
 
+def has_choices(record):
+    return any(_table(record, role) for role in config.ROLE_EFFORTS)
+
+
+def _bindings(cfg):
+    bindings = {}
+    for name in config.offered(cfg):
+        try:
+            entry = config.model(cfg, name)
+        except config.Error:
+            continue
+        # model_id also returns None for malformed ids, which cannot stand for the harness default.
+        if isinstance(entry["model"], str):
+            bindings[name] = entry["provider"], entry["harness"], config.model_id(entry)
+    return bindings
+
+
+def inherited(source, cfg):
+    """Previous choices for keys that still run the same model on a first personal save."""
+    if not all(isinstance(source.get(key), dict) for key in ("models", "providers")):
+        return None
+    old = _bindings(source)
+    same = {name for name, binding in _bindings(cfg).items() if old.get(name) == binding}
+    defaults = source.get("defaults")
+    return {FIELD: {role: {name: levels for name, levels in _table(defaults, role).items() if name in same}
+                    for role in config.ROLE_EFFORTS}}
+
+
 def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
     """`record` with its choices' shape checked and empty roles dropped, read as written: a
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
