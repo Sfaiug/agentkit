@@ -7,7 +7,6 @@ directories as one list of strings.  A full read looks at every run again, its p
 and itself classified again, so a run at rest that moved, or a symlink that did, shows by then.
 """
 
-import os
 from pathlib import Path
 import time
 
@@ -28,17 +27,12 @@ CEILING = 60             # seconds a run at rest is late at most: a full read co
                          # change
 
 
-def _directories(path):
-    with os.scandir(path) as entries:
-        return sorted(entry.path for entry in entries if entry.is_dir())
-
-
 def _listed():
     """The run directories as strings, listed again only once the directory of them changed
     (`parsed`).  A lock file coming or going changes it: a Path for each of thousands of directories
     each time, and comparing those, was most of what an open screen spent on its runs."""
     try:
-        return parsed.read(config.RUNS, _directories)
+        return parsed.read(config.RUNS, record.run_paths)
     except OSError:
         return []
 
