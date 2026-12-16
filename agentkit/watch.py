@@ -49,11 +49,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (aside_editor, box, browser, change_rules, closed_runs, command_help, config, front,
-               gc, gitcall, hand_back, handback, history, host, lease, login_refusals, logins,
-               look, machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
-               seat_pass, seat_tokens, staffing, standby, statusbar, step_down, transitions, turns,
-               update, usage, versions, warm, worker)
+from . import (aside_editor, box, browser, change_rules, command_help, config, front, gc, gitcall,
+               hand_back, handback, history, host, lease, login_refusals, logins, look,
+               machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
+               seat_pass, seat_tokens, staffing,
+               standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import LIMITED, SPENT, entries, load as harness_load, says
@@ -10505,6 +10505,7 @@ def doctor(argv):
     print(orch.slice_line())
     tick, hung = tick_health()
     print(f"tick  {tick}", flush=True)
+    from . import closed_runs
     now = time.time()
     recent = closed_runs.pending(now - 86400, remember=True)
     runs, stuck = runs_health(recent, now)

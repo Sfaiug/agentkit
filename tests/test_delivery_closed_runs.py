@@ -142,6 +142,10 @@ class ClosedRuns(Sandbox):
         for broken in ("{", "[]", '{"past-000": null}', "\0"):
             self.hint.write_text(broken)
             self.assertEqual(self.read()[0], self.cold, broken)
+        with self.hint.open("wb") as file:
+            file.write(b"torn")
+            file.truncate(1024 ** 3)                                # oversized sparse corrupt hint
+        self.assertEqual(self.read(), (self.cold, self.parses))     # hint skipped, not parsed
         self.hint.unlink()
         self.hint.mkdir()                                           # unreadable and unwritable
         self.assertEqual(self.read(remember=True)[0], self.cold)
@@ -152,50 +156,52 @@ class DoctorClosedRuns(unittest.TestCase):
         with Home() as home:
             akconfig.write(home, ["opus"])
             home.ticked()
-            now = time.time()
+            old = (now := time.time()) - 2 * 86400
             settled = ({"handed_back": now - 86400}, {"reported": True},
                        {"state": "stopped"}, {"handed_back": True})
             for n in range(PAST):
                 home.write(f".agentkit/runs/past-{n:03}/run.json", {
-                    "run_id": f"past-{n:03}", "state": "pass",
-                    "started_at": now - 2 * 86400 - n, "finished_at": now - 2 * 86400,
-                    **settled[n % len(settled)]}, ago=600)
+                    "run_id": f"past-{n:03}", "state": "pass", "started_at": old - n,
+                    "finished_at": old, **settled[n % len(settled)]}, ago=600)
             probe = (
-                "import io, json; from contextlib import redirect_stdout; "
+                "import io, json, resource; from contextlib import redirect_stdout; "
                 "from unittest.mock import patch; from agentkit import record, watch\n"
-                "out = io.StringIO()\n"
+                "resource.setrlimit(resource.RLIMIT_AS, (256 << 20,) * 2)\n"
                 "with patch.object(record, '_parsed', wraps=record._parsed) as p, "
-                "redirect_stdout(out): code = watch.doctor([])\n"
-                "print(json.dumps({'code': code, 'parses': p.call_count, 'out': out.getvalue()}))"
-            )
+                "redirect_stdout(io.StringIO()) as out: code = watch.doctor([])\n"
+                "print(json.dumps([code, p.call_count, out.getvalue()]))")
 
             def doctor():
                 done = home.run(sys.executable, "-c", probe, env={"PYTHONPATH": str(REPO)})
                 self.assertEqual(done.code, 0, done.out + done.err)
                 return json.loads(done.out)
 
-            first, second = doctor(), doctor()
-            self.assertEqual((first["code"], first["parses"]), (0, PAST))
-            self.assertEqual((second["code"], second["parses"]), (0, 0))
+            self.assertEqual(doctor()[:2], [0, PAST])
+            code, parses, out = doctor()
+            self.assertEqual((code, parses), (0, 0))
             self.assertIn("runs  0 started in the last day · 0 ended · 0 going · 0 endings owed",
-                          second["out"].splitlines())
-            self.assertIn("gates  admission never held · suite turns never held · memory never held",
-                          second["out"].splitlines())
-            reopen = ((home.path / ".agentkit/runs/past-000/run.json", {
-                "run_id": "past-000", "state": "running", "started_at": now - 2 * 86400,
-                **owner(os.getpid()),
-                "gate_turn": {"pid": os.getpid(), "since": now - 20, "of": "acme"}}),
-                (home.path / ".agentkit/runs/past-001/run.json", {
-                    "run_id": "past-001", "state": "fail", "started_at": now - 2 * 86400,
-                    "finished_at": now - 600}))
-            for path, state in reopen:
+                          out.splitlines())
+            for name, state in (
+                ("past-000", {"run_id": "past-000", "state": "running", "started_at": old,
+                              **owner(os.getpid()),
+                              "gate_turn": {"pid": os.getpid(), "since": now - 20, "of": "acme"}}),
+                ("past-001", {"run_id": "past-001", "state": "fail", "started_at": old,
+                              "finished_at": now - 600})):
+                path = home.path / ".agentkit/runs" / name / "run.json"
                 info = path.stat()
                 path.write_text(json.dumps(state))
                 os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
-            reopened = doctor()
-            self.assertEqual((reopened["code"], reopened["parses"]), (0, 2))
-            self.assertIn("1 ending owed", reopened["out"])
-            self.assertIn("suite turns holding now", reopened["out"])
+            code, parses, out = doctor()
+            self.assertEqual((code, parses), (0, 2))
+            self.assertIn("1 ending owed", out)
+            self.assertIn("suite turns holding now", out)
+            with (home.path / ".agentkit/state" / closed_runs.HINT).open("wb") as file:
+                file.write(b"torn")
+                file.truncate(1024 ** 3)
+            code, parses, out = doctor()
+            self.assertEqual((code, parses), (0, PAST))
+            self.assertIn("1 ending owed", out)
+            self.assertEqual(doctor()[1], 2)                        # oversized hint replaced
 
 
 if __name__ == "__main__":

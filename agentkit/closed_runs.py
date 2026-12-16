@@ -18,6 +18,7 @@ import math
 from . import config, handback, orch, record
 
 HINT = "closed-runs.json"
+HINT_MAX = 16 << 20     # ~100k settled entries; a corrupt or sparse file past this falls back
 
 
 def _number(value):
@@ -42,15 +43,17 @@ def pending(since, *, remember=False):
     cannot be read or parsed is skipped.  `remember` replaces the hint with what this read
     settled, when its entries differ; without it nothing is written."""
     path, held, hint = config.STATE / HINT, None, {}
-    with suppress(OSError, ValueError, RecursionError):
-        hint = json.loads(config.read_regular(path))
-        held = json.dumps(hint, sort_keys=True)
-    hint = hint if isinstance(hint, dict) else {}
+    with suppress(OSError, ValueError, RecursionError, MemoryError):
+        raw = config.read_regular(path, HINT_MAX + 1)
+        if len(raw) <= HINT_MAX:
+            loaded = json.loads(raw)
+            held = json.dumps(loaded, sort_keys=True)
+            hint = loaded if isinstance(loaded, dict) else {}
     found, settled = [], {}
     for directory in record.run_dirs():
         try:
             data = config.read_regular(directory / "run.json")
-        except OSError:
+        except (OSError, MemoryError):
             continue
         entry = hint.get(directory.name)
         if not (isinstance(entry, list) and len(entry) == 2 and _number(entry[0])
@@ -59,7 +62,7 @@ def pending(since, *, remember=False):
                 # decoded as `record._state` reads a record, from the bytes digested; a policy
                 # no dict fails `config.rename_policy` with a TypeError or AttributeError
                 state = record._parsed(io.TextIOWrapper(io.BytesIO(data)).read())
-            except (ValueError, RecursionError, TypeError, AttributeError):
+            except (ValueError, RecursionError, TypeError, AttributeError, MemoryError):
                 continue
             if state is None:
                 continue
