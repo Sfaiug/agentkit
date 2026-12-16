@@ -36,11 +36,11 @@ OPEN = [(SESSION, "user", 10_000_000, {"text": "Pick."}, ()),
         (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part(),))]
 # The real plugin on a fake OpenCode: each stdin line sets the clock and the open forms listed
 # per session ("held" answers once a later line releases it), then ticks or sends an event.
-# A config reload sets the plugin up again in the same server while its first read is out.
+# A config reload loads the plugin again in the same server while its first read is out.
 FORMS = r"""
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-const seat = (await import(pathToFileURL(process.argv[1]).href)).default;
+const plugin = pathToFileURL(process.argv[1]).href;
 let lists = {}, held, tick;
 globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
 console.log = () => {};
@@ -58,9 +58,9 @@ const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID
       process.stdout.write("ok\n");
     }
   } } };
-(await seat.setup({ session: { form: { list: () => new Promise((resolve) => { held = resolve; }) } },
+(await (await import(plugin)).default.setup({ session: { form: { list: () => new Promise((resolve) => { held = resolve; }) } },
   event: { async *subscribe() {} } }))();
-await seat.setup(ctx);
+await (await import(plugin + "?reload")).default.setup(ctx);
 """
 
 

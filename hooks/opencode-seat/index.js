@@ -138,17 +138,16 @@ function titleSync(ctx) {
 // {sessionID: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
 // The live list is the one truth: an interrupt leaves opencode.db's question part running.
 // Each session keeps its own list, so a slow read of one the seat left never erases another's,
-// and the server reads one at a time, whichever setup asks (a config reload sets the plugin up
-// again, a read perhaps still out), so a slow read never lands after a later one of its session.
+// and the server reads one at a time, whichever copy of this module asks (a config reload loads
+// it again, a read perhaps still out), so a slow read never lands after a later one of its session.
 // A failed read writes nothing, as an unread list is no evidence that none is open.
-let reading = false;
-let waiting = null;
+const reads = globalThis[Symbol.for("agentkit.seat.forms")] ??= { out: false, waiting: null };
 async function publishForms(ctx) {
-  if (reading) {
-    waiting = ctx;
+  if (reads.out) {
+    reads.waiting = ctx;
     return;
   }
-  reading = true;
+  reads.out = true;
   try {
     const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
     if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
@@ -172,9 +171,9 @@ async function publishForms(ctx) {
   } catch {
     // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
   } finally {
-    reading = false;
-    const next = waiting;
-    waiting = null;
+    reads.out = false;
+    const next = reads.waiting;
+    reads.waiting = null;
     if (next) await publishForms(next);
   }
 }
