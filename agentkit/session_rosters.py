@@ -1,7 +1,7 @@
 """Current sessions selector lines and targets for the config screen.
 
 Hides the two-level grouping of listed sessions: first by each seat's actual
-running orchestrator model (keeping unreadable records apart from real models),
+running orchestrator model (keeping records the config reader rejects apart from real models),
 then by effective roster (running effort when it varies inside the group, plus
 marked builds and reviews via role_choices.marked).
 """
@@ -21,11 +21,23 @@ def _model_label(labels, name):
     return terminal.plain(labels.get(name, ""), spaced=True).strip() or terminal.plain(name) or "-"
 
 
-def group_key(cfg, record):
-    name = record.get("orchestrator") if isinstance(record, dict) else None
+def _group_key(cfg, selection):
+    name = selection["orchestrator"] if selection else None
     if isinstance(name, str) and (name.strip() or name in cfg.get("models", {})):
         return "model", name
     return ("unreadable",)
+
+
+def members(targets, key):
+    """The seats `render`'s `targets` list under group `key`: a button takes the seats its page
+    showed, whatever the records read by the time it is pressed."""
+    names, inside = set(), False
+    for target in targets:
+        if target[0] == "group":
+            inside = target[1] == key
+        elif inside and target[0] == "session":
+            names.add(target[1])
+    return names
 
 
 def _headings(groups, labels, room):
@@ -97,14 +109,16 @@ def adjacent(places, here, step):
 def render(cfg, sessions, checked, *, labels, at=None, width=None):
     """Return `(lines, places, targets)` for the current sessions selector.
 
-    `sessions` holds each listed seat's effective selection or None (config.session_selections);
-    `checked` holds ticked session names.  `places` maps line indices to
+    `sessions` holds each listed seat's record (config.session_records), read here as the
+    config reader reads it; `checked` holds ticked session names.  `places` maps line indices to
     `(row, cells)` for menu's matrix helpers, and `targets` lists distinct
-    stable identities: `("all",)`, `("group", key)`, `("only", key)`, `("session", name)`.
+    stable identities: `("all",)`, `("group", key)`, `("only", key)`, `("session", name)`,
+    each group's seats after its two buttons (members).
     """
     room, records = terminal.layout_width(width), {}
     for name, record in (sessions.items() if isinstance(sessions, dict) else sessions):
         records.setdefault(name, record)
+    records = config.session_selections(cfg, records)
     items, ticked, lines, places, targets = list(records), {n for n in checked if n in records}, [], {}, []
 
     def add(text, spans=()):
@@ -129,7 +143,7 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
     groups = {}
     for name in items:
         rec = records[name]
-        key = group_key(cfg, rec)
+        key = _group_key(cfg, rec)
         ok = key[0] == "model"
         groups.setdefault(key, []).append((
             name, _running_effort(cfg, rec, key[1]) if ok else "",

@@ -18,7 +18,7 @@ class RosterLabels(unittest.TestCase):
                       {"fable": "Café", "second": "Cafe\u0301"},
                       {"fable east": "Fable", "fable  east": "Fable"},
                       {"fable": f"Fable {long}", "second": f"Fable  {long}"}):
-            seats = {n: {"orchestrator": n, "workers": []} for n in names}
+            seats = {n: {"orchestrator": n, "workers": [], "reviewers": []} for n in names}
             for width in (40, 100):
                 with self.subTest(names=names, width=width):
                     lines, places, _ = session_rosters.render(cfg, seats, seats, labels=names, width=width)

@@ -23,7 +23,8 @@ def make_cfg():
 
 def make_sessions():
     # 16 sessions: 10 on Fable (2 rosters, 1 continued from Astra with another orch pool, 1 named "fable"),
-    # 3 on Astra (2 running efforts + differing build efforts), 1 long label, 1 real "unreadable", 1 None.
+    # 3 on Astra (2 running efforts + differing build efforts), 1 long label, 1 real "unreadable",
+    # 1 naming "unreadable" that the config reader rejects.
     multi = {role_choices.FIELD: {"executor": {"astra": ["xhigh", "high"]}}}
     fable_a = {"orchestrator": "fable", "workers": ["astra", "bolt"], **multi}
     continued = {"orchestrator": "fable", "back_to": "astra", "workers": ["astra", "bolt"],
@@ -36,7 +37,7 @@ def make_sessions():
              "s07": fable_b, "s08": fable_b, "s09": fable_b, "s10": fable_b, "s11": astra("high", ["high"]),
              "s12": astra("xhigh", ["high"]), "s13": astra("xhigh", ["medium", "high"]),
              "fix-very-long-webhook-reconciliation-timeout-path": {"orchestrator": "horizon", "workers": ["bolt"]},
-             "real-odd": {"orchestrator": "unreadable", "workers": ["bolt"]}, "corrupt-seat": None},
+             "real-odd": {"orchestrator": "unreadable", "workers": ["bolt"]}, "corrupt-seat": {"orchestrator": "unreadable", "workers": "bolt"}},
             {"s01", "s02", "s03", "s04", "s05", "fable", "s11", "s12", "s13", "real-odd", "gone"})
 
 
@@ -95,6 +96,8 @@ class SessionRostersTest(unittest.TestCase):
             self.assertIn(want, plain100)
         self.assertTrue(any("■ s01" in ln and "■ fable" in ln for ln in plain100) and any("□ s07" in ln and "□ s10" in ln for ln in plain100))
         lines100, places100, targets100 = by_width[100]
+        self.assertEqual([session_rosters.members(targets100, key) for key in (("model", "unreadable"), ("unreadable",))],
+                         [{"real-odd"}, {"corrupt-seat"}])
         row, col = next((3 + ln, f) for ln, f, _, _, t in _spans(places100) if t == ("only", ("model", "fable")))
         with patch.object(terminal, "width", return_value=100), patch.object(terminal, "height", return_value=30), \
                 patch.object(terminal, "read_key", return_value=terminal.Key("click", col=col, row=row)), \
@@ -127,14 +130,14 @@ class SessionRostersTest(unittest.TestCase):
             ls, pl, ts = session_rosters.render(cfg, [], [], labels=labels, width=40)
             self.assertEqual(([terminal.plain(ln, spaced=True) for ln in ls], ts, pl),
                              (["  . All (0)"], [("all",)], {0: (("all",), [(3, 11, 0)])}))
-            ls2, _, targets2 = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": []}),
-                                                                 ("b", {"orchestrator": "fable", "workers": []})]), ["a"], labels=labels, width=40)
+            ls2, _, targets2 = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": [], "reviewers": []}),
+                                                                 ("b", {"orchestrator": "fable", "workers": [], "reviewers": []})]), ["a"], labels=labels, width=40)
             self.assertEqual([terminal.plain(ln, spaced=True) for ln in ls2],
                              ["  - All (2)", "  - Fable high (2)  Only Fable", "    builds: none  reviews: none", "    # a  . b"])
             self.assertEqual(targets2, [("all",), ("group", ("model", "fable")), ("only", ("model", "fable")), ("session", "a"), ("session", "b")])
         with patch.object(terminal, "colour_depth", return_value=24):
             lit_lines, lit_places, _ = session_rosters.render(
-                cfg, {"a": {"orchestrator": "fable", "workers": []}}, {"a"}, labels=labels, at=("only", ("model", "fable")), width=40)
+                cfg, {"a": {"orchestrator": "fable", "workers": [], "reviewers": []}}, {"a"}, labels=labels, at=("only", ("model", "fable")), width=40)
             self.assertTrue("\033[" in lit_lines[1] and terminal.cells(lit_lines[1]) <= 40)
             self.assertEqual(lit_places[1][1][1][3], ("only", ("model", "fable")))
         shipped = config.shipped()
