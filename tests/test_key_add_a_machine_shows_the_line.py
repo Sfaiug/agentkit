@@ -16,12 +16,14 @@ refused as ssh is refused a key; git, where a fork's branch is asked for, a fake
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import unittest
+import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
@@ -44,9 +46,12 @@ LINE = re.compile(r"^ *(curl -fsSL (\S+) \| sudo bash -s -- '([^']+)' tailscale)
 TYPED = "ak@acme-new.example"
 # A machine set up by hand names its own key, alone.
 CONFIG = "Host acme-box\n  IdentityFile {key}\n  IdentitiesOnly yes\n"
-# git, but origin's default branch is a fork's, named as git allows and a shell would cut short
-FORK = ('#!/bin/sh\ncase " $* " in *" symbolic-ref "*" refs/remotes/origin/HEAD "*)\n'
-        '  echo {branch}; exit;; esac\nexec {git} "$@"\n')
+# git, but origin is a GitHub fork whose default branch is named as git allows and a shell would cut short
+FORK_ORIGIN = "https://github.com/acme/agentkit.git"
+FORK = ('#!/bin/sh\ncase " $* " in\n'
+        '  *" remote get-url origin "*) echo {origin}; exit;;\n'
+        '  *" symbolic-ref "*" refs/remotes/origin/HEAD "*) echo {branch}; exit;;\n'
+        'esac\nexec {git} "$@"\n')
 # what a pasted line runs: curl writing down its words, sudo nothing
 PASTED = {"curl": "#!/bin/sh\nprintf '%s\\n' \"$@\" >{asked}\n", "sudo": "#!/bin/sh\n"}
 
@@ -56,11 +61,29 @@ def git(*args):
                           text=True).stdout.strip()
 
 
-def raw(branch):
-    """The URL of tools/join.sh on `branch` of this checkout's origin."""
-    owner_name = "/".join(git("remote", "get-url", "origin").rstrip("/").removesuffix(".git")
+def raw(branch, origin=None):
+    """The URL of tools/join.sh on `branch` of `origin` (default: this checkout's origin)."""
+    origin = git("remote", "get-url", "origin") if origin is None else origin
+    owner_name = "/".join(origin.rstrip("/").removesuffix(".git")
                           .replace(":", "/").split("/")[-2:]).lower()
     return f"https://raw.githubusercontent.com/{owner_name}/{branch}/tools/join.sh"
+
+
+def expected_join_url(origin, branch):
+    """The join URL expected for `origin` and its default `branch`."""
+    try:
+        parsed = urllib.parse.urlsplit(origin.strip())
+        _ = parsed.port
+    except ValueError:
+        parsed = None
+    if (parsed and parsed.scheme == "https" and parsed.hostname
+            and parsed.hostname.rstrip(".").lower() != "github.com"
+            and posixpath.normpath("/" + urllib.parse.unquote(parsed.path).lstrip("/"))
+                in ("/agentkit.git", "/agentkit")
+            and not parsed.query and not parsed.fragment
+            and parsed.username is None and parsed.password is None):
+        return f"https://{parsed.netloc.rstrip(':')}/join"
+    return raw(branch, origin)
 
 
 def keygen(path):
@@ -129,8 +152,9 @@ class AddAMachineShowsTheLine(unittest.TestCase):
 
     def test_the_open_field_shows_the_line_with_origin_and_a_key_ak_keeps(self):
         _, url, key = self.opened()
+        origin = git("remote", "get-url", "origin")
         branch = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
-        self.assertEqual(url, raw(branch.removeprefix("origin/") or "HEAD"))
+        self.assertEqual(url, expected_join_url(origin, branch.removeprefix("origin/") or "HEAD"))
         self.assertIn("the address it prints", " ".join(self.term.screen().split()))
         self.assertRegex(key, r"^ssh-ed25519 \S+")
         self.assertEqual(self.private_half(key).stat().st_mode & 0o777, 0o600)
@@ -151,8 +175,11 @@ class AddAMachineShowsTheLine(unittest.TestCase):
 
     def test_pasted_into_bash_the_line_fetches_a_forks_branch_whatever_it_is_named(self):
         branch = "release;next"
-        self.home.fake("git", FORK.format(branch=shlex.quote(f"origin/{branch}"), git=shlex.quote(
-            shutil.which("git", path=os.pathsep.join(SYSTEM)))))
+        self.home.fake("git", FORK.format(
+            origin=shlex.quote(FORK_ORIGIN),
+            branch=shlex.quote(f"origin/{branch}"),
+            git=shlex.quote(shutil.which("git", path=os.pathsep.join(SYSTEM))),
+        ))
         line, pasted = self.opened()[0], self.home.root / "pasted"
         pasted.mkdir()
         asked = pasted / "asked"
@@ -161,7 +188,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             (pasted / name).chmod(0o755)
         done = subprocess.run([shutil.which("bash"), "-c", line], env={"PATH": str(pasted)},
                               capture_output=True, text=True, timeout=30)
-        self.assertEqual(asked.read_text().splitlines(), ["-fsSL", raw(branch)],
+        self.assertEqual(asked.read_text().splitlines(), ["-fsSL", raw(branch, FORK_ORIGIN)],
                          line + "\n" + done.stderr)
         self.leave()
 
@@ -182,17 +209,32 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             self.assertEqual(read["identityfile"], [str(self.own_key), key])
             self.assertEqual(read["identitiesonly"], ["yes"])
 
-
     def test_custom_mirror_origin_shows_site_join_url(self):
+        origin_file = self.home.path / "origin"
         self.home.fake("git", (
             '#!/bin/sh\n'
-            'case " $* " in *" remote get-url origin "*) echo https://agorsy.com/agentkit.git; exit;; esac\n'
+            f'case " $* " in *" remote get-url origin "*) cat {shlex.quote(str(origin_file))}; exit;; esac\n'
             f'exec {shlex.quote(shutil.which("git", path=os.pathsep.join(SYSTEM)))} "$@"\n'
         ))
-        line, url, key = self.opened()
-        self.assertEqual(url, "https://agorsy.com/join")
-        self.assertIn("curl -fsSL https://agorsy.com/join | sudo bash -s --", line)
-        self.assertRegex(key, r"^ssh-ed25519 \S+")
+        branch = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/") or "HEAD"
+        cases = [
+            ("https://agorsy.com/agentkit.git", "https://agorsy.com/join"),
+            ("https://mirror.example//agentkit.git", "https://mirror.example/join"),
+            ("https://mirror.example/./agentkit.git", "https://mirror.example/join"),
+            ("https://mirror.example/%61gentkit.git", "https://mirror.example/join"),
+            ("http://mirror.example/agentkit.git", raw(branch, "http://mirror.example/agentkit.git")),
+            ("ssh://git@[git.example]/acme/agentkit.git", raw(branch, "ssh://git@[git.example]/acme/agentkit.git")),
+            ("https://mirror.example/acme/agentkit.git", raw(branch, "https://mirror.example/acme/agentkit.git")),
+        ]
+        for origin, want in cases:
+            with self.subTest(origin=origin):
+                origin_file.write_text(origin + "\n")
+                line, url, key = self.opened()
+                self.assertEqual(url, want, line)
+                self.assertTrue(url.startswith("https://"), line)
+                self.assertRegex(key, r"^ssh-ed25519 \S+")
+                self.term.keys("Escape")
+                self.term.wait(lambda screen: "curl" not in screen)
         self.leave()
 
 

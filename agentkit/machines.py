@@ -10,6 +10,7 @@ from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import posixpath
 import shlex
 import signal
 import socket
@@ -269,20 +270,33 @@ def public_key():
     return key.with_name(f"{KEY}.pub").read_text().strip()
 
 
+def _mirror_join_url(origin):
+    """`<site>/join` when `origin` is an HTTPS site mirror of agentkit, else None."""
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        _ = parsed.port
+    except ValueError:
+        return None
+    if (parsed.scheme != "https" or not parsed.hostname
+            or parsed.hostname.rstrip(".").lower() == "github.com"
+            or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None):
+        return None
+    # Collapse duplicate/dot segments and percent-encoding the same way an HTTP mirror does.
+    path = posixpath.normpath("/" + urllib.parse.unquote(parsed.path).lstrip("/"))
+    if path not in ("/agentkit.git", "/agentkit"):
+        return None
+    return f"https://{parsed.netloc.rstrip(':')}/join"
+
+
 def join_line():
     """The line that makes a new Linux machine or Mac one ak reaches by its key, over Tailscale:
     `<site>/join` for a site mirror origin (`https://<host>/agentkit.git`), else tools/join.sh as
     this install's origin has it on its default branch, so a fork's is its own, or on GitHub's
     name for that branch where the clone has none."""
     origin = gitcall.git(config.REPO, "remote", "get-url", "origin", check=False).strip()
-    parsed = urllib.parse.urlsplit(origin)
-    if (parsed.scheme in ("http", "https") and parsed.hostname
-            and parsed.hostname.lower() != "github.com"
-            and parsed.path.rstrip("/") in ("/agentkit.git", "/agentkit")
-            and not parsed.query and not parsed.fragment
-            and parsed.username is None and parsed.password is None):
-        url = f"{parsed.scheme}://{parsed.netloc}/join"
-    else:
+    url = _mirror_join_url(origin)
+    if url is None:
         branch = gitcall.git(config.REPO, "symbolic-ref", "-q", "--short",
                              "refs/remotes/origin/HEAD",
                              check=False).removeprefix("origin/") or "HEAD"
