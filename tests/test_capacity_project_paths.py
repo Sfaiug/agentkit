@@ -172,7 +172,9 @@ class ProjectPaths(unittest.TestCase):
         repo = Rig(self.home, "acme", files={"app.py": "one\n", "other.py": "one\n"})
         base = repo.head()
         work = self.home.path / ".agentkit/wt/orphan"
-        repo.git("worktree", "add", "-q", "--orphan", "-b", "orphan", str(work))
+        repo.git("worktree", "add", "-q", "--detach", str(work))
+        repo.git("-C", str(work), "checkout", "-q", "--orphan", "orphan")
+        repo.git("-C", str(work), "rm", "-rfq", ".")
         (work / "orphan.py").write_text("new\n")
         repo.git("-C", str(work), "add", "orphan.py")
         repo.git("-C", str(work), "commit", "-qm", "unrelated")
