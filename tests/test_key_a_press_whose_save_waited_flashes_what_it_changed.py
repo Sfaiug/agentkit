@@ -26,6 +26,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import plain
 import test_key_a_press_on_the_model_grid_blinks_its_cell as grid
 import test_key_a_press_that_changes_a_value_flashes as value_flashes
+from test_key_one_highlight import BLACK, SELECTION, grounds
 import test_key_saving_roles_and_the_config_waits_with_the_rule as saving
 from test_key_restart_says_restarting import SEAT
 
@@ -146,9 +147,12 @@ class AMarkAnotherWindowMadeWhileItsSaveWaitedFlashesNothing(unittest.TestCase):
     def test_a_reviewer_mark_put_on_meanwhile_flashes_nothing(self):
         # Opus 5.5 orchestrates and builds: four Rights land on its reviewer mark, off
         self.term.keys("Right", "Right", "Right", "Right")
+        on_mark = lambda rows: any(
+            plain(row).startswith("› Opus 5.5") and "□" in grid.cell_text(row) for row in rows)
+        self.shows(on_mark)
         self.at(1010.0)
-        before = self.shows(lambda rows: any(
-            plain(row).startswith("› Opus 5.5") and "□" in grid.cell_text(row) for row in rows))
+        before = self.shows(lambda rows: on_mark(rows)
+                            and grounds(rows) <= {None, BLACK, SELECTION})
         opus, accent = row_of(before, "› Opus 5.5"), accent_of(before)
         mark = grid.lit(before[opus])
         with self.held(self.state / f".session-{SEAT}.lock", "Space"):

@@ -9,14 +9,17 @@ Black-box (tests/fixtures/akterm.py): each screen whole from tmux, the clock in 
 import re
 import sys
 from pathlib import Path
+import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import looks, plain
 from fixtures.akterm import Terminal
+from test_key_one_highlight import BLACK, COMES, SELECTION, grounds
 
 WALL = re.compile(r"\d\d:\d\d")
 
@@ -65,13 +68,15 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
                             f"never so:\n{(term or self.term).screen()}")
             time.sleep(0.05)
 
-    def settled(self, term=None):
-        """The screen at rest, the clock 10 s on: the page named whole, and so again."""
+    def settled(self, term=None, name=None):
+        """The screen at rest, the clock 10 s on: the page named whole, every highlight landed,
+        and so again."""
         self.at(self.now + 10)
-        name = (f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
-                if self.page else "agentkit · config")
+        name = name or (f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
+                        if self.page else "agentkit · config")
         was = None
-        while (rows := self.shows(lambda rows: name in plain(rows[0]), term)) != was:
+        while (rows := self.shows(lambda rows: name in plain(rows[0])
+                                  and grounds(rows) <= {None, BLACK, SELECTION}, term)) != was:
             was = time.sleep(0.2) or rows
         return rows
 
@@ -131,6 +136,20 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         # is let go (menu._saving)
         self.term.keys("Right")
         self.blinks(one, rounds, [plain(one[rounds]).index("▸")])
+
+    def test_settled_waits_for_a_moving_highlight_to_land(self):
+        # Two identical mid-glow captures 0.2 s apart on a loaded host must not fool settled().
+        with tempfile.TemporaryDirectory() as tmp:
+            self.page, self.clock = None, Path(tmp) / "clock"
+            self.at(1000)
+            mid = f"agentkit · config   03:00\n\x1b[{BLACK}m─\n\x1b[{SELECTION}m○\x1b[{COMES}m□\x1b[0m\n"
+            rest = f"agentkit · config   03:00\n\x1b[{BLACK}m─\n\x1b[{BLACK}m○\x1b[{SELECTION}m□\x1b[0m\n"
+            frames = [mid, mid, rest, rest]
+            term = type("FakeTerm", (), {
+                "screen": lambda *_, **__: frames.pop(0) if len(frames) > 1 else frames[0]})()
+            with patch.object(time, "sleep", return_value=None):
+                got = self.settled(term)
+        self.assertEqual(grounds(got), {None, BLACK, SELECTION})
 
 
 if __name__ == "__main__":
