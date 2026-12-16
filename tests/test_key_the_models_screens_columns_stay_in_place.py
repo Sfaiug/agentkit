@@ -14,6 +14,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
+from test_key_what_fades_goes_to_the_terminal_s_colours import Whole
 
 MODELS = {"opus": {},
           "haiku": {"harness": "claude", "model": "claude-haiku-4-5", "effort": "none"}}
@@ -38,7 +39,7 @@ def mark_columns(line):
 
 def change_opus(term, effort):
     term.keys("Right", "Space")
-    # A slow save hides the table. On a fast save tmux can show the mark before its effort.
+    # A slow save temporarily replaces the table.
     return term.wait(lambda screen: "esc back" in screen
                      and "■" in (opus := model_line(screen, "Opus 5.5"))
                      and effort in opus)
@@ -60,6 +61,8 @@ class ColumnsStayInPlace(unittest.TestCase):
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane,
                         "sleep 86400", server=SERVER)
         term.wait("esc leave")
+        # Mid-draw the new effort can still sit beside the previous review mark.
+        term.screen = Whole(self, term).screen
         term.keys("c")
         opened = term.wait(lambda screen: "esc back" in screen and "Claude Code" in screen
                            and "reviews" in screen)
