@@ -569,7 +569,7 @@ def format_age(seconds):
     """`<1m`, `5m`, `2h`, `3d`: never seconds, one helper for every screen."""
     try:
         secs = max(0, int(seconds))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "-"
     if secs < 60:
         return "<1m"

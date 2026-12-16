@@ -227,6 +227,12 @@ if role == "reviewer" and (root / "fail-review").exists():
         self.assertTrue(run_record.process_active(active), active)
         stale = {**active, "pid": 99999999}
         self.assertEqual(run.reap(directory, stale)["state"], "running")
+        with self.assertRaises(TypeError):
+            run_record.process_active({**active, "started_at": "yesterday"})
+        damaged = self.receipt("damaged-identity", pid=os.getpid(), process_identity="damaged")
+        with self.assertRaises(AttributeError):
+            run.reap(damaged, {})
+        self.assertEqual(run_record.read_state(damaged)["state"], "running")
         self.finish_children()
         self.assertEqual(run_record.read_state(directory)["state"], "pass")
         self.notified.assert_not_called()
