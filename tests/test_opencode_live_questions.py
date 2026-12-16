@@ -1,7 +1,7 @@
 """An open native OpenCode `question` tool part reads `needs you` until submitted or dismissed."""
 
 from contextlib import closing
-import json, os, sqlite3, subprocess, unittest
+import json, os, sqlite3, subprocess, threading, unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
@@ -34,6 +34,38 @@ def tool_part(status="running", at_ms=10_005_000, question="Which color?", **ext
 
 OPEN = [(SESSION, "user", 10_000_000, {"text": "Pick."}, ()),
         (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part(),))]
+# The real plugin on a fake OpenCode: each stdin line sets the clock and the open forms listed
+# per session ("held" answers once a later line releases it), then ticks or sends an event.
+FORMS = r"""
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+const seat = (await import(pathToFileURL(process.argv[1]).href)).default;
+let lists = {}, held, tick;
+globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
+console.log = () => {};
+await seat.setup({ session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
+  lists[sessionID] === "held" ? new Promise((resolve) => { held = resolve; }) : lists[sessionID] ?? [] } },
+  event: { async *subscribe() {
+    for await (const line of createInterface({ input: process.stdin })) {
+      const step = JSON.parse(line);
+      Date.now = () => step.now * 1000;
+      lists = { ...lists, ...step.lists };
+      if (step.release) held(step.release);
+      if (step.tick) await tick();
+      if (step.event) yield step.event;
+      await new Promise(setImmediate);
+      process.stdout.write("ok\n");
+    }
+  } } });
+"""
+
+
+def form(fid, question, sid=SESSION):
+    """A question form as OpenCode 2.4.6's `ctx.session.form.list` gives it."""
+    return {"id": fid, "sessionID": sid, "title": "Questions",
+            "metadata": {"kind": "question", "tool": {"messageID": "msg_a", "id": "call_acme"}},
+            "fields": [{"key": "q0", "title": "pick", "description": question, "type": "string",
+                        "options": [{"label": "Red"}, {"label": "Blue"}]}]}
 
 
 class OpencodeLiveQuestions(Sandbox):
@@ -178,6 +210,60 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
                 for sid, event, word in ((OTHER, "succeeded", "needs you"), (SESSION, end, "idle")):
                     subprocess.run([*command, sid, event], env=env, check=True)
                     self.assertEqual(self.look(CLIPPED)["word"], word)
+
+    def test_queued_after_ended(self):
+        """The forms the launch's plugin lists are the whole answer: a prompt queued after an
+        interrupt leaves opencode.db's question part running, and that asks nothing."""
+        env = dict(os.environ, **opencode.launched(SEAT, self.root, SESSION))
+        plugin = ["node", "--input-type=module", "-e", FORMS, str(REPO / "hooks/opencode-seat/index.js")]
+        self.write_db(OPEN)
+        self.write_hook("UserPromptSubmit")
+        self.assertEqual(self.look(CLIPPED)["word"], "needs you")    # no list yet: opencode.db's part
+        created = lambda fid, question, sid=SESSION: {"type": "form.created", "data": {"form": form(fid, question, sid)}}
+        settled = lambda how, sid=SESSION: {"type": "form." + how, "data": {"sessionID": sid}}
+        with subprocess.Popen(plugin, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as node:
+            watchdog = threading.Timer(60, node.kill)
+            watchdog.start()
+            self.addCleanup(watchdog.cancel)
+
+            def step(**given):
+                node.stdin.write(json.dumps({"now": self.now + 0.5, **given}) + "\n")
+                node.stdin.flush()
+                self.assertEqual(node.stdout.readline(), "ok\n")
+                got, fact = self.look(CLIPPED), watch.seat_fact(SEAT, "opencode")
+                return got["word"], fact["text"], fact.get("question_ids"), fact["at"]
+
+            self.assertEqual(step(tick=True)[:3], ("working", "", None))     # known empty beats the part
+            self.assertEqual(step(lists={SESSION: [form("frm_first", "Which color?")]},
+                                  event=created("frm_first", "Which color?")),
+                             ("needs you", "Which color?", ["frm_first"], self.now - 0.5))
+            # Esc ends the turn, and a prompt queued behind it replaces that end fact.
+            self.write_hook("Interrupt")
+            self.assertEqual(step(lists={SESSION: []}, event=settled("cancelled"))[0], "idle")
+            self.write_hook("UserPromptSubmit")
+            self.assertEqual(self.look(CLIPPED)["word"], "working")
+            second, third = form("frm_second", "Which size?"), form("frm_third", "Which shape?")
+            self.assertEqual(step(lists={SESSION: [second]}, event=created("frm_second", "Which size?")),
+                             ("needs you", "Which size?", ["frm_second"], asked := self.now - 0.5))
+            self.assertEqual(step(lists={SESSION: [second, third]}, event=created("frm_third", "Which shape?")),
+                             ("needs you", "Which size?", ["frm_second", "frm_third"], asked))
+            mine = ("needs you", "Which shape?", ["frm_third"], self.now - 0.5)    # first seen just now
+            self.assertEqual(step(lists={SESSION: [third]}, event=settled("replied")), mine)
+            # Another conversation's form is not this seat's to answer.
+            other = form("frm_other", "Which tab?", OTHER)
+            self.assertEqual(step(lists={OTHER: [other]}, event=created("frm_other", "Which tab?", OTHER)), mine)
+            # The seat moves on while its old session's read is slow, and that read lands first.
+            self.assertEqual(step(lists={SESSION: "held"}, event=settled("replied")), mine)
+            config.update_session(SEAT, conversation=OTHER)
+            (opencode.path_for(config.session_record(SEAT)) / "session").write_text(OTHER)
+            self.assertEqual(step(tick=True)[:3], ("working", "", None))
+            self.assertEqual(step(release=[]), ("needs you", "Which tab?", ["frm_other"], self.now - 0.5))
+            # A refused read and a nested OpenCode, which inherits the receipt, change nothing.
+            self.assertEqual(step(lists={OTHER: {}}, tick=True)[:3], ("needs you", "Which tab?", ["frm_other"]))
+            nested = subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "tick": True}) + "\n",
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(nested.stdout, "ok\n", nested.stderr)
+            self.assertEqual(step(lists={OTHER: []}, event=settled("replied", OTHER))[:3], ("working", "", None))
 
     def test_inline_parts_without_session_part_table_read_needs_you(self):
         self.write_hook("UserPromptSubmit", at=10_000.0)
