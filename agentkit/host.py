@@ -504,11 +504,11 @@ def _slice_cpu_stat(slice_dir):
 
 def _parse_cpu_max(text):
     """Finite positive CPU quota in cores from `cpu.max` text, or None (`max` sets none)."""
-    parts = text.split() if text else ()
-    if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
+    match = re.fullmatch(r"([0-9]+) ([0-9]+)\n?", text) if text else None
+    if not match:
         return None
     try:
-        allow, period = int(parts[0]), int(parts[1])
+        allow, period = int(match[1]), int(match[2])
         cores = allow / period if allow > 0 and period > 0 else 0.0
     except (ValueError, ZeroDivisionError, OverflowError):
         return None
@@ -517,8 +517,8 @@ def _parse_cpu_max(text):
 
 def _parse_cpuset_effective(text):
     """CPU count from ascending ASCII decimal ranges in `cpuset.cpus.effective`, or None."""
-    body = text.strip() if text and text.isascii() else ""
-    if not body:
+    body = text[:-1] if text and text.endswith("\n") else (text or "")
+    if not body or not body.isascii():
         return None
     total, prev = 0, -1
     try:
@@ -547,7 +547,7 @@ def _read_cgroup_file(dir_fd, name):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        with os.fdopen(fd, "r", encoding="utf-8", errors="strict") as file:
+        with os.fdopen(fd, "r", encoding="utf-8", errors="strict", newline="") as file:
             fd = -1
             return file.read()
     except (OSError, UnicodeDecodeError):
@@ -562,7 +562,7 @@ def _slice_cpu_quota(cgroup):
     if cgroup is None:
         return None
     try:
-        return _parse_cpu_max((cgroup / "cpu.max").read_text())
+        return _parse_cpu_max((cgroup / "cpu.max").read_bytes().decode("utf-8", "strict"))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -580,23 +580,24 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
     if slice_dir is None or cpu_dir is None:
         return _slice_cpu_quota(cpu_dir)
     slice_path, cpu_path = Path(slice_dir), Path(cpu_dir)
-    if cpu_path == slice_path:
+    slice_abs, cpu_abs = slice_path.absolute(), cpu_path.absolute()
+    if cpu_abs == slice_abs:
         return _slice_cpu_quota(cpu_path)
     root = cgroup_path("", cgroup_root)
-    try:
-        slice_rel, cpu_rel = slice_path.relative_to(root), cpu_path.relative_to(root)
-    except ValueError:
+    root_abs = root.absolute()
+    if slice_abs.is_relative_to(root_abs) and cpu_abs.is_relative_to(root_abs):
+        slice_rel, cpu_rel = slice_abs.relative_to(root_abs), cpu_abs.relative_to(root_abs)
+        if any(p in ("", ".", "..") or "/" in p or "\0" in p
+               for p in (*slice_rel.parts, *cpu_rel.parts)):
+            return None
+    else:
+        slice_rel = cpu_rel = None
+    if slice_rel is None or cpu_rel.parts[:len(slice_rel.parts)] != slice_rel.parts:
         return min((q for q in (_slice_cpu_quota(cpu_path), _slice_cpu_quota(slice_path))
                     if q is not None), default=None)
-    if any(p in ("", ".", "..") or "/" in p or "\0" in p
-           for p in (*slice_rel.parts, *cpu_rel.parts)):
-        return None
-    if cpu_rel.parts[:len(slice_rel.parts)] != slice_rel.parts:
-        return min((q for q in (_slice_cpu_quota(cpu_path), _slice_cpu_quota(slice_path))
-                    if q is not None), default=None)
-    cloexec = getattr(os, "O_CLOEXEC", 0)
+    dir_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
     try:
-        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | cloexec)
+        dir_fd = os.open(root, dir_flags)
     except OSError:
         return None
     limits = []
@@ -604,8 +605,7 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
         for part in (None, *cpu_rel.parts):
             if part is not None:
                 try:
-                    next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec,
-                                      dir_fd=dir_fd)
+                    next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
                 except OSError:
                     break
                 os.close(dir_fd)
