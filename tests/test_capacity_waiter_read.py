@@ -1,9 +1,10 @@
 """A lightweight waiter's scheduled reads of `.slots.queue` neither hang nor crash on a snapshot
-they cannot use: a FIFO in its place, with or without a writer holding a usable-looking line, JSON
-too deep to parse, or a stamp too large for a float.  Such a snapshot has the run behind nobody
-and no offset, and the next usable one is read as before; a damaged stamp or entry leaves the
-offsets of the line's places.  Offline: a temporary queue, the clock passed in, and an open of the
-queue that could wait on a FIFO refused, so code that would hang fails at once instead."""
+they cannot use: a FIFO in its place, with or without a writer holding a usable-looking line, or
+JSON too deep to parse.  Such a snapshot has the run behind nobody and no offset, and the next
+usable one is read as before.  A stamp or entry damaged, too large for a float or for int's digit
+limit among them, leaves the offsets of the line's places.  Offline: a temporary queue, the clock
+passed in, and an open of the queue that could wait on a FIFO refused, so code that would hang
+fails at once instead."""
 
 import functools
 import json
@@ -21,6 +22,7 @@ from test_a_stale_queue_wakes_one_waiter import AT, LINE, POLL
 
 USABLE = json.dumps({"at": AT, "queue": LINE})
 DEEP = "[" * 100_000 + "]" * 100_000
+HUGE = "9" * 4301       # past a float's range and the digits Python turns into an int by default
 
 
 class WaiterRead(unittest.TestCase):
@@ -37,7 +39,8 @@ class WaiterRead(unittest.TestCase):
                 raise AssertionError("a FIFO in the queue's place opened blocking")
             return real(path, flags, *args, **kwargs)
         self.enterContext(patch.object(os, "open", nonblocking))
-        self.enterContext(patch("builtins.open", functools.partial(open, opener=nonblocking)))
+        for name in ("builtins.open", "io.open"):      # pathlib opens through io.open
+            self.enterContext(patch(name, functools.partial(open, opener=nonblocking)))
 
     def write(self, text):
         self.queue.unlink(missing_ok=True)
@@ -61,7 +64,7 @@ class WaiterRead(unittest.TestCase):
                 ("missing", lambda: self.queue.unlink(missing_ok=True)),
                 ("fifo", self.fifo),
                 ("fifo with a writer", lambda: self.fifo(held=USABLE)),
-                ("deep", lambda: self.write(USABLE[:-1] + f', "took": {DEEP}}}'))):
+                ("deep", lambda: self.write(f'{{"at": {AT}, "queue": {DEEP}}}'))):
             with self.subTest(name):
                 unusable()
                 self.assertEqual(self.reads(), (False, None))
@@ -69,12 +72,15 @@ class WaiterRead(unittest.TestCase):
                 self.assertEqual(self.reads(), (True, POLL / len(LINE)))
 
     def test_a_damaged_stamp_or_entry_leaves_the_line_and_its_offsets(self):
-        line = LINE + [12, None]
-        for at in (AT, 10**340, "soon", None):
-            with self.subTest(at=at):
-                self.write(json.dumps({"at": at, "queue": line}))
-                self.assertEqual([self.reads(run_id) for run_id in LINE],
-                                 [(0 < place and at == AT, POLL * place / len(line))
+        ids = ", ".join(map(json.dumps, LINE))
+        for name, at, entry, took in (
+                ("ordinary", AT, 0, 0), ("entry past int's digits", AT, HUGE, 0),
+                ("took past int's digits", AT, 0, HUGE), ("stamp past a float", 10**340, 0, 0),
+                ("stamp past int's digits", HUGE, 0, 0)):
+            with self.subTest(name):
+                self.write(f'{{"at": {at}, "queue": [{ids}, 12, null, {entry}], "took": [{took}]}}')
+                self.assertEqual([self.reads(run_id) for run_id in LINE],     # 3 entries more
+                                 [(0 < place and at == AT, POLL * place / (len(LINE) + 3))
                                   for place in range(len(LINE))])
 
 

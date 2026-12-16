@@ -42,12 +42,14 @@ def stale_after(place, poll):
 
 def _load(queue):
     """The JSON in `queue`, or None: missing, unreadable, malformed, too deep or no regular file,
-    opened without blocking, as a FIFO in its place would hang the waiter or a device never end."""
+    opened without blocking, as a FIFO in its place would hang the waiter or a device never end.
+    Its integers stay their digits: one past a float's range or int's digit limit fails only the
+    reading of that value, never the whole line."""
     try:
         with open(queue, encoding="utf-8",
                   opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as file:
             if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                return json.load(file)
+                return json.load(file, parse_int=str)
     except (OSError, ValueError, RecursionError):
         pass
     return None
@@ -59,7 +61,7 @@ def behind_first(queue, run_id, now, poll):
     try:
         saved = _load(queue)
         at, waiting = float(saved["at"]), [str(run_id) for run_id in saved["queue"]]
-    except (ValueError, KeyError, TypeError, OverflowError):
+    except (ValueError, KeyError, TypeError):
         return False
     return run_id in waiting[1:] and 0 <= now - at < stale_after(waiting.index(run_id), poll)
 
