@@ -1180,12 +1180,15 @@ def _visible_queued(captured, evidence):
         i = len(raws) - 1
         while i > 0 and watch.strip_sgr(raws[i - 1]).startswith("  "):
             i -= 1
-        while i < len(raws) and watch.strip_sgr(raws[i]).startswith("  └ "):
-            i += 1
-        if ((not styled or dims[i])
-                and (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", watch.strip_sgr(raws[i]).rstrip()))
-                and 1 <= int(m[1]) <= int(m[2]) >= 2):
-            return int(m[2])
+        for j in range(i, len(raws)):
+            plain = watch.strip_sgr(raws[j]).rstrip()
+            if plain.startswith(("  └ ", "  ↳ ", "    ")):
+                continue
+            if ((not styled or dims[j])
+                    and (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", plain))
+                    and 1 <= int(m[1]) <= int(m[2]) >= 2):
+                return int(m[2])
+            break
     return None
 
 

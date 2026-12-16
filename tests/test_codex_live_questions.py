@@ -299,7 +299,8 @@ class CodexLiveQuestions(Sandbox):
             watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
             self.assertEqual(step(PANES["worked-on"]), "out of usage")
             watch.seat_write(SEAT, usage_wait=None)
-            expanded = lambda n, *body: [WORKING, f"\x1b[2m  1 of {n}\x1b[0m", *(body or OPEN[1:]), HINT + "   shift+← next question"]
+            expanded = lambda n, *body: [WORKING, QUEUED[0], "\x1b[2m  ↳ Check changelog\x1b[0m",
+                                         f"\x1b[2m  1 of {n}\x1b[0m", *(body or OPEN[1:]), HINT + "   shift+← next question"]
             self.assertEqual((episode(expanded(2)), counts()), ("needs you", (3, 3, False)))
             # A 3rd un-ID'd question alerts even if title text contains `1 of 2`.
             watch.keep(SEAT, "Which legacy option?")
