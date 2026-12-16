@@ -322,7 +322,7 @@ def command(cfg, name, conversation=None, fresh=False, account=None, rulebook=No
     config's `remote_control` goes in $AGENTKIT_REMOTE_CONTROL, so a seat's every launch follows
     it.
     """
-    entry = config.model(cfg, name)
+    entry = config.launch_model(cfg, name, "orchestrator")
     adapter = config.adapter(entry["harness"], versions.live())
     rulebook = rulebook or write_rulebook(os.environ.get(config.SESSION_ENV, ""))
     told = {**config.account_env(account), config.RULEBOOK_ENV: str(rulebook),

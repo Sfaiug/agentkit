@@ -816,10 +816,9 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     `where(workspace)` gives the line that opens the prompt, read as the prompt is written:
     the checkout can move until then, during the login check and between attempts alike.
     """
-    entry = config.model(cfg, model_name)
-    effort = config.role_effort(entry, "reviewer" if role.startswith("reviewer") else "executor")
-    if not isinstance(effort, str):
-        raise config.Error(f"~/.agentkit/config.toml: [models.{model_name}] effort must be text")
+    effort_role = "reviewer" if role.startswith("reviewer") else "executor"
+    entry = config.launch_model(cfg, model_name, effort_role)
+    effort = config.role_effort(entry, effort_role)
     adapter = config.adapter(entry["harness"])
     extra = {}
     if entry["harness"] == "claude":
