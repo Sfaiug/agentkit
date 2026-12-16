@@ -202,17 +202,20 @@ usage)
   case $rc in 1) err "cannot create header file in $TMPD" ;;
               2) err "$AUTH has no tokens.access_token/account_id" ;; esac
   body=$(get "$API/usage")
+  rc=$?
   rm -f -- "$HF"
   code=${body##*$'\n'}; body=${body%$'\n'*}
   [ "$code" = 200 ] || err "HTTP ${code:-000} from chatgpt.com/backend-api/wham/usage$(expired "$code")"
+  [ "$rc" -eq 0 ] || err "curl exit $rc from chatgpt.com/backend-api/wham/usage"
   jq -c '{provider:"openai", error:null, meters:[
       {name:"primary_window",   w:.rate_limit.primary_window},
       {name:"secondary_window", w:.rate_limit.secondary_window} ]
     | map(select(.w != null and .w.used_percent != null and .w.reset_at != null)
           | {name, used:.w.used_percent, resets_at:.w.reset_at,
              window_secs:(.w.limit_window_seconds // 604800)}) }
-    # The login can still name the previous plan after a tier change.
-    + ((.plan_type | strings | select(. != "unknown" and test("^[a-z][a-z0-9_]*\\z")) | {plan:.}) // {})
+    # The login can still name the previous plan after a tier change; explicit null clears it.
+    + (if has("plan_type") and .plan_type == null then {plan:null}
+       else (.plan_type | strings | select(. != "unknown" and test("^[a-z][a-z0-9_]*\\z")) | {plan:.}) // {} end)
     # Bought credits answer turns once the windows are spent; ak reads them as usage left
     + ([.credits | objects | select(.has_credits == true and .overage_limit_reached == false)
         | {credits:(.balance | tonumber?)}] | first // {})' <<<"$body" \
