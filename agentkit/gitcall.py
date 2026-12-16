@@ -510,10 +510,10 @@ def owner_name(url):
         host, path = scp[1].strip("[]"), scp[2]
     else:
         host, path = "", text
-    parts = [part for part in path.rstrip("/").lower().removesuffix(".git").split("/") if part]
+    parts = [part for part in path.rstrip("/").removesuffix(".git").split("/") if part]
     if host:
-        parts = [host.lower(), *parts]
-    return "/".join(parts[-2:])
+        parts = [host, *parts]
+    return "/".join(parts[-2:]).lower()
 
 
 def slugify(title):

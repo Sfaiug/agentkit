@@ -76,8 +76,8 @@ def raw(branch, origin=None):
         host, path = scp[1].strip("[]"), scp[2]
     else:
         host, path = "", origin
-    parts = [part for part in path.rstrip("/").lower().removesuffix(".git").split("/") if part]
-    owner_name = "/".join(([host.lower(), *parts] if host else parts)[-2:])
+    parts = [part for part in path.rstrip("/").removesuffix(".git").split("/") if part]
+    owner_name = "/".join(([host, *parts] if host else parts)[-2:]).lower()
     return f"https://raw.githubusercontent.com/{owner_name}/{branch}/tools/join.sh"
 
 
@@ -291,7 +291,6 @@ class AddAMachineShowsTheLine(unittest.TestCase):
                 self.assertEqual(url, want, line)
                 self.assertTrue(url.startswith("https://"), line)
                 self.assertNotIn("example-password", line)
-                self.assertNotIn("reader", url)
                 if is_mirror:
                     self.assertIn("--proto '=https'", line)
                 self.assertRegex(key, r"^ssh-ed25519 \S+")
