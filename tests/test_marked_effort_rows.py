@@ -81,9 +81,11 @@ reviewer = { acme = ["high"] }
         self.assertEqual(menu.team_over(self.cfg, self.record), (now, opened))
         self.assertEqual(self.cfg, before)
 
-    def test_either_marked_orchestrator_can_take_the_page_mark_alone(self):
+    def test_either_marked_orchestrator_keeps_the_page_mark_alone_across_refreshes(self):
         before = copy.deepcopy(self.cfg)
-        keys = iter(terminal.Key(key) for key in ("down", "space", "up", "space", "esc"))
+        keys = iter(terminal.Key(key) if key else None
+                    for key in ("down", "space", None, "up", "space", None, "esc"))
+        hub = SimpleNamespace(fd=None, drain=lambda: True)
         count = (None, None, {"month": {}, "currency": "USD"}, self.tasks(), {})
 
         def read(*args, **kwargs):
@@ -91,19 +93,21 @@ reviewer = { acme = ["high"] }
 
         with patch.dict(os.environ, {"COLUMNS": "160", "LINES": "40"}), \
                 patch.object(menu, "runs_mark", return_value=()), \
+                patch.object(menu, "_reread", return_value=self.cfg), \
                 patch.object(menu, "waited", return_value=count), patch.object(menu, "blink"), \
                 patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
                 patch.object(terminal, "on_screen", return_value=[]), \
                 patch.object(terminal, "frame", return_value={}) as frame, \
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
-            menu._your_runs(self.cfg, None, self.record, {}, None, SimpleNamespace(fd=None), None, None)
+            menu._your_runs(self.cfg, None, self.record, {}, None, hub, None, None)
 
         def clickable(draw):
             return [cells[0][1] for (role, _), cells, line in draw.kwargs["places"].values()
                     if role == "orchestrator" and line == 0]
 
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
-                          for call in reports.call_args_list], [["high", "xhigh"], ["xhigh"], ["high"]])
+                          for call in reports.call_args_list],
+                         [["high", "xhigh"], ["xhigh"], ["xhigh"], ["high"], ["high"]])
         self.assertEqual(clickable(frame.call_args_list[0]), [1, 1])
         self.assertEqual(clickable(frame.call_args), [0, 1])
         self.assertEqual(self.cfg, before)
