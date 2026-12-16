@@ -160,30 +160,68 @@ class ApplyLive(Sandbox):
         lead = self.new
         base = config.save_session(self.cfg, "fix-api", lead, [self.old],
                                    {"created": self.made + 1, "cwd": "/x/acme"})
-        for bad_efforts in ({lead: "low"}, "low", {lead: {}}):
+        for bad_efforts in ({lead: "low"}, 7, "low", {lead: {}}):
             with self.subTest(efforts=bad_efforts):
                 for name in ("alpha", "beta", "gamma", "fix-api"):
                     config.update_session(name, workers=[self.old])
                 raw = {**base, "created": self.made + 2, "efforts": bad_efforts}
                 config.session_path("fix-cache").write_text(json.dumps(raw))
                 self.assertIsNone(menu.selection_of(self.cfg, "fix-cache"))
-                if not isinstance(bad_efforts, dict) or not isinstance(bad_efforts.get(lead), dict):
-                    self.assertEqual(config.at_efforts(self.cfg, raw), self.cfg)
+                if bad_efforts in ({lead: "low"}, 7):
+                    with self.assertRaises(TypeError):
+                        config.at_efforts(self.cfg, raw)
                 drawn, said, taken = self.apply((None, "space", "fix-cache"), (None, "enter"))
                 self.assertIn("Only Unreadable record", drawn[0])
                 self.assertIn("■ fix-cache", drawn[0])
                 self.assertEqual((said, taken), ({}, {"alpha", "beta", "gamma", "fix-api"}))
                 self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), raw)
-        # Leaving the malformed seat ticked refuses it cleanly and still applies to healthy seats.
-        for name in ("alpha", "beta", "gamma", "fix-api"):
-            config.update_session(name, workers=[self.old])
+        # Leaving the malformed seat ticked neither promises a restart nor moves it, and refuses it cleanly.
+        self.closed.update(("alpha", "beta", "gamma"))
+        config.update_session("fix-api", workers=[self.old])
         bad = {**base, "created": self.made + 2, "efforts": {lead: "low"}}
         config.session_path("fix-cache").write_text(json.dumps(bad))
-        _, said, taken = self.apply((None, "enter"))
-        self.assertEqual(taken, {"alpha", "beta", "gamma", "fix-api"})
+        self.switch.reset_mock()
+        over_seen = []
+
+        def matrix_key(_title, _body, _places, _rows, here, top, *_a, over=(), **_kw):
+            over_seen.append([terminal.plain(line).strip() for line in over])
+            return "enter", here, None, top
+
+        with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
+            said = menu.apply_defaults(self.cfg, lambda: None)
+        self.assertEqual(over_seen[-1][-1], "No session restarts.")
+        self.assertEqual(self.switch.call_args_list, [])
+        self.assertEqual(config.session_records()["fix-api"]["workers"], [lead])
         self.assertEqual(list(said.values()), [["fix-cache"]])
         self.assertIn("efforts must give each model its effort", next(iter(said)))
         self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), bad)
+
+    def test_damaged_workers_only_repairs_without_restarting_or_dropping_back_to(self):
+        self.closed.update(("alpha", "beta", "gamma"))
+        lead = self.new
+        config.save_session(self.cfg, "fix-api", lead, [lead],
+                            {"created": self.made + 1, "cwd": "/x/acme"})
+        config.save_session(self.cfg, "fix-cache", lead, [lead],
+                            {"created": self.made + 2, "cwd": "/x/acme"})
+        config.update_session("fix-cache", workers="damaged", back_to=self.old)
+        self.assertIsNone(menu.selection_of(self.cfg, "fix-cache"))
+        self.switch.reset_mock()
+        over_seen = []
+
+        def matrix_key(_title, _body, _places, _rows, here, top, *_a, over=(), **_kw):
+            over_seen.append([terminal.plain(line).strip() for line in over])
+            return "enter", here, None, top
+
+        with patch.object(menu, "matrix_key", matrix_key), \
+                patch.object(orch, "switch_lines", return_value=None), \
+                redirect_stdout(io.StringIO()):
+            said = menu.apply_defaults(self.cfg, lambda: None)
+        repaired = config.load_session(self.cfg, "fix-cache")
+        self.assertEqual(said, {})
+        self.assertEqual(over_seen[-1][-1], "No session restarts.")
+        self.assertEqual(self.switch.call_args_list, [])
+        self.assertEqual(repaired["workers"], self.cfg["defaults"]["workers"])
+        self.assertEqual(repaired.get("back_to"), self.old)
 
 
 if __name__ == "__main__":

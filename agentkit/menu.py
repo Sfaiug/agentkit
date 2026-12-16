@@ -7639,10 +7639,16 @@ def apply_defaults(cfg, back, clock=None):
             question = None
             return None
         lead, effort = leads()
-        chosen = config.session_selections(cfg, dict(ticked)) if enter else selections
-        moves = {name: (sel := chosen.get(name)) is None or sel.get("orchestrator") != lead
-                 or config.at_efforts(cfg, sel)["models"][lead]["effort"] != effort
-                 for name, _ in ticked}
+
+        def needs_move(name, record):
+            try:
+                efforts = config.session_efforts(name, record)
+            except config.Error:
+                return False    # given() refuses malformed efforts before any move runs
+            return (record.get("orchestrator") != lead
+                    or config.at_efforts(cfg, {"efforts": efforts})["models"][lead]["effort"] != effort)
+
+        moves = {name: needs_move(name, record) for name, record in ticked}
         restarts = [name for name, moving in moves.items()
                     if moving and not orch.switch_lines(cfg, name, lead, effort)]
         means, destination = "No session restarts.", None

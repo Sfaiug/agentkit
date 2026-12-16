@@ -1760,12 +1760,12 @@ def orchestrating_at(models, data, model, effort):
 def at_efforts(cfg, record):
     """`cfg` as the seat or run `record` runs it: each model its `efforts` names (own_efforts, a
     receipt's every model's as launched) at those, every other at its entry's own."""
-    held = record.get("efforts") if isinstance(record, dict) else None
-    if not isinstance(held, dict) or not held:
+    held = (record or {}).get("efforts") or {}
+    if not held:
         return cfg      # nothing to run at, and a config of no models stays as it is
     return {**cfg, "models": {
         name: {**{key: value for key, value in entry.items() if key not in ROLE_EFFORTS.values()},
-               **held[name]} if isinstance(held.get(name), dict) and isinstance(entry, dict) else entry
+               **held[name]} if name in held and isinstance(entry, dict) else entry
         for name, entry in cfg["models"].items()}}
 
 
