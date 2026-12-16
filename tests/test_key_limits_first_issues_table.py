@@ -92,6 +92,14 @@ class FirstIssuesTable(unittest.TestCase):
         term.keys("Right", "Right", "Right")      # 6 to 9: past every row's issues
         term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
 
+    def test_at_120_cells_the_bars_stay_beside_a_mark_where_both_fit(self):
+        # no row paid: `usage` as `-` leaves the bars room beside `at or over  in all`
+        term = open_at(self, 6, rows=[(5, 10, 1), (6, 20, 0)], size=(120, 40))
+        table = ["issues  tasks    merged               in first run  building  reviewing  own tests  waiting  usage",
+                 "5          10  10% 2–40  ━•━━━──────           10%    10.0 h      5.0 h      2.5 h   10.0 h      -",
+                 "6          20   0% 0–16  •━━────────            0%    20.0 h     10.0 h      5.0 h   20.0 h      -  in all"]
+        term.wait(drawn(marked(table, AT, 2), (f"{HEADING} · last 30 days",)))
+
     def test_a_row_of_19_tasks_shows_its_own_numbers_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and alone paid: the usage is its own; 9 stays a row of its own
         term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0",
