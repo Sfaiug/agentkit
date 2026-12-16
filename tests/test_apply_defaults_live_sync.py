@@ -156,6 +156,35 @@ class ApplyLive(Sandbox):
         drawn, said, _ = self.apply((lambda: self.closed.update(config.session_records()), None))
         self.assertEqual((len(drawn), said), (1, {"no session to apply them to": []}))
 
+    def test_malformed_effort_record_opens_lets_healthy_seats_apply_and_refuses_if_ticked(self):
+        lead = self.new
+        base = config.save_session(self.cfg, "fix-api", lead, [self.old],
+                                   {"created": self.made + 1, "cwd": "/x/acme"})
+        for bad_efforts in ({lead: "low"}, "low", {lead: {}}):
+            with self.subTest(efforts=bad_efforts):
+                for name in ("alpha", "beta", "gamma", "fix-api"):
+                    config.update_session(name, workers=[self.old])
+                raw = {**base, "created": self.made + 2, "efforts": bad_efforts}
+                config.session_path("fix-cache").write_text(json.dumps(raw))
+                self.assertIsNone(menu.selection_of(self.cfg, "fix-cache"))
+                if not isinstance(bad_efforts, dict) or not isinstance(bad_efforts.get(lead), dict):
+                    self.assertEqual(config.at_efforts(self.cfg, raw), self.cfg)
+                drawn, said, taken = self.apply((None, "space", "fix-cache"), (None, "enter"))
+                self.assertIn("Only Unreadable record", drawn[0])
+                self.assertIn("■ fix-cache", drawn[0])
+                self.assertEqual((said, taken), ({}, {"alpha", "beta", "gamma", "fix-api"}))
+                self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), raw)
+        # Leaving the malformed seat ticked refuses it cleanly and still applies to healthy seats.
+        for name in ("alpha", "beta", "gamma", "fix-api"):
+            config.update_session(name, workers=[self.old])
+        bad = {**base, "created": self.made + 2, "efforts": {lead: "low"}}
+        config.session_path("fix-cache").write_text(json.dumps(bad))
+        _, said, taken = self.apply((None, "enter"))
+        self.assertEqual(taken, {"alpha", "beta", "gamma", "fix-api"})
+        self.assertEqual(list(said.values()), [["fix-cache"]])
+        self.assertIn("efforts must give each model its effort", next(iter(said)))
+        self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), bad)
+
 
 if __name__ == "__main__":
     unittest.main()

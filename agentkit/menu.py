@@ -7639,8 +7639,10 @@ def apply_defaults(cfg, back, clock=None):
             question = None
             return None
         lead, effort = leads()
-        moves = {name: record.get("orchestrator") != lead or config.at_efforts(
-            cfg, record)["models"][lead]["effort"] != effort for name, record in ticked}
+        chosen = config.session_selections(cfg, dict(ticked)) if enter else selections
+        moves = {name: (sel := chosen.get(name)) is None or sel.get("orchestrator") != lead
+                 or config.at_efforts(cfg, sel)["models"][lead]["effort"] != effort
+                 for name, _ in ticked}
         restarts = [name for name, moving in moves.items()
                     if moving and not orch.switch_lines(cfg, name, lead, effort)]
         means, destination = "No session restarts.", None
@@ -7715,19 +7717,20 @@ def apply_defaults(cfg, back, clock=None):
     taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
 
-    def given(held):
+    def given(name, held):
         """`held`'s efforts at the entries', its orchestrator's own effort where it stands."""
+        prior = config.session_efforts(name, held)
         own = held.get("orchestrator")
         if not isinstance(own, str):
             own = None      # a hand-edited one that names no model: the move refuses it
         # its orchestrator's entry too, as before, but for the effort it runs at, which only a
         # move at another changes
-        efforts = {**(held.get("efforts") or {}), **{
+        efforts = {**prior, **{
             model: config.efforts_of(cfg["models"][model])
             for model in (own,) if model in cfg["models"]}, **taken}
         if own not in cfg["models"]:
             return efforts
-        at = config.at_efforts(cfg, held)["models"][own]["effort"]
+        at = config.at_efforts(cfg, {"efforts": prior})["models"][own]["effort"]
         return config.orchestrating_at(cfg["models"], {"efforts": efforts}, own, at)
 
     held = {}
@@ -7735,7 +7738,7 @@ def apply_defaults(cfg, back, clock=None):
     for done, (name, moving) in enumerate(moves.items()):
         terminal.counting("applying", done, len(moves))
         try:
-            config.change_efforts(name, given)
+            config.change_efforts(name, lambda data, seat=name: given(seat, data))
             # reviewers [defaults] does not name follow the executors there and here alike
             config.update_session(name, workers=defaults["workers"],
                                   reviewers=defaults.get("reviewers"),
