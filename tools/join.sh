@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes a machine ready for ak and prints the address the home reaches it by, from the line
 # `+ add a machine` shows on `c` (agentkit/machines.py's join_line):
-#   curl -fsSL <this file's raw URL> | sudo bash -s -- '<the home's public ssh key>' [tailscale]
+#   (s=$(curl -fsSL <this file's raw URL>) && printf '%s\n' "$s" | sudo bash -s -- '<the home's public ssh key>' [tailscale])
 # Linux (apt-get, dnf, pacman, zypper) in join, as root; a Mac in mac, as its user.  Run again,
 # it changes nothing that is already right.  The work is a function that the last line calls in
 # braces, so a download cut short anywhere runs nothing.

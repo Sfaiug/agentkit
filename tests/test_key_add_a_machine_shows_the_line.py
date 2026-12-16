@@ -4,7 +4,7 @@ Owner, 29 Oct 2026: "The config screen's Machines page shows one line to paste o
 machine."  With its field open, `+ add a machine` shows tools/join.sh's line, fetched from this
 checkout's origin on its default branch, with the public half of a key pair ak makes the first
 time and keeps in its secrets.  Copied off the screen as a terminal copies it, at 80 columns as at
-200, it is one command, and pasted into bash it fetches that URL whatever a fork's branch is
+240, it is one command, and pasted into bash it fetches that URL whatever a fork's branch is
 named.  Every ssh to a machine config.toml names, the one asking a typed address and the tick's
 check alike, offers the keys SSH's own config gives the address, in its order, then that key, as
 the real ssh reads its words, and the first learns a host key it has not seen.
@@ -42,7 +42,10 @@ sys.stderr.write("Permission denied (publickey).\\n")
 sys.exit(255)
 """
 ADD = "+ add a machine"
-LINE = re.compile(r"^ *(curl -fsSL (?:--proto '=https' )?(\S+) \| sudo bash -s -- '([^']+)' tailscale)$", re.M)
+LINE = re.compile(
+    r"^ *(\(s=\$\(curl -fsSL (?:--proto '=https' )?(\S+)\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\))$",
+    re.M,
+)
 TYPED = "ak@acme-new.example"
 # A machine set up by hand names its own key, alone.
 CONFIG = "Host acme-box\n  IdentityFile {key}\n  IdentitiesOnly yes\n"
@@ -165,11 +168,11 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         self.assertEqual(self.opened()[2], key)
         self.leave()
 
-    def test_copied_at_80_columns_as_at_200_the_line_is_one_command(self):
+    def test_copied_at_80_columns_as_at_240_the_line_is_one_command(self):
         line = self.opened()[0]
         self.assertNotIn(line, self.term.screen())    # the terminal wraps it at 80 columns
         self.assertEqual(subprocess.run(["bash", "-n", "-c", line]).returncode, 0, line)
-        self.term.resize(200, 40)
+        self.term.resize(max(240, len(line) + 8), 40)
         self.term.wait(lambda screen: line in screen)
         self.assertEqual(LINE.search(self.term.screen(copied=True))[1], line)
         self.leave()
@@ -191,6 +194,35 @@ class AddAMachineShowsTheLine(unittest.TestCase):
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(asked.read_text().splitlines(), ["-fsSL", raw(branch, FORK_ORIGIN)],
                          line + "\n" + done.stderr)
+        self.leave()
+
+    def test_pasted_line_fails_without_running_sudo_when_download_fails(self):
+        line, _, key = self.opened()
+        pasted = self.home.root / "pasted-fail"
+        pasted.mkdir()
+        sudo_called = pasted / "sudo-called"
+        (pasted / "curl").write_text("#!/bin/sh\necho 'curl: download failed' >&2\nexit 22\n")
+        (pasted / "curl").chmod(0o755)
+        (pasted / "sudo").write_text(f"#!/bin/sh\ntouch {shlex.quote(str(sudo_called))}\nexec \"$@\"\n")
+        (pasted / "sudo").chmod(0o755)
+        env = {"PATH": os.pathsep.join([str(pasted), *SYSTEM])}
+        for shell in (shutil.which("bash"), shutil.which("sh")):
+            with self.subTest(shell=shell):
+                done = subprocess.run([shell, "-c", line], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 22, done.stderr)
+                self.assertIn("curl: download failed", done.stderr)
+                self.assertFalse(sudo_called.exists())
+        (pasted / "curl").write_text("#!/bin/sh\nprintf 'printf \"%%s|%%s\\\\n\" \"$1\" \"$2\"\\n'\n")
+        done = subprocess.run([shutil.which("bash"), "-c", line], env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), f"{key}|tailscale")
+        self.assertTrue(sudo_called.exists())
+        (pasted / "curl").write_text("#!/bin/sh\nprintf 'exit 2\\n'\n")
+        done = subprocess.run([shutil.which("bash"), "-c", line], env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 2, done.stderr)
         self.leave()
 
     @unittest.skipUnless(REAL_SSH and boxable(), "no ssh, or no bwrap boxing a tick")
