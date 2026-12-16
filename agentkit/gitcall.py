@@ -793,12 +793,14 @@ def main_checkout(repo):
     return _repository_paths(repo)[0]
 
 
-def _repository_paths(repo):
+def _repository_paths(repo, env=None):
     """The path used by `main_checkout` and the Git directory if stored separately."""
     from . import update, versions
     try:
-        common = common_dir(repo).resolve()
+        common = common_dir(repo, env=env).resolve()
     except config.Error:
+        if env is not None:
+            raise
         return Path(repo), None
     if common == versions.repository().resolve():
         return update.agentkit_dir(), None     # each version of ~/agentkit is a worktree of it
@@ -810,17 +812,44 @@ def repository_id(repo):
     return repository_ids(repo)[0]
 
 
-def repository_ids(repo):
+def _checkout_env(repo):
+    """Pin reads to this worktree and require its HEAD to be a local commit."""
+    own = Path(repo).absolute() / ".git"
+    if not (own.is_dir() or own.is_file()):
+        raise config.Error(f"no Git checkout at {repo}")
+    # A failed --local-env-vars probe must never leave another repository in charge.
+    env = dict.fromkeys(name for name in tool_env() if name.startswith("GIT_"))
+    env.update(GIT_DIR=str(own), GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+               GIT_NO_REPLACE_OBJECTS="1")
+    named = git_bytes(repo, "rev-parse", "--show-toplevel", "--verify", "HEAD", env=env)
+    top, _, head = named.removesuffix("\n").rpartition("\n")
+    if top.encode("utf-8", "surrogateescape") != os.fsencode(own.parent.resolve()):
+        raise config.Error(f"no Git checkout at {repo}")
+    # Even show-ref can fetch on older Git. Look up the object locally first, then
+    # verify the exact ref: rev-parse alone can take a tag named HEAD for an unborn branch.
+    if (git(repo, "rev-parse", f"--disambiguate={head}", env=env) != head
+            or git(repo, "show-ref", "--verify", "--hash", "HEAD", env=env) != head
+            or git(repo, "rev-parse", "--verify", f"{head}^{{commit}}", env=env) != head):
+        raise config.Error(f"no local HEAD commit in {repo}")
+    return env
+
+
+def repository_ids(repo, *, strict=False):
     """The existing helper key and the key for suite timings. Separate Git directories can
-    share a parent, but changing the helper key would lose its saved VM memory floor."""
+    share a parent, but changing the helper key would lose its saved VM memory floor.
+    A strict read requires the requested checkout to answer for itself or raises config.Error."""
+    env = _checkout_env(repo) if strict else None
+
     def configured(name):
-        code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", name])
+        code, told, err = tool_run(["git", "-C", str(repo), "config", "--local", "--get", name], env=env)
+        if strict and code != 0 and (code, told, err) != (1, "", ""):     # only a silent 1 means unset
+            raise config.Error(f"git config {name} gave no answer in {repo}")
         if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):
             return told.strip()
 
     if key := configured("ak.repository"):
         return key, configured("ak.suiteRepository") or key
-    checkout, separate = _repository_paths(repo)
+    checkout, separate = _repository_paths(repo, env)
     key = hashlib.sha256(os.fsencode(checkout)).hexdigest()[:12]
     if separate:
         return key, hashlib.sha256(b"gitdir\0" + os.fsencode(separate)).hexdigest()[:12]
