@@ -409,19 +409,21 @@ collect)   # KEY FOLDER...: an ended turn's out dir, the bundle and exit turn.sh
   cd "$ROOT/$2" && [ -f code ] && shift 2 && mkdir -p "${@/#/home/}" &&
     tar -c out back.bundle code "${@/#/home/}" || exit 253 ;;
 finish)    # `lent` first, in a moment: a replacement under way must not write as the tree goes.
-  # Each piece's cost (piece.sh) is kept only as one whole short line of digits in a file of its
-  # own, said after the tree went, so a reader that stopped never keeps the tree.
+  # Then each piece's cost (piece.sh): a regular file in a piece's own folder, its whole content
+  # one line of digits and spaces within 64 bytes, said once the tree went, as before or nothing.
   locked "$ROOT/lent.lock" rm -f "$ROOT/$2/lent"
-  costs=
-  for cost in "$ROOT/$2/ak-$2-"*.out/cost; do
-    shard=${cost%.out/cost} line=
+  costs= nl=$'\n'
+  [ -L "$ROOT/$2" ] || for cost in "$ROOT/$2/ak-$2-"*.out/cost; do
+    shard=${cost%.out/cost} record=
     shard=${shard#"$ROOT/$2/ak-$2-"}
-    [ -f "$cost" ] && [ ! -L "$cost" ] && { IFS= read -r -n 64 line && [ ${#line} -lt 64 ] &&
-      ! read -r -n 1 _; } 2>/dev/null <"$cost" || continue
-    case $shard$line in *[!0123456789\ -]*) ;; *) costs+="$shard $line"$'\n' ;; esac
+    # a NUL, the delimiter here, or 64 characters before the end refuse it
+    [ ! -L "${cost%/cost}" ] && [ -f "$cost" ] && [ ! -L "$cost" ] &&
+      ! IFS= read -r -d '' -n 64 record 2>/dev/null <"$cost" || continue
+    line=${record%"$nl"}
+    [[ $line != "$record" && $shard != *[!0123456789-]* && $line != *[!0123456789\ ]* ]] &&
+      costs+="$shard $line$nl"
   done
-  rm -rf "${ROOT:?}/$2"
-  printf %s "$costs" ;;
+  rm -rf "${ROOT:?}/$2" && printf %s "$costs" ;;
 idle) quiet ;;     # how long it has held nothing: Linux's alone, as only rented machines are asked
 processes) processes "$2" ;;    # KEY: what runs in the turn's container (agentkit/machine_turn.py)
 *) exit 253 ;;

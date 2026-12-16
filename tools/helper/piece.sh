@@ -47,14 +47,10 @@ before=$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null |
 "$@" bash -c "$command"
 code=$?
 # What the box used, its checkout too, for ak to weigh pieces by (helper.finish): its own cgroup's
-# CPU microseconds, peak and limit bytes, in /out/cost, written whole under a name of its own,
-# readable whatever user the image runs as, then linked in, so it never overwrites nor writes
-# through what the command left there. Optional: missing files or tools leave none, say nothing
-# and change no exit.
+# CPU microseconds, peak and limit bytes, read at once by the shell alone, which starts nothing.
 { read -r field usec </sys/fs/cgroup/cpu.stat && [ "$field" = usage_usec ] &&
-    read -r peak </sys/fs/cgroup/memory.peak && read -r max </sys/fs/cgroup/memory.max &&
-    cost=$(mktemp /out/.cost.XXXXXX) && { printf '%s %s %s\n' "$usec" "$peak" "$max" >"$cost" &&
-    chmod 644 "$cost" && ln -T "$cost" /out/cost; rm -f "$cost"; }; } 2>/dev/null
+    read -r peak </sys/fs/cgroup/memory.peak && read -r max </sys/fs/cgroup/memory.max; } \
+  2>/dev/null && used="$usec $peak $max" || used=
 # The kernel killed a process for memory: the VM or container was too small for the piece, which
 # ak then runs here and gives a larger one next time (helper.short).
 [ "$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null | awk '/^oom_kill /')" \
@@ -63,4 +59,8 @@ code=$?
 # that no longer builds ends the piece as one the helper could not run, though its command may
 # have run.
 [ "$code" = 0 ] || "$@" sh -c : || { echo "ak helper: the sandbox no longer builds" >&2; exit 253; }
+# Then, once nothing it starts can count as the piece's kill for memory, a new /out/cost holds it,
+# made only where nothing is (O_EXCL): it never replaces, follows or waits on what the command left
+# there. Optional: missing files or tools leave none, say nothing and change no exit.
+[ -z "$used" ] || { printf '%s\n' "$used" | dd of=/out/cost conv=excl; } 2>/dev/null
 exit "$code"

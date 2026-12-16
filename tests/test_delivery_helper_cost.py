@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,8 @@ class HelperCost(unittest.TestCase):
         self.root = self.tmp / ".agentkit-helper"
         # a reply file stands for a helper ak does not know, which says it and exits its code
         ssh, home = self.tmp / "ssh", shlex.quote(str(self.tmp))
-        ssh.write_text(f'#!/bin/bash\n[ ! -f {home}/reply ] || {{ cat {home}/reply; exit 1; }}\n'
+        ssh.write_text(f'#!/bin/bash\n[ ! -f {home}/reply ] || '
+                       f'{{ cat {home}/reply; exit "$(cat {home}/code)"; }}\n'
                        f'exec env HOME={home} bash -c "$2"\n')
         ssh.chmod(0o755)
         replaced = patch.object(machines, "ssh", lambda alias: [str(ssh), alias])
@@ -48,29 +50,46 @@ class HelperCost(unittest.TestCase):
         out.mkdir(parents=True)
         return out
 
-    def piece(self, shard, command="true", **readings):
+    def piece(self, shard, command="true", dd=None, **readings):
         """piece.sh's lines ending `command` as piece `shard` of k1, its box's readings READINGS
-        but those `readings` replace (None: absent): (exit, stdout, stderr, what /out holds)."""
-        out, cgroup = self.out(shard), self.tmp / f"cgroup-{shard}"
+        but those `readings` replace (None: absent), `dd` a stand-in's body: (exit, stdout,
+        stderr, what /out holds)."""
+        out, cgroup, bin = self.out(shard), self.tmp / f"cgroup-{shard}", self.tmp / f"bin-{shard}"
         cgroup.mkdir()
+        bin.mkdir()
         for name, text in {**READINGS, **readings}.items():
             if text is not None:
                 (cgroup / name).write_text(text)
+        if dd:
+            (bin / "dd").write_text(f"#!/bin/bash\n{dd}\n")
+            (bin / "dd").chmod(0o755)
         script = re.sub(r"(?<![\w.-])/(out|sys/fs/cgroup)\b",
                         lambda found: str(out if found[1] == "out" else cgroup), LAUNCH)
         proc = subprocess.run(["bash", "-c", f"command={shlex.quote(command)}\n{script}"],
-                              env={**os.environ, "OUT": str(out), "CGROUP": str(cgroup)},
+                              env={**os.environ, "OUT": str(out), "CGROUP": str(cgroup),
+                                   "PATH": f"{bin}:{os.environ['PATH']}"},
                               capture_output=True, text=True, timeout=60)
         return proc.returncode, proc.stdout, proc.stderr, sorted(os.listdir(out))
 
+    def said(self, reply, code=0):
+        """What helper.finish counts of a helper ak does not know saying `reply` with `code`."""
+        (self.tmp / "reply").write_bytes(reply)
+        (self.tmp / "code").write_text(f"{code}\n")
+        try:
+            return helper.finish(self.away)
+        finally:
+            (self.tmp / "reply").unlink()
+
     def test_a_piece_keeps_its_exit_and_output_beside_the_record_of_its_box(self):
-        self.assertEqual(self.piece("1-3", "echo ran"), (0, "ran\n", "", ["cost"]))
-        self.assertEqual(self.piece("2-3", "echo red >&2; exit 1"), (1, "", "red\n", ["cost"]))
+        self.assertEqual(self.piece("1-4", "echo ran"), (0, "ran\n", "", ["cost"]))
+        self.assertEqual(self.piece("2-4", "echo red >&2; exit 1"), (1, "", "red\n", ["cost"]))
         oom = 'echo "oom_kill 1" >"$CGROUP/memory.events"'
-        self.assertEqual(self.piece("3-3", oom),
-                         (254, "", "ak helper: the VM ran out of memory\n", ["cost"]))
-        self.assertEqual((self.root / "k1/ak-k1-1-3.out/cost").read_text(), LINE)
-        self.assertEqual(helper.finish(self.away), {"1/3": USED, "2/3": USED, "3/3": USED})
+        self.assertEqual(self.piece("3-4", oom),
+                         (254, "", "ak helper: the VM ran out of memory\n", []))
+        # the record's own writer killed for memory is no kill of the piece's
+        self.assertEqual(self.piece("4-4", dd=f'{oom}; kill -KILL $$'), (0, "", "", []))
+        self.assertEqual((self.root / "k1/ak-k1-1-4.out/cost").read_text(), LINE)
+        self.assertEqual(helper.finish(self.away), {"1/4": USED, "2/4": USED})
         self.assertFalse((self.root / "k1").exists())
 
     def test_a_box_without_its_own_bounded_readings_counts_nothing(self):
@@ -101,10 +120,13 @@ class HelperCost(unittest.TestCase):
 
     def test_finish_says_only_whole_lines_of_digits_from_this_suite_s_own_records(self):
         records = {"1-9": LINE, "3-9": LINE.strip(), "4-9": "657713178 589156352\n",
-                   "5-9": LINE * 2, "6-9": "9" * 64, "10-9": LINE, "0-9": LINE,
-                   "01-9": LINE, "1-3": "657713178 589156352 4294967296\n",
-                   "2-3": "657713178 6878658561 6878658560\n", "3-3": "1 2 max\n",
-                   "4-3": "0 589156352 6878658560\n", "5-3": "x\n"}
+                   "5-9": LINE * 2, "6-9": "9" * 64, "7-9": LINE.replace("7713", "77\0" "13"),
+                   "8-9": LINE + "\0" * 4096, "9-9": f"{'9' * 40} 589156352 6878658560\n",
+                   "10-9": LINE, "0-9": LINE, "01-9": LINE,
+                   "1-3": "657713178 589156352 4294967296\n",
+                   "2-3": "657713178 6878662656 6878658560\n",    # a page over, as Linux allows
+                   "3-3": "1 2 max\n", "4-3": "0 589156352 6878658560\n", "5-3": "x\n",
+                   "1-2 657713178": "589156352 6878658560\n"}
         for shard, text in records.items():
             (self.out(shard) / "cost").write_text(text)
         (self.root / "k1/ak-k1-5-3.out/cost").chmod(0)
@@ -114,6 +136,7 @@ class HelperCost(unittest.TestCase):
         (self.out("3-5") / "cost").mkdir()
         (self.out("1-2", name="k2") / "cost").write_text(LINE)    # another suite's, in this one
         (self.out("1-2", key="k2") / "cost").write_text(LINE)     # and in its own
+        (self.root / "k1/ak-k1-4-5.out").symlink_to(self.root / "k2/ak-k2-1-2.out")
         remote, replies = helper._remote, []
 
         def told(*args, **kwargs):
@@ -121,37 +144,55 @@ class HelperCost(unittest.TestCase):
             return replies[-1]
 
         with patch.object(helper, "_remote", told):
-            self.assertEqual(helper.finish(self.away), {"1/9": USED})
+            self.assertEqual(helper.finish(self.away),
+                             {"1/9": USED, "2/3": (657.713178, 6561)})
         line = LINE.strip()
-        self.assertEqual(sorted(replies[0].stdout.splitlines()), sorted([
+        self.assertEqual(sorted(replies[0].stdout.decode().splitlines()), sorted([
             f"1-9 {line}", "4-9 657713178 589156352", f"10-9 {line}", f"0-9 {line}",
-            f"01-9 {line}", "1-3 657713178 589156352 4294967296",
-            "2-3 657713178 6878658561 6878658560", "4-3 0 589156352 6878658560"]))
+            f"01-9 {line}", f"9-9 {'9' * 40} 589156352 6878658560",
+            "1-3 657713178 589156352 4294967296", "2-3 657713178 6878662656 6878658560",
+            "4-3 0 589156352 6878658560"]))
         self.assertFalse((self.root / "k1").exists())
         self.assertTrue((self.root / "k2/ak-k2-1-2.out/cost").exists())
 
-    def test_a_reply_that_failed_names_a_shard_twice_or_is_not_digits_counts_nothing_of_it(self):
+    def test_a_reply_that_failed_is_cut_or_names_a_shard_twice_counts_nothing_of_it(self):
         (self.out("2-2") / "cost").write_text(LINE)
-        for reply, code, used in ((f"1-2 {LINE}1-2 {LINE}2-2 {LINE}", 0, {"2/2": USED}),
-                                  (f"1-2 {LINE}", 1, {}), ("", 255, {}),
-                                  (f"１-2 {LINE}1-2 +657713178 589156352 6878658560\n", 0, {})):
-            with self.subTest(reply=reply, code=code), patch.object(
-                    helper, "_remote", return_value=subprocess.CompletedProcess([], code, reply)):
-                self.assertEqual(helper.finish(self.away), used)
-        (self.tmp / "reply").write_text(f"1-2 {LINE}")    # a helper that said it and failed
-        self.assertEqual(helper.finish(self.away), {})
-        (self.tmp / "reply").unlink()
-        self.assertTrue((self.root / "k1").exists())
-        self.assertEqual(helper.finish(self.away), {"2/2": USED})
+        line, peer = LINE.encode(), b"2-2 " + LINE.encode()
+        for reply, code, used in (
+                (b"1-2 " + line + b"1-2 " + line + peer, 0, {"2/2": USED}),
+                (b"1-2 " + line + b"1-2 657713178 589156352\n" + peer, 0, {"2/2": USED}),
+                (b"1-2 " + b"9" * 309 + b" 589156352 6878658560\n" + peer, 0, {"2/2": USED}),
+                (b"1-" + b"9" * 5000 + b" " + line + peer, 0, {"2/2": USED}),
+                (b"1-2 " + line.strip(), 0, {}),
+                (b"1-2 " + line.strip() + b"\v" + peer.strip() + b"\r\n", 0, {}),
+                ("１-2 ".encode() + line + b"1-2 +657713178 589156352 6878658560\n", 0, {}),
+                (b"1-2 " + line, 1, {}), (peer, 255, {})):
+            with self.subTest(reply=reply[:40], code=code):
+                self.assertEqual(self.said(reply, code), used)
+        self.assertEqual(helper.finish(self.away), {"2/2": USED})    # the tree was still there
+        self.assertFalse((self.root / "k1").exists())
 
-    def test_a_turn_s_or_an_empty_suite_s_finish_clears_its_tree_and_counts_nothing(self):
+    def test_a_turn_s_an_empty_or_a_linked_suite_s_finish_clears_as_before_counting_nothing(self):
         (self.root / "k1/out").mkdir(parents=True)        # a turn's out dir, not a piece's
         (self.root / "k1/out/cost").write_text(LINE)
         (self.root / "k1/lent").write_text("")
-        reply = helper._remote("acme-box", "finish", "k1", text=True)
-        self.assertEqual((reply.returncode, reply.stdout), (0, ""))
+        reply = helper._remote("acme-box", "finish", "k1", timeout=30)
+        self.assertEqual((reply.returncode, reply.stdout), (0, b""))
         self.assertFalse((self.root / "k1").exists())
         self.assertEqual(helper.finish(self.away), {})
+        (self.out("2-2", key="k2", name="k1") / "cost").write_text(LINE)
+        (self.root / "k1").symlink_to(self.root / "k2")
+        self.assertEqual(helper.finish(self.away), {})
+        self.assertEqual(sorted(os.listdir(self.root)), ["k2", "lent.lock"])
+        # a tree that would not go says so, and nothing it held
+        (self.out("1-1") / "cost").write_text(LINE)
+        (self.tmp / "rm").write_text(
+            f'#!/bin/bash\n[ "$1" != -rf ] || exit 23\nexec {shutil.which("rm")} "$@"\n')
+        (self.tmp / "rm").chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}):
+            reply = helper._remote("acme-box", "finish", "k1", timeout=30)
+        self.assertEqual((reply.returncode, reply.stdout), (23, b""))
+        self.assertTrue((self.root / "k1/ak-k1-1-1.out/cost").exists())
 
 
 if __name__ == "__main__":

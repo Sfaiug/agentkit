@@ -350,14 +350,17 @@ def finish(away):
     """The suite's tree leaves the helper; one that does not answer clears it a day later. What
     its pieces' boxes used, checkout included (piece.sh), {shard: (CPU seconds, peak MiB rounded
     up)}, to look at alone: it decides no result and no room. A piece counts only where its
-    box's limit was the MiB it was given, the reply ended well and named its shard once."""
+    box's limit was the MiB it was given and the reply ended well, naming its shard on one whole
+    line alone."""
     try:
-        reply = _remote(away.alias, "finish", away.key, text=True, errors="replace", timeout=30)
+        reply = _remote(away.alias, "finish", away.key, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    costs = [] if reply.returncode else [found.groups() for line in reply.stdout.splitlines() if (
-        found := re.fullmatch(r"([1-9][0-9]*)-([1-9][0-9]*)" + r" ([1-9][0-9]*)" * 3, line))]
-    named = Counter(cost[:2] for cost in costs)
+    lines = [] if reply.returncode else reply.stdout.decode("latin-1").split("\n")[:-1]
+    shards = Counter(line.split(" ")[0] for line in lines)
+    digits = "([1-9][0-9]{0,18})"    # under 2 ** 63, so each converts
+    costs = (re.fullmatch(f"{digits}-{digits} {digits} {digits} {digits}", line)
+             for line in lines if shards[line.split(" ")[0]] == 1)
     return {f"{index}/{total}": (int(usec) / 1e6, -(-int(peak) // 2 ** 20))
-            for index, total, usec, peak, limit in costs if named[index, total] == 1
-            and int(index) <= int(total) and int(peak) <= int(limit) == away.memory_mb * 2 ** 20}
+            for index, total, usec, peak, limit in (cost.groups() for cost in costs if cost)
+            if int(index) <= int(total) and int(limit) == away.memory_mb * 2 ** 20}
