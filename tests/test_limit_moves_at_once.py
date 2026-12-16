@@ -35,11 +35,13 @@ class LimitMovesAtOnce(unittest.TestCase):
             return 0, f"/tmp/acme-socket\t{NAME}"     # the hook runs in the seat's own pane
         return seats.SeatAccount.tmux(self, *args, **kwargs)
 
-    def fact(self, event):
-        config.record_hook_fact(NAME, {"session": NAME, "event": event, "kind": "", "text": "",
-                                       "at": self.now}, lambda _: False)
+    def fact(self, event, kind="", holds=None):
+        data = {"session": NAME, "event": event, "kind": kind, "text": "", "at": self.now}
+        if holds is not None:
+            data["holds"] = holds
+        config.record_hook_fact(NAME, data, lambda _: False)
 
-    def stop_failure(self, before="PostToolUse", pane="❯"):
+    def stop_failure(self, before="PostToolUse", pane="❯", kind="", holds=None):
         """The seat was looked at on `pane` after `before`, the owner's answer by default; two
         seconds on its turn failed on the limit, and the look its StopFailure starts ran.  What
         that earlier look read, and each word the last one told, with the subscription the seat
@@ -52,7 +54,7 @@ class LimitMovesAtOnce(unittest.TestCase):
         self.pane = f"● {LIMIT}\n❯"
         # the error Claude Code records as its conversation's last event
         self.stack.enter_context(patch.object(watch, "recorded_error", return_value=LIMIT))
-        self.fact("StopFailure")
+        self.fact("StopFailure", kind=kind, holds=holds)
         told = []
         with patch.object(statusbar, "redress",
                           side_effect=lambda _session, answer, **_kw: told.append(
@@ -66,6 +68,15 @@ class LimitMovesAtOnce(unittest.TestCase):
         self.assertEqual(len(self.commands), 1)
         self.assertIn("AGENTKIT_ACCOUNT=second", self.commands[0])
         # told only once it is on the subscription with room, where its cut turn goes on
+        self.assertEqual([account for _, account in told], ["second"])
+        self.tick()
+        self.assertEqual(len(self.commands), 1)
+
+    def test_a_turn_ended_on_the_limit_with_background_work_moves_in_its_look(self):
+        _, told = self.stop_failure(kind="background", holds=["subagent"])
+        self.assertEqual(config.session_records()[NAME]["account"], "second")
+        self.assertEqual(len(self.commands), 1)
+        self.assertIn("AGENTKIT_ACCOUNT=second", self.commands[0])
         self.assertEqual([account for _, account in told], ["second"])
         self.tick()
         self.assertEqual(len(self.commands), 1)

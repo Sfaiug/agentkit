@@ -851,20 +851,29 @@ def red_target_text(cmd, upstream, tip, output, where, piece=None):
 
 
 def flaky_test_text(file, repo, upstream, seen):
-    """What a flaky test file's repair is told: the file, its repository, and each of its tests
-    the landing line saw fail, then pass, on one tree, with the logs that show it each time."""
-    logs = {}
+    """Keep each failure and repeat together, even for the same test on the same tree."""
+    tests, trees, observations = set(), set(), []
     for sight in seen:
-        logs.setdefault(sight["test"], []).extend(sight["logs"])
-    shown = "\n\n".join(f"`{test}`:\n" + "\n".join(f"- {log}" for log in each)
-                         for test, each in logs.items())
-    return (f"`{file}` in {repo} had a test fail and then pass on the same tree {len(seen)} "
-            f"times within a week, on {len({sight['tree'] for sight in seen})} trees of "
-            f"{upstream}: each time the landing line ran it again. Each test, with the logs that "
-            f"show it:\n\n{shown}\n\nMake `{file}` deterministic without weakening what it "
-            "checks: find why its tests fail only sometimes and remove that cause, in the tests "
-            "or in the code they test. Never make them retry, skip them or loosen what they "
-            "assert.")
+        test, tree = sight["test"], sight["tree"]
+        tests.add(test)
+        trees.add(tree)
+        logs = "\n".join(f"- {log}" for log in sight["logs"])
+        observations.append(f"Tree `{tree}` / `{test}`:\n{logs}")
+    shown = "\n\n".join(observations)
+    return (f"For `{file}` in {repo}, the landing line saw a failure followed by a pass "
+            f"on the same tree {len(seen)} times within a week ({len(tests)} distinct "
+            f"test{'s' if len(tests) != 1 else ''} across {len(trees)} observed trees). "
+            f"The line can test {upstream} directly or check candidates for it that may "
+            "share unmerged changes. The observations alone cannot tell you what landed, "
+            f"whether the whole group passed or what caused the failures.\n\n{shown}\n\n"
+            "Compare what passed alone with what failed in context. One passing repeat "
+            "doesn't rule out a flake. Use the logs and compare the observed trees with "
+            f"{upstream} to show whether the problem occurs on the target or depends on "
+            "a shared pending change. If only a pending change causes it, the fix belongs "
+            "with that change. Never adjust a healthy test to work around it.\n\n"
+            f"For a problem on the target, make `{file}` deterministic without weakening "
+            "what it checks. Remove the cause in the tests or in the code they test. "
+            "Never make them retry, skip them or loosen what they assert.")
 
 
 def done_when_block(cmds):

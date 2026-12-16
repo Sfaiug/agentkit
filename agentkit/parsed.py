@@ -38,18 +38,32 @@ def read(path, parse, *, from_text=None):
                 # Replace the entry on confirmation so a delayed read holding the hint sees it moved.
                 _KEPT[key] = stamp, found[1], True
             return found[1]
+    # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
     if from_text is None:
+        mature = time.time_ns() - info.st_ctime_ns >= FRESH
         value = parse(path)
     else:
+        # Stamp and age-check the opened descriptor across the read so a same-tick or in-place
+        # rewrite cannot pair old or torn bytes with a matching stamp.
         with path.open() as source:
-            value = from_text(source.read())
             try:
                 info = os.fstat(source.fileno())
             except OSError:
-                return value
+                info = None
+            else:
+                mature = time.time_ns() - info.st_ctime_ns >= FRESH
+            text = source.read()
+            if info is not None:
+                try:
+                    after = os.fstat(source.fileno())
+                except OSError:
+                    info = None
+        value = from_text(text)
+        if info is None:
+            return value
         stamp = _stamp(info)
-    # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
-    mature = time.time_ns() - info.st_ctime_ns >= FRESH
+        if _stamp(after) != stamp:
+            return value
     with _LOCK:
         found = _KEPT.get(key)
         if found is not None and found[2]:

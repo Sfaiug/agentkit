@@ -42,7 +42,10 @@ sys.stderr.write("Permission denied (publickey).\\n")
 sys.exit(255)
 """
 ADD = "+ add a machine"
-LINE = re.compile(r"^ *(curl -fsSL (?:--proto '=https' )?(\S+) \| sudo bash -s -- '([^']+)' tailscale)$", re.M)
+LINE = re.compile(
+    r"^ *(\(s=\$\(curl -fsSL (?:--proto '=https' )?(\S+)\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\)) *$",
+    re.M,
+)
 TYPED = "ak@acme-new.example"
 # A machine set up by hand names its own key, alone.
 CONFIG = "Host acme-box\n  IdentityFile {key}\n  IdentitiesOnly yes\n"
@@ -63,9 +66,18 @@ def git(*args):
 
 def raw(branch, origin=None):
     """The URL of tools/join.sh on `branch` of `origin` (default: this checkout's origin)."""
-    origin = git("remote", "get-url", "origin") if origin is None else origin
-    owner_name = "/".join(origin.rstrip("/").removesuffix(".git")
-                          .replace(":", "/").split("/")[-2:]).lower()
+    origin = (git("remote", "get-url", "origin") if origin is None else origin).strip()
+    if scheme := re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", origin):
+        authority, _, path = re.split(r"[?#]", origin[scheme.end():], maxsplit=1)[0].partition("/")
+        hostport = authority.rpartition("@")[2]
+        host = (hostport[1:].partition("]")[0] if hostport.startswith("[")
+                else hostport.partition(":")[0])
+    elif scp := re.fullmatch(r"(?:[^/]+@)?(\[[^\]]+\]|[^:/]+):(?!//)(.*)", origin):
+        host, path = scp[1].strip("[]"), scp[2]
+    else:
+        host, path = "", origin
+    parts = [part for part in path.rstrip("/").removesuffix(".git").split("/") if part]
+    owner_name = "/".join(([host, *parts] if host else parts)[-2:]).lower()
     return f"https://raw.githubusercontent.com/{owner_name}/{branch}/tools/join.sh"
 
 
@@ -170,6 +182,10 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         self.assertNotIn(line, self.term.screen())    # the terminal wraps it at 80 columns
         self.assertEqual(subprocess.run(["bash", "-n", "-c", line]).returncode, 0, line)
         self.term.resize(200, 40)
+        self.term.wait(lambda screen: line[:min(len(line), 120)] in screen
+                       and (found := LINE.search(self.term.screen(copied=True)))
+                       and found[1] == line)
+        self.term.resize(max(240, len(line) + 8), 40)
         self.term.wait(lambda screen: line in screen)
         self.assertEqual(LINE.search(self.term.screen(copied=True))[1], line)
         self.leave()
@@ -191,6 +207,35 @@ class AddAMachineShowsTheLine(unittest.TestCase):
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(asked.read_text().splitlines(), ["-fsSL", raw(branch, FORK_ORIGIN)],
                          line + "\n" + done.stderr)
+        self.leave()
+
+    def test_pasted_line_fails_without_running_sudo_when_download_fails(self):
+        line, _, key = self.opened()
+        pasted = self.home.root / "pasted-fail"
+        pasted.mkdir()
+        sudo_called = pasted / "sudo-called"
+        (pasted / "curl").write_text("#!/bin/sh\necho 'curl: download failed' >&2\nexit 22\n")
+        (pasted / "curl").chmod(0o755)
+        (pasted / "sudo").write_text(f"#!/bin/sh\ntouch {shlex.quote(str(sudo_called))}\nexec \"$@\"\n")
+        (pasted / "sudo").chmod(0o755)
+        env = {"PATH": os.pathsep.join([str(pasted), *SYSTEM])}
+        for shell in (shutil.which("bash"), shutil.which("sh")):
+            with self.subTest(shell=shell):
+                done = subprocess.run([shell, "-c", line], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 22, done.stderr)
+                self.assertIn("curl: download failed", done.stderr)
+                self.assertFalse(sudo_called.exists())
+        (pasted / "curl").write_text("#!/bin/sh\nprintf 'printf \"%%s|%%s\\\\n\" \"$1\" \"$2\"\\n'\n")
+        done = subprocess.run([shutil.which("bash"), "-c", line], env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), f"{key}|tailscale")
+        self.assertTrue(sudo_called.exists())
+        (pasted / "curl").write_text("#!/bin/sh\nprintf 'exit 2\\n'\n")
+        done = subprocess.run([shutil.which("bash"), "-c", line], env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 2, done.stderr)
         self.leave()
 
     @unittest.skipUnless(REAL_SSH and boxable(), "no ssh, or no bwrap boxing a tick")
@@ -228,6 +273,16 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             ("http://mirror.example/agentkit.git", raw(branch, "http://mirror.example/agentkit.git"), False),
             ("ssh://git@[git.example]/acme/agentkit.git", raw(branch, "ssh://git@[git.example]/acme/agentkit.git"), False),
             ("https://mirror.example/acme/agentkit.git", raw(branch, "https://mirror.example/acme/agentkit.git"), False),
+            ("https://reader:example-password@code.example/ak-fork.git",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
+            ("https://reader@code.example/ak-fork.git",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
+            ("http://reader:example-password@mirror.example/agentkit.git",
+             f"https://raw.githubusercontent.com/mirror.example/agentkit/{branch}/tools/join.sh", False),
+            ("https://reader:example-password@code.example:8443/ak-fork.git?token=example-password#frag",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
+            ("reader:example-password@code.example:ak-fork.git",
+             f"https://raw.githubusercontent.com/code.example/ak-fork/{branch}/tools/join.sh", False),
         ]
         for origin, want, is_mirror in cases:
             with self.subTest(origin=origin):

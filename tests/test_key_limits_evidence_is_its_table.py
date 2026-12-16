@@ -27,7 +27,7 @@ MODELS = {"bolt": {"harness": "claude", "effort": "max"},
 
 # Three tasks and an orchestrator's own change. Only fix-cache took extra rounds, three
 # past its recorded limit of one. fix-docs' five first-review issues stay under the rescoping
-# threshold: its `in all` row marked `at or over` would leave 100 cells no room for the bars.
+# threshold: its `in all` row marked `at or over` would leave 100 cells no room for the columns.
 RUNS = [run("fix-api", 1, first_review_lines=40),
         run("fix-cache", 2, first_review_lines=350, rounds_used=4,
             policy='{"review_rounds": 1, "extra_rounds": 3}'),
@@ -75,10 +75,10 @@ LIMITS = {
         "than last round and a passing replay. After that PASS and on your own PRs, count blocking findings.",
         "Time and usage per merged task, by first-review issues",
         "Off: no stop for rescoping.",
-        ["issues  tasks       merged               building  reviewing  own tests  waiting  usage",
-         "0           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
-         "2           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
-         "5           1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  in all"])}
+        ["issues  tasks       merged  in first run  building  reviewing  own tests  waiting  usage",
+         "0           1  100% 21–100          100%     1.0 h      0.5 h      0.2 h    1.0 h      -",
+         "2           1  100% 21–100          100%     1.0 h      0.5 h      0.2 h    1.0 h      -",
+         "5           1      0% 0–79            0%     1.0 h      0.5 h      0.2 h    1.0 h      -  in all"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
 TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
              "whoever planned")

@@ -397,10 +397,14 @@ class HelperMac(unittest.TestCase):
         self.assertEqual((self.fake / "deleted").read_text(), f"ak-helper:old\n{BASE}\n")
         self.assertEqual(prepare("second"), 0)
         for key in ("first", "second"):
-            helper.finish(helper.Away("acme-mac", key, *[None] * 9))
+            self.assertEqual(helper.finish(helper.Away("acme-mac", key, *[None] * 9)), {})
         self.assertEqual(prepare("third"), 0)
-        # a base the owner had before the build stays
-        helper.finish(helper.Away("acme-mac", "third", *[None] * 9))
+        # a base the owner had before the build stays; a piece's box said what it used
+        (self.root / "third/ak-third-1-1.out").mkdir()
+        (self.root / "third/ak-third-1-1.out/cost").write_text("657713178 589156352 6878658560\n")
+        self.assertEqual(helper.finish(helper.Away("acme-mac", "third", *[None] * 9)._replace(
+            memory_mb=6560)), {"1/1": (657.713178, 562)})
+        self.assertFalse((self.root / "third").exists())
         (self.fake / f"has-{NEW}").unlink()
         (self.fake / f"has-{BASE_NAME}").touch()
         (self.fake / "deleted").unlink()

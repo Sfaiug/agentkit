@@ -18,9 +18,10 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
         return shown
 
     def test_enter_gives_only_the_ticked_seats_the_defaults(self):
-        self.page("Down", "Space")
-        self.assertEqual(self.two()[3:7], [
-            PAGE[1], "  Fable 5.1  □ 2 sessions", "›   □ acme-api", "    ■ acme-web"])
+        self.page("Down", "Down", "Down", "Space")
+        self.assertEqual(self.two()[3:10], [
+            PAGE[1], "  − All (3)", "  − Fable 5.1 (2)  Only Fable 5.1", PAGE[4],
+            "  › □ acme-api", *PAGE[6:8]])
         self.applied("acme-web", "acme-docs")
 
     def test_enter_after_a_seat_stops_shows_the_new_count_and_only_then_applies(self):
@@ -28,18 +29,19 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
         stopped = self.home.ak("orch", "stop", "acme-api")
         self.assertEqual(stopped.code, 0, stopped.err)
         self.term.keys("Enter")
-        self.assertEqual(self.two()[3:8], [
-            PAGE[1], *PAGE[-2:], "› Fable 5.1  ■ 1 session", "    ■ acme-web"])
+        self.assertEqual(self.two()[3:11], [
+            PAGE[1], "› ■ All (2)", *PAGE[-3:], "  ■ Fable 5.1 max (1)  Only Fable 5.1",
+            "    builds: Opus 5.5 low · reviews: Fable 5.1 max", "    ■ acme-web"])
         self.assertEqual(self.records(), self.before)
         self.applied("acme-web", "acme-docs")
 
     def test_none_ticked_enter_does_nothing(self):
-        self.page("Space", "Down", "Down", "Down", "Space")
+        self.page("Space")
         self.term.wait(lambda screen: key_line(screen) == "  ↑↓←→ move   ␣ mark   esc back")
-        self.term.keys("Enter", "Up")
-        self.assertEqual(lines(self.term.wait("›   □ acme-web"))[2:7], [
-            "  Fable 5.1  □ 2 sessions", "    □ acme-api", "›   □ acme-web",
-            "  6 Astra    □ 1 session", "    □ acme-docs"])
+        self.term.keys("Enter", "Down")
+        self.assertEqual(lines(self.term.wait("› □ Fable 5.1"))[2:11], [
+            "  □ All (3)", "› □ Fable 5.1 (2)  Only Fable 5.1", PAGE[4], "    □ acme-api",
+            PAGE[6], "    □ acme-web", "  □ 6 Astra low (1)  Only 6 Astra", PAGE[9], "    □ acme-docs"])
         self.term.keys("Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(self.records(), self.before)

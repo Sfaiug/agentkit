@@ -307,7 +307,9 @@ def join_line():
         url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/{branch}/"
                "tools/join.sh")
         fetch = f"curl -fsSL {shlex.quote(url)}"
-    return f"{fetch} | sudo bash -s -- {shlex.quote(public_key())} tailscale"
+    # Capture before piping so a failed download exits non-zero without running sudo bash.
+    return (f"(s=$({fetch}) && printf '%s\\n' \"$s\""
+            f" | sudo bash -s -- {shlex.quote(public_key())} tailscale)")
 
 
 def _probe(name, *options):

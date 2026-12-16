@@ -111,11 +111,11 @@ class GrokBuildsFailedTurnIsSettledWithoutTheWait(unittest.TestCase):
                     pass
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def run_look(self, rows):
-        """Write `rows` to the seat's `updates.jsonl`, hear the prompt and `STOP_FAILURE`
+    def run_look(self, rows, payload=STOP_FAILURE):
+        """Write `rows` to the seat's `updates.jsonl`, hear the prompt and `payload`
         through `hooks/seat-state.sh`, then run `watch.hook_look` under an injected clock."""
         self.write_updates(rows)
-        self.hear({"hook_event_name": "UserPromptSubmit", "prompt": "say hi"}, STOP_FAILURE)
+        self.hear({"hook_event_name": "UserPromptSubmit", "prompt": "say hi"}, payload)
         fact = watch.hook_facts(NAME)
         self.assertEqual(fact.get("event"), "StopFailure")
         self.assertTrue(fact.get("text"))
@@ -135,6 +135,15 @@ class GrokBuildsFailedTurnIsSettledWithoutTheWait(unittest.TestCase):
             "accounts"]
         self.assertGreater(accounts["default"].get("exhausted_until", 0), self.now, accounts)
         self.assertFalse(accounts["second"].get("exhausted_until"), accounts)
+
+    def test_matching_record_with_running_subagent_settles_at_once(self):
+        payload = {**STOP_FAILURE, "backgroundTasks": [
+            {"id": "job", "type": "subagent", "status": "running"}]}
+        clock = self.run_look(grok_record.refused_rows(REFUSAL), payload)
+        self.assertEqual(clock.elapsed, 0.0)
+        self.assertEqual(config.session_records()[NAME]["account"], "second")
+        self.assertEqual(len(self.commands), 1)
+        self.assertIn("AGENTKIT_ACCOUNT=second", self.commands[0])
 
     def test_record_ending_on_another_error_waits_out_record_wait(self):
         clock = self.run_look(grok_record.refused_rows(OTHER))

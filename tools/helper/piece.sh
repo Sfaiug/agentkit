@@ -46,10 +46,23 @@ set -- unshare --user --map-current-user --net --keep-caps sh -c \
 before=$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null | awk '/^oom_kill /')
 "$@" bash -c "$command"
 code=$?
+# What the box used, its checkout too, for ak to weigh pieces by (helper.finish): its own cgroup's
+# CPU microseconds, peak and limit bytes, read at once by the shell alone, which starts nothing.
+{ read -r field usec </sys/fs/cgroup/cpu.stat && [ "$field" = usage_usec ] &&
+    read -r peak </sys/fs/cgroup/memory.peak && read -r max </sys/fs/cgroup/memory.max; } \
+  2>/dev/null && used="$usec $peak $max" || used=
+# `|| :` here and below: an image may export SHELLOPTS with errexit, and a count that failed, or
+# a record not written, must not end the piece before its own checks.
+after=$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null |
+  awk '/^oom_kill /') || :
+# Then, with the kills counted, so nothing it starts counts as the piece's, a new /out/cost holds
+# it, made only where nothing is (O_EXCL): it never replaces, follows or waits on what the command
+# left there; readable by the machine's user whatever umask the image sets. Optional: missing
+# files or tools leave none, say nothing and change no exit.
+[ -z "$used" ] || (umask 022; printf '%s\n' "$used" | dd of=/out/cost conv=excl) 2>/dev/null || :
 # The kernel killed a process for memory: the VM or container was too small for the piece, which
 # ak then runs here and gives a larger one next time (helper.short).
-[ "$({ cat /sys/fs/cgroup/memory.events || cat /proc/vmstat; } 2>/dev/null | awk '/^oom_kill /')" \
-  = "$before" ] || { echo "ak helper: the VM ran out of memory" >&2; exit 254; }
+[ "$after" = "$before" ] || { echo "ak helper: the VM ran out of memory" >&2; exit 254; }
 # unshare ends 1 with nothing run where the sandbox stopped building since the first look: one
 # that no longer builds ends the piece as one the helper could not run, though its command may
 # have run.

@@ -16,7 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from agentkit import lifecycle
+from agentkit import lifecycle, watch
 from fixtures import akconfig
 from fixtures.akbin import Home
 from fixtures.hookdrive import Hooks, transcript
@@ -98,6 +98,10 @@ class SubscriptionStopEvidence(unittest.TestCase):
                 self.assertEqual((fact["session"], fact["event"], fact["kind"], fact["text"],
                                   fact.get("error"), fact.get("holds")),
                                  (seat, "StopFailure", kind, BILLING, "billing_error", holds))
+                state, named = watch.hook_state("claude", fact)[:2]
+                self.assertEqual(state, "at_prompt")
+                self.assertIn(named, watch.marked_events("claude", "failed"))
+                self.assertNotIn(named, watch.marked_events("claude", "background"))
 
     def test_message_shapes_and_optional_error_type(self):
         cases = (

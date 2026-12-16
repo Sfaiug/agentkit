@@ -1,10 +1,11 @@
 """Under `rescope_findings` on `config · limits`, what your tasks took by the issues their first
 review found (`ak models --json`'s `runs.first_issues`,
 tests/test_key_models_json_counts_tasks_by_first_issues.py): a row per number of issues, fewest
-first, none made of several -- its tasks, the share that merged,
-the hours its tasks spent and what they took in all three roles as money beside its
-share of one login's week on its plan (the share alone where a plan has no price, `-` with no
-points), each per merged task or `in all` with no merges, as the size table writes them
+first, none made of several -- its tasks, the share that merged, the share merged in its first
+run (tests/test_key_limits_rescoping_table_first_run.py), the hours its tasks spent and what
+they took in all three roles as money beside its share of one login's week on its plan (the
+share alone where a plan has no price, `-` with no points), each per merged task or `in all`
+with no merges, as the size table writes them
 (tests/test_key_limits_size_table.py), those at or over the threshold marked
 (tests/test_key_the_rescoping_table_marks_rows_at_or_over_its_threshold.py).
 Fixed columns where the table fits, folded rows with named numbers where it does not.
@@ -35,11 +36,11 @@ NAME, _, _, HEADING, *_ = LIMITS["rescope_findings"]
 # and 1 h waiting
 ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
 # 0's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["issues  tasks     merged               building  reviewing  own tests  waiting         usage",
-         "0          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
-         "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
-         "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
-         "8           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
+TABLE = ["issues  tasks     merged               in first run  building  reviewing  own tests  waiting         usage",
+         "0          20  80% 58–92  ──────━━•━─           80%     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
+         "2          20  50% 30–70  ───━━•━━───           50%     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "6          20    0% 0–16  •━━────────            0%    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
+         "8           5    0% 0–43  •━━━━──────            0%     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
 AT = "at or over"    # the mark of a row at or over the threshold
 
 
@@ -85,18 +86,37 @@ def paid_home(case, settings, runs, reviews, paid, model="bolt-3"):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class FirstIssuesTable(unittest.TestCase):
-    def test_at_114_cells_the_bars_and_totals_fit_beside_the_marks(self):
-        term = open_at(self, 6, size=(114, 40))
-        term.wait(drawn(marked(TABLE, AT, 3, 4), (f"{HEADING} · last 30 days",)))
+    def test_at_120_cells_a_mark_drops_the_bars_and_raising_past_it_brings_them_back(self):
+        term = open_at(self, 6, size=(120, 40))
+        term.wait(drawn(marked(unbarred(TABLE), AT, 3, 4), (f"{HEADING} · last 30 days",)))
+        term.keys("Right", "Right", "Right")      # 6 to 9: past every row's issues
+        term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
+
+    def test_at_120_cells_the_bars_stay_beside_a_mark_where_both_fit(self):
+        # no row paid: `usage` as `-` leaves the bars room beside `at or over  in all`
+        term = open_at(self, 6, rows=[(5, 10, 1), (6, 20, 0)], size=(120, 40))
+        table = ["issues  tasks    merged               in first run  building  reviewing  own tests  waiting  usage",
+                 "5          10  10% 2–40  ━•━━━──────           10%    10.0 h      5.0 h      2.5 h   10.0 h      -",
+                 "6          20   0% 0–16  •━━────────            0%    20.0 h     10.0 h      5.0 h   20.0 h      -  in all"]
+        term.wait(drawn(marked(table, AT, 2), (f"{HEADING} · last 30 days",)))
 
     def test_a_row_of_19_tasks_shows_its_own_numbers_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and alone paid: the usage is its own; 9 stays a row of its own
-        term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0")
-        table = ["issues  tasks       merged               building  reviewing  own tests  waiting         usage",
-                 "0          20    80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h             -",
-                 "7          19  100% 83–100  ────────━━•     1.0 h      0.5 h      0.2 h    1.0 h  $0.29 · 0.6%",
-                 "9          20    50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -"]
+        term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0",
+                       size=(120, 40))
+        table = ["issues  tasks       merged               in first run  building  reviewing  own tests  waiting         usage",
+                 "0          20    80% 58–92  ──────━━•━─           80%     1.2 h      0.6 h      0.3 h    1.2 h             -",
+                 "7          19  100% 83–100  ────────━━•          100%     1.0 h      0.5 h      0.2 h    1.0 h  $0.29 · 0.6%",
+                 "9          20    50% 30–70  ───━━•━━───           50%     2.0 h      1.0 h      0.5 h    2.0 h             -"]
         term.wait(drawn(marked(unbarred(table), AT, 2, 3), (f"{HEADING} · last 30 days",)))
+
+    def test_an_unknown_hour_hides_a_row_s_figures_but_its_first_run_share(self):
+        runs = [run("fix-api-0", 1, executor_seconds=float("inf")), run("fix-api-1", 1, **FAILED)]
+        home = paid_home(self, {}, runs, [(row["run_id"], 1, "medium", "FAIL", 2) for row in runs],
+                         "fix-api-0")
+        opened(self, home, NAME).wait(drawn(
+            ["issues  tasks  merged  in first run  building  reviewing  own tests  waiting  usage",
+             "2           2                   50%"], (f"{HEADING} · last 30 days",)))
 
     def test_with_no_task_the_heading_says_none_yet(self):
         shown = open_at(self, 6, rows=[]).wait(
@@ -106,21 +126,25 @@ class FirstIssuesTable(unittest.TestCase):
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 6, size=(40, 50))
         shown = term.wait(drawn(["0  20 tasks",
-                                 "  merged 80% 58–92  building 1.2 h",
-                                 "  reviewing 0.6 h  own tests 0.3 h",
-                                 "  waiting 1.2 h  usage $0.35 · 0.8%",
+                                 "  merged 80% 58–92  in first run 80%",
+                                 "  building 1.2 h  reviewing 0.6 h",
+                                 "  own tests 0.3 h  waiting 1.2 h",
+                                 "  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  merged 50% 30–70  building 2.0 h",
-                                 "  reviewing 1.0 h  own tests 0.5 h",
-                                 "  waiting 2.0 h  usage -",
+                                 "  merged 50% 30–70  in first run 50%",
+                                 "  building 2.0 h  reviewing 1.0 h",
+                                 "  own tests 0.5 h  waiting 2.0 h",
+                                 "  usage -",
                                  f"6  20 tasks  {AT}  in all",
-                                 "  merged 0% 0–16  building 20.0 h",
-                                 "  reviewing 10.0 h  own tests 5.0 h",
-                                 "  waiting 20.0 h  usage -",
+                                 "  merged 0% 0–16  in first run 0%",
+                                 "  building 20.0 h  reviewing 10.0 h",
+                                 "  own tests 5.0 h  waiting 20.0 h",
+                                 "  usage -",
                                  f"8  5 tasks  {AT}  in all",
-                                 "  merged 0% 0–43  building 5.0 h",
-                                 "  reviewing 2.5 h  own tests 1.2 h",
-                                 "  waiting 5.0 h  usage -"],
+                                 "  merged 0% 0–43  in first run 0%",
+                                 "  building 5.0 h  reviewing 2.5 h",
+                                 "  own tests 1.2 h  waiting 5.0 h",
+                                 "  usage -"],
                                 ["Time and usage per merged task, by",
                                  "first-review issues · last 30 days"]))
         self.assertNotIn("issues  tasks", shown)

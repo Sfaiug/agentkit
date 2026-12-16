@@ -1,5 +1,5 @@
-"""A new seat opens on a readable spare, not on a home whose refresh failed and left no window
-to trust for its model; a home read again has its seats back."""
+"""A readable spare ranks, and a new seat opens, before a home whose refresh failed and left no
+window to trust for its model; a home read again leads again."""
 
 from pathlib import Path
 import sys
@@ -45,13 +45,14 @@ class OpeningLogin(Sandbox):
             tried.append(self.opens(readings, set(readings) - set(tried), model))
         return tried
 
-    def test_a_home_refreshed_to_an_error_and_no_meter_opens_a_new_seat_on_the_spare(self):
+    def test_a_home_refreshed_to_an_error_and_no_meter_ranks_after_the_spare(self):
         spare = {"meters": [meter(20)]}
         for code in (429, 403):
             with self.subTest(code):
                 home = {**failed({}, code), "exhausted_until": NOW - 10}   # its refusal is over
                 readings = {"home": home, "spare": spare}
                 self.assertEqual(self.tries(readings), ["spare", "home"])
+                self.assertEqual(orch.account_order(self.cfg, "opus", readings), ["spare", "home"])
                 # a seat already open there keeps its order: moving one is not this step's
                 self.assertEqual(orch.account_order(self.cfg, "opus", readings, "home"),
                                  ["home", "spare"])
@@ -59,6 +60,8 @@ class OpeningLogin(Sandbox):
         back = {**usage._kept(home, {"meters": [meter(60)], "error": None}, NOW),
                 "logged_in": False}
         self.assertEqual(self.tries({"home": back, "spare": spare}), ["home", "spare"])
+        self.assertEqual(orch.account_order(self.cfg, "opus", {"home": back, "spare": spare}),
+                         ["home", "spare"])
 
     def test_only_a_failure_without_a_trusted_window_for_the_model_gives_up_home(self):
         week, fable_cap = {"meters": [meter(30)]}, meter(30, "weekly_scoped", scope="Fable")

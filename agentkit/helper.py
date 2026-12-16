@@ -11,7 +11,7 @@ Mac left its charger or slept, the connection, the VM or the container broke -- 
 failure code.
 """
 
-from collections import namedtuple
+from collections import Counter, namedtuple
 import fcntl
 import hashlib
 import io
@@ -347,8 +347,20 @@ def failed(away, shard, named="failed"):
 
 
 def finish(away):
-    """The suite's tree leaves the helper; one that does not answer clears it a day later."""
+    """The suite's tree leaves the helper; one that does not answer clears it a day later. What
+    its pieces' boxes used, checkout included (piece.sh), {shard: (CPU seconds, peak MiB rounded
+    up)}, to look at alone: it decides no result and no room. A piece counts only where its
+    box's limit was the MiB it was given and the reply ended well, naming its shard on one whole
+    line alone."""
     try:
-        _remote(away.alias, "finish", away.key, timeout=30)
+        reply = _remote(away.alias, "finish", away.key, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return {}
+    parts = [] if reply.returncode else reply.stdout.decode("latin-1").split("\n")
+    shards = Counter(part.split(" ")[0] for part in parts)    # a cut last line names one too
+    digits = "([1-9][0-9]{0,18})"    # under 2 ** 63, so each converts
+    costs = (re.fullmatch(f"{digits}-{digits} {digits} {digits} {digits}", line)
+             for line in parts[:-1] if shards[line.split(" ")[0]] == 1)
+    return {f"{index}/{total}": (int(usec) / 1e6, -(-int(peak) // 2 ** 20))
+            for index, total, usec, peak, limit in (cost.groups() for cost in costs if cost)
+            if int(index) <= int(total) and int(limit) == away.memory_mb * 2 ** 20}

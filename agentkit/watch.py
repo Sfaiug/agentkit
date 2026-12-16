@@ -2758,6 +2758,13 @@ def _mark_stood(name, found, sent):
         seat_write(name, stood=[key, began])
 
 
+def same_wait(wait, other):
+    """Whether those are one wait: the target and the moment `ak wait` named it, so a seat's
+    newer `ak wait` is a new wait, on the same target too."""
+    return isinstance(wait, dict) and isinstance(other, dict) and all(
+        wait.get(key) == other.get(key) for key in ("on", "at"))
+
+
 def wait_mark(name, wait, **marks):
     """Put marks on that seat's wait, only while it is still that wait; True where it was.
 
@@ -2770,8 +2777,7 @@ def wait_mark(name, wait, **marks):
         with seat_lock(name):
             data = seat_read(name)
             current = data.get("wait")
-            if not isinstance(current, dict) or any(
-                    current.get(key) != wait.get(key) for key in ("on", "at")):
+            if not same_wait(current, wait):
                 return False
             _seat_put(name, data, {"wait": dict(current, **marks)})
             return True
@@ -3222,7 +3228,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       where its plan is finished;
     * otherwise it is at its prompt with nothing running: the owner's again where a watcher's
       alert or a question on its screen says so; `working` for an active revive (`owed_lines`),
-      or `idle` while a completed wait or run ending awaits delivery at a quiet prompt; then
+      or `idle` while a wait, run or job result awaits delivery at a quiet prompt; then
       where something of its own is still theirs (`still_owed`: work its plan owes, a question
       kept back), a line owed being working until the tick has sent it back (`goes_back`); with
       nothing asked or owed it is `done` where its plan is finished and no run of its own sits
@@ -3650,10 +3656,10 @@ def _news_owed(name, mine, read=True, marks=None):
     """(word, reason) for a line ak still has to type into that seat, or (None, None): a line
     `revive` owes it (`tell_owed`, non-switch `owed_lines`) is active recovery (`working`), even
     while no rule or hook `read` its screen (a reopened harness is still drawing its prompt).
-    The end of its `ak wait` not yet told (`wait_over`) or an ending of its own runs nobody has
-    heard that is the seat's to decide (`handback.owes_ending`, less a routine one and one riding
-    on its next prompt, `handback.ending_rides`) is a queued result waiting on a quiet prompt
-    (`idle`), once a rule or hook `read` the screen.  A move's line (`switch`) is none of them:
+    Once a rule or hook `read` the screen, a result queued for the next quiet prompt leaves
+    the seat `idle`.  This includes the end of its `ak wait`, a job's pending hand-back and
+    a run ending the seat must decide, excluding routine endings and those riding on its
+    next prompt (`handback.ending_rides`).  A move's line (`switch`) is none of them:
     it tells the seat nothing, and waits only for a prompt that takes it (`takes_line`)."""
     marks = seat_read(name) if marks is None else marks
     if any(not owed.get("switch") for owed in marks.get("owed_lines") or ()):
@@ -3667,6 +3673,9 @@ def _news_owed(name, mine, read=True, marks=None):
         if (handback.owes_ending(state) and not handback.routine_ending(state)
                 and not handback.ending_rides(state)):
             return "idle", f"waiting to deliver run {run_dir.name} result"
+    from . import job as jobs
+    if job_id := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
+        return "idle", f"waiting to deliver job {job_id} result"
     return None, None
 
 
@@ -4111,7 +4120,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # ... or ak still has a line to type into it, at its next quiet prompt: that line moves it,
     # not the owner, who was paged `stopped with work open` while the line waited behind
     # their own unsent text (19 Oct 2026).  An active revive (`owed_lines`) is `working`, while a
-    # completed wait or run ending awaiting delivery at a quiet prompt leaves the seat `idle` until
+    # wait, run or job result awaiting delivery at a quiet prompt leaves the seat `idle` until
     # it goes in.  `classify` offers `at_prompt` with no `authority` for a screen nobody can read,
     # which takes no line yet (`_news_owed`).
     if moving := telling():
@@ -4336,9 +4345,12 @@ def wait_over(cfg, log):
                 continue
             if not wait_mark(name, wait, over=reason, run=run):
                 continue
-            wait = seat_read(name).get("wait")
-            if not isinstance(wait, dict) or wait.get("told"):
+            # the seat can clear or replace its wait just after the mark: only the wait marked
+            # is told, once, and a newer one stays open
+            marked = seat_read(name).get("wait")
+            if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
+            wait = marked
         if wait.get("kind") == "job":
             from . import job as jobs
             job = jobs.read_job(config.JOBS / wait["on"])
@@ -9852,8 +9864,13 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 return "pending", None, None
             probe = (key, sha)
             if probe not in probes:
+                began = time.time()
+                started, epoch = probes.setdefault("clock", (began, now))
                 probes[probe] = health_command(st["repo"], sha, command,
                                                checked=(run_dir, None, "health", sha))
+                if probes[probe][0]:
+                    # Stamp completion of the passing health proof, never earlier than its start.
+                    probes[(*probe, "at")] = epoch + max(0, began - started, time.time() - started)
             passed, output = probes[probe]
             deployed = st.get("deployed")
             if deployed:
@@ -9863,7 +9880,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                     current["health_failures"] = (min(REVERT_FAILURES, current.get("health_failures", 0) + 1)
                                                   if not passed and current["deployed_passed"] else 0)
                 if passed or current.get("live_at") and not deployed:
-                    current.setdefault("live_at", now)
+                    current.setdefault("live_at", probes.get((*probe, "at"), now))
                     if deployed:
                         current["health"] = {"command": command}
                     else:

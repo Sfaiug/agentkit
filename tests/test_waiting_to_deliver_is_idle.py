@@ -1,6 +1,6 @@
 """A queued result waiting for delivery at a quiet prompt leaves an idle seat idle.
 
-When the main turn has stopped and no work is running, a completed wait or ended run waiting to be
+When the main turn has stopped and no work is running, a wait, run or job result waiting to be
 typed into a quiet prompt is neither `working` nor `needs you`: it reuses `idle` with a short
 reason naming what is waiting for delivery, keeping the Oct 19 safeguard against paging the owner
 while leaving real work, active revives, retries, live waits and unanswered questions unchanged.
@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, menu, notify, orch, plan, record, statusbar, watch, worker  # noqa: E402
+from agentkit import config, job, menu, notify, orch, plan, record, statusbar, watch, worker  # noqa: E402
 
 def fixture(name):
     return (REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text()
@@ -56,8 +56,8 @@ class WaitingToDeliverIsIdle(Sandbox):
                 (notify, "terminal_notice", {}), (notify, "post", {"side_effect": self._post})):
             self.stack.enter_context(patch.object(mod, attr, **kw))
 
-    def _post(self, payload, _files, _message, receipt):
-        self.posts.append(payload["content"])
+    def _post(self, _payload, _files, message, receipt):
+        self.posts.append(message)
         receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
         return 0
 
@@ -93,6 +93,7 @@ class WaitingToDeliverIsIdle(Sandbox):
 
         with patch.object(orch, "tmux_out", side_effect=tmux), \
                 patch.object(watch.time, "sleep", lambda _s: None):
+            job.deliver_job_handbacks(logs.append)
             watch.wait_over(self.cfg, logs.append)
         return sent, logs
 
@@ -134,6 +135,36 @@ class WaitingToDeliverIsIdle(Sandbox):
                          ("idle", f"waiting to deliver end of wait on {THEIRS}", "Fix the login redirect"))
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
+
+    def test_job_result_behind_a_draft_keeps_its_seat_idle_until_delivery(self):
+        self.pane = DRAFT
+        directory = config.JOBS / "job-acme"
+        directory.mkdir()
+        job.run_job_loop({}, directory, {"job_id": directory.name, "seat": SEAT,
+                                         "opts": {"--in-order": True},
+                                         "tasks": [{"name": "a.md", "state": "merged",
+                                                    "after": [], "verdict_line": "a.md: PASS"}]})
+        line = job.read_job(directory)["handback_pending"]
+        self.assertIsNone(watch.news_owed(OTHER, []))
+        found = self.look_and_state()
+        self.assertEqual((found["word"], found["reason"], found.get("unsent")),
+                         ("idle", "waiting to deliver job job-acme result", "Fix the login redirect"))
+        self.assertEqual(notify.transition(SEAT, now=NOW, seat=self.seat, wait=0), 0)
+        self.assertEqual(self.posts, [])
+        self.pane = QUIET
+        self.assertEqual(self.wait_tick()[0], [line])
+        self.assertIsNone(watch.news_owed(SEAT, []))
+
+    def test_unreadable_job_does_not_hide_the_next_seats_question(self):
+        broken = config.JOBS / "old-job"
+        broken.mkdir()
+        job.receipt_path(broken).write_text('{"tasks":' + "[" * 10000 + "null" + "]" * 10000 + "}")
+        watch.seat_write(OTHER, state="at_prompt", authority="screen", began=9000)
+        watch.seat_write(SEAT, state="asking", authority="screen", began=9000,
+                         evidence="Allow this command?")
+        with patch.object(orch, "listing", return_value=[{"name": OTHER}, self.seat]):
+            notify.tick_cards()
+        self.assertEqual(self.posts, [f"Needs you · {SEAT}: Allow this command?"])
 
     def test_active_work_revive_retry_and_live_wait_stay_working(self):
         self.hook("Stop")

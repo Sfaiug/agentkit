@@ -13,7 +13,7 @@ from agentkit.role_choices import FIELD, marked, set_choices
 A, B = {"a": ["high", "xhigh"]}, {"b": ["balanced", "deep"]}
 
 
-class DefaultRoleChoices(Sandbox):
+class ChoiceFiles(Sandbox):
     def setUp(self):
         super().setUp()
         self.path = config.HOME / config.CONFIG_NAME
@@ -44,6 +44,8 @@ class DefaultRoleChoices(Sandbox):
             operation(*args)
         self.assertEqual(self.path.read_bytes() if self.path.exists() else None, before)
 
+
+class DefaultRoleChoices(ChoiceFiles):
     def test_unsupported_or_malformed_choices_are_refused_before_any_write(self):
         bad = {"executor": {"a": ["high", "xhgih"]}}
         self.refused(config.save, {**self.cfg, "defaults": {**self.marks, FIELD: bad}})

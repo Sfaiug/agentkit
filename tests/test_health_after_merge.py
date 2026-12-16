@@ -540,7 +540,7 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertEqual(attempts, [NOW + 0.1 + offset for offset in (0, 25, 50)])
         self.assertEqual([call.args for call in clock.sleep.call_args_list],
                          [(0.1,), (15,), (15,)])
-        self.assertEqual(record.read_state(directory)["live_at"], attempts[-1])
+        self.assertEqual(record.read_state(directory)["live_at"], attempts[-1] + 10)
         move.assert_not_called()
 
     def test_expired_follower_leaves_its_failure_for_the_tick(self):
@@ -548,9 +548,8 @@ class HealthAfterMerge(unittest.TestCase):
         with record.record(directory) as current:
             current["health"] = {"command": "exit 1"}
         self.probes.return_value = False, "deployment missing"
-        clock = Mock(wraps=watch.time)
-        clock.time.side_effect = [NOW, NOW, NOW + watch.AFTER_MERGE_WINDOW + 1]
-        clock.sleep.return_value = None
+        clock = Clock(lambda _seconds: setattr(self, "now", NOW + watch.AFTER_MERGE_WINDOW + 1))
+        clock.time = lambda: self.now
         with patch.object(watch, "time", clock):
             self.assertEqual(watch.follow_live(directory), 0)
         self.assertEqual(self.probes.call_count, 1)
