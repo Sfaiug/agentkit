@@ -37,10 +37,18 @@ class MergeFacts(unittest.TestCase):
         self.check(True, answer(), source={"ref": BRANCH, "repo": repo("Acme/Widgets")})
         for ref in ("123", "fix/👩\u200d💻"):
             self.check(True, answer({"ref": ref}, {"ref": "release/next"}), source=ref, target="release/next")
-        self.check(True, answer({"sha": "a" * 64}, merge_commit_sha="b" * 64), sha="a" * 64)
+
+    def test_head_and_merge_use_the_same_object_format(self):
+        for size in (40, 64):
+            sha = "a" * size
+            for other in (40, 64):
+                reply = answer({"sha": sha}, merge_commit_sha="b" * other)
+                for revert in (True, False):
+                    self.check(size == other, reply, sha=sha, revert=revert)
 
     def test_github_and_enterprise_remotes(self):
-        for origin in ("git@github.com:Acme/Widgets.git", "https://github.com/acme/widgets"):
+        for origin in ("git@github.com:Acme/Widgets.git", "https://github.com/acme/widgets",
+                       "https://git@github.com:443/acme/widgets.git"):
             self.check(True, answer(), origin=origin)
         host = "git.acme.test"
         sides = {"repo": repo(host=host)}
@@ -48,6 +56,27 @@ class MergeFacts(unittest.TestCase):
                    origin=f"ssh://git@{host}:22/{SLUG}.git")
         self.check(False, answer(sides, sides), origin=repo(host=host)["clone_url"])
         self.check(False, answer(sides))
+
+    def test_https_port_is_part_of_the_repository_address(self):
+        host = "git.acme.test"
+        default, mirror = host + ":443", host + ":8443"
+        for requested, origin, reported, expected in (
+                (host, mirror, host, False), (mirror, host, mirror, False), (mirror, mirror, mirror, True),
+                (host, host, mirror, False), (default, host, host, True), (host, default, default, True)):
+            sides = {"repo": repo(host=reported)}
+            with self.subTest(requested=requested, origin=origin, reported=reported):
+                self.check(expected, answer(sides, sides), url=f"https://{requested}/{SLUG}/pull/1",
+                           origin=repo(host=origin)["clone_url"], revert=False)
+
+    def test_an_explicit_pr_url_must_agree_even_for_a_local_origin(self):
+        origin = f"/srv/original/{SLUG}.git"
+        sides = {"repo": repo(clone_url=origin)}
+        same = "https://GitHub.com:443/Acme/Widgets/pull/1/"
+        for reported in (URL, same, URL[:-1] + "2", URL.replace("github.com", "elsewhere.test"),
+                         URL.replace("acme", "other"), None, [], "\ud800"):
+            with self.subTest(reported=reported):
+                self.check(reported in (URL, same), answer(sides, sides, html_url=reported),
+                           origin=origin, revert=False)
 
     def test_same_slug_does_not_make_two_bare_repositories_one(self):
         origin = f"/srv/original/{SLUG}.git"

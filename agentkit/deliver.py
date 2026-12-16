@@ -588,6 +588,19 @@ def landed(url, origin, sha, target, source, current, *, revert):
     def commit(value):
         return isinstance(value, str) and re.fullmatch(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", value)
 
+    def endpoint(web, *, checkout=False):
+        # remote_key ignores ports across Git transports. Two HTTPS ports can serve different repos.
+        host = web.netloc.rsplit("@", 1)[-1] if checkout else web.netloc
+        if not re.fullmatch(r"[\w.-]+(?::[0-9]+)?", host, re.ASCII) or web.port == 0:
+            raise ValueError
+        return web.hostname, web.port or 443
+
+    def pull(address):
+        if not sendable(address) or not PR_URL.fullmatch(address.removesuffix("/")):
+            raise ValueError
+        _, owner, name, number = pr_parts(address)
+        return endpoint(urlsplit(address)), f"{owner}/{name}".lower(), number
+
     def identity(repo):
         name, clone = repo["full_name"], repo["clone_url"]
         if (not isinstance(name, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", name, re.ASCII)
@@ -599,31 +612,33 @@ def landed(url, origin, sha, target, source, current, *, revert):
             if not clone.rstrip("/").removesuffix(".git").lower().endswith(f"/{name.lower()}"):
                 raise ValueError
             return name.lower(), clone
-        if clone.lower() != f"https://{pr.netloc}/{name}.git".lower():
+        web = urlsplit(clone)
+        if endpoint(web) != server or clone.lower() != f"https://{web.netloc}/{name}.git".lower():
             raise ValueError
         return name.lower(), remote_key(clone)
 
     try:
-        if (not sendable(url) or not PR_URL.fullmatch(url.removesuffix("/"))
-                or not sendable(origin) or type(revert) is not bool):
+        server, slug, number = pull(url)
+        if "html_url" in current and pull(current["html_url"]) != (server, slug, number):
             return False
-        _, owner, name, number = pr_parts(url)
-        pr = urlsplit(url)
-        if not re.fullmatch(r"[\w.-]+(?::[0-9]+)?", pr.netloc, re.ASCII) or pr.port == 0:
+        if not sendable(origin) or type(revert) is not bool:
             return False
         # A relative path can itself spell the normalized host/owner/name.
-        if not origin.startswith("/") and (
-                not re.fullmatch(r"(?:https://|ssh://|[^/:\s]+:(?!//))[^\s?#]+", origin)
-                or urlsplit(origin).port == 0):
-            return False
+        if not origin.startswith("/"):
+            if not re.fullmatch(r"(?:https://|ssh://|[^/:\s]+:(?!//))[^\s?#]+", origin):
+                return False
+            remote = urlsplit(origin)
+            if remote.port == 0 or (remote.scheme == "https" and endpoint(remote, checkout=True) != server):
+                return False
         ours = gitcall.owner_name(origin), origin if origin.startswith("/") else remote_key(origin)
         base, head = current["base"], current["head"]
-        if ours[0] != f"{owner}/{name}".lower() or identity(base["repo"]) != ours:
+        if ours[0] != slug or identity(base["repo"]) != ours:
             return False
+        merge = current["merge_commit_sha"]
         if (type(current["number"]) is not int or current["number"] <= 0
                 or str(current["number"]) != number or current["state"] != "closed"
-                or current["merged"] is not True or not commit(current["merge_commit_sha"])
-                or not commit(sha) or head["sha"] != sha or not branch(target) or base["ref"] != target):
+                or current["merged"] is not True or not commit(merge) or not commit(sha) or len(merge) != len(sha)
+                or head["sha"] != sha or not branch(target) or base["ref"] != target):
             return False
         if revert and current["body"] is not None and not sendable(current["body"]):
             return False
