@@ -71,16 +71,19 @@ def stop_fact(session, payload, at, held=False, sub=False):
     `holds` lists the type of each task still in flight, shells and monitors too (`held_work`) --
     empty when the payload listed none, so `carried` clears earlier work and omits the key on
     disk.  A parent StopFailure keeps its `failure_fields`; a successful Stop or sub-agent leaves
-    `text` empty and adds no `error`."""
+    `text` empty and adds no `error`.  A child StopFailure carrying no work marks itself `child`
+    so `config.record_hook_fact` leaves parent facts and holds intact."""
     tasks = handed_over(payload)
     holds = [str(task.get("type") or "task") for task in tasks or ()
              if isinstance(task, dict)]
     event = payload.get("hook_event_name")
+    name = event if isinstance(event, str) and event else "Stop"
     return {"session": session,
-            "event": event if isinstance(event, str) and event else "Stop",
+            "event": name,
             "kind": "held" if held else "background" if waits_on(payload) else "",
             **failure_fields(payload, sub=sub), "at": at,
-            **({"holds": holds} if holds or tasks is not None else {})}
+            **({"holds": holds} if holds or tasks is not None else {}),
+            **({"child": True} if sub and name == "StopFailure" and not holds else {})}
 
 
 def held_work(fact):

@@ -108,6 +108,7 @@ seat_state() {
     # it has none of and which a looker from before reads nothing from, across a checkout swap.
     # A sub-agent's failure is not the seat's turn's: no words of it are the seat's.
     if [[ $event = StopFailure && $sub = true ]]; then
+      said='{"child":true}'
       text=''
     elif [[ $event = StopFailure ]]; then
       said=$payload

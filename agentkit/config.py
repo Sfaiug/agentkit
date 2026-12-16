@@ -3122,7 +3122,8 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
     Both hooks writing one -- hooks/seat-state.sh, and hooks/orchestrator-stop.sh for the Stop
     it judges -- read, decide and replace under the record's lock: an event its harness does not
     wait on can finish after a newer one, and a decision made outside the lock would put it back
-    over that one.
+    over that one.  A child failure carrying no work (`child`) writes only when no parent fact
+    stands, and any real parent fact takes its place even when heard earlier.
     """
     path = hook_facts_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3132,6 +3133,11 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
         except Error:
             standing = None
         standing = standing if isinstance(standing, dict) else {}
+        incoming_child, standing_child = bool(fact.get("child")), bool(standing.get("child"))
+        if incoming_child and standing and not standing_child:
+            return
+        if not incoming_child and standing_child:
+            standing = {}
         at = standing.get("at")
         if (isinstance(at, (int, float)) and not isinstance(at, bool) and at > fact["at"]
                 or keep(standing)):
