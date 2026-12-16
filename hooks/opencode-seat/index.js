@@ -31,7 +31,8 @@
 //
 // And ak's title, on the session this launch's receipt names: the directory
 // agentkit/harness/opencode.py named in $AGENTKIT_OPENCODE_RECEIPT, into which ak alone writes
-// the session the seat is in (`follow`), never one another seat holds.
+// the session the seat is in (`follow`), never one another seat holds; and into that receipt,
+// the question forms open in that session (`publishForms`).
 //
 // And `/ak-model <provider/model[#variant]> <effort>`, the line the adapter's [switch] types to
 // move the seat: its session switches to that model at the id's own variant, else the effort,
@@ -130,6 +131,69 @@ function titleSync(ctx) {
     }
   }
   return run;
+}
+
+// The question forms open in each session the receipt has named, as OpenCode 2.4.6 lists them
+// (`ctx.session.form.list`), published in the receipt for opencode.card as `forms.json`:
+// {sessionID: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
+// The live list is the one truth: an interrupt leaves opencode.db's question part running.
+// Each session keeps its own list, so a slow read of one the seat left never erases another's,
+// and the server reads one at a time, whichever copy of this module asks (a config reload loads
+// it again, a read perhaps still out), so a slow read never lands after a later one of its session.
+// A failed read writes nothing, as an unread list is no evidence that none is open.
+const reads = globalThis[Symbol.for("agentkit.seat.forms")] ??= { out: false, waiting: null };
+async function publishForms(ctx) {
+  if (reads.out) {
+    reads.waiting = ctx;
+    return;
+  }
+  reads.out = true;
+  try {
+    const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
+    if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
+    const listed = await ctx.session.form.list({ sessionID });
+    const file = join(RECEIPT, "forms.json");
+    let known;
+    try {
+      known = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      known = {};   // none published yet
+    }
+    const was = JSON.stringify(known);
+    const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
+    known[sessionID] = listed.map((form) => ({
+      id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
+      text: form.fields?.find((field) => typeof field?.description === "string"
+        && field.description.trim())?.description ?? "" }));
+    if (JSON.stringify(known) === was) return;
+    writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
+    renameSync(join(RECEIPT, "forms.next"), file);
+  } catch {
+    // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
+  } finally {
+    reads.out = false;
+    const next = reads.waiting;
+    reads.waiting = null;
+    if (next) await publishForms(next);
+  }
+}
+
+// Whether this process writes the launch's form list: its first setup claims it, the plugin set
+// up again in that server (a config reload) finds its own claim, and a nested OpenCode, which
+// inherits the receipt, finds another's.
+function claimed() {
+  if (!RECEIPT) return false;
+  const claim = join(RECEIPT, "forms-writer");
+  try {
+    writeFileSync(claim, String(process.pid), { flag: "wx" });
+  } catch {
+    // Claimed already, by this process or another.
+  }
+  try {
+    return readFileSync(claim, "utf8") === String(process.pid);
+  } catch {
+    return false;
+  }
 }
 
 // Whether the applied file already confirms this request on this session: the shape
@@ -295,10 +359,12 @@ export default {
         } })))
       .catch(() => null);
     const syncTitle = titleSync(ctx);
+    const syncForms = claimed() ? () => publishForms(ctx) : async () => {};
+    const sync = () => Promise.all([syncTitle(), syncForms()]);
     const said = new Map();
-    const timer = setInterval(syncTitle, 1000);
+    const timer = setInterval(sync, 1000);
     timer.unref();
-    void syncTitle();
+    void sync();
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
@@ -306,6 +372,7 @@ export default {
             // Generated and owner titles use this same event in 2.0.14. Both give way
             // to ak's name; neither is evidence that the owner renamed the seat.
             if (event.type === "session.renamed") void syncTitle(true);
+            if (/^(form\.|session\.execution\.interrupted$)/.test(event.type)) void syncForms();
             const fact = seatFact(event, said);
             const sent = fact?.hook_event_name === "Stop" || fact?.hook_event_name === "StopFailure"
               ? recorded(fact) : fact;
