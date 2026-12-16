@@ -54,15 +54,20 @@ class SparseDefaultMarks(ChoiceFiles):
 
     def test_an_empty_clear_refuses_a_broken_role_untouched_and_replacing_it_repairs(self):
         broken = dict(self.team, role_choices={**self.team[FIELD], "executor": {"a": ["high", "high"]}})
-        self.shipped.write_text(config.dump(dict(self.cfg, defaults=broken)))
-        for home in (self.root / "fresh", config.HOME):     # a first save either way
+        for home, existed in ((self.root / "fresh", False), (config.HOME, True)):   # a first save either way
             with patch.object(config, "HOME", home):
-                with patch.object(config, "ensure_dirs", side_effect=AssertionError):   # no folders
-                    self.refused(set_choices, "orchestrator", {}, message=r"executor\.a")
+                for defaults, refusal in ((dict(self.team, role_choices=[]), "table of roles"),
+                                          (broken, r"executor\.a")):
+                    self.shipped.write_text(config.dump(dict(self.cfg, defaults=defaults)))
+                    with patch.object(config, "ensure_dirs", side_effect=AssertionError):   # no folders
+                        self.refused(set_choices, "orchestrator", {}, message=refusal)
+                    self.assertEqual(home.exists(), existed)
                 self.assertEqual(set_choices("executor", A), self.team)
                 self.assertEqual(tomllib.loads((home / config.CONFIG_NAME).read_text())["defaults"], self.team)
-        with patch.object(config, "HOME", self.root / "raced"), self.racing(lambda: set_choices("executor", {})):
+        with patch.object(config, "HOME", self.root / "raced"), self.racing(lambda: set_choices("executor", {})), \
+                patch.object(config, "ensure_dirs", wraps=config.ensure_dirs) as made:
             self.assertEqual(set_choices("executor", {}), dict(self.team, role_choices={"reviewer": B}))
+        made.assert_called_once()   # the other writer's: finding the role cleared, this clear makes none
 
     def test_clear_respects_a_reset_while_waiting_for_the_lock(self):
         self.write(self.marks | EXTRA)

@@ -168,16 +168,15 @@ def set_choices(role, choices):
     _check_role(role)
 
     def cleared(cfg):   # cfg's defaults as load() gives them, where clearing changes nothing
-        table = cfg["defaults"].get(FIELD, {})
-        if choices == {} and isinstance(table, dict) and table.get(role, {}) == {}:
+        table = cfg["defaults"].get(FIELD)
+        if choices == {} and (table.get(role, {}) if isinstance(table, dict) else {}) == {}:
             return checked(config._effective(cfg["defaults"], config.offered(cfg), "[defaults]"),
                            "[defaults]")
 
     # one read, as stored, decides and answers: this edit may repair the role it replaces
-    if not config.HOME.exists():
-        if (defaults := cleared(config._load(check_defaults=False))) is not None:
-            return defaults     # no lock directory for a write that never comes
-        config.ensure_dirs()
+    if not config.HOME.exists() and (defaults := cleared(config._load(check_defaults=False))) is not None:
+        return defaults     # no lock directory for a write that never comes
+    config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)  # the lock's alone: save makes the rest
     with config._config_lock():     # another writer may have cleared it while this waited
         if (defaults := cleared(cfg := config._load(check_defaults=False))) is None:
             config.save(cfg, {FIELD: {role: choices}})
