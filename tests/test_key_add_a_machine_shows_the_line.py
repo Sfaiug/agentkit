@@ -43,7 +43,7 @@ sys.exit(255)
 """
 ADD = "+ add a machine"
 LINE = re.compile(
-    r"^ *(\(s=\$\(curl -fsSL (?:--proto '=https' )?(\S+)\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\)) *$",
+    r"^ *(/bin/sh -c 's=\$\(curl -fsSL (?:--proto =https )?\"\$1\"\) && printf \"%s\\n\" \"\$s\" \| sudo bash -s -- \"\$2\" tailscale' _ (\S+) '([^']+)') *$",
     re.M,
 )
 TYPED = "ak@acme-new.example"
@@ -219,7 +219,8 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         (pasted / "sudo").write_text(f"#!/bin/sh\ntouch {shlex.quote(str(sudo_called))}\nexec \"$@\"\n")
         (pasted / "sudo").chmod(0o755)
         env = {"PATH": os.pathsep.join([str(pasted), *SYSTEM])}
-        for shell in (shutil.which("bash"), shutil.which("sh")):
+        shells = [s for s in (shutil.which("bash"), shutil.which("sh"), shutil.which("zsh"), shutil.which("fish")) if s]
+        for shell in shells:
             with self.subTest(shell=shell):
                 done = subprocess.run([shell, "-c", line], env=env,
                                       capture_output=True, text=True, timeout=30)
@@ -292,7 +293,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
                 self.assertTrue(url.startswith("https://"), line)
                 self.assertNotIn("example-password", line)
                 if is_mirror:
-                    self.assertIn("--proto '=https'", line)
+                    self.assertIn("--proto =https", line)
                 self.assertRegex(key, r"^ssh-ed25519 \S+")
                 self.term.keys("Escape")
                 self.term.wait(lambda screen: "curl" not in screen)
