@@ -415,13 +415,18 @@ class UnlistedModelLab(Sandbox):
             self.assertEqual(staffing.lab(self.cfg, "near"), "dune")
 
     def test_entries_without_a_model_id_fall_back_to_their_provider(self):
+        self.cfg["models"]["blank"] = {"harness": "claude", "model": "", "effort": "high",
+                                       "provider": "dune"}
         self.cfg["models"]["num"] = {"harness": "claude", "model": 7, "effort": "high",
                                      "provider": "dune"}
         self.cfg["models"]["def_a"] = {"harness": "claude", "model": "default", "effort": "high",
                                        "provider": "anthropic"}
         self.cfg["models"]["def_b"] = {"harness": "codex", "model": "default", "effort": "high",
                                        "provider": "openai"}
-        self.assertEqual(staffing.lab(self.cfg, "num"), "dune")
+        self.assertEqual(staffing.lab(self.cfg, "blank"), "dune")
+        with self.assertRaisesRegex(config.Error, r"\[models\.num\]\.model must be text"):
+            staffing.lab(self.cfg, "num")
+        self.assertIsNone(staffing.pair_tier(self.cfg, "num", "def_a"))
         with patch.object(config, "families", return_value=["Default", "Claude"]):
             self.assertEqual(staffing.lab(self.cfg, "def_a"), "anthropic")
             self.assertEqual(staffing.lab(self.cfg, "def_b"), "openai")
