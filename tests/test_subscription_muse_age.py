@@ -82,6 +82,14 @@ class MuseAge(Sandbox):
         self.assertEqual(hit["meters"], [])
         self.assertEqual(hit["error"], "unknown: subscription frame carried no meters")
 
+    def test_a_cache_saved_before_answers_carried_a_date_keeps_its_own(self):
+        answer = muse_usage.result([{"name": "window", "used": 20, "resets_at": 20000}])
+        for saved, measured in (({"started_at": 9900, "fetched_at": 9950}, 9900),
+                                ({"fetched_at": 9950}, 9950)):
+            with self.subTest(saved=saved):
+                self.cache.write_text(json.dumps({**answer, **saved}))
+                self.assertEqual(self.measured(muse_usage.cached()), measured)
+
     def test_a_quota_record_is_dated_only_by_the_record_it_was_read_from(self):
         quota = config.STATE / "usage-meta.second.json"
         spent = [{"name": "quota", "used": 100, "resets_at": time.time() + 3600,

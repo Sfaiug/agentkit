@@ -359,10 +359,15 @@ usage)
   if [ -s "$QUOTA" ] &&
      jq -e --argjson now "$now" '[.meters[]? | select((.resets_at // 0) > $now)] | length > 0' \
         "$QUOTA" >/dev/null 2>&1; then
-    written() { stat -c %.9Y "$QUOTA" 2>/dev/null || stat -f %Fm "$QUOTA" 2>/dev/null || true; }
-    mtime=$(written)
-    case "$mtime" in ''|*[!0-9.]*) mtime="";; esac
-    if [ -n "$mtime" ] && jq -e --argjson now "$now" --argjson age "$((now - ${mtime%.*}))" \
+    # When it was written, in nanoseconds and in seconds, as Python reads it: stat's own output
+    # differs by platform, build and locale, and drops the fraction on some.
+    written() {
+      python3 -I -c 'import os, sys; s = os.stat(sys.argv[1]); print(s.st_mtime_ns, s.st_mtime)' \
+        "$QUOTA" 2>/dev/null
+    }
+    seen=$(written)
+    mtime=${seen#* }
+    if [ -n "$seen" ] && jq -e --argjson now "$now" --argjson age "$((now - ${mtime%.*}))" \
         '[.meters[]? | select((.resets_at // 0) > $now and (.window_secs // 0) > $age)] | length > 0' \
         "$QUOTA" >/dev/null 2>&1; then
       answer=$(jq -c --argjson now "$now" --argjson age "$((now - ${mtime%.*}))" \
@@ -370,7 +375,7 @@ usage)
          | del(.measured_at)' "$QUOTA")
       # Dated by the record these bytes came from, so one rewritten meanwhile has no age, and
       # no date the turn wrote into its report stands.
-      if [ "$(written)" = "$mtime" ]; then
+      if [ "$(written)" = "$seen" ]; then
         answer=$(jq -c --argjson at "$mtime" '.measured_at = $at' <<<"$answer")
       fi
       printf '%s\n' "$answer"
