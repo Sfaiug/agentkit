@@ -4622,29 +4622,77 @@ def in_flight(name, repo, stands=None):
 
 
 def changed_files(state, directory):
-    """Tracked paths a run's worktree changes against its base, committed or not; before it
+    """Tracked paths a run's worktree changes from its fork, committed or not; before it
     has a worktree, the pathspecs its saved task's `files:` allows."""
     tree, base = state.get("worktree"), state.get("base_sha")
     if tree and base and os.path.isdir(tree):
         git = ["git", "-C", tree]
         diff = ["diff", "--name-only", "-z", "--no-renames"]
+        local_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
         deadline = time.monotonic() + 10
-        try:
-            # Probe only the base tree, even on Git too old for GIT_NO_LAZY_FETCH.
-            # Leave the monitor, filters and .gitmodules to the ordinary worktree diff.
-            subprocess.run([*git, "-c", "core.fsmonitor=false", *diff, "--cached",
-                            "--no-ext-diff", "--ignore-submodules=all", base, "--"], check=True,
-                           env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL=""),
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=deadline - time.monotonic())
+        failed = set()
+
+        def run(argv, **kw):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return []
-            done = subprocess.run([*git, *diff, base, "--"], check=True, capture_output=True,
-                                  timeout=remaining)
+                raise subprocess.TimeoutExpired(argv, 0)
+            return subprocess.run(argv, check=True, timeout=remaining, **kw)
+
+        def probe(ref):
+            if ref in failed:
+                return False
+            try:
+                # Probe only the target tree, even on Git too old for GIT_NO_LAZY_FETCH.
+                # Leave the monitor, filters and .gitmodules to the ordinary worktree diff.
+                run([*git, "-c", "core.fsmonitor=false", *diff, "--cached",
+                     "--no-ext-diff", "--ignore-submodules=all", ref, "--"],
+                    env=local_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except subprocess.CalledProcessError:
+                failed.add(ref)
+                return False
+            return True
+
+        def worktree_diff(ref):
+            done = run([*git, *diff, ref, "--"], capture_output=True)
+            return [path for path in os.fsdecode(done.stdout).split("\0") if path]
+
+        def resolve_head():
+            try:
+                done = run([*git, "-c", "core.fsmonitor=false", "rev-parse", "--verify",
+                            "--quiet", "HEAD^{commit}"], env=local_env, capture_output=True)
+            except subprocess.CalledProcessError:
+                return None
+            return os.fsdecode(done.stdout).strip() or None
+
+        try:
+            try:
+                done = run([*git, "-c", "core.fsmonitor=false", "merge-base", "--all",
+                            base, "HEAD"], env=local_env, capture_output=True)
+                bases = list(dict.fromkeys(os.fsdecode(done.stdout).split()))
+            except subprocess.CalledProcessError:
+                bases = []
+            head = None
+            if len(bases) == 1 and probe(bases[0]):
+                return worktree_diff(bases[0])
+            if len(bases) > 1:
+                head = resolve_head()
+                if head and all(probe(ref) for ref in (*bases, head)):
+                    # Exclude paths inherited from any best common ancestor, while keeping
+                    # outstanding work relative to HEAD (including a local revert to one).
+                    common = set(worktree_diff(bases[0]))
+                    for ref in bases[1:]:
+                        if not common:
+                            break
+                        common &= set(worktree_diff(ref))
+                    return sorted(common | set(worktree_diff(head)))
+            if probe(base):
+                return worktree_diff(base)
+            head = head or resolve_head()
+            if head and probe(head):
+                return worktree_diff(head)
+            return []
         except (OSError, subprocess.SubprocessError):
             return []
-        return [path for path in os.fsdecode(done.stdout).split("\0") if path]
     from . import task
     try:
         return task.task_files(directory / "task.md")
