@@ -921,7 +921,7 @@ class Key(namedtuple("Key", "name char col row notches", defaults=("", 0, 0, 1))
     __slots__ = ()
 
 
-class Spot(namedtuple("Spot", "what cell first last", defaults=(None, None, 0, 0))):
+class Spot(namedtuple("Spot", "what cell first last identity", defaults=(None, None, 0, 0, None))):
     """What a click or the pointer is on (`under`): `what`, the row's -- a seat, a model's row, a
     choice -- or None off every row and on the key line; `cell`, the one of that row whose
     columns `first` to `last` hold it -- a mark, an arrow, a key-line item -- or None.  A cell
@@ -943,7 +943,7 @@ _TAKEN = None      # the Keyboard that has the terminal now, or None
 _GIVEN = False     # one gave it back, and no screen is ak's: what is written keeps its colours
 _KEYED = b""       # what a keyboard sent past the key it was read for, or while `sense` asked
 _WAIT_BYTES = None  # bytes decoded inside `waiting_input`, None on a screen that scrolls
-_PRESSED = False   # the left button went down and has not been read coming up
+_PRESSED = False   # the Spot the left button went down on, until its release is answered
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
 _STALE = False     # one read, the terminal taken or a draw held back since the last (`as_drawn`)
@@ -1433,6 +1433,17 @@ def _byte(fd, wait=None):
     return byte
 
 
+def _release(key, defer=False):
+    """A move can put a draw between reading and answering the release. Both must match
+    the press on a cell with an identity, even if its row number was reused."""
+    global _PRESSED
+    if not _PRESSED or _PRESSED.identity != under(key, _SPOTS).identity:
+        key = None
+    if not defer or key is None:
+        _PRESSED = False
+    return key
+
+
 def read_key(timeout=None, wake=None):
     """The next key off a taken keyboard, or None when `timeout` seconds pass, when a `wake`
     (`_wakes`) has something to read, or when the screen wants drawing again (a resize, a return
@@ -1464,6 +1475,8 @@ def read_key(timeout=None, wake=None):
     global _PRESSED, _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
     global _RESIZES, _STALE
     key, _NEXT = _NEXT, None
+    if key is not None and key.name == "click":
+        key = _release(key)
     fd = sys.stdin.fileno()
     until = None if timeout is None else time.monotonic() + timeout
     # A wait must also get a move before we read the key after it into _NEXT.
@@ -1489,14 +1502,16 @@ def read_key(timeout=None, wake=None):
                         pass
                 return None
         key = _key(fd)
-        if key is None:            # the button went down: the click is when it comes up
-            _PRESSED = True
+        if key.name == "press":
+            _PRESSED, key = under(key, _SPOTS), None
         elif coalesce and key.name.startswith("wheel"):
             key = _notches(key, fd)
         elif key.name == "answer":     # the terminal's, to `sense` or `follow`, and no key at all
             key = None
         elif key.name == "click":  # and a button that went down before the keyboard was taken
-            key, _PRESSED = key if _PRESSED else Key("other"), False
+            key = _release(key, defer=_HELD is not None) if _PRESSED else Key("other")
+            if key is None and _HELD is not None:
+                break
         elif key.name == "point":
             # nothing new only on the spot last answered with the pointer's light drawn there and
             # away as it was: a draw since may have moved another row under the still pointer,
@@ -1660,7 +1675,7 @@ def _off(spot):
 
 
 def _key(fd):
-    """The key the next bytes make, or None for the left button going down."""
+    """The key the next bytes make, including a press for the left button going down."""
     first = _byte(fd)
     if not first:
         return Key("eof")
@@ -1721,7 +1736,7 @@ def _sequence(fd):
         if button & 32:
             return Key("point", "", col - _PAD, row - _PAD)
         if not button & 99:        # the left button, not a drag: going down is half a click
-            return Key("click", "", col - _PAD, row - _PAD) if final == b"m" else None
+            return Key("click" if final == b"m" else "press", "", col - _PAD, row - _PAD)
         return Key("other")
     if kind == b"O" and final == b"M":
         return Key("enter")                        # the keypad's own Enter
@@ -1812,8 +1827,9 @@ def under(key, spots):
     """The `Spot` a click or the pointer at `key` is on, of a screen's `spots`: {screen row:
     (what, [(first, last, cell)])}, rows and columns counted from 1 as the terminal counts; a
     cell that is a row of its own, one of several on its line (a meter on `c`), is (first, last,
-    cell, its row), and a row drawn on more lines than one says after its cells which of them
-    the line is, from 0 (`held`).
+    cell, its row) with an optional fifth item, a stable identity for clicks across draws.
+    A row drawn on more lines than one says after its cells which of them the line is,
+    from 0 (`held`).
 
     The one place a position is read back to what a screen drew there, for a click and for the
     pointer alike, so what is lit is what a click there acts on, all of it and nothing else: a
@@ -1825,7 +1841,7 @@ def under(key, spots):
     what, places, *_ = spots.get(key.row, (None, ()))
     for first, last, cell, *own in places:
         if first <= key.col <= last:
-            return Spot(own[0] if own else what, cell, first, last)
+            return Spot(own[0] if own else what, cell, first, last, *own[1:])
     whole = what is not None and all(isinstance(cell, tuple) for _, _, cell, *_ in places)
     return Spot(what) if whole and 1 <= key.col <= layout_width() else Spot()
 
