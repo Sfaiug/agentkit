@@ -63,13 +63,13 @@ def offset(queue, run_id, poll):
 
 
 def head(repo, env=None):
-    """The checkout at `repo` as a short commit, or "" when it cannot be read.
+    """The full object ID of HEAD at `repo`, or "" when it cannot be read.
 
     A read that fails or runs slow is no version, never a failed run: the checkout may
     be no checkout at all, or git waiting on a prompt or a network nobody here can answer.
     """
     try:
-        proc = subprocess.run(["git", "-C", repo, "rev-parse", "--short", "HEAD"],
+        proc = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"],
                               capture_output=True, encoding="utf-8", errors="replace",
                               timeout=10, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.TimeoutExpired, ValueError):
