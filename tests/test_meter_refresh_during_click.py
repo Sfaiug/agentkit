@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import menu, terminal
+import test_menu_keys
 
 
 def meter(label, provider="acme", login=None, used=20):
@@ -75,15 +76,22 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.draw(ACME, EXAMPLE)
         self.assertIsNone(self.read(RELEASE))
 
-    def test_releasing_over_the_vanished_grid_leaves_enter_on_the_seat(self):
-        self.draw(ACME, EXAMPLE)   # Down from the last meter goes to fix-api
+    def test_a_meter_disappearing_under_the_press_leaves_no_key(self):
         self.assertIsNone(self.read(PRESS))
-        self.assertEqual(self.read(MOVE), terminal.Key("point", "", COL + 1, 3))
-        self.assertEqual(self.read(b"\x1b[B"), terminal.Key("down"))
         self.draw()
+        self.assertIsNone(self.read(RELEASE))
+
+    def test_an_unpaired_release_on_an_ordinary_row_is_still_other(self):
+        self.assertEqual(self.read(b"\x1b[<0;4;6m"), terminal.Key("other"))
+
+    def test_a_press_from_another_screen_cannot_take_the_pointer_off_the_meter(self):
+        self.assertIsNone(self.read(PRESS))
+        terminal.clicks_its_own(lambda: None)()
+        self.draw(ACME, EXAMPLE, DEMO)
+        point = self.read(MOVE)
+        self.assertEqual(point, terminal.Key("point", "", COL + 1, 3))
         self.assertIsNone(self.read(AFTER_MOVE))
-        self.assertFalse(terminal.away())
-        self.assertEqual(self.read(b"\r"), terminal.Key("enter"))
+        self.assertEqual(terminal.pointer(), point)
 
     def test_a_buffered_release_cannot_click_after_a_resize_moves_the_meter(self):
         self.assertIsNone(self.read(PRESS))
@@ -105,6 +113,29 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.assertEqual(self.read(MOVE + AFTER_MOVE), terminal.Key("point", "", COL + 1, 3))
         self.draw(DEMO, meter("Acme I", login="default"))
         self.assertEqual(self.read(), terminal.Key("click", "", COL + 1, 3))
+
+
+class MainMenu(unittest.TestCase):
+    def test_releasing_over_the_vanished_grid_leaves_enter_on_the_seat(self):
+        child = test_menu_keys.CHILD.replace("menu.usage_lines = lambda cfg, width, **_kw: []",
+                                             f"menu.usage_rows = lambda cfg: {[ACME, EXAMPLE]!r}")
+        with patch.object(test_menu_keys, "CHILD", child):
+            screen = test_menu_keys.Menu(self, ["fix-api", "ship-docs"], cols=110)
+        self.assertIn("Example", screen.frame()[2])
+        screen.send(PRESS + MOVE)
+        screen.frame(lambda lines: lines[3].strip().startswith("Example"))
+        mark = len(screen.text())
+        screen.send(test_menu_keys.DOWN)
+        selected = screen.frame(lambda lines: any(line.startswith("›") for line in lines),
+                                after=mark)
+        self.assertIn("fix-api", screen.highlighted(selected))
+        screen.resize(12, 110)
+        folded = screen.frame(lambda lines: " · Example " in "\n".join(lines))
+        self.assertIn("fix-api", screen.highlighted(folded))
+        screen.send(AFTER_MOVE + test_menu_keys.ENTER)
+        screen.saw("<opened fix-api>")
+        screen.leave()
+        self.assertEqual(screen.text().count("<opened "), 1)
 
 
 if __name__ == "__main__":

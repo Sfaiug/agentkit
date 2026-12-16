@@ -1433,13 +1433,17 @@ def _byte(fd, wait=None):
     return byte
 
 
-def _release(key, defer=False):
+def _release(key, buffered=False):
     """A move can put a draw between reading and answering the release. Both must match
     the press on a cell with an identity, even if its row number was reused."""
     global _PRESSED
-    if not _PRESSED or _PRESSED.identity != under(key, _SPOTS).identity:
+    identity = under(key, _SPOTS).identity
+    if not _PRESSED:
+        # Only an ordinary release without a press on this screen counts as another key.
+        return None if buffered or identity is not None else Key("other")
+    if _PRESSED.identity != identity:
         key = None
-    if not defer or key is None:
+    if buffered or _HELD is None or key is None:
         _PRESSED = False
     return key
 
@@ -1476,7 +1480,7 @@ def read_key(timeout=None, wake=None):
     global _RESIZES, _STALE
     key, _NEXT = _NEXT, None
     if key is not None and key.name == "click":
-        key = _release(key)
+        key = _release(key, buffered=True)
     fd = sys.stdin.fileno()
     until = None if timeout is None else time.monotonic() + timeout
     # A wait must also get a move before we read the key after it into _NEXT.
@@ -1508,8 +1512,8 @@ def read_key(timeout=None, wake=None):
             key = _notches(key, fd)
         elif key.name == "answer":     # the terminal's, to `sense` or `follow`, and no key at all
             key = None
-        elif key.name == "click":  # and a button that went down before the keyboard was taken
-            key = _release(key, defer=_HELD is not None) if _PRESSED else Key("other")
+        elif key.name == "click":
+            key = _release(key)
             if key is None and _HELD is not None:
                 break
         elif key.name == "point":
