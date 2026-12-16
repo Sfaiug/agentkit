@@ -108,13 +108,12 @@ class RunsCpuPathBudget(unittest.TestCase):
     def test_invalid_files_and_no_cpu_materialization(self):
         self.write(self.service_dir, "cpu.max", "400000 100000\n")
         for name, bads in (
-            ("cpu.max", ("", "bad", "0 100000\n", "-50000 100000\n", "100000 0\n",
-                         "50000 100000 extra\n", "٢٠٠٠٠٠ ١٠٠٠٠٠\n", f"{'9' * 400} 1\n",
-                         b"50000\xc2\xa0100000\n", b"50000\x1c100000\n", b"50000 100000\r\n")),
-            ("cpuset.cpus.effective", ("", "\n", "bad", "8-7\n", "7-8,3\n", "3,3\n", "1-4,4-6\n",
-                                       "0, 2\n", "0-2,\n", "-1\n", "1-2-3\n", "٣,٧-٨\n",
-                                       f"0-{'9' * 5000}\n", "0-1000000000000000000\n",
-                                       b"\x1c3,7-8\n", b" 3,7-8\n", b"3,7-8\r\n")),
+            ("cpu.max", ("", "bad", "0 100000\n", "-50000 100000\n", "100000 0\n", "50000 100000 extra\n",
+                         "٢٠٠٠٠٠ ١٠٠٠٠٠\n", f"{'9' * 400} 1\n", b"50000\xc2\xa0100000\n", b"50000\x1c100000\n",
+                         b"50000 100000\r\n")),
+            ("cpuset.cpus.effective", ("", "\n", "bad", "8-7\n", "7-8,3\n", "3,3\n", "1-4,4-6\n", "0, 2\n",
+                                       "0-2,\n", "-1\n", "1-2-3\n", "٣,٧-٨\n", f"0-{'9' * 5000}\n",
+                                       "0-1000000000000000000\n", b"\x1c3,7-8\n", b" 3,7-8\n", b"3,7-8\r\n")),
         ):
             for bad in bads:
                 self.write(self.runs_dir, name, bad)
@@ -156,7 +155,8 @@ class RunsCpuPathBudget(unittest.TestCase):
         rel_s = rel_root / self.slice_dir.relative_to(self.cgroups)
         rel_r = rel_root / self.runs_dir.relative_to(self.cgroups)
         for cfg, p, c in ((rel_root, self.slice_dir, self.runs_dir), (self.cgroups, rel_s, rel_r),
-                          (rel_root, rel_s, self.runs_dir), (rel_root, self.slice_dir, rel_r)):
+                          (rel_root, rel_s, self.runs_dir), (rel_root, self.slice_dir, rel_r),
+                          (rel_root.parent / ".." / rel_root, self.slice_dir, self.runs_dir)):
             self.assertEqual(self.budget(cgroup_root=cfg, slice_dir=p, cpu_dir=c), (16, 4.0, 8))
 
         escape = self.root / "escape" / f"user@{self.uid}.service" / "agentkit.slice" / "agentkit-runs.slice"
@@ -168,13 +168,15 @@ class RunsCpuPathBudget(unittest.TestCase):
         out_p, out_c = self.root / "ext-parent", self.root / "ext-child"
         for d in (out_p, out_c):
             d.mkdir()
-        self.write(out_p, "cpu.max", "300000 100000\n")
+        self.write(out_c, "cpu.max", "400000 100000\n")
         self.write(out_c, "cpuset.cpus.effective", "0\n")
         no_cg = self.root / "no-cgroup"
-        direct = self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=out_p, cpu_dir=out_c)
-        single = self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=self.slice_dir)
-        self.assertEqual((direct["slice_cpu_quota"], single["slice_cpu_quota"]), (3.0, None))
-
+        for legacy in (b"100000\t100000\n", b"100000  100000\n", b"100000 100000\r\n"):
+            self.write(out_p, "cpu.max", legacy)
+            direct = self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=out_p, cpu_dir=out_c)
+            single = self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=out_p)
+            self.assertEqual((direct["slice_cpu_quota"], single["slice_cpu_quota"]), (1.0, 1.0))
+        self.assertIsNone(self.sample(cgroup_file=no_cg, cgroup_root=self.cgroups, slice_dir=self.slice_dir)["slice_cpu_quota"])
         snap = {"cpus": 16, "load": 0, "free_mb": 65536, "mem_total_mb": 65536}
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(snap)}):
             injected = gate._run_readings()
