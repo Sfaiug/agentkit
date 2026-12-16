@@ -385,9 +385,12 @@ def project_env(repo):
     for a variable it drops (`tool_run`).  GIT_DIR names the checkout's own `.git`, so git looks
     nowhere else: not in a parent directory's repository when that `.git` was moved away or is
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
-    keeps for one repository are dropped, as git drops them entering a submodule."""
+    keeps for one repository are dropped and the caller's `-c` settings kept, as git does
+    entering a submodule: a remote reached through a URL rewrite stays reachable."""
     code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
-    return {**dict.fromkeys(out.split() if code == 0 else []),
+    settings = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+    return {**dict.fromkeys(name for name in (out.split() if code == 0 else [])
+                            if name not in settings),
             "GIT_DIR": os.path.join(os.path.abspath(repo), ".git")}
 
 
@@ -541,12 +544,11 @@ def default_base(repo, log):
     """The repository's default branch -- what `origin/HEAD` points at -- as `origin/<branch>`.
 
     Not the current branch: a run started while something else is checked out still belongs on,
-    and merges into, the branch the repo calls default.  Git looks for no repository above
-    `repo`: a checkout whose `.git` went away fails here rather than setting the `origin/HEAD`
-    of one it sits inside.  The rest of git's environment is the caller's, as the fetch before
-    this had it, so a remote that fetch reached through it answers `set-head` too.
+    and merges into, the branch the repo calls default.  Asked of `repo`'s own repository
+    (`project_env`): a checkout whose `.git` went away fails here rather than setting the
+    `origin/HEAD` of one it sits inside or an inherited GIT_DIR names.
     """
-    env = {"GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(repo))}
+    env = project_env(repo)
     for attempt in (1, 2):
         head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
                    check=False, env=env)

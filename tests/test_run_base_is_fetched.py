@@ -109,8 +109,9 @@ class RunBaseIsFetched(unittest.TestCase):
         self.git(self.repo, "remote", "set-head", "origin", "--delete")
         nested = self.repo / "beta"
         nested.mkdir()
-        with self.assertRaises(config.Error):
-            gitcall.default_base(nested, self.logs.append)
+        for inherited in ({}, {"GIT_DIR": str(self.repo / ".git")}):
+            with patch.dict(os.environ, inherited), self.assertRaises(config.Error):
+                gitcall.default_base(nested, self.logs.append)
         self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "symbolic-ref", "-q",
                                          "refs/remotes/origin/HEAD"]).returncode, 1)
 
