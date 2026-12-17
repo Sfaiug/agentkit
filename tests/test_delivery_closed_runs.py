@@ -28,6 +28,8 @@ KEPT = {    # each started long ago unless it says otherwise, and none settled b
     "retried": {"state": "error", "error_retry_at": 9999, "owner": "acme-api"},   # its seat's
     "gated": {"handed_back": 9995, "gate_turn": {"pid": 1}},
     "running": {"state": "running"}, "queued": {"state": "queued"},
+    "numbered": {"state": "queued", "policy": 7},
+    "named": {"state": "queued", "policy": "rounds"},
     "waiting": {"state": "waiting"}, "unknown": {"state": "parked", "handed_back": 9995},
     "undated": {"started_at": None, "handed_back": 9995},
     "worded": {"started_at": "1000", "handed_back": 9995},
@@ -46,13 +48,11 @@ class ClosedRuns(Sandbox):
         for name, extra in KEPT.items():
             self.ended(name, **{"started_at": OLD, **extra})
         config.session_path("acme-api").write_text("{}")
-        for name in ("torn", "piped", "empty", "listed", "numbered", "named"):   # read past
+        for name in ("torn", "piped", "empty", "listed"):   # read past
             (config.RUNS / name).mkdir()
         (config.RUNS / "torn/run.json").write_text('{"state": "pa')
         os.mkfifo(config.RUNS / "piped/run.json")
         (config.RUNS / "listed/run.json").write_text("[]")
-        (config.RUNS / "numbered/run.json").write_text('{"state": "queued", "policy": 7}')
-        (config.RUNS / "named/run.json").write_text('{"state": "queued", "policy": "rounds"}')
         self.hint = config.STATE / closed_runs.HINT
         self.cold, self.parses = self.read()
 
@@ -79,7 +79,7 @@ class ClosedRuns(Sandbox):
 
     def test_a_remembered_past_is_read_without_parsing_it(self):
         self.assertEqual(self.cold, self.fresh())
-        self.assertEqual(self.parses, PAST + len(KEPT) + 4)       # and those four read past
+        self.assertEqual(self.parses, PAST + len(KEPT) + 2)       # torn and listed
         self.assertEqual(closed_runs.pending(float("nan")),       # nothing is before it
                          self.fresh(*(f"past-{n:03}" for n in range(PAST))))
         self.assertFalse(self.hint.exists())                      # a default read writes nothing

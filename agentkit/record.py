@@ -85,7 +85,7 @@ def record_limits(state):
     """Migrate old receipts without reviving task-specific time budgets."""
     for key in ("done_when_minutes", "turn_hours", "stall_minutes"):
         state.pop(key, None)
-    if state.get("policy"):
+    if isinstance(state.get("policy"), dict):
         # json writes a number in decimal, which Python refuses past sys.get_int_max_str_digits,
         # and a host's POLICY numbers have no top: one that long is kept in hex, as config.toml
         # keeps it (config.whole), a string every reader of run.json parses; `kept_policy`
@@ -102,7 +102,7 @@ def _state(path):
 
 def _parsed(text):
     state = json.loads(text)
-    if isinstance(state, dict) and state.get("policy"):
+    if isinstance(state, dict) and isinstance(state.get("policy"), dict):
         config.rename_policy(state["policy"])
     return state if isinstance(state, dict) else None
 
@@ -134,19 +134,28 @@ FIRST_KEPT = ("review_rounds", "executor_lines", "orchestrator_lines")
 
 
 def kept_policy(state):
-    """The numbers the record keeps (`run.prepare`), none for a record from before: as numbers,
-    those `record_limits` kept in hex too."""
-    return {key: int(value, 16) if isinstance(value, str) and value.startswith("0x") else value
-            for key, value in (state.get("policy") or {}).items()}
+    """Every readable launch limit, including numbers `record_limits` kept in hex."""
+    policy = state.get("policy")
+    if not isinstance(policy, dict):
+        return {}
+    kept = {}
+    for key, value in policy.items():
+        if isinstance(value, str) and value.startswith("0x"):
+            try:
+                value = int(value, 16)
+            except ValueError:
+                continue
+        if (type(value) is int and value >= 0) or (key.endswith("_lines") and value == "no limit"):
+            kept[key] = value
+    return kept
 
 
 def policy_of(state):
-    """The numbers a run holds to: those read as its directory was made (`run.prepare`), kept on
-    its record because they do not change while it runs; a record from before that keeps none,
-    and stays on the host's it was launched under for FIRST_KEPT.  A number a record is from
-    before holds ak's default."""
-    kept = kept_policy(state) or config.host_policy(keys=FIRST_KEPT)
-    return {**{key: default for key, (default, *_) in config.POLICY.items()}, **kept}
+    """Only records from before saved limits inherit the host's FIRST_KEPT numbers.
+    Otherwise each missing or unreadable launch limit takes ak's default."""
+    if state.get("policy") in (None, {}):
+        return config.host_policy(keys=FIRST_KEPT)
+    return {**{key: default for key, (default, *_) in config.POLICY.items()}, **kept_policy(state)}
 
 
 def review_off(state):

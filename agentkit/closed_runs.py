@@ -66,10 +66,9 @@ def pending(since, *, remember=False):
         entry = hint.get(directory.name)
         if not (entry is not None and entry[0] < since and entry[1] == _digest(entry[0], data)):
             try:
-                # decoded as `record._state` reads a record, from the bytes digested; a policy
-                # no dict fails `config.rename_policy` with a TypeError or AttributeError
+                # Decode the same bytes we digested, as `record._state` would read them.
                 state = record._parsed(io.TextIOWrapper(io.BytesIO(data)).read())
-            except (ValueError, RecursionError, TypeError, AttributeError):
+            except (ValueError, RecursionError):
                 continue
             if state is None:
                 continue
