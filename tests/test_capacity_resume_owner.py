@@ -149,6 +149,18 @@ class CapacityResumeOwner(Sandbox):
         self._invoke([raced.name], raced, config.Error, "changed while choosing recovery", [patch.object(run.taskfile, "parse_task", side_effect=lambda p: (self.replace(raced), parse(p))[1])])
         self.assertEqual((self.stops, record.read_state(raced)["scope"]), ([], "agentkit-run-case-raced-2"))
 
+    def test_collection_before_error_lock_preserves_resume_refusal(self):
+        target = self.receipt("archived", state="pass", verdict="PASS", merged=True, pid=None)
+        moved, real_lock = target.with_name("collected"), record.recovery_lock
+
+        def collect_before_error_lock(directory, **kw):
+            if lock.call_count == 2:
+                target.rename(moved)
+            return real_lock(directory, **kw)
+
+        with patch.object(record, "recovery_lock", side_effect=collect_before_error_lock) as lock:
+            self.check_untouched([target.name], target, moved, "only unfinished work", expect=(target / "run.json").read_bytes())
+
     def test_missing_malformed_unrelated_job_and_bg_markers_left_alone(self):
         (missing := config.RUNS / "missing").mkdir()
         self.check_untouched([missing.name], missing, missing, "no resumable run")
