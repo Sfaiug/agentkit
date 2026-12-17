@@ -15,7 +15,7 @@ What a model's tokens take of them, each plan's `rates`, has its own key
   rows whose event's harness runs the provider's models alone, and `turn_usage` rows whose turn's
   `harness` receipt does, one that is no text naming none; a seat row's `tokens`, a turn row's
   four counts summed, whole numbers summing above zero, any other row no row.  A step holding a
-  row of no model (none or an empty text) counts for nothing.
+  row of no model (none or an empty text) keeps its points and none of its tokens.
 - A plan's points are its steps' summed with `math.fsum`, to six significant digits, however many
   logins and days they span; a plan with no step that counts is not listed, nor a provider with
   none.  A history whose readings keep no plan gives `{}`, and `ak models --json` exits 0; one
@@ -153,15 +153,15 @@ class ModelsJsonWeekMeters(WeekMeters):
                 "bloom-1": {"output": 0, "other": 200}}}},
             "brine": {"Plus": {"points": 2, "tokens": {"bolt-1": {"output": 0, "other": 5_000}}}}})
 
-    def test_a_step_across_plans_of_no_plan_downward_or_of_a_row_of_no_model_counts_for_nothing(self):
+    def test_steps_that_count_for_nothing_and_a_step_of_a_row_of_no_model_for_its_points_alone(self):
         steps = [(10, "Max"), (20, "Pro"), (30, "Pro"), (40, None), (50, "Pro"), (5, "Pro"),
                  (15, "Pro"), (18, "Pro"), (25, "Pro")]
         for n, (used, plan) in enumerate(steps):
             self.read(100 - 10 * n, used, plan)
             self.seat(95 - 10 * n, 10 ** n)         # a row in each step but after the last
-        self.seat(44, 1, model=None)                # in 5 to 15: that step counts for nothing
-        self.seat(24, 1, model="")                  # nor 18 to 25
-        # nor a login the cache holds no week for, of readings naming no meter
+        self.seat(44, 1, model=None)                # in 5 to 15: its points count, no token of it
+        self.seat(24, 1, model="")                  # nor of 18 to 25
+        # no step of a login the cache holds no week for, of readings naming no meter
         self.read(50, 10, account="archived", meter=None)
         self.read(40, 20, account="archived", meter=None)
         # the steps of a week begun again, 9.5, 0.1, 0.2 and 0.2, sum to 10 points
@@ -173,7 +173,7 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.read(30, 34, plan="", provider="brine")
         self.read(20, 36, plan="", provider="brine")
         self.assertEqual(self.week_meters(), {
-            "acme": {"Pro": {"points": 13, "tokens": {"anvil-1": {"output": 0, "other": 1_000_010}}},
+            "acme": {"Pro": {"points": 30, "tokens": {"anvil-1": {"output": 0, "other": 1_000_010}}},
                      "Ultra": {"points": 10, "tokens": {}}}})
 
     def test_a_plan_s_points_are_its_steps_summed_once_across_logins_and_days(self):

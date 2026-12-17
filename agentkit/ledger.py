@@ -390,6 +390,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             team["first_run"] += first_merged
             team["first_pass"] += review.get("round") == 1 and review.get("verdict") == "PASS"
             team["broke"] += broke
+            # all under the first review's model, a later reviewer's own too: those were 185 of
+            # 18,349 issues over 30 days to 17 Dec 2026, and a task stands in one row a role
             team["reviews"] += sum(map(len, by_run))
             team["issues"] += sum(row["blocking"] for rows in by_run for row in rows
                                   if _whole(row.get("blocking")))

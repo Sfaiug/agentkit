@@ -132,12 +132,16 @@ def dumped(value, at="\n"):
 
 
 def plans(cfg, until=None):
-    """{(provider, plan): share counted} over the ledger's window, in order of first use."""
+    """{(provider, plan): share counted} over the ledger's window, in order of first use: 0 where
+    a meter rose and no fitted rate counts any of it, None where none rose.  A provider whose
+    readings name no plan has no entry, there being no plan to hold its rise against."""
     from . import ledger, week_meters
     until = time.time() if until is None else until
     days = week_meters.days(cfg, until - ledger.WINDOW, until)
     meters = by_plan(days)
-    return {(provider, plan): meters[provider][plan]["counted"] for provider, plan, _, _ in days}
+    found = {(provider, plan): meters[provider][plan] for provider, plan, _, _ in days}
+    return {key: 0 if plan["counted"] is None and plan["points"] > 0 else plan["counted"]
+            for key, plan in found.items()}
 
 
 def counted(cfg, until=None, *, with_own=False):
