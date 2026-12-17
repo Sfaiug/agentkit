@@ -36,10 +36,11 @@ class SubscriptionActionRefresh(Sandbox):
         (config.STATE / "usage.json").write_text(json.dumps({"providers": {
             "anthropic": {"accounts": dict.fromkeys(self.accounts, reading)}}}))
 
-    def click_across(self, before, change, after, expected, *, same=False, col=None, number=2):
+    def click_across(self, before, change, after, expected, *, same=False, col=None, into=0,
+                     number=2):
         """Press on `before`, or at `col` on its line, let the page redraw `after` under the press,
-        release and click `after` afresh: only the fresh click acts, `expected`, or both where
-        `same`; ("back",) is a click leaving the page."""
+        its first cell or `into` cells past it, release and click `after` afresh: only the fresh
+        click acts, `expected`, or both where `same`; ("back",) is a click leaving the page."""
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
         stdin = self.stack.enter_context(os.fdopen(reader, "rb", buffering=0))
@@ -64,9 +65,7 @@ class SubscriptionActionRefresh(Sandbox):
             self.assertIsNone(send(button + b"M"))
             change()
             yield None
-            first, now = position(after)
-            self.assertEqual(now, row)
-            self.assertIn(press_col, range(first, first + terminal.cells(after)))
+            self.assertEqual(position(after), (press_col - into, row))
             yield send(button + b"m")
             self.assertEqual(self.effects, [expected] if same else [])
             next_col, next_row = position(after)
@@ -127,7 +126,7 @@ class SubscriptionActionRefresh(Sandbox):
         self.click_across("spend a reset", lambda: self.balance(2), "spend a reset",
                           ("spend", "anthropic", "second", None), same=True)
 
-    def remove_last_on_short_screen(self, before, after, *, col=None, expected=("add",)):
+    def remove_last_on_short_screen(self, before, after, *, col=None, into=0, expected=("add",)):
         accounts = ["default", "one", "two", "three", "four", "five"]
         self.cfg["providers"]["anthropic"]["accounts"] = accounts
         config.save(self.cfg)
@@ -140,7 +139,8 @@ class SubscriptionActionRefresh(Sandbox):
         with patch.object(terminal, "height", return_value=11), \
              patch.object(menu, "usage_rows", side_effect=lambda cfg: [
                  row for row in usage_rows(cfg) if row[0] == "anthropic"]):
-            self.click_across(before, remove_last, after, expected, col=col, number=len(accounts))
+            self.click_across(before, remove_last, after, expected, col=col, into=into,
+                              number=len(accounts))
 
     def test_removing_the_last_login_moves_add_under_the_details_indent(self):
         self.remove_last_on_short_screen("remove", "+ add a subscription", col=3)
