@@ -1,8 +1,11 @@
 """A repository is found where its path's bytes say, whatever they are: a linked worktree names
-its main checkout and the same repository, a run's checkout is made and the repository locks,
-each through the shared git directory read byte for byte and named as the filesystem names it --
-under an ASCII filesystem encoding too."""
+its main checkout and the same repository, a run's checkout is made, marked and cleared when
+abandoned, in-progress state is seen and the repository locks, each through git directory paths
+read byte for byte and named as the filesystem names them -- under an ASCII filesystem encoding
+too."""
 
+from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gitcall
+from agentkit import config, gitcall, land, record
 
 # a carriage return, which text folds into a newline; a byte that is not UTF-8; and UTF-8, which
 # an ASCII filesystem encoding spells otherwise
@@ -120,10 +123,146 @@ class RepositoryPathBytes(unittest.TestCase):
                 with gitcall.repository_lock(repo) as (_, common):
                     self.assertEqual(common, repo / ".git")
 
+    def test_a_marked_worktree_is_marked_unlocked_and_cleared_when_abandoned(self):
+        config.WT.mkdir(parents=True, exist_ok=True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        for number, name in enumerate(NAMES):
+            with self.subTest(name=name):
+                repo, _ = self.repository(name)
+                marked = self.root / f"marked-{number}"
+                code, out = gitcall.add_worktree(repo, marked, "--detach", "HEAD",
+                                                 mark=land.SCRATCH_MARK)
+                self.assertEqual(code, 0, out)
+                private = repo / ".git" / "worktrees" / marked.name
+                self.assertTrue((private / land.SCRATCH_MARK).is_file())
+                self.assertFalse((private / "locked").exists())
+                self.assertFalse(gitcall.in_progress(marked, "merge"))
+                (private / "MERGE_HEAD").touch()
+                self.assertTrue(gitcall.in_progress(marked, "merge"))
+
+                scratch = config.WT / f"land-{number}"
+                subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach",
+                                str(scratch), "HEAD"], env=env, check=True, capture_output=True)
+                (repo / ".git" / "worktrees" / scratch.name / land.SCRATCH_MARK).write_text(
+                    '{"pid": null}')
+                land._clear_left()
+                self.assertFalse(scratch.exists())
+
+    def test_inherited_git_dir_does_not_misdirect_scratch_marking_or_cleanup(self):
+        config.WT.mkdir(parents=True, exist_ok=True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        repo, _ = self.repository(b"acme\rwidgets")
+        live = config.WT / "land-live"
+        dead = self.root / "land-dead"
+        for path in (live, dead):
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach",
+                            str(path), "HEAD"], env=env, check=True, capture_output=True)
+        admin = repo / ".git" / "worktrees"
+        (admin / live.name / land.SCRATCH_MARK).write_text(json.dumps(record.process_owner()))
+        (admin / dead.name / land.SCRATCH_MARK).write_text('{"pid": null}')
+        output = live / "check-output"
+        output.write_text("current check\n")
+
+        with patch.dict(os.environ, {"GIT_DIR": str(admin / dead.name)}):
+            land._clear_left()
+            self.assertTrue(output.is_file())
+            marked = self.root / "marked-under-git-dir"
+            code, out = gitcall.add_worktree(repo, marked, "--detach", "HEAD",
+                                             mark=land.SCRATCH_MARK)
+            self.assertEqual(code, 0, out)
+            self.assertTrue((admin / marked.name / land.SCRATCH_MARK).is_file())
+            self.assertFalse((admin / marked.name / "locked").exists())
+            self.assertEqual((admin / dead.name / land.SCRATCH_MARK).read_text(), '{"pid": null}')
+
+        other = self.root / "other"
+        subprocess.run(["git", "-C", str(self.root), "clone", "-q", "--local", str(repo),
+                        str(other)], env=env, check=True, capture_output=True)
+        shared = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True,
+                                capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "local",
+                        "--allow-empty"], env=env, check=True, capture_output=True)
+        local = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True,
+                               capture_output=True, text=True).stdout.strip()
+        with patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            for commit in (shared, local):
+                with ExitStack() as opened:
+                    scratch, why = land._scratch(repo, commit, opened)
+                    self.assertIsNotNone(scratch, why)
+                    correct = repo / ".git" / "worktrees" / scratch.name
+                    wrong = other / ".git" / "worktrees" / scratch.name
+                    self.assertTrue((correct / land.SCRATCH_MARK).is_file())
+                    self.assertFalse((correct / "locked").exists())
+                    self.assertFalse(wrong.exists())
+                self.assertFalse(scratch.exists())
+                self.assertFalse(correct.exists())
+                self.assertFalse(wrong.exists())
+
+    def test_add_worktree_keeps_caller_git_settings(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        repo, _ = self.repository(b"acme")
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        hook = repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\nexit 42\n")
+        hook.chmod(0o755)
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                     "GIT_CONFIG_VALUE_0": str(hooks)}):
+            scratch = self.root / "hooks-scratch"
+            code, out = gitcall.add_worktree(repo, scratch, "--detach", "HEAD",
+                                             mark=land.SCRATCH_MARK)
+            self.assertEqual(code, 0, out)
+            private = repo / ".git" / "worktrees" / scratch.name
+            self.assertTrue((private / land.SCRATCH_MARK).is_file())
+            self.assertFalse((private / "locked").exists())
+        hook.unlink()
+
+        item = repo / "item"
+        item.write_text("requested\n")
+        subprocess.run(["git", "-C", str(repo), "add", "item"], env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "requested"],
+                       env=env, check=True)
+        requested = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env,
+                                   check=True, capture_output=True, text=True).stdout.strip()
+        item.write_text("replacement\n")
+        subprocess.run(["git", "-C", str(repo), "add", "item"], env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "replacement"],
+                       env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "replace", requested, "HEAD"], env=env, check=True)
+        with patch.dict(os.environ, {"GIT_NO_REPLACE_OBJECTS": "1"}):
+            scratch = self.root / "replace-scratch"
+            code, out = gitcall.add_worktree(repo, scratch, "--detach", requested,
+                                             mark=land.SCRATCH_MARK)
+            self.assertEqual(code, 0, out)
+            self.assertEqual((scratch / "item").read_text(), "requested\n")
+
+        pool = self.root / "objects"
+        subprocess.run(["git", "-C", str(self.root), "clone", "-q", "--local", str(repo),
+                        str(pool)], env=env, check=True, capture_output=True)
+        (pool / "item").write_text("from-pool\n")
+        subprocess.run(["git", "-C", str(pool), "add", "item"], env=env, check=True)
+        subprocess.run(["git", "-C", str(pool), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "from-pool"],
+                       env=env, check=True)
+        reviewed = subprocess.run(["git", "-C", str(pool), "rev-parse", "HEAD"], env=env,
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        for key in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY"):
+            with patch.dict(os.environ, {key: str(pool / ".git" / "objects")}):
+                with ExitStack() as opened:
+                    scratch, why = land._scratch(repo, reviewed, opened)
+                    self.assertIsNotNone(scratch, why)
+                    self.assertEqual((scratch / "item").read_text(), "from-pool\n")
+                    self.assertTrue((repo / ".git" / "worktrees" / scratch.name).is_dir())
+
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
     def test_each_name_is_found_alike(self):
-        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"}
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
         encoding = subprocess.run([sys.executable, "-c", "import sys; print(sys.getfilesystemencoding())"],
                                   env=env, capture_output=True, text=True, check=True).stdout
         self.assertEqual(encoding.strip(), "ascii")

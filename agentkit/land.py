@@ -402,7 +402,8 @@ def _scratch(repo, commit, opened):
     scratch = Path(opened.enter_context(tempfile.TemporaryDirectory(dir=config.WT, prefix="land-")))
     opened.callback(os.close, os.open(scratch, os.O_RDONLY))
     code, out = gitcall.add_worktree(repo, scratch, "--detach", commit, mark=SCRATCH_MARK)
-    opened.callback(run.git_out, repo, "worktree", "remove", "--force", str(scratch))
+    opened.callback(run.git_out, repo, "worktree", "remove", "--force", str(scratch),
+                    env=gitcall.project_env(repo))
     return (scratch, "") if not code else (None, f"[exit {code}]\nERROR: checkout of {commit} failed\n{out}")
 
 
@@ -411,14 +412,17 @@ def _clear_left():
     one removes none of its own (two left 187, about 28 GiB, 10 Nov 2026).  One whose mark names
     no maker yet is gc's."""
     for scratch in config.WT.glob("land-*"):
-        code, private = gitcall.git_out(scratch, "rev-parse", "--absolute-git-dir")
+        env = gitcall.project_env(scratch)
         try:
-            maker = None if code else json.loads(Path(private, SCRATCH_MARK).read_text())
-        except (OSError, ValueError):
+            maker = json.loads((gitcall.git_dir(scratch, env=env) / SCRATCH_MARK).read_text())
+        except gitcall.Stopped:
+            raise
+        except (config.Error, OSError, ValueError):
             continue
         if isinstance(maker, dict) and not record.process_active(maker):
             # twice: one killed before `add_worktree` unlocked it is still locked as its own
-            gitcall.git_out(scratch, "worktree", "remove", "--force", "--force", str(scratch))
+            gitcall.git_out(scratch, "worktree", "remove", "--force", "--force", str(scratch),
+                            env=env)
 
 
 def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
