@@ -191,7 +191,7 @@ class CheckLookup(Sandbox):
             self.assertEqual([r[2] for r in db.execute("PRAGMA index_info(checks_split_times)")],
                              ["finished_at", "started_at", "run_id"])
         self.assertEqual(history.test_audit("acme"), before)
-        for index in ("checks_run_id", "checks_split_times"):
+        for index in ("checks_split_runs", "checks_run_id", "checks_split_times"):
             with closing(history._connect()) as db:
                 db.execute(f"DROP INDEX {index}")
             self.assertEqual(history.test_audit("acme"), before)
@@ -244,6 +244,9 @@ class CheckLookup(Sandbox):
 
         self.assertEqual(commands_read(range(100)), 4)
         self.assertEqual(commands_read(range(100, 3000)), 4)
+        with closing(history._connect()) as db, db:
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
+        self.assertEqual(commands_read(()), 4)
 
     def test_audit_skips_unsharded_history_with_statistics_from_a_single_run(self):
         with closing(history._connect()) as db, db:
@@ -260,6 +263,27 @@ class CheckLookup(Sandbox):
 
         small = measure(500)
         self.assertLess(measure(10000), 4 * small)
+
+    def test_audit_skips_other_projects_shards_even_between_a_partial_and_the_winner(self):
+        peers = [f"away-{n}" for n in range(100)]
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            splits(db, [("fix-api", "whole", 20, 0)])
+            db.execute("ANALYZE")
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('partial', 'acme')")
+            db.execute(CHECK, ("partial", "landing", "a", "AK_SHARD=1/2 x", 0, 0, 90, 100))
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'away')",
+                           ((run,) for run in peers))
+
+        def measure(count):
+            with closing(history._connect()) as db, db:
+                db.executemany(CHECK, (
+                    (run, "landing", f"{count}-{end}", f"AK_SHARD={k}/{count} x", 0, 0, 40, end)
+                    for run in peers for end in (60, 120) for k in range(1, count + 1)))
+            return steps(lambda: self.assertEqual(history.test_audit("acme"), ({}, 20, 90 / 86400)))
+
+        small = measure(4)
+        self.assertLess(measure(32), 2 * small)
 
     def test_only_a_writer_upgrades_old_checks_and_keeps_their_rerun_history(self):
         commands = f"echo ready\n{SUITE}\necho done"
