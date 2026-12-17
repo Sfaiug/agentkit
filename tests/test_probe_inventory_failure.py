@@ -18,6 +18,7 @@ NON_ENGLISH_WARN = "Warnung: Verzeichnis 'drafts/' konnte nicht geoeffnet werden
 DESTRUCTIVE = {"reset", "checkout", "clean"}
 FAILURES = {
     "tracked": (lambda cmd: "--no-renames" in cmd, (128, "", DIAGNOSTIC)),
+    "tracked-partial": (lambda cmd: "--no-renames" in cmd, (0, "", NON_ENGLISH_WARN)),
     "untracked": (lambda cmd: "--others" in cmd, (128, "", DIAGNOSTIC)),
     "branch": (lambda cmd: "symbolic-ref" in cmd, (128, "", DIAGNOSTIC)),
     "partial": (lambda cmd: "--others" in cmd, (0, "", NON_ENGLISH_WARN)),
@@ -146,6 +147,15 @@ class ProbeInventoryFailure(unittest.TestCase):
         self.assertEqual(prompts.proof_on(lp, "true", log, self.base)["returncode"], 0)
         self.assertEqual((locked / "secret.txt").read_text(), "private draft\n")
         self.assert_preserved(head)
+
+        (self.wt / ".gitattributes").write_text("keep.txt filter=failclean\n")
+        run.git(self.wt, "config", "filter.failclean.clean", "false")
+        os.utime(self.wt / "keep.txt", (2, 2))
+        with self.assertRaises(config.Error):
+            prompts.proof_on(lp, "true", self.directory / "filter.log", self.base)
+        os.utime(self.wt / "keep.txt", (3, 3))
+        self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
+        self.assertFalse((self.directory / "filter.log").exists())
 
     def test_detached_checkout_and_path_named_head_succeed_across_entries(self):
         for mode in ("detached", "path-head", "tag-head", "git-trace"):

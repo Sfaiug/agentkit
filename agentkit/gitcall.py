@@ -572,11 +572,10 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def _untracked(wt, env=None, check=False):
-    """Untracked non-ignored paths (`-z`): under `check`, a non-zero exit or stderr diagnostic
-    fails so a partial listing (such as an unreadable directory warning on exit 0) never passes
+def _listing(wt, *args, check=False, env=None):
+    """A `-z` path listing: under `check`, a non-zero exit or stderr diagnostic fails so a
+    partial listing (such as an unreadable directory or failing filter on exit 0) never passes
     as complete, while trace variables are silenced for this read only."""
-    args = ("ls-files", "--others", "--exclude-standard", "-z")
     call_env = env
     if check:
         call_env = {**(env or {}),
@@ -600,10 +599,13 @@ def dirty_paths(wt, env=None, check=False):
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    # `--` disambiguates `HEAD` from a working-tree path of that name.
-    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
-                  check=check, env=env)
-    untracked = _untracked(wt, env=env, check=check)
+    # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
+    # advisories so a checked tracked listing fails only on real read errors.
+    tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
+                       "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
+                       check=check, env=env)
+    untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
+                         check=check, env=env)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
