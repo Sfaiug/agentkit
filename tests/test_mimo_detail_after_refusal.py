@@ -11,11 +11,15 @@ API = "https://platform.xiaomimimo.com/api/v1/tokenPlan/"
 TAB = r"""
 const fs = require("node:fs");
 global.location = {host: process.env.TAB_HOST || "platform.xiaomimimo.com"};
+if (process.env.TAB_PROTOCOL) global.location.protocol = process.env.TAB_PROTOCOL;
 global.fetch = async (path, options) => {
     fs.appendFileSync(__dirname + "/fetches", path + " " + options.credentials + "\n");
-    const file = __dirname + "/resp-tab_" + path.split("/").at(-1);
+    const stage = path.split("/").at(-1);
+    const file = __dirname + "/resp-tab_" + stage;
     const [status, ...body] = fs.readFileSync(file, "utf8").split("\n");
     const response = new Response(body.join("\n"), {status: Number(status)});
+    const url = process.env["TAB_URL_" + stage.toUpperCase()];
+    if (url) Object.defineProperty(response, "url", {value: url});
     if (status === "403" && process.env.INTERRUPTED)
         response.arrayBuffer = async () => { throw new Error("transfer interrupted"); };
     return response;
@@ -131,12 +135,40 @@ esac""")
 
     def test_other_host_returns_to_console_without_reading_detail(self):
         self.browser()
-        self.answer("tab_usage", 403, "Forbidden")
         self.answer("tab_detail", 200, self.expired)
-        self.assertNotIn("expired", self.reading(TAB_HOST="console.acme.test"))
-        self.assert_fetches("usage")
-        self.assertIn("location.href", self.asked_bridge()[1])
-        self.assertEqual(self.asked_urls(), [API + "usage"])
+        for status, body, env, expected_calls in (
+            (403, "Forbidden", {"TAB_HOST": "console.acme.test"}, ("usage",)),
+            (200, '{"code":0,"data":{}}', {"TAB_HOST": "console.acme.test"}, ("usage",)),
+            (200, self.usage, {"TAB_HOST": "console.acme.test"}, ("usage",)),
+            (200, '{"code":0,"data":{}}', {"TAB_PROTOCOL": "http:"}, ("usage",)),
+            (200, '{"code":0,"data":{}}',
+             {"TAB_URL_DETAIL": "https://console.acme.test/api/v1/tokenPlan/detail"},
+             ("usage", "detail")),
+            (200, '{"code":0,"data":{}}',
+             {"TAB_URL_DETAIL": "http://platform.xiaomimimo.com/api/v1/tokenPlan/detail"},
+             ("usage", "detail")),
+        ):
+            with self.subTest(status=status, env=env):
+                for log in ("asked-url", "asked-bridge", "fetches"):
+                    (self.fake / log).unlink(missing_ok=True)
+                self.answer("tab_usage", status, body)
+                answer = self.reading(**env)
+                self.assertNotIn("expired", answer)
+                self.assertNotIn("plan", answer)
+                self.assertEqual(answer["meters"], [])
+                self.assertIn("no Xiaomi login", answer["none"])
+                self.assert_fetches(*expected_calls)
+                self.assertIn("location.href", self.asked_bridge()[1])
+                self.assertEqual(self.asked_urls(), [API + "usage"])
+
+        # Same console host over HTTPS with matching response URLs is accepted.
+        for log in ("asked-url", "asked-bridge", "fetches"):
+            (self.fake / log).unlink(missing_ok=True)
+        self.answer("tab_usage", 200, '{"code":0,"data":{}}')
+        answer = self.reading(TAB_PROTOCOL="https:", TAB_URL_USAGE=API + "usage",
+                              TAB_URL_DETAIL=API + "detail")
+        self.assertIs(answer["expired"], True)
+        self.assertEqual(self.asked_urls(), [])
 
     def test_detail_401_does_not_retry_a_refused_usage(self):
         self.browser()

@@ -145,6 +145,26 @@ class MimoExpiryAnswer(OpenCodeFixture):
                     self.assertNotIn("plan", answer)
                     self.assertEqual(answer["meters"], [])
                     self.assertIn("none", answer)
+        for bad_host in ("console.acme.test", "http://platform.xiaomimimo.com",
+                         "platform.xiaomimimo.com\n", "", None, False):
+            for flag in (False, True):
+                with self.subTest(route="browser", host=bad_host, expired=flag):
+                    (self.home / "fake" / "asked-url").unlink(missing_ok=True)
+                    (self.home / "fake" / "asked-bridge").unlink(missing_ok=True)
+                    case = {**payload, "detail": {**self.detail_data, "expired": flag}}
+                    if bad_host is False:
+                        del case["host"]
+                    else:
+                        case["host"] = bad_host
+                    self.bridge_answer(case)
+                    answer = self.reading()
+                    self.assertNotIn("expired", answer)
+                    self.assertNotIn("plan", answer)
+                    self.assertEqual(answer["meters"], [])
+                    self.assertIn("no Xiaomi login", answer["none"])
+                    self.assertIn("location.href", self.asked_bridge()[-1])
+                    self.assertEqual(self.asked_urls(),
+                                     ["https://platform.xiaomimimo.com/api/v1/tokenPlan/usage"])
         for _, body in rejected[2:]:
             with self.subTest(route="browser", body=body):
                 self.reply("browser", body)
