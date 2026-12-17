@@ -3,7 +3,7 @@
 from . import config, role_choices
 
 
-def toggle_effort(cfg, record, role, model, word, offered):
+def toggle(cfg, record, role, model, word, offered):
     """Return `record` with `word` toggled for `model` in `role`, or `record` unchanged on its
     last remaining effort.
 
