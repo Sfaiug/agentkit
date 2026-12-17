@@ -408,7 +408,8 @@ def _beside(old, new, now, *, mark_retained=False):
     """
     if not new or any(m["used"] < 100 for m in new):
         return new
-    named = {m.get("window_secs") for m in new}
+    # list, not set: adapter JSON can put unhashable values in window_secs
+    named = [m.get("window_secs") for m in new]
     kept = [{**m, "retained": True} if mark_retained else m for m in old or []
             if isinstance(m, dict) and _number(m.get("used")) is not None
             and m.get("window_secs") not in named and not _past(m, now)]
