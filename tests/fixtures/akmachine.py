@@ -109,7 +109,9 @@ elif words[0] == "run":
                 links[inside] = parts[0]
         else:
             flags[flag] = value
-    if len(words) < 3 or "--name" not in flags or "--memory" not in flags:
+    if (len(words) < 3 or "--name" not in flags or "--memory" not in flags
+            or any(a.startswith(f"{b}/") or b.startswith(f"{a}/")
+                   for a in volumes for b in links)):
         sys.exit(125)
     image, _, script, *args = words
     if not (images / image).exists():
@@ -135,28 +137,22 @@ elif words[0] == "run":
         point.mkdir(parents=True, exist_ok=True)
     for path in made:
         path.chmod(0o555)
-    bind_pairs, anon_dirs = [], {}
+    binds = []
     for inside, outside in sorted(links.items()):
         if inside[1:] in ("in", "out", "mirror", "harness"):
             (root / inside[1:]).symlink_to(outside)
         else:
-            bind_pairs.append((inside, outside))
-    for idx, inside in enumerate(sorted(volumes)):
-        if inside == "/home/ak":
-            continue
-        vol = root / "volumes" / str(idx)
+            binds += ["--bind", outside, inside]
+    for inside in sorted(volumes):
+        vol = root / inside.lstrip("/")
         vol.mkdir(parents=True, exist_ok=True)
-        anon_dirs[inside] = str(vol)
-        if inside.split("/")[1] not in ("in", "out", "mirror", "harness") and not inside.startswith("/home/ak/"):
-            bind_pairs.append((inside, str(vol)))
-    binds = [arg for inside, outside in sorted(bind_pairs) for arg in ("--bind", outside, inside)]
+        if (inside != "/home/ak" and not inside.startswith("/home/ak/")
+                and inside.split("/")[1] not in ("in", "out", "mirror", "harness")):
+            binds += ["--bind", str(vol), inside]
     (containers / flags["--name"]).write_text(f"{int(flags['--memory'][:-1]) * 1048576}\n")
-    text = (root / script[1:]).read_text()
-    for inside, vol in sorted(anon_dirs.items(), key=lambda kv: -len(kv[0])):
-        text = re.sub(rf"(?<![\w.-]){re.escape(inside)}(?=/|(?![\w.-]))", lambda _, v=vol: v, text)
     text = re.sub(
         r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup|proc/sys|proc/vmstat)\b",
-        f"{root}/\\1", text)
+        f"{root}/\\1", (root / script[1:]).read_text())
     bwrap = ["bwrap", "--dev-bind", "/", "/", *binds, "--"] if binds else []
     # A shell that exits at once leaves the command to a subshell of its own, which says on a pipe
     # its pid, then the command's exit.

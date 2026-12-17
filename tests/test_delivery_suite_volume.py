@@ -181,7 +181,10 @@ class DeliverySuiteVolume(unittest.TestCase):
         (in_dir / "cache").mkdir(parents=True)
         (in_dir / "check.sh").write_text(
             'test ! -e /home/ak/left && echo ok >/home/ak/left && test -f "$HOME/left"\n')
-        (in_dir / "nested.sh").write_text("test ! -e /in/cache/left && touch /in/cache/left\n")
+        (in_dir / "home_cache.sh").write_text(
+            'test ! -e "$HOME/cache/left" && echo ok >/home/ak/cache/left && '
+            'test "$(cat "$HOME/cache/left")" = ok\n')
+        (in_dir / "nested.sh").write_text("cd /in && test ! -e cache/left && touch cache/left\n")
 
         def run_docker(*extra, name="ak-k-1-1", script="/in/check.sh"):
             return subprocess.run(
@@ -194,13 +197,14 @@ class DeliverySuiteVolume(unittest.TestCase):
             with self.subTest(vol=vol):
                 res = run_docker(*vol)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = run_docker("--volume", "/home/ak", "--volume", "/home/ak/cache",
+                         script="/in/home_cache.sh")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         for bad in (["--volume", "relative/path"], ["--volume", "/"],
-                    ["--volume", "/home/ak", "--volume", "/home/ak"]):
+                    ["--volume", "/home/ak", "--volume", "/home/ak"],
+                    ["--volume", "/in/cache"]):
             with self.subTest(bad=bad):
-                self.assertEqual(run_docker(*bad).returncode, 125)
-        for name in ("ak-k-1-2", "ak-k-2-2"):
-            res = run_docker("--volume", "/in/cache", name=name, script="/in/nested.sh")
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(run_docker(*bad, script="/in/nested.sh").returncode, 125)
         self.assertFalse((in_dir / "cache/left").exists())
 
 
