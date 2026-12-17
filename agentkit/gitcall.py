@@ -866,16 +866,20 @@ def clone_borrowing(source, target, *how):
     """A clone of the checkout `source` borrowing its objects, for one check. It says which repository
     it is, as nothing else about it does: under names of their own, 169 clones each sent one machine
     the whole history until its memory was full (2 Nov 2026), and measured their suites afresh."""
-    objects = os.fsencode(common_dir(source) / "objects")
+    objects = common_dir(source) / "objects"
     args = (*how, str(source), str(target))
-    if b"\n" in objects:
-        # --shared writes the path unquoted, splitting it across lines. Supply one
-        # C-quoted alternate from the start so Git can borrow even the staged objects.
+    # --shared can write either path unquoted and adds a level of nesting.
+    if "\n" in str(source) or "\n" in str(objects) or (objects / "info/alternates").is_file():
         with tempfile.TemporaryDirectory() as template:
             alternate = Path(template) / "objects/info/alternates"
             alternate.parent.mkdir(parents=True)
-            quoted = b"".join(b"\\%03o" % byte for byte in objects)
-            alternate.write_bytes(b'"' + quoted + b'"\n')
+            # List Git's resolved alternates first to keep them at their original depth.
+            counts = git_bytes(source, "count-objects", "-v").encode("utf-8", "surrogateescape")
+            borrowed = b"".join(line.removeprefix(b"alternate: ")
+                                for line in counts.splitlines(keepends=True)
+                                if line.startswith(b"alternate: "))
+            quoted = b"".join(b"\\%03o" % byte for byte in os.fsencode(objects))
+            alternate.write_bytes(borrowed + b'"' + quoted + b'"\n')
             git(source, "clone", "--quiet", "--no-local", "--template", template, *args)
     else:
         git(source, "clone", "--quiet", "--shared", *args)
