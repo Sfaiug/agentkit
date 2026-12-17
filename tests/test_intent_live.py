@@ -108,6 +108,8 @@ class IntentLive(Sandbox):
         self.probe("r2", NOW - 4 * HOUR, NOW + HOUR)    # late: it ends after the moment asked
         self.assertIsNone(self.live())
         self.assertEqual(history.dones(0, NOW + HOUR)[0][2], NOW + HOUR)
+        history.update_run("r2", finished_at=NOW - 9 * HOUR)     # before its start at NOW - 8h
+        self.assertIsNone(history.dones(0, NOW + HOUR)[0][2])
 
     def test_a_lost_run_keeps_the_intent_from_counting_as_live(self):
         self.proven("r1", NOW - 7 * HOUR, NOW - 6 * HOUR)
@@ -137,7 +139,8 @@ class IntentLive(Sandbox):
         for change, live in (("DROP INDEX checks_run_id", NOW - 6 * HOUR),     # read before a write indexes
                              ("ALTER TABLE checks RENAME TO probes", None),
                              ("ALTER TABLE probes RENAME TO checks", NOW - 6 * HOUR),
-                             ("ALTER TABLE runs DROP COLUMN merge_sha", None),
+                             ("ALTER TABLE runs RENAME COLUMN merge_sha TO sha", None),
+                             ("ALTER TABLE runs RENAME COLUMN sha TO merge_sha", NOW - 6 * HOUR),
                              ("DROP TABLE done_runs", None)):
             with closing(sqlite3.connect(history.path())) as db, db:
                 db.execute(change)

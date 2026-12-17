@@ -28,12 +28,12 @@ CHANGE = "COALESCE(NULLIF(attempts.change, ''), attempts.run_id)"
 # reads it whole in any encoding.
 GIT_ID = ("typeof({0}) = 'text' AND length({0}) IN (40, 64) "
           "AND trim({0}, '0123456789abcdefABCDEF') = '' AND trim({0}, '0') <> ''")
-# An attempt's live moment, NULL unless it passed with a real merge and a receipt from its finish
-# through `now`: the later of that receipt and the end of its first passing `health` check of that
+# An attempt's live moment, NULL unless it passed, finishing no earlier than it started, with a
+# real merge and a receipt from its finish through `now`: the later of that receipt and the end of its first passing `health` check of that
 # run and merge (in either case), after the run's finish and ending by `now` (so each moment
 # finite); none without that check.  `{checks}` is the table read (`proven`).
 PROVEN = (f"CASE WHEN attempts.final_state = 'pass' AND {GIT_ID.format('attempts.merge_sha')} "
-          "AND attempts.finished_at <= attempts.live_at AND attempts.live_at <= :now "
+          "AND attempts.started_at <= attempts.finished_at AND attempts.finished_at <= attempts.live_at AND attempts.live_at <= :now "
           "THEN MAX(attempts.live_at, (SELECT MIN(finished_at) FROM {checks} "
           "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha COLLATE NOCASE "
           f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.finished_at <= started_at "
@@ -45,7 +45,7 @@ def proven(db):
     its history keeps no merges or probes, so proves nothing live."""
     runs = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
     checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
-    if {"final_state", "live_at", "finished_at", "merge_sha"} <= runs and {
+    if {"started_at", "final_state", "live_at", "finished_at", "merge_sha"} <= runs and {
             "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks:
         return PROVEN.format(checks=history._check_tables(db)[0])
     return None
@@ -92,7 +92,7 @@ def measure(db, since, until, now, project=None):
         # are read; a history lacking merges or probes proves none live, keeping the cohort
         tail = (f", lives AS (SELECT firsts.id, {live} AS live "
                 f"FROM firsts JOIN attempts ON {CHANGE} = firsts.id "
-                "WHERE started_at <= finished_at AND live_at >= approved) "
+                "WHERE live_at >= approved) "
                 "SELECT approved, MIN(live) FROM firsts "
                 "LEFT JOIN lives ON lives.id = firsts.id GROUP BY firsts.id"
                 if live else " SELECT approved, NULL FROM firsts")
