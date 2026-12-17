@@ -15,22 +15,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import history
 from agentkit.delivery_latency import measure, summary
 
-ONE, TWO = "a" * 40, "b" * 64       # reviewed heads
+ONE, TWO, MERGE = "a" * 40, "b" * 64, "c" * 40       # reviewed heads and merge commit
 SINCE, UNTIL, NOW = 1000, 2000, 2100
 # History's own tables and migrations, and the columns this reads, made where history lacks them
 TABLES = {"runs": (history.SCHEMA, (*history.MIGRATIONS, ("suite_repository_id", "TEXT"))),
           "reviews": (history.REVIEWS_SCHEMA, (*history.REVIEW_MIGRATIONS, ("approved_at", "REAL"),
-                                               ("reviewed_head_sha", "TEXT")))}
+                                               ("reviewed_head_sha", "TEXT"))),
+          "checks": (history.CHECKS_SCHEMA, history.CHECK_MIGRATIONS)}
 REVIEW_IDS = itertools.count()
 LIVE_RUN = ("INSERT INTO runs (run_id, started_at, final_state, live_at) "     # of any schema
             "VALUES ('fix-api', 1000, 'pass', 1010)")
 
 
 def snapshot(*absent, encoding="UTF-8"):
-    """A history snapshot with every column but those `absent` names, as an older install's."""
+    """A history snapshot with every table and column but those `absent` names, as an older install's."""
     db = sqlite3.connect(":memory:")
     db.execute(f"PRAGMA encoding = '{encoding}'")
     for table, (schema, migrations) in TABLES.items():
+        if table in absent:
+            continue
         db.execute(schema)
         for name, kind in migrations:
             if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")} | set(absent):
@@ -38,10 +41,18 @@ def snapshot(*absent, encoding="UTF-8"):
     return db
 
 
-def run(db, run_id, started, *, change=None, state="pass", live=None, project="acme-1"):
-    db.execute("INSERT INTO runs (run_id, repo, started_at, final_state, live_at, change, "
-               "suite_repository_id) VALUES (?, 'acme', ?, ?, ?, ?, ?)",
-               (run_id, started, state, live, change, project))
+def run(db, run_id, started, *, change=None, state="pass", live=None, project="acme-1", prove=True):
+    proving = prove and isinstance(live, (int, float))
+    cols = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    values = {"run_id": run_id, "repo": "acme", "started_at": started, "final_state": state,
+              "live_at": live, "change": change, "suite_repository_id": project,
+              "finished_at": live if proving else None, "merge_sha": MERGE if proving else None}
+    kept = {name: value for name, value in values.items() if name in cols}
+    db.execute(f"INSERT INTO runs ({', '.join(kept)}) VALUES ({', '.join('?' for _ in kept)})",
+               tuple(kept.values()))
+    if proving and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checks'").fetchone():
+        db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                   "VALUES (?, 'health', ?, 0, ?, ?)", (run_id, MERGE, live, live))
 
 
 def approve(db, run_id, at, head=ONE, verdict="PASS"):
@@ -154,16 +165,26 @@ class Measure(unittest.TestCase):
 
     def test_a_history_keeping_no_first_approvals_reads_its_reviews(self):
         db = snapshot("first_approved_at", "first_approved_head")
-        db.execute(LIVE_RUN)
+        run(db, "fix-api", 1000, live=1010)
         approve(db, "fix-api", 1000)
         self.assertEqual(measure(db, SINCE, UNTIL, NOW)["latencies"], [10])
 
     def test_a_project_needs_runs_keeping_their_repository(self):
         db = snapshot("suite_repository_id")
-        db.execute(LIVE_RUN)
+        run(db, "fix-api", 1000, live=1010)
         approve(db, "fix-api", 1000)
         self.assertIsNone(measure(db, SINCE, UNTIL, NOW, project="acme-1"))
         self.assertEqual(measure(db, SINCE, UNTIL, NOW)["latencies"], [10])
+
+    def test_a_bare_receipt_without_merge_or_probe_stays_unfinished(self):
+        for absent in ((), ("checks",), ("merge_sha",)):
+            with self.subTest(absent=absent):
+                db = snapshot(*absent)
+                db.execute(LIVE_RUN)
+                approve(db, "fix-api", 1000)
+                found = measure(db, SINCE, UNTIL, NOW)
+                self.assertEqual((found["latencies"], found["unfinished"], found["deadlines"]),
+                                 ([], [1100], {60: {"mature": 1, "live": 0}, 300: {"mature": 1, "live": 0}}))
 
 
 class Summary(unittest.TestCase):

@@ -3,8 +3,8 @@ older follower stamped ak's receipt (`live_at`) as the probe began: `delivery_la
 takes the later of the receipt and the first completed passing `health` check of that very run
 and merge (in either case) from the run's finish through `now`, and leaves a receipt without that
 proof, or from before the merge, unfinished.  A run keeping neither its merge nor a probe, and a
-history keeping no probes or no merges, read receipts as before; stale statistics never make a
-short window read every check.
+history lacking merges or probes, stay unfinished; stale statistics never make a short window read
+every check.
 
 Offline: a sandbox HOME with its own history database, git answering nothing.
 """
@@ -48,7 +48,7 @@ CASES = (
     ("zero-sha", 10, ZERO, [(11, 12, 0, ZERO)], None),
     ("unordered", 10, MERGE, [(20, 15), (11, "soon"), (11, math.inf), (-math.inf, 12)], None),
     ("unmarked", None, MERGE, [(11, 12)], None),            # a probe alone is no receipt
-    ("legacy", 42, None, [], 42),                           # keeping neither merge nor probe
+    ("legacy", 42, None, [], None),                         # keeping neither merge nor probe
     ("unmerged", 42, None, [(43, 44)], None),               # a probe, but no merge it proves
     ("batch", 3, MERGE, [(4, 9)], 9),
     ("batch-2", 3, MERGE, [], None),        # landed with batch, sharing its merge and command
@@ -95,10 +95,10 @@ class Proof(unittest.TestCase):
         for n, (run_id, receipt, merge, checks, _) in enumerate(CASES):
             self.delivered(run_id, approved(n), receipt, merge, checks)
         self.assertEqual(self.current(), {
-            "latencies": [9, 20, 20, 30, 42, 61, 300],
+            "latencies": [9, 20, 20, 30, 61, 300],
             "unfinished": sorted(NOW - approved(n) for n, (*_, took) in enumerate(CASES) if took is None),
-            "completed": {"count": 7, "median": 30, "p90": 300, "p95": 300, "max": 300},
-            "deadlines": {60: {"mature": 19, "live": 5}, 300: {"mature": 19, "live": 7}}})
+            "completed": {"count": 6, "median": 25.0, "p90": 300, "p95": 300, "max": 300},
+            "deadlines": {60: {"mature": 19, "live": 4}, 300: {"mature": 19, "live": 6}}})
         # malformed rows of no run, or of one keeping its merge, prove nothing and spoil nothing
         before = self.current()
         with closing(sqlite3.connect(history.path())) as db, db:
@@ -122,6 +122,7 @@ class Proof(unittest.TestCase):
     def test_a_short_window_seeks_its_runs_checks_whatever_the_statistics_say(self):
         self.delivered("fix-api", NOW - 3600, 10, MERGE, [(11, 12)])
         self.delivered("legacy", NOW - 3600, 10, None, [])
+        self.delivered("unprobed", NOW - 3600, 10, MERGE, [])
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("ANALYZE")       # while checks holds one row
 
@@ -129,7 +130,8 @@ class Proof(unittest.TestCase):
             ticks = []
             with closing(sqlite3.connect(history.path())) as db:
                 db.set_progress_handler(lambda: ticks.append(1), 100)
-                self.assertEqual(measure(db, NOW - 7200, math.inf, NOW)["latencies"], [10, 12])
+                found = measure(db, NOW - 7200, math.inf, NOW)
+                self.assertEqual((found["latencies"], found["unfinished"]), ([12], [3600, 3600]))
             return len(ticks)
 
         small = steps()
@@ -138,24 +140,28 @@ class Proof(unittest.TestCase):
                            "VALUES (?, 'health', ?, 0, 1, 2)", ((f"old-{n}", MERGE) for n in range(10000)))
         self.assertLess(steps(), 4 * (small + 1))
 
-    def test_an_older_history_reads_receipts_as_before(self):
-        # an early receipt and its proof, in a history keeping no probes, one keeping no merges,
-        # and one keeping both
-        for absent, probes, took in (((), False, 55), (("merge_sha",), True, 55), ((), True, 61)):
-            with self.subTest(absent=absent, probes=probes):
-                db = latency.snapshot(*absent)
-                latency.run(db, "fix-api", 990, live=1055)
+    def test_an_older_history_without_proof_columns_leaves_receipts_unfinished(self):
+        # a history lacking probes, merges, or any proof column keeps the approval cohort unfinished
+        for absent, drop, proven in ((("checks",), None, False), (("merge_sha",), None, False),
+                                     (("live_at",), None, False), ((), ("runs", "finished_at"), False),
+                                     ((), ("checks", "tree"), False), ((), None, True)):
+            with self.subTest(absent=absent, drop=drop), closing(latency.snapshot(*absent)) as db:
+                latency.run(db, "fix-api", 990, live=1055, prove=False)
                 latency.approve(db, "fix-api", 1000)
                 db.execute("UPDATE runs SET finished_at = 1001")
-                if not absent:
+                if "merge_sha" not in absent:
                     db.execute("UPDATE runs SET merge_sha = ?", (MERGE,))
-                if probes:
-                    db.execute(history.CHECKS_SCHEMA)
+                if "checks" not in absent:
                     db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
                                "VALUES ('fix-api', 'health', ?, 0, 1057, 1061)", (MERGE,))
+                if drop:
+                    db.execute(f"ALTER TABLE {drop[0]} DROP COLUMN {drop[1]}")
+                db.execute("PRAGMA query_only = ON")
                 found = measure(db, latency.SINCE, latency.UNTIL, latency.NOW)
-                self.assertEqual((found["latencies"], found["deadlines"][60]),
-                                 ([took], {"mature": 1, "live": int(took <= 60)}))
+                self.assertEqual((found["latencies"], found["unfinished"], found["deadlines"]),
+                                 ([61], [], {60: {"mature": 1, "live": 0}, 300: {"mature": 1, "live": 1}})
+                                 if proven else
+                                 ([], [1100], {60: {"mature": 1, "live": 0}, 300: {"mature": 1, "live": 0}}))
 
 
 if __name__ == "__main__":

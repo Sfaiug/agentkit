@@ -24,6 +24,7 @@ from agentkit import config, gate, history, scoreboard, status, terminal
 
 NOW = 1_800_000_000
 WEEK = 7 * 86400
+MERGE = "c" * 40
 TARGET = "target: median 1m, 95% in 5m"
 CURRENT = ("6 changes approved, 3 live: median 1m, p90 2m, p95 2m, worst 2m; 3 unfinished, oldest "
            f"10m; in 1m: 2 of 4 live; in 5m: 3 of 4 live; {TARGET}")
@@ -46,13 +47,21 @@ class DeliveryScoreboard(unittest.TestCase):
                                     (config, "load", lambda *a, **kw: {"models": {}, "providers": {}})):
             stack.enter_context(patch.object(target, name, value))
 
-    def attempt(self, run_id, started, approved=(), *, live=None, state="pass", change=None, verdict="PASS"):
+    def attempt(self, run_id, started, approved=(), *, live=None, state="pass", change=None, verdict="PASS",
+                prove=True):
+        finished = max(approved) + 1 if live is not None and approved else started + 1
         history.start_run(run_id, repo="acme", started_at=started, change=change)
-        history.update_run(run_id, final_state=state, finished_at=started + 1, live_at=live)
+        history.update_run(run_id, final_state=state, finished_at=finished,
+                           merge_sha=MERGE if live is not None and prove else None, live_at=live)
         for at in approved:
             history.record_review(run_id, f"review-{at}", harness="claude", model=None, blocking=0,
                                   followup=0, note=0, round=1, verdict=verdict, approved_at=at,
                                   reviewed_head_sha="a" * 40)
+        if live is not None and prove:
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute("INSERT INTO checks (run_id, kind, command, tree, exit, started_at, finished_at) "
+                           "VALUES (?, 'health', 'curl -f https://acme.example/health', ?, 0, ?, ?)",
+                           (run_id, MERGE, finished, live))
 
     def two_weeks(self):
         self.attempt("fix-api", NOW - 3600, [NOW - 3000], live=NOW - 2970)
@@ -129,7 +138,10 @@ class DeliveryScoreboard(unittest.TestCase):
             return weeks[-1]
         with patch.object(scoreboard.delivery_latency, "measure", migrating):
             self.assertEqual(scoreboard.compute(NOW)["delivery"], [None, None])
-        self.assertEqual(scoreboard.compute(NOW)["delivery"][0]["latencies"], [30])     # the next board's
+        # the next board's: the migrated schema reads the approval, and keeps the bare receipt unfinished
+        found = scoreboard.compute(NOW)["delivery"][0]
+        self.assertEqual((found["latencies"], found["unfinished"], found["deadlines"][60]),
+                         ([], [90], {"mature": 1, "live": 0}))
 
     def test_first_message_to_live_omits_unknown_and_invalid_times_and_shows_its_coverage(self):
         self.attempt("idle", NOW - 60)       # a history keeping approval times, none this fortnight
