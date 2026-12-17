@@ -71,19 +71,15 @@ def _is_num(val):
     return type(val) in (int, float)
 
 
-def _anon_holds(holds, at):
-    return {f"k:{h}:{i}": [at, [h]] for i, h in enumerate(holds)} if holds and _is_num(at) else {}
-
-
-def _child_owners(payload, tasks, holds, at):
-    if (cid := _id(payload, "agent_id", "agentId")) is not None:
-        return {f"c:{cid}": [at, holds]}
+def _anon_owners(tasks, at):
     owners, counts = {}, {}
-    for task in tasks:
-        if not isinstance(task, dict):
+    for task in tasks if _is_num(at) else ():
+        if isinstance(task, str):
+            kind, tid = task, None
+        elif isinstance(task, dict):
+            kind, tid = str(task.get("type") or "task"), _id(task, "id", "task_id", "taskId")
+        else:
             continue
-        kind = str(task.get("type") or "task")
-        tid = _id(task, "id", "task_id", "taskId")
         key = f"t:{tid}" if tid is not None else f"k:{kind}:{counts.setdefault(kind, 0)}"
         if tid is None:
             counts[kind] += 1
@@ -107,10 +103,13 @@ def stop_fact(session, payload, at, held=False, sub=False):
              if isinstance(task, dict)]
     event = payload.get("hook_event_name")
     name = event if isinstance(event, str) and event else "Stop"
-    owners = (_child_owners(payload, tasks, holds, at)
-              if sub and name == "StopFailure" and tasks is not None else {})
-    if owners and _id(payload, "agent_id", "agentId") is None:
-        holds = [h for k in sorted(owners) for h in owners[k][1]]
+    owners = {}
+    if sub and name == "StopFailure" and tasks is not None:
+        if (cid := _id(payload, "agent_id", "agentId")) is not None:
+            owners = {f"c:{cid}": [at, holds]}
+        else:
+            owners = _anon_owners(tasks, at)
+            holds = [h for k in sorted(owners) for h in owners[k][1]]
     return {"session": session,
             "event": name,
             "kind": "held" if held else "background" if waits_on(payload) else "",
@@ -155,9 +154,9 @@ def _work_state(standing):
     holds = held_work(standing)
     if standing.get("child") is not None:
         at = standing["child"] if _is_num(standing.get("child")) else standing.get("at")
-        return [], _anon_holds(holds, at)
+        return [], _anon_owners(holds, at)
     if _is_num(standing.get("child_work_at")):
-        return [], _anon_holds(holds, standing["child_work_at"])
+        return [], _anon_owners(holds, standing["child_work_at"])
     return holds, {}
 
 
@@ -187,7 +186,7 @@ def merge(standing, fact, keep):
             return
         ch = fact.get("child_holds")
         incoming = (ch.get("owners") if isinstance(ch, dict)
-                    else _anon_holds(held_work(fact), fact["at"]) if fact.get("holds") else {})
+                    else _anon_owners(held_work(fact), fact["at"]) if fact.get("holds") else {})
         changed = False
         if _newer(fact["at"], holds_at):
             for key, (cat, kinds) in (incoming or {}).items():

@@ -4,19 +4,16 @@ Exercises Claude's registered hooks (`tests/fixtures/hookdrive.py`): parent turn
 coexistence, per-child release across races, parent inventories, and anonymous task IDs.
 """
 
-import itertools, json, sys, unittest
+import json, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentkit import watch
-from fixtures import akconfig
-from fixtures.akbin import Home
-from fixtures.hookdrive import Hooks, transcript
+from fixtures.hookdrive import transcript
 import test_subscription_child_parent as child_parent
-from test_subscription_child_parent import (
-    CHILD_BILLING, PARENT_FAILED, PROMPT, SITECUSTOMIZE, summary)
+from test_subscription_child_parent import CHILD_BILLING, PARENT_FAILED, PROMPT, summary
 from test_subscription_stop_evidence import BILLING, MONITOR, SHELL, SUBAGENT
 
 SHELL_A = {"id": "s1", "type": "shell", "status": "running", "description": "sleep 60"}
@@ -34,18 +31,10 @@ class SubscriptionChildWork(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
-        cls.addClassCleanup(cls.home.close)
-        akconfig.write(cls.home, ["opus"])
-        cls.hooks = Hooks(cls.home)
-        site = cls.home.root / "site"
-        site.mkdir()
-        (site / "sitecustomize.py").write_text(SITECUSTOMIZE)
-        cls.pypath = f"{site}:{ROOT}"
-        cls.names = (f"acme{n}" for n in itertools.count())
+        child_parent.SubscriptionChildParent.setUpClass.__func__(cls)
         cls.cmds = {
             "UserPromptSubmit": cls.hooks.commands("UserPromptSubmit")[0],
-            "StopFailure": cls.hooks.commands("StopFailure")[0],
+            "StopFailure": cls.fail_cmd,
             "Stop": next(c for c in cls.hooks.commands("Stop") if "orchestrator-stop.sh" in c),
         }
 
@@ -148,23 +137,34 @@ class SubscriptionChildWork(unittest.TestCase):
         self.fire("StopFailure", child_body({"agent_type": "worker"}, [SHELL_A], **CHILD_BILLING),
                   seat, 2001.0)
         self.fire("StopFailure", child_body({"agentType": "worker"}, [SHELL_A]), seat, 2002.0)
-        fact = self.fire("StopFailure",
-                         child_body({"subagentType": "worker"}, [SHELL_B], "backgroundTasks"),
-                         seat, 2003.0)
+        b_body = child_body({"subagentType": "worker"}, [SHELL_B], "backgroundTasks")
+        fact = self.fire("StopFailure", b_body, seat, 2003.0)
         self.assertEqual(summary(fact),
-                         ("StopFailure", "background", 2003.0, "", None,
-                          ["shell", "shell"], "work"))
+                         ("StopFailure", "background", 2003.0, "", None, ["shell", "shell"], "work"))
         self.assertEqual(watch.hook_state("claude", fact)[:2],
                          ("at_prompt", "StopFailure/background"))
         self.assertEqual(self.cut_off(seat), ("work", watch.HELD_LINE.format("shell, shell")))
-        empties = (child_body({"agent_type": "worker"}, []),
-                   child_body({"subagent_type": "worker"}, [], "backgroundTasks"))
-        for i, marker in enumerate(empties):
+        for i, marker in enumerate((child_body({"agent_type": "worker"}, []),
+                                    child_body({"subagent_type": "worker"}, [], "backgroundTasks"))):
             self.assertEqual(self.fire("StopFailure", marker, seat, 2004.0 + i * 0.1).get("holds"),
                              ["shell", "shell"])
         fact = self.fire("Stop", self.stop_body(seat), seat, 2005.0)
-        self.assertIsNone(fact.get("holds"))
-        self.assertEqual(self.cut_off(seat), (None, None))
+        self.assertEqual((fact.get("holds"), self.cut_off(seat)), (None, (None, None)))
+        # Repeating a legacy type-only child list does not duplicate tasks.
+        legacy = [{"type": "monitor", "status": "running"}, {"type": "shell", "status": "running"}]
+        for event, marker in (("StopFailure", {"child": "work"}),
+                              ("StopFailure", {"child": 2001.0}),
+                              ("UserPromptSubmit", {"child_work_at": 2001.0})):
+            with self.subTest(event=event, marker=marker):
+                s = self.seat()
+                self.home.write(f".agentkit/state/hook-{s}.json", {
+                    "session": s, "event": event, "kind": "", "text": "",
+                    "at": 2001.0 if marker == {"child": "work"} else 2002.0,
+                    "holds": ["monitor", "shell"], **marker})
+                got = self.fire("StopFailure", child_body({"agent_type": "worker"}, legacy),
+                                s, 2003.0)
+                owed = "turn" if event == "UserPromptSubmit" else "work"
+                self.assertEqual((got.get("holds"), self.cut_off(s)[0]), (["monitor", "shell"], owed))
 
 
 if __name__ == "__main__":
