@@ -59,6 +59,21 @@ class SavedPolicy(Sandbox):
         self.assertEqual(record.kept_policy(record.read_state(legacy, shared=True)),
                          {"review_rounds": 2, "executor_lines": huge, "orchestrator_lines": 0})
 
+    def test_readable_current_limits_win_and_legacy_limits_cover_damaged_ones(self):
+        legacy = dict(rounds=1, review_lines="no limit", seat_lines=80, extra_rounds=0)
+        current = dict(review_rounds=0, executor_lines="0x40", orchestrator_lines="no limit")
+        damaged = dict(review_rounds=False, executor_lines="0x", orchestrator_lines=[])
+        recovered = dict(review_rounds=1, executor_lines="no limit", orchestrator_lines=80, extra_rounds=0)
+        mixed = {**damaged, **legacy, "review_lines": "0x80", "review_rounds": 0}
+        for name, policy, expected in (("current", {**current, **legacy}, dict(current, extra_rounds=0)),
+                                       ("legacy", {**legacy, **damaged}, recovered),
+                                       ("mixed", mixed, dict(recovered, review_rounds=0, executor_lines="0x80"))):
+            with self.subTest(name):
+                directory = self.receipt(name, policy=policy)
+                self.assertEqual(record.read_state(directory, shared=True)["policy"], expected)
+                saved = self.ended(f"saved-{name}", policy=policy)
+                self.assertEqual(json.loads((saved / "run.json").read_text())["policy"], expected)
+
     def test_compact_and_shared_reads_keep_holders_without_renaming_a_non_dictionary(self):
         repo = self.root / "acme"
         policies = [True, 7, ["rounds"], "rounds", False, 0, [], ""]
@@ -95,7 +110,8 @@ class SavedPolicy(Sandbox):
         cases = [(3, {"review_rounds": False}), (3, {"executor_lines": "0x"}),
                  (3, {"review_rounds": "no limit"}), (3, ["rounds"]),
                  (3, {"review_rounds": 3, "executor_lines": "0x", "extra_rounds": {}}),
-                 (1, {"review_rounds": 1, "extra_rounds": 0})]
+                 (1, {"review_rounds": 1, "extra_rounds": 0}),
+                 (1, {"rounds": 1, "review_rounds": False, "extra_rounds": 0})]
         for n, (budget, policy) in enumerate(cases):
             with self.subTest(policy=policy):
                 url = f"https://github.com/acme/api/pull/{n + 1}"

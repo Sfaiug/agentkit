@@ -81,17 +81,30 @@ def _writable(value):
     return value
 
 
+def _rename_policy(state):
+    """A current name wins unless only the older name holds a readable limit."""
+    policy = state.get("policy")
+    if not isinstance(policy, dict):
+        return None
+    if config.POLICY_RENAMES.keys() & policy.keys():
+        readable = kept_policy(state)
+        for old, new in config.POLICY_RENAMES.items():
+            if old in readable and new not in readable:
+                policy.pop(new, None)
+        config.rename_policy(policy)
+    return policy
+
+
 def record_limits(state):
     """Migrate old receipts without reviving task-specific time budgets."""
     for key in ("done_when_minutes", "turn_hours", "stall_minutes"):
         state.pop(key, None)
-    if isinstance(state.get("policy"), dict):
+    if (policy := _rename_policy(state)) is not None:
         # json writes a number in decimal, which Python refuses past sys.get_int_max_str_digits,
         # and a host's POLICY numbers have no top: one that long is kept in hex, as config.toml
         # keeps it (config.whole), a string every reader of run.json parses; `kept_policy`
         # reads it back.
-        state["policy"] = {key: _writable(value)
-                           for key, value in config.rename_policy(state["policy"]).items()}
+        state["policy"] = {key: _writable(value) for key, value in policy.items()}
     state.setdefault("silence_minutes", SILENCE_MINUTES)
     state.setdefault("ceiling_hours", CEILING_HOURS)
 
@@ -102,9 +115,9 @@ def _state(path):
 
 def _parsed(text):
     state = json.loads(text)
-    if isinstance(state, dict) and isinstance(state.get("policy"), dict):
-        config.rename_policy(state["policy"])
-    return state if isinstance(state, dict) else None
+    if isinstance(state, dict):
+        _rename_policy(state)
+        return state
 
 
 def read_state(run_dir, shared=False):
