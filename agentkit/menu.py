@@ -7658,9 +7658,8 @@ def apply_defaults(cfg, back, clock=None):
             kept = dict(same(kept.items(), records))
             if here[0] == "session":
                 here = ("session", named(here[1], records))
-            selections = config.session_selections(cfg, seats)
             body, places, targets = session_rosters.render(
-                cfg, selections, seats.keys() - kept.keys(), labels=labels, at=None if terminal.away() else here)
+                cfg, seats, seats.keys() - kept.keys(), labels=labels, at=None if terminal.away() else here)
             if here not in targets:
                 here = targets[0]
                 continue
@@ -7693,7 +7692,7 @@ def apply_defaults(cfg, back, clock=None):
                 elif here[0] == "session":
                     names = [here[1]]
                 else:
-                    names = {n for n, rec in selections.items() if session_rosters.group_key(cfg, rec) == here[1]}
+                    names = session_rosters.members(targets, here[1])
                 if here[0] == "only":
                     kept = {n: seats[n] for n in seats if n not in names}
                 elif kept.keys().isdisjoint(names):

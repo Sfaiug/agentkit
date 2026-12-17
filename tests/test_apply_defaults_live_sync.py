@@ -6,6 +6,7 @@ by the names they go by then.
 
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -14,7 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_session_rosters import _spans
-from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
+from agentkit import audit, config, handback, menu, orch, terminal, usage, watch  # noqa: E402
 
 
 class ApplyLive(Sandbox):
@@ -55,7 +56,7 @@ class ApplyLive(Sandbox):
                           for row, lo, hi, _, target in _spans(places) if target[0] in ("only", "session")])
             before, act, name = (*next(keys, (None, "back", None)), None)[:3]
             if name:
-                here = ("session", name)
+                here = name if isinstance(name, tuple) else ("session", name)
                 self.assertIn(here, _rows)
             if before:
                 before()
@@ -93,6 +94,17 @@ class ApplyLive(Sandbox):
                                      (meanwhile, None), (None, "enter"))
         self.assertEqual(drawn[-1][1:], ["›□ omega", "■ gamma", "■ beta"])
         self.assertEqual(taken, {"beta", "gamma"})
+
+    def test_only_takes_the_seats_its_page_showed_under_it(self):
+        # gamma holds no efforts, so whether it reads hangs on the audit seat's record
+        # (config.own_efforts): broken as the page is drawn, gone before Only is pressed
+        held = config.session_records()["gamma"]
+        config.session_path("gamma").write_text(json.dumps({k: v for k, v in held.items() if k != "efforts"}))
+        config.session_path(audit.NAME).write_text("{")
+        only, name = ("only", ("model", self.old)), f"Only {config.model_name(self.cfg, self.old)}"
+        drawn, *_ = self.apply((config.session_path(audit.NAME).unlink, "space", only))
+        self.assertEqual(drawn, [[name, "■ alpha", "■ beta", "Only Unreadable record", "■ gamma"],
+                                 [f"›{name}", "■ alpha", "■ beta", "□ gamma"]])
 
     def test_a_rename_between_the_listing_and_the_records_drops_no_seat(self):
         def renamed(**kw):
