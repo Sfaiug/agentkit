@@ -4,6 +4,7 @@ Executed suites are tiny stand-ins in temporary checkouts, using the real entry,
 and tmux guard. No landing suite, live process, login or state is touched.
 """
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -311,6 +312,103 @@ sys.exit(every_file.main(every_file.Path(sys.argv[2])))
         (self.root / "tests/test_acme.py").write_text("type Acme = int\n")
         [error] = every_file.import_errors(self.root)
         self.assertTrue(error.startswith("tests/test_acme.py: invalid Python 3.11"), error)
+
+    def test_import_check_skips_expression_children(self):
+        (self.root / "agentkit").mkdir()
+        (self.root / "agentkit/acme_local.py").write_text("VALUE = 1\n")
+        source = """\
+import os
+from pathlib import Path
+import acme_local
+from agentkit import acme_local as local_mod
+from . import acme_rel
+from ..acme_pkg import item
+import acme_top_first
+if opaque_guard(1 + 2):
+    heavy = [
+        (lambda n: (n + 1) * (n - 2))(x)
+        for x in ({"k": (a + b, c(d.e[0:2], flag=not y))} for a, b in pairs)
+        if x and (1 < 2 < 3)
+    ]
+    import acme_in_branch
+    def inner():
+        from acme_nested_def.sub import helper
+try:
+    import json
+    from . import acme_try_rel
+    import acme_in_try
+except RuntimeError:
+    import acme_in_except
+else:
+    import acme_in_try_else
+finally:
+    import acme_in_finally
+try:
+    pass
+except* ValueError:
+    import acme_in_except_star
+async def runner():
+    async with ctx():
+        import acme_in_async_with
+    async for row in rows:
+        import acme_in_async_for
+match value:
+    case [x] if check(x + 1):
+        import acme_in_match_case
+class Box:
+    def method(self):
+        import acme_in_method
+from acme_top_last.mod import thing
+"""
+        (self.root / "tests/test_acme.py").write_text(source)
+        (self.root / "tests/test_acme_syntax.py").write_text("def broken(:\n")
+
+        iterated = []
+        real_iter = ast.iter_child_nodes
+
+        def record_children(node):
+            iterated.append(node)
+            return real_iter(node)
+
+        with patch.object(every_file.ast, "iter_child_nodes", side_effect=record_children):
+            errors = every_file.import_errors(self.root)
+
+        expected = [
+            f"tests/test_acme.py:{line}: import {name} "
+            "is outside the standard library and repository"
+            for line, name in (
+                (7, "acme_top_first"),
+                (42, "acme_top_last.mod"),
+                (14, "acme_in_branch"),
+                (20, "acme_in_try"),
+                (24, "acme_in_try_else"),
+                (26, "acme_in_finally"),
+                (16, "acme_nested_def.sub"),
+                (22, "acme_in_except"),
+                (30, "acme_in_except_star"),
+                (33, "acme_in_async_with"),
+                (35, "acme_in_async_for"),
+                (38, "acme_in_match_case"),
+                (41, "acme_in_method"),
+            )
+        ]
+        self.assertEqual(errors[:-1], expected)
+        self.assertTrue(
+            errors[-1].startswith("tests/test_acme_syntax.py: invalid Python 3.11: "),
+            errors[-1],
+        )
+
+        tree = ast.parse(source, feature_version=(3, 11))
+        expr_count = sum(isinstance(node, ast.expr) for node in ast.walk(tree))
+        self.assertGreater(expr_count, 40)
+        self.assertEqual([node for node in iterated if isinstance(node, ast.expr)], [])
+        visited_types = {type(node) for node in iterated}
+        for container in (
+            ast.Module, ast.If, ast.Try, ast.TryStar, ast.ExceptHandler,
+            ast.AsyncFunctionDef, ast.AsyncWith, ast.AsyncFor,
+            ast.Match, ast.match_case, ast.ClassDef, ast.FunctionDef,
+        ):
+            self.assertIn(container, visited_types)
 
 
 if __name__ == "__main__":
