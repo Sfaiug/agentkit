@@ -98,6 +98,17 @@ class CodexQueueNavigation(CodexLiveQuestions):
                     [*WRAPPED_24[:2], WRAPPED_24[3], WRAPPED_24[2], *WRAPPED_24[4:]]):
             self.assertIsNone(notify._visible_queued("\n".join(bad), "enter submit"))
 
+    def test_confirmed_group(self):
+        ids = [codex.question_id("call_1", n) for n in range(2)]
+        for n, qid in enumerate(ids):
+            watch.keep(SEAT, f"Which shape {n}?", question_id=qid)
+        saved = lambda name: (self.looked(name), watch.seat_read(SEAT)["queued_questions"])[1]
+        self.assertEqual(saved("queued"), [])       # the look's own pane is no launch pane's
+        with patch.object(orch, "launch_pane", return_value="%7"):
+            self.assertEqual(saved("queued"), ids)
+            self.assertEqual(saved("counting"), [])     # one drawn of two kept
+            self.assertEqual(saved("worked-on"), [])
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(CodexQueueNavigation(name)

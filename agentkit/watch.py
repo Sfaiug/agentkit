@@ -2830,6 +2830,13 @@ def replace_midturn(name, mark, new=None):
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
 
 
+def screen_question(harness, session, found):
+    """A question decided on that seat's screen, as `notify._confirmed_question_ids` confirms
+    it: by its rule, read afresh off the seat's launch pane."""
+    return {"question_source": "screen", "question_rule": found.get("rule"),
+            "question_harness": harness, "question_seat": session}
+
+
 def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None):
     """Classify one live seat, persist what it is doing, and say what decided it.
 
@@ -2854,6 +2861,10 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
                 "rule_key": None, "evidence": str(exc)[:160], "answerable": False}
+    # The group its launch pane confirms now, kept beside the evidence as what this look saw:
+    # replies and turns since are for whoever reads it to check against what is pending.
+    question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
+    found["queued_questions"] = notify._confirmed_question_ids(name, question)[0]
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -3941,8 +3952,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = ({"question_source": "screen", "question_rule": found.get("rule"),
-                   "question_harness": harness, "question_seat": session}
+        source = (screen_question(harness, session, found)
                   if card and found.get("authority") == "screen" else {})
         return {"word": "needs you", "reason": asked or "waiting for you",
                 "since": found.get("began"), "question": True, **source}

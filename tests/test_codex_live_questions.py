@@ -224,7 +224,7 @@ class CodexLiveQuestions(Sandbox):
 
         kept(0)
         look(0), look(1), look(1)
-        launch.assert_called_once()     # to deliver it: while it stands, no pane is read
+        self.assertEqual(launch.call_count, 3 + 1)  # each look's; the card's to deliver, not after
 
         kept(1)
         look(1)
