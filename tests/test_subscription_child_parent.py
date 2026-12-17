@@ -1,22 +1,16 @@
 """A child StopFailure reporting no work leaves the parent turn and its background work intact.
 
 A child `StopFailure` is marked `child` in `hook-<seat>.json`; only one with a missing or empty
-background task list (`background_tasks` or `backgroundTasks`) yields to parent facts under the
-hook record lock (`config.record_hook_fact`).  A standing parent fact -- a `UserPromptSubmit`, a
-`Stop` holding background work, or a `StopFailure` with its own evidence or even blank -- keeps
-ownership of its `event`, `kind`, `at`, `text`, `error`, and `holds` against such a child,
-including when the parent was heard earlier and finishes writing after the child.  Without a
-standing parent, the standalone blank child report stays, marked `child` so real blank parent
-failures are not hidden.  Nonempty child work keeps its existing timestamp ordering.
-Black-box: Claude's registered hooks fired in a temporary Home (`tests/fixtures/hookdrive.py`).
+task list (`background_tasks` or `backgroundTasks`) yields to parent facts under
+`config.record_hook_fact`'s lock.  Standing parent facts (`UserPromptSubmit`, `Stop` with work,
+`StopFailure` with evidence or blank) keep their `event`, `kind`, `at`, `text`, `error`, and
+`holds` in both write orders; standalone blank child reports stay marked `child`, while nonempty
+child work (including holds carried across a bare child) keeps its timestamp ordering.
+Black-box: Claude's registered hooks in a temporary Home (`tests/fixtures/hookdrive.py`).
 """
 
-import itertools
-import json
-import shutil
-import sys
+import itertools, json, shutil, sys, unittest
 from pathlib import Path
-import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -31,38 +25,35 @@ PROMPT = {"prompt": "go", "session_id": "x"}
 CHILD_BILLING = {"error": "billing_error", "last_assistant_message": "child billing refusal"}
 PARENT_FAILED = {"error": "billing_error", "last_assistant_message": BILLING}
 
-# Test-only sitecustomize: optional fixed clock ($CLOCK) and one hook run immediately before
-# `config.record_hook_fact` acquires the lock ($INTERLEAVE_CMD), exercising child-before-parent
-# write order after the parent already took its earlier `heard_at`.
+# Test-only sitecustomize: optional fixed clock ($CLOCK) and hooks run immediately before
+# `config.record_hook_fact` acquires the lock ($INTERLEAVE_CMD / $INTERLEAVE_STEPS).
 SITECUSTOMIZE = """
-import os, subprocess, time
+import json, os, subprocess, time
+from pathlib import Path
 if "CLOCK" in os.environ:
     time.time = lambda: float(os.environ["CLOCK"])
 if os.environ.get("INTERLEAVE_CMD"):
-    from pathlib import Path
     from agentkit import config
     orig = config.record_hook_fact
     def wrapped(name, fact, *args, **kwargs):
         cmd = os.environ.pop("INTERLEAVE_CMD", "")
         if cmd:
-            env = {k: v for k, v in os.environ.items() if k != "INTERLEAVE_CMD"}
-            env["CLOCK"] = os.environ["INTERLEAVE_CLOCK"]
-            bad = Path.home() / ".agentkit/config.toml" if os.environ.get("BREAK_CONFIG") else None
-            saved = bad.read_bytes() if bad else None
-            try:
-                if bad:
-                    bad.write_text("[models")
-                subprocess.run(["sh", "-c", cmd], input=os.environ["INTERLEAVE_JSON"],
-                               text=True, env=env, capture_output=True, check=True)
-            finally:
-                if bad:
-                    bad.write_bytes(saved)
+            base = {k: v for k, v in os.environ.items() if k != "INTERLEAVE_CMD"}
+            for clock, broken, payload in json.loads(os.environ["INTERLEAVE_STEPS"]):
+                bad = Path.home() / ".agentkit/config.toml" if broken else None
+                saved = bad.read_bytes() if bad else None
+                try:
+                    if bad: bad.write_text("[models")
+                    subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), text=True,
+                                   env={**base, "CLOCK": str(clock)}, capture_output=True,
+                                   check=True)
+                finally:
+                    if bad: bad.write_bytes(saved)
         return orig(name, fact, *args, **kwargs)
     config.record_hook_fact = wrapped
 """
 
-# A looker from before `child` marking (#5279): parses `said` as a StopFailure payload and passes
-# it directly to `lifecycle.failure_fields`.
+# A looker from before `child` marking (#5279): parses `said` directly with `failure_fields`.
 PREV_LOOKER = """import json, os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -71,6 +62,11 @@ said, *text = sys.stdin.read().split("\\0")
 fields = lifecycle.failure_fields(json.loads(said)) if said else {"text": text[0]}
 open(os.path.expanduser("~/heard.json"), "w").write(json.dumps(fields))
 """
+
+
+def summary(fact):
+    return (fact["event"], fact["kind"], fact["at"], fact["text"],
+            fact.get("error"), fact.get("holds"), fact.get("child"))
 
 
 class SubscriptionChildParent(unittest.TestCase):
@@ -110,22 +106,26 @@ class SubscriptionChildParent(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         return tuple(json.loads(done.out))
 
-    def race(self, order, parent_event, parent_payload, child_payload, seat):
-        parent_env = {"PYTHONPATH": self.pypath, "CLOCK": "2000.0"}
-        child_env = {"PYTHONPATH": self.pypath, "CLOCK": "2001.0"}
-        if order == "parent-first":
-            self.fire(parent_event, parent_payload, seat, env=parent_env)
-            return self.fire("StopFailure", child_payload, seat, env=child_env)
-        return self.fire(parent_event, parent_payload, seat, env={
-            **parent_env, "INTERLEAVE_CMD": self.fail_cmd, "INTERLEAVE_CLOCK": "2001.0",
-            "INTERLEAVE_JSON": json.dumps({"hook_event_name": "StopFailure", **child_payload}),
+    def interleave(self, event, payload, seat, clock, steps):
+        return self.fire(event, payload, seat, env={
+            "PYTHONPATH": self.pypath, "CLOCK": str(clock), "INTERLEAVE_CMD": self.fail_cmd,
+            "INTERLEAVE_STEPS": json.dumps([[c, b, {"hook_event_name": "StopFailure", **p}]
+                                            for c, b, p in steps]),
         })
+
+    def race(self, order, parent_event, parent_payload, child_payload, seat):
+        if order == "parent-first":
+            self.fire(parent_event, parent_payload, seat,
+                      env={"PYTHONPATH": self.pypath, "CLOCK": "2000.0"})
+            return self.fire("StopFailure", child_payload, seat,
+                             env={"PYTHONPATH": self.pypath, "CLOCK": "2001.0"})
+        return self.interleave(parent_event, parent_payload, seat, 2000.0,
+                               [(2001.0, False, child_payload)])
 
     def test_parent_prompt_survives_child_failure_in_both_write_orders(self):
         children = (
             ("missing list, agent_id, billing", {"agent_id": "a1", **CHILD_BILLING}),
-            ("empty background_tasks, agentId, blank",
-             {"agentId": "a2", "background_tasks": []}),
+            ("empty background_tasks, agentId, blank", {"agentId": "a2", "background_tasks": []}),
             ("empty backgroundTasks, agent_type, billing",
              {"agent_type": "fix-api", "backgroundTasks": [], **CHILD_BILLING}),
             ("missing list, subagentType, blank", {"subagentType": "worker"}),
@@ -135,8 +135,7 @@ class SubscriptionChildParent(unittest.TestCase):
                 with self.subTest(f"{order}: {label}"):
                     seat = self.seat()
                     fact = self.race(order, "UserPromptSubmit", PROMPT, child, seat)
-                    self.assertEqual((fact["event"], fact["kind"], fact["at"], fact["text"],
-                                      fact.get("error"), fact.get("holds"), fact.get("child")),
+                    self.assertEqual(summary(fact),
                                      ("UserPromptSubmit", "", 2000.0, "", None, None, None))
                     self.assertEqual(self.cut_off(seat), ("turn", watch.MIDTURN_LINE))
 
@@ -159,10 +158,8 @@ class SubscriptionChildParent(unittest.TestCase):
                     with self.subTest(f"{order}: {plabel} vs {clabel}"):
                         seat = self.seat()
                         fact = self.race(order, "StopFailure", parent, child, seat)
-                        self.assertEqual((fact["event"], fact["kind"], fact["at"], fact["text"],
-                                          fact.get("error"), fact.get("holds"), fact.get("child")),
-                                         ("StopFailure", kind, 2000.0, BILLING,
-                                          "billing_error", holds, None))
+                        self.assertEqual(summary(fact), ("StopFailure", kind, 2000.0, BILLING,
+                                                         "billing_error", holds, None))
 
     def test_parent_stop_with_work_keeps_holds_in_both_write_orders(self):
         children = (
@@ -177,25 +174,23 @@ class SubscriptionChildParent(unittest.TestCase):
             for label, child in children:
                 with self.subTest(f"{order}: {label}"):
                     seat = self.seat()
-                    said = transcript(self.home, seat, "Running.")
-                    parent = {"transcript_path": said, "background_tasks": [MONITOR, SUBAGENT]}
+                    parent = {"transcript_path": transcript(self.home, seat, "Running."),
+                              "background_tasks": [MONITOR, SUBAGENT]}
                     fact = self.race(order, "Stop", parent, child, seat)
-                    self.assertEqual((fact["event"], fact["kind"], fact["text"],
-                                      fact.get("error"), fact.get("holds"), fact.get("child")),
+                    self.assertEqual((fact["event"], fact["kind"], fact["text"], fact.get("error"),
+                                      fact.get("holds"), fact.get("child")),
                                      ("Stop", "background", "", None, ["monitor", "subagent"],
                                       None))
                     self.assertGreaterEqual(fact["at"], 2000.0)
                     self.assertLess(fact["at"], 2001.0)
                     self.assertEqual(self.cut_off(seat), ("turn", expected_line))
 
-    def test_standalone_child_blank_parent_and_looker_compatibility(self):
+    def test_standalone_child_blank_parent_nonempty_work_and_looker(self):
         for label, payload in (
             ("missing list", {"agent_id": "a1", **CHILD_BILLING}),
             ("empty background_tasks", {"agentId": "a2", "background_tasks": [], **CHILD_BILLING}),
-            ("empty backgroundTasks",
-             {"agent_type": "fix-api", "backgroundTasks": [], **CHILD_BILLING}),
-            ("type-only agentType", {"agentType": "worker", "background_tasks": [],
-                                     **CHILD_BILLING}),
+            ("empty backgroundTasks", {"agent_type": "fix-api", "backgroundTasks": [], **CHILD_BILLING}),
+            ("type-only agentType", {"agentType": "worker", "background_tasks": [], **CHILD_BILLING}),
             ("type-only subagentType", {"subagentType": "worker", **CHILD_BILLING}),
             ("type-only subagent_type", {"subagent_type": "worker", "backgroundTasks": []}),
         ):
@@ -203,22 +198,17 @@ class SubscriptionChildParent(unittest.TestCase):
                 seat = self.seat()
                 fact = self.fire("StopFailure", payload, seat,
                                  env={"PYTHONPATH": self.pypath, "CLOCK": "2000.0"})
-                self.assertEqual((fact["event"], fact["kind"], fact["at"], fact["text"],
-                                  fact.get("error"), fact.get("holds"), fact.get("child")),
-                                 ("StopFailure", "", 2000.0, "", None, None, True))
+                self.assertEqual(summary(fact), ("StopFailure", "", 2000.0, "", None, None, True))
                 files = {p.name for p in (self.home.path / ".agentkit/state").glob(f"*{seat}*")}
                 self.assertEqual(files, {f"session-{seat}.json", f"hook-{seat}.json",
                                          f"heard-{seat}.json", f".hook-{seat}.lock",
                                          f".heard-{seat}.lock"})
 
-        for label, blank_parent in (("bare blank parent", {}),
-                                    ("empty list blank parent", {"background_tasks": []})):
+        for label, blank_parent in (("bare blank", {}), ("empty blank", {"background_tasks": []})):
             with self.subTest(label):
                 seat = self.seat()
                 fact = self.race("child-first", "UserPromptSubmit", PROMPT, blank_parent, seat)
-                self.assertEqual((fact["event"], fact["at"], fact["text"],
-                                  fact.get("error"), fact.get("child")),
-                                 ("StopFailure", 2001.0, "", None, None))
+                self.assertEqual(summary(fact), ("StopFailure", "", 2001.0, "", None, None, None))
                 after = self.fire("StopFailure", {"agent_id": "a1", "background_tasks": [],
                                                   **CHILD_BILLING}, seat,
                                   env={"PYTHONPATH": self.pypath, "CLOCK": "2002.0"})
@@ -226,24 +216,24 @@ class SubscriptionChildParent(unittest.TestCase):
 
         working = {"agent_id": "a1", "background_tasks": [SUBAGENT], **CHILD_BILLING}
         finished = {"agent_id": "a1", "backgroundTasks": []}
+        bare = {"agent_id": "a1"}
         for order in ("parent-first", "child-first"):
             with self.subTest(f"child work cleared: {order}"):
                 seat = self.seat()
                 fact = self.race(order, "StopFailure", working, finished, seat)
-                self.assertEqual((fact["event"], fact["kind"], fact["at"], fact["text"],
-                                  fact.get("error"), fact.get("holds"), fact.get("child")),
-                                 ("StopFailure", "", 2001.0, "", None, None, True))
+                self.assertEqual(summary(fact), ("StopFailure", "", 2001.0, "", None, None, True))
                 self.assertEqual(self.cut_off(seat), (None, None))
         seat = self.seat()
         self.fire("StopFailure", working, seat, env={"PYTHONPATH": self.pypath, "CLOCK": "1999.0"})
-        inherited = self.fire("UserPromptSubmit", PROMPT, seat, env={
-            "PYTHONPATH": self.pypath, "CLOCK": "2000.0", "INTERLEAVE_CMD": self.fail_cmd,
-            "INTERLEAVE_CLOCK": "2001.0", "BREAK_CONFIG": "1",
-            "INTERLEAVE_JSON": json.dumps({"hook_event_name": "StopFailure", "agent_id": "a1"}),
-        })
+        inherited = self.interleave("UserPromptSubmit", PROMPT, seat, 2000.0, [(2001.0, True, bare)])
         self.assertEqual((inherited["event"], inherited["at"], inherited.get("holds"),
                           inherited.get("child"), self.cut_off(seat)[0]),
                          ("UserPromptSubmit", 2000.0, ["subagent"], None, "turn"))
+        seat = self.seat()
+        kept = self.interleave("StopFailure", {**PARENT_FAILED, "background_tasks": []}, seat,
+                               1999.0, [(2000.0, False, working), (2001.0, True, bare)])
+        self.assertEqual((kept["at"], kept.get("holds"), self.cut_off(seat)[0]),
+                         (2001.0, ["subagent"], "work"))
 
         prev = self.home.root / "prev"
         shutil.copytree(ROOT / "hooks", prev / "hooks")

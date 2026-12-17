@@ -3133,15 +3133,22 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
         except Error:
             standing = None
         standing = standing if isinstance(standing, dict) else {}
-        if fact.get("child") is True and standing and not standing.get("child"):
+        sc = standing.get("child")
+        if fact.get("child") is True and standing and sc is None:
             return
-        parent_over_blank = not fact.get("child") and standing.get("child") is True
-        at = None if parent_over_blank else standing.get("at")
+        parent_over_blank = fact.get("child") is None and sc is not False and isinstance(
+            sc, (int, float))
+        at = (None if sc is True else sc) if parent_over_blank else standing.get("at")
         if (isinstance(at, (int, float)) and not isinstance(at, bool) and at > fact["at"]
                 or keep({} if parent_over_blank else standing)):
             return
         from . import lifecycle     # here: it reads this module's paths
-        _write_json(path, lifecycle.carried(standing, fact), prepare=False)
+        written = lifecycle.carried(standing, fact)
+        if fact.get("child") is True and "holds" not in fact and sc not in (None, True):
+            work_at = standing.get("at") if sc == "work" else sc
+            if isinstance(work_at, (int, float)) and not isinstance(work_at, bool):
+                written = {**written, "child": work_at}
+        _write_json(path, written, prepare=False)
 
 
 def plan_path(name):
