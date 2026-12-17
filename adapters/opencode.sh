@@ -688,6 +688,11 @@ except (ValueError, RecursionError):
         rc=$?
       fi
       [ "$rc" -eq 0 ] || body=000
+      # Refused counters say nothing about the plan itself.
+      if [ "$call" = usage ] && [ "$body" = 403 ]; then
+        ubody=null
+        continue
+      fi
       case "$body" in
         000) note "console API unreachable from the provider key"; return ;;
         401|403) note "provider key refused (HTTP $body)"; return ;;
@@ -719,7 +724,27 @@ except (ValueError, RecursionError):
     [ "$left" -gt 0 ] || return 1
     BRIDGE_SESSION="$SESS" ${bexec:+$bexec $left} "$BRIDGE_VENV" "$BRIDGE_PY" eval "$1" 2>/dev/null
   }
-  JS="(async () => { const host = location.host; const get = async (p) => { const r = await fetch(p, {credentials: 'include'}); try { const body = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await r.arrayBuffer()); return {http: r.status, json: true, code: JSON.parse(body).code, body}; } catch (e) { return {http: r.status, json: false}; } }; try { const u = await get('/api/v1/tokenPlan/usage'); if (!u.json || u.http !== 200 || u.code !== 0) return JSON.stringify({ok: false, stage: 'usage', http: u.http, code: u.code, host: host}); const d = await get('/api/v1/tokenPlan/detail'); if (!d.json || d.http !== 200 || d.code !== 0) return JSON.stringify({ok: false, stage: 'detail', http: d.http, code: d.code, host: host}); return JSON.stringify({ok: true, usage: u.body, detail: d.body, host: host}); } catch (e) { return JSON.stringify({ok: false, stage: 'fetch', host: host}); } })()"
+  JS="(async () => { \
+    const host = location.host, result = {ok: true, host}; \
+    try { \
+      for (const stage of ['usage', 'detail']) { \
+        const r = await fetch('/api/v1/tokenPlan/' + stage, {credentials: 'include'}); \
+        if (stage === 'usage' && r.status === 403) { \
+          await r.arrayBuffer(); \
+          continue; \
+        } \
+        let body, code; \
+        try { \
+          body = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await r.arrayBuffer()); \
+          code = JSON.parse(body).code; \
+        } catch {} \
+        if (r.status !== 200 || code !== 0) \
+          return JSON.stringify({ok: false, stage, http: r.status, code, host}); \
+        result[stage] = body; \
+      } \
+      return JSON.stringify(result); \
+    } catch { return JSON.stringify({ok: false, stage: 'fetch', host}); } \
+  })()"
   fetch_payload() {  # [by]: one fetch round in the remembered tab, as JSON or empty
     payload=$(bridge_eval "$JS" "${1:-}" | response_json bridge) || payload=""
     case "$payload" in '{'*) ;; *) payload="";; esac
