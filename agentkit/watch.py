@@ -10168,17 +10168,19 @@ def broke_after_merge(run_id, log):
 
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
-    not while its health is unknown: the failures counted on its record may not be its own."""
+    none at or past a merge of unknown health: its record may not be its own, nor its
+    deployment check tell which release is live."""
     if dry_run:
         return None
     for release in reversed(statuses):
         _, _, directory, st, sha, pr_url, verdict, _, _ = release
+        if verdict == "unknown":
+            return None
         if sha and st.get("deployed") and after_merge_deployed(directory, st, key, sha, now, probes):
             break
     else:
         return None
-    if (verdict == "unknown" or st.get("health_failures", 0) < REVERT_FAILURES
-            or now - st["deployed_at"] < REVERT_GRACE):
+    if st.get("health_failures", 0) < REVERT_FAILURES or now - st["deployed_at"] < REVERT_GRACE:
         return None
     if gitcall.git_out(st["repo"], "cat-file", "-e", f"{sha}^")[0]:
         depth = ("--deepen=1",) if gitcall.git(st["repo"], "rev-parse", "--is-shallow-repository") == "true" else ()

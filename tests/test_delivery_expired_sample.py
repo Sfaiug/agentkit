@@ -19,22 +19,27 @@ FAILS = f"{PR}; this merge is live and its health fails; "
 
 
 class ExpiredSample(HealthAfterMerge):
-    def expired(self, output, name="run-a", age=watch.AFTER_MERGE_WINDOW + 60, deployed=DEPLOYED):
-        """A merge past its window, deployed long ago where `deployed`, its last probe failing."""
+    def expired(self, output, name="run-a", age=watch.AFTER_MERGE_WINDOW + 60, deployed=DEPLOYED,
+                **extra):
+        """A merge past its window, deployed long ago where `deployed`, its last probe failing;
+        `extra` recorded too."""
         directory = self.merged(self.declare("exit 1", deployed), name=name, age=age)
         with record.record(directory) as current:
-            current["health"] = {"command": "exit 1", "output": output}
+            current.update(health={"command": "exit 1", "output": output}, **extra)
             if deployed:
                 current.update(deployed=deployed, deployed_passed=True, deployed_at=NOW - age)
         return directory
 
-    def during_deployment(self, directory, **replacement):
-        """The follower records `replacement` while the tick checks the deployment."""
-        def probe(_repo, _sha, command, **_kw):
+    def during_deployment(self, directory, passes=True, **replacement):
+        """The follower records `replacement` while the tick checks that run's deployment, which
+        `passes` or not; any other passes."""
+        def probe(_repo, _sha, command, checked, **_kw):
+            if checked[0] != directory:
+                return True, ""
             self.probes.side_effect = None      # once, later probes run for real
             with record.record(directory) as current:
                 current.update(replacement)
-            return True, ""
+            return passes, ""
 
         self.probes.side_effect = probe
 
@@ -110,6 +115,18 @@ class ExpiredSample(HealthAfterMerge):
                 self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
                 self.launch.assert_not_called()
                 self.assertIn("output", record.read_state(older)["health"])
+
+    def test_a_newer_release_unknown_at_expiry_holds_an_older_revert_back(self):
+        self.declare(None)      # a parent to revert to
+        self.expired("old red", health_failures=watch.REVERT_FAILURES)
+        newer = self.expired("stale-502", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30,
+                             deployed="exit 3")
+        # moved to another merge while its old one, not deployed, was checked
+        self.during_deployment(newer, passes=False, merge_sha="b" * 40)
+        self.tick()
+        self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
+        self.launch.assert_not_called()
+        self.assertEqual(history.get("run-a")["broke_after_merge"], "")
 
     def test_a_record_gone_after_the_deployment_check_holds_an_older_red_back(self):
         older, newer = self.newer(unobserved=True)
