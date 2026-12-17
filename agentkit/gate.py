@@ -1466,18 +1466,16 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 total = max(1, _heavy_max_existing() + 1, len(slots))
                 while len(slots) < total:
                     slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
-                temp, held, others = [], 0, []
+                held, others = 0, []
                 for fh in slots:
                     if fh in mine:
                         held += 1     # this suite's own turn: its own lock would take it again
-                        continue
-                    try:
-                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
+                    elif take_slot([fh]) is None:
                         held += 1
                         others.append(_held_cost(fh.name))
-                        continue
-                    temp.append(fh)
+                    else:
+                        # _place_costs keeps other suites from taking turns while we grow the pool.
+                        fcntl.flock(fh, fcntl.LOCK_UN)
                 new_limit = pinned if pinned is not None else derived_heavy_limit(
                     readings, held - idle, *cost, unit=pieces, others=others)
                 while len(slots) < new_limit:
@@ -1490,9 +1488,6 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             candidates.append(fh)
                         if len(candidates) == wanted:
                             break
-                for fh in temp:
-                    if fh not in candidates:
-                        fcntl.flock(fh, fcntl.LOCK_UN)
                 for fh in candidates:
                     _say_cost(fh, cost)
                 return candidates, new_limit, held
