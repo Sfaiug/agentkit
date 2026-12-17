@@ -69,7 +69,8 @@ def push(lp):
     if seen and seen not in (lp.state.get("delivery_sha"), *ours):
         return roundloop.note(lp, f"origin already has {branch} at {seen[:12]} and this run did not push "
                         "it; the branch was taken by another run", failed=True)
-    _pin_origin(lp)
+    if not ours and not lp.state.get("delivery_sha"):
+        lp.state["delivery_origin"] = _origin(lp)
     ours.append(head)
     lp.write()
     # --force-with-lease from the start: a rebased branch is a rewrite, and a resumed or
@@ -680,33 +681,30 @@ def delivery_source(state):
     return state.get("branch") if _head_ref(state.get("branch")) else None
 
 
-def _pin_origin(lp):
-    if "delivery_origin" in lp.state:
-        return
+def _origin(lp):
     try:
         origin = gitcall.git(lp.wt, "remote", "get-url", "origin")
-        # Never put checkout credentials on the receipt.
-        if not origin.startswith("/"):
-            origin = None if re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
+        # A PR URL can corroborate an unpinned network origin, never a local path.
+        if origin.startswith("/"):
+            return None if lp.state.get("delivery_sha") else origin
+        return None if re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
     except (config.Error, OSError):
-        origin = None
-    lp.state["delivery_origin"] = origin
-    if lp.state.get("delivery_sha"):
-        lp.write()
+        return None
 
 
-def source_conflict(state, current):
+def source_conflict(state, current, legacy_origin=None):
     target = (state.get("target") or state["base"]).removeprefix("origin/")
     return (state.get("delivery_sha") and not state.get("delivery_conflict")
-            and not _matches_source(state.get("pr"), state.get("delivery_origin"), target,
+            and not _matches_source(state.get("pr"), state.get("delivery_origin", legacy_origin), target,
                                     delivery_source(state), current, revert=True))
 
 
 def observe_delivery(lp):
-    _pin_origin(lp)
+    legacy = "delivery_origin" not in lp.state and not lp.state.get("review_pr")
+    origin = _origin(lp) if legacy else None
 
     def observe(current):
-        if source_conflict(lp.state, current):
+        if source_conflict(lp.state, current, origin):
             lp.state["delivery_conflict"] = True
             lp.write()
     return observe
@@ -1345,10 +1343,11 @@ def merge_own_pr(lp, url):
                                    landing=False)
         pinned = gitcall.git(lp.wt, "rev-parse", "HEAD")
         # Keep the intended push before calling Git: a killed push may have gone through.
-        if not lp.state.get("delivery_sha") and _matches_source(
-                url, lp.state["delivery_origin"], upstream.removeprefix("origin/"), remote, current, revert=True):
-            lp.state["delivery_source"] = {"ref": remote["ref"], "repo": {
-                key: remote["repo"][key] for key in ("full_name", "clone_url")}}
+        if not lp.state.get("delivery_sha"):
+            origin = lp.state["delivery_origin"] = _origin(lp)
+            if _matches_source(url, origin, upstream.removeprefix("origin/"), remote, current, revert=True):
+                lp.state["delivery_source"] = {"ref": remote["ref"], "repo": {
+                    key: remote["repo"][key] for key in ("full_name", "clone_url")}}
         lp.state["delivery_sha"] = pinned
         lp.write()
         if remote["sha"] != pinned:

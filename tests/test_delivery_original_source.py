@@ -84,8 +84,8 @@ class OriginalSource(unittest.TestCase):
         self.head = current["head"]
         return 0, json.dumps(current)
 
-    def interrupt_push(self, original):
-        self.start(head=OLD)
+    def interrupt_push(self, original, **fields):
+        self.start(head=OLD, **fields)
         self.reads = [opened(original, OLD)]
         self.interrupt = True
         with self.assertRaises(InterruptedError):
@@ -129,23 +129,24 @@ class OriginalSource(unittest.TestCase):
                     expected = source if same else None
                     pushes = [("push", expected)] if sha == OLD else []
                     self.merged(pushes + [("merge", expected)] * 2)
-            for reviewed in ([True, False] if original == repo() else [True]):
+            for mode in (("reviewed", "direct", "legacy") if original == repo() else ("reviewed",)):
                 for error in ("HTTP 502", "Base branch was modified"):
-                    self.start(reviewed)
-                    source = {"ref": BRANCH, "repo": original} if reviewed else BRANCH
+                    self.start(mode == "reviewed", delivery_sha=SHA if mode == "legacy" else None)
+                    source = {"ref": BRANCH, "repo": original} if mode == "reviewed" else BRANCH
                     final = answer({"repo": original})
-                    if not reviewed:
+                    if mode != "reviewed":
                         if retry["base"]["repo"] == mirror:
                             self.origin = "/original/acme/widgets.git"
                             final["head"]["repo"] = final["base"]["repo"] = repo(clone_url=self.origin)
-                        self.assertTrue(deliver.push(self.loop()))
+                        if mode == "direct":
+                            self.assertTrue(deliver.push(self.loop()))
                         self.origin = retry["base"]["repo"]["clone_url"]
                     self.errors = [error]
-                    self.reads = ([opened(original)] if reviewed else []) + [retry, final]
+                    self.reads = ([opened(original)] if mode == "reviewed" else []) + [retry, final]
                     self.merged([("merge", source), ("merge", source if same else None)])
 
     def test_lander_sees_a_different_fork_before_retry(self):
-        self.interrupt_push(FORK)
+        self.interrupt_push(FORK, delivery_origin=None)
         self.reads = [opened(repo("other/widgets"), OLD), opened(FORK, OLD), answer({"repo": FORK})]
         state = record.read_state(self.root)
         with patch("agentkit.run.gh_json", return_value=({}, "")):
