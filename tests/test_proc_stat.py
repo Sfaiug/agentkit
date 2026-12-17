@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -29,6 +30,27 @@ class ProcStat(unittest.TestCase):
     def write(self, pid, name, text):
         (self.root / str(pid)).mkdir(exist_ok=True)
         (self.root / str(pid) / name).write_text(text)
+
+    def test_ready_scales_with_groups_not_thread_paths(self):
+        group = self.root / "group"
+        child = group / "below"
+        child.mkdir(parents=True)
+        (group / "cgroup.threads").write_text("7\n")
+        (child / "cgroup.threads").write_text("8\n")
+        for tid in range(7, 17):
+            task = self.root / str(tid) / "task" / str(tid)
+            task.mkdir(parents=True)
+            state = "S" if tid % 2 else "R"
+            (task / "stat").write_text(stat_line(tid, "api) job", state, 1, 123))
+        with patch.object(host, "PROC", self.root), patch.object(host, "Path", wraps=Path) as paths:
+            self.assertEqual(host._ready(group), 1)
+            first = paths.call_count
+            paths.reset_mock()
+            # A second look sees new and vanished threads, still building paths by group.
+            (self.root / "8/task/8/stat").unlink()
+            (child / "cgroup.threads").write_text(" ".join(map(str, range(8, 17))))
+            self.assertEqual(host._ready(group), 4)
+            self.assertEqual(paths.call_count, first)
 
     def test_a_command_name_holding_spaces_and_parens_keeps_its_fields(self):
         self.write(41, "stat", stat_line(41, "x) S 9 (y", "R", 7, 12345, 40))
