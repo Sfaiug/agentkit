@@ -351,12 +351,18 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             if "member-4.txt" not in files:
                 evidence["trees"].pop(tree)
         checked_at = next(iter(evidence["trees"].values()))["at"]
+        # Seed a stale delivery hint on the cached tree: ordinary promotion must drop it.
+        next(iter(evidence["trees"].values()))["delivery"] = {"members": ["stale"], "trees": ["stale"]}
         cache.write_text(json.dumps(evidence))
         self.checked.clear()
         self.checks.clear()
         self.capacity.return_value = 2
         with patch.object(land.time, "time", return_value=checked_at + land.KEEP - 1):
             land.check_line(self.turn)
+            self.assertEqual([land.passed(self.turn, self.wait(m)["land"])["at"]
+                              for m in members[:4]], [checked_at] * 4)
+            self.assertEqual([land.passed(self.turn, self.wait(m)["land"]).get("delivery")
+                              for m in members[:4]], [None] * 4)
         self.assertEqual(self.checks, [])
         self.assertEqual(self.checked_members(), set())
         self.assertIn("land", self.wait(members[0]))
@@ -471,11 +477,229 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
 
     def test_the_deepest_stack_covers_every_member_when_only_one_check_fits(self):
         members = self.members()
-        self.capacity.return_value = 1
-        land.check_line(self.turn)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(land.time, "time", return_value=1_000_000):
+            land.check_line(self.turn)
+            trees = [self.wait(member)["land"] for member in members]
+            entries = [land.passed(self.turn, tree) for tree in trees]
         self.assertEqual(len(self.checks), 1)
-        self.assertTrue(all("land" in self.wait(member) for member in members))
+        self.assertEqual(len(set(trees)), 5)
+        self.assertEqual([call.args[0] for call in self.wake.call_args_list], [members[0].name])
         self.assertEqual(self.checked_members(), {frozenset(f"member-{n}.txt" for n in range(1, 6))})
+        expected = {"at": 1_000_000, "tested": trees[-1], "leader": members[0].name,
+                    "checks": self.checks[0][0], "code": land._code()}
+        self.assertEqual(entries[:-1], [expected] * 4)
+        self.assertEqual(entries[-1], {**expected, "delivery": {
+            "members": [member.name for member in members], "trees": trees}})
+        self.assertLessEqual({p.name for p in self.turn.parent.glob(f"{self.turn.name}.*")},
+                             {f"{self.turn.name}{s}" for s in (".green", ".green.lock",
+                                                               ".lander.lock", ".passes")})
+        self.assert_cleaned()
+
+    def test_batch_delivery_keeps_conflicted_leader_out_of_batch(self):
+        conflict = self.member("member-1", joined=1, **{"tip.txt": "ours\n"})
+        batch = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
+                 for n in (2, 3)]
+        self.advance()
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(land.time, "time", return_value=1_000_000):
+            land.check_line(self.turn)
+            trees = [self.wait(member)["land"] for member in batch]
+            entries = [land.passed(self.turn, tree) for tree in trees]
+        self.assertEqual(len(self.checks), 1)
+        self.assertEqual(self.checked_members(), {frozenset({"member-2.txt", "member-3.txt"})})
+        self.assertTrue(self.wait(conflict)["fix"]["conflict"])
+        self.assertNotIn("land", self.wait(conflict))
+        self.assertCountEqual([call.args[0] for call in self.wake.call_args_list],
+                              [conflict.name, batch[0].name])
+        expected = {"at": 1_000_000, "tested": trees[-1], "leader": conflict.name,
+                    "checks": self.checks[0][0], "code": land._code()}
+        self.assertEqual(entries, [expected, {**expected, "delivery": {
+            "members": [member.name for member in batch], "trees": trees}}])
+        self.assert_cleaned()
+
+    def test_batch_delivery_excludes_an_earlier_green_prefix_and_keeps_prior_code(self):
+        prefix = self.members(count=2)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(land.time, "time", return_value=1_000_000):
+            land.check_line(self.turn)
+            prefix_trees = [self.wait(member)["land"] for member in prefix]
+            prefix_entries = {tree: dict(land.passed(self.turn, tree)) for tree in prefix_trees}
+        with record.record(prefix[0]) as current:
+            current.update(state="running", pid=5678)
+        batch = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
+                 for n in range(3, 6)]
+        self.wake.reset_mock()
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(record, "process_active", side_effect=lambda s: s.get("pid") == 5678), \
+                patch.object(land.time, "time", return_value=1_000_100):
+            land.check_line(self.turn)
+            batch_trees = [self.wait(member)["land"] for member in batch]
+            batch_entries = [land.passed(self.turn, tree) for tree in batch_trees]
+            kept_prefix = {tree: land.passed(self.turn, tree) for tree in prefix_trees}
+        self.assertEqual(len(self.checks), 2)
+        self.wake.assert_not_called()
+        self.assertEqual(kept_prefix, prefix_entries)
+        expected = {"at": 1_000_100, "tested": batch_trees[-1], "leader": batch[0].name,
+                    "checks": self.checks[1][0], "code": land._code()}
+        self.assertEqual(batch_entries[:-1], [expected] * 2)
+        self.assertEqual(batch_entries[-1], {**expected, "delivery": {
+            "members": [member.name for member in batch], "trees": batch_trees}})
+        # Replacing an earlier code's tree entry retains it in `passed` alongside fresh delivery.
+        cache = self.turn.with_suffix(".green")
+        data = json.loads(cache.read_text())
+        for tree in batch_trees:
+            data["trees"][tree].update(at=1_000_050, code="older-code", checks=[])
+        cache.write_text(json.dumps(data))
+        for member in batch:
+            with record.record(member) as current:
+                for key in ("land", "tested", "after"):
+                    current["waiting_on"].pop(key, None)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(record, "process_active", side_effect=lambda s: s.get("pid") == 5678), \
+                patch.object(land.time, "time", return_value=1_000_200):
+            land.check_line(self.turn)
+            self.assertEqual(land.passed(self.turn, batch_trees[-1])["delivery"], {
+                "members": [member.name for member in batch], "trees": batch_trees})
+        self.assertEqual(json.loads(cache.read_text())["passed"]["older-code"]["at"], 1_000_050)
+        self.assert_cleaned()
+
+    def test_batch_delivery_omits_single_unbatched_suiteless_failed_and_over_red(self):
+        # Single member
+        alone = self.members(count=1)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        self.assertNotIn("delivery", land.passed(self.turn, self.wait(alone[0])["land"]))
+        self.assert_cleaned()
+
+        # Unbatched (all fit side by side)
+        self.doCleanups()
+        self.setUp()
+        pair = self.members(count=2)
+        with patch.object(gate, "whole_checks_that_fit", return_value=2):
+            land.check_line(self.turn)
+        self.assertEqual(len(self.checks), 2)
+        self.assertTrue(all("delivery" not in land.passed(self.turn, self.wait(m)["land"])
+                            for m in pair))
+        self.assert_cleaned()
+
+        # No declared suite
+        self.doCleanups()
+        self.setUp()
+        suiteless = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
+                     for n in range(1, 4)]
+        self.advance(**{"AGENTS.md": "# no declared suite\n"})
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        self.assertEqual(len(self.checks), 1)
+        self.assertTrue(all("delivery" not in land.passed(self.turn, self.wait(m)["land"])
+                            for m in suiteless))
+        self.assert_cleaned()
+
+        # Failed whole stack (red head blamed; remaining member lands alone)
+        self.doCleanups()
+        self.setUp()
+        red_pair = self.members(count=2, red=1)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        self.assertIn("fix", self.wait(red_pair[0]))
+        self.assertIn("land", self.wait(red_pair[1]))
+        self.assertTrue(all("delivery" not in entry for entry in land._trees(self.turn)[1].values()))
+        self.assert_cleaned()
+
+        # Landed over the target's named red
+        self.doCleanups()
+        self.setUp()
+        over_pair = self.members(count=2)
+        repair = config.RUNS / "repair-red"
+        repair.mkdir()
+        record.save_state(repair, {"run_id": repair.name, "state": "running"})
+        tip = run.git(self.repo, "rev-parse", "main")
+        target_tree = run.git(self.repo, "rev-parse", "main^{tree}")
+        land.note(self.turn, [], "earlier", red={target_tree: {
+            "run": repair.name, "tests": ["t_red"], "probe": {"sha": tip}}})
+
+        def over_check(cmds, cwd, log_path, *args, **kw):
+            self.checks.append((list(cmds), cwd, kw))
+            kw["marks"].extend([0] * (len(cmds) - 1) + [1])
+            kw["pieces"][cmds[-1]] = {"1/1": 1}
+            kw["confirmed"][cmds[-1]] = {"1/1": ["t_red"]}
+            return False, "FAIL t_red"
+
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(gate, "run_done_when", side_effect=over_check):
+            land.check_line(self.turn)
+        self.assertEqual([self.wait(m)["over"] for m in over_pair], [["t_red"]] * 2)
+        self.assertEqual([land.passed(self.turn, self.wait(m)["land"]) for m in over_pair],
+                         [None, None])
+        self.assert_cleaned()
+
+    def test_batch_delivery_omits_duplicate_trees_shared_key_and_narrowed_probes(self):
+        # Duplicate trees within covered_stacks
+        first = self.member("member-1", joined=1, **{"member-1.txt": "1\n"})
+        dup = self.member("member-2", joined=2)
+        third = self.member("member-3", joined=3, **{"member-3.txt": "3\n"})
+        self.advance()
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        trees = [self.wait(m)["land"] for m in (first, dup, third)]
+        self.assertEqual(len(self.checks), 1)
+        self.assertEqual(len(set(trees)), 2)
+        self.assertTrue(all("delivery" not in entry for entry in land._trees(self.turn)[1].values()))
+        self.assert_cleaned()
+
+        # Later member shares an answer key with a covered stack
+        self.doCleanups()
+        self.setUp()
+        m1 = self.member("member-1", joined=1, **{"member-1.txt": "1\n"})
+        m2 = self.member("member-2", joined=2, **{"member-2.txt": "2\n"})
+        m3 = self.member("member-3", joined=3)
+        m4 = self.member("member-4", joined=4, **{"broken.txt": "broken\n"})
+        self.advance()
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        self.assertIn("fix", self.wait(m4))
+        self.assertEqual(self.wait(m2)["land"], self.wait(m3)["land"])
+        self.assertTrue(all("land" in self.wait(m) for m in (m1, m2, m3)))
+        self.assertTrue(all("delivery" not in entry for entry in land._trees(self.turn)[1].values()))
+        self.assert_cleaned()
+
+        # Narrowed (_check_tests) and probe (_probe) passes write no delivery until rebuilt whole
+        self.doCleanups()
+        self.setUp()
+        narrowed = self.members(count=3, red=3)
+        seen = {"probed": [], "narrowed": [], "green_before_rebuilt_whole": None}
+
+        def fake_probe(directory, state, scratch, tree, command, tests, cost, here=False, batch=None):
+            seen["probed"].append((directory.name, dict(land._trees(self.turn)[1])))
+            return "broken.txt" not in run.git(scratch, "ls-tree", "--name-only", "HEAD").splitlines()
+
+        def named_check(cmds, cwd, log_path, *args, **kw):
+            files = set(run.git(cwd, "ls-tree", "--name-only", "HEAD").splitlines())
+            if kw.get("only"):
+                seen["narrowed"].append((files, dict(land._trees(self.turn)[1])))
+            elif "broken.txt" not in files:
+                seen["green_before_rebuilt_whole"] = dict(land._trees(self.turn)[1])
+            if "broken.txt" in files:
+                kw["marks"].extend([0] * (len(cmds) - 1) + [1])
+                kw["pieces"][cmds[-1]] = {"1/1": 1}
+                kw["confirmed"][cmds[-1]] = {"1/1": ["t_fail"]}
+                return False, "FAIL t_fail"
+            kw["marks"].extend([0] * len(cmds))
+            return True, "PASS"
+
+        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(gate, "places", return_value=1), \
+                patch.object(gate, "suite_cost", return_value=(1, 1, 1)), \
+                patch.object(land, "_probe", side_effect=fake_probe), \
+                patch.object(gate, "run_done_when", side_effect=named_check):
+            land.check_line(self.turn)
+        self.assertTrue(seen["probed"] and seen["narrowed"])
+        self.assertEqual(seen["green_before_rebuilt_whole"], {})
+        self.assertIn("fix", self.wait(narrowed[2]))
+        kept = [self.wait(m)["land"] for m in narrowed[:2]]
+        self.assertEqual([land.passed(self.turn, t).get("delivery") for t in kept],
+                         [None, {"members": [m.name for m in narrowed[:2]], "trees": kept}])
         self.assert_cleaned()
 
     def test_a_pinned_turn_count_selects_the_deepest_stack(self):
