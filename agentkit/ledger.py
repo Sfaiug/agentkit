@@ -7,8 +7,8 @@ Own changes count by size.  Each counts in every view it has a value for.  A tas
 kind `task` that ended with a verdict (`record.JUDGED`) and every later run of its change,
 however it ended or while it runs (a relaunch from its kept branch carries the change on,
 `runs.change`), one task of the team of its first run, counted where that run ended.  Earlier
-attempts of the same kind that errored or were stopped add their hours, usage, reviews, issues,
-disputes and issues taken back.  A change none of whose runs of the kind got a verdict is
+attempts of the same kind that errored or were stopped count in its hours, usage, reviews, issues,
+disputes, issues taken back, rounds and first review.  A change none of whose runs of the kind got a verdict is
 a task of them all that did not merge once each has ended and one recorded work, counted where
 the last ended.  An own change is the same of kind `seat PR`.  A run of another kind (a
 follow-up, a repair) is neither, an own change is no task, and a task written again under a new
@@ -270,12 +270,15 @@ def _orchestrated(by_seat, wrote):
 def counted(usage=None, seats=None, *, until=None, with_own=False):
     """{"since", "until", "teams", "crews", "sizes", "own_sizes", "first_issues", "rounds",
     "extra_rounds", "usage", "seats"}.  The window, then per team, most tasks first, each role's
-    {"name", "effort", "harness", "model"} from its first run, except that its first review
-    supplies the reviewer's effort and, where it recorded either, both harness and model.
+    {"name", "effort", "harness", "model"} from its first run, except that the first review of
+    the earliest reviewed attempt (including attempts before the first verdict) supplies the
+    reviewer's effort and, where it recorded either, both harness and model, and that attempt
+    supplies the reviewer's name (and harness and model when the review recorded neither).
     Each crew holds just the names and efforts.  Each team and crew counts its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
-    whose first run's first review (first written of its lowest positive round) passed in
-    round 1 (`first_pass`) and live tasks with a positive `landing_breaks` on any run (`broke`).
+    whose first review (first written of the lowest positive round of the earliest attempt with
+    one) passed in round 1 (`first_pass`) and live tasks with a positive `landing_breaks` on any
+    run (`broke`).
     Across all runs, including attempts before the first verdict, it counts reviews with a
     positive round (`reviews`), their non-negative `blocking` summed (`issues`), `findings` rows
     with a text `outcome` (`disputed`) and of those the ones `conceded` or `dropped` (`taken_back`).
@@ -291,11 +294,11 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
     `lines_live` the sizes of those live summed;
-    per number of `blocking` issues its first run's first review found, fewest first,
+    per number of `blocking` issues that first review found, fewest first,
     the tasks whose first review holds a non-negative whole `blocking`, with `first_run` and no
     `lines_live`; per number of rounds a task went through,
-    the sum of each run's highest round starting with the task's first run, fewest first,
-    including zero, and by the most rounds any run went past its recorded limit
+    the sum of each attempt's highest round (including attempts before the first verdict),
+    fewest first, including zero, and by the most rounds any attempt went past its recorded limit
     (`_rounds`) for tasks given extra rounds. At the top level the views are `summed` over
     every team; per `OWN_SIZE` lines, smallest first, the same of the own changes (`changes`,
     `live`, `lines_live`, `hours`, `usage`), `usage.orchestrator` of the entry of `seats` its
@@ -346,17 +349,22 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if history.numbered_review(row)]
                   for run in spent]
         first = task[0].copy()
-        review = first_reviews.get(first["run_id"], {})
+        reviewed_run, review = next(
+            ((row, first_reviews[row["run_id"]]) for row in spent
+             if row["run_id"] in first_reviews), (None, {}))
         if review:
+            first["reviewer"] = reviewed_run.get("reviewer")
             first["reviewer_effort"] = review.get("effort")
             harness, model = recorded(review.get("harness")), recorded(review.get("model"))
-            if harness or model:
-                first.update(reviewer_harness=harness, reviewer_model=model)
+            if not (harness or model):
+                harness, model = (reviewed_run.get("reviewer_harness"),
+                                  reviewed_run.get("reviewer_model"))
+            first.update(reviewer_harness=harness, reviewer_model=model)
         named = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
                  for role in ROLES}
         roles = {role: {**did, "harness": first.get(f"{role}_harness"),
                         "model": first.get(f"{role}_model")} for role, did in named.items()}
-        # a task whose first run never reached a review has no reviewer effort in `own`, even
+        # a task no attempt of which reached a review has no reviewer effort in `own`, even
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run; one
         # reviewed at no recorded effort is `reviewed`, so it counts under no marked effort
@@ -381,7 +389,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = review.get("blocking")
-        went, extra = _rounds(task, by_run[-len(task):])
+        went, extra = _rounds(spent, by_run)
         writer, share = _share(wrote, first, "orchestrator")
         owed = []
         if writer:

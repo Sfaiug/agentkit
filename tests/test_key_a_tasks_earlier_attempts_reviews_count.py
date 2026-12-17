@@ -1,5 +1,5 @@
 """`ak models --json` counts a stopped attempt's reviews and findings in the task's totals.
-The relaunch that got the first verdict supplies the first review and the rounds.
+The earliest reviewed attempt supplies the first review, and every attempt's rounds count.
 """
 
 import json
@@ -22,10 +22,10 @@ class ATasksEarlierAttemptsReviewsCount(unittest.TestCase):
         team, = found["teams"]
         self.assertEqual((team["reviews"], team["issues"]), (2, 3))
         self.assertEqual((team["disputed"], team["taken_back"]), (2, 1))
-        self.assertEqual(team["reviewer"]["effort"], "medium")
-        self.assertEqual(team["first_pass"], 1)
-        self.assertEqual([row["issues"] for row in found["first_issues"]], [1])
-        self.assertEqual([row["rounds"] for row in found["rounds"]], [1])
+        self.assertEqual(team["reviewer"]["effort"], "high")
+        self.assertEqual(team["first_pass"], 0)
+        self.assertEqual([row["issues"] for row in found["first_issues"]], [2])
+        self.assertEqual([row["rounds"] for row in found["rounds"]], [2])
 
 
 if __name__ == "__main__":
