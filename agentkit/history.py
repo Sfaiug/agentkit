@@ -922,7 +922,7 @@ def has_landing_check(repo):
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, UnicodeEncodeError):
         return False
 
 
@@ -934,7 +934,7 @@ def landing_checks(repo):
         with contextlib.closing(_connect(readonly=True)) as db:
             return db.execute(
                 f"SELECT run_id, tree, command, exit {_landings(db)}", (repo,)).fetchall()
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, UnicodeEncodeError):
         return []
 
 
