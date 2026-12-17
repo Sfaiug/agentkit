@@ -226,10 +226,14 @@ def _probe(cfg, provider, now, account=None):
         # something recognises this response, it is not a response with an age
         out["fetched_at"] = None
         harness_plugin(harness).usage_extra(out, data, config.STATE)
-    out["meters"], odd = _reported(data.get("meters"), now)
-    if odd:
-        out["error"] = out["error"] or (f"unknown: {adapter.name} reported a meter without "
-                                        "a name and a numeric used%")
+    if probe_refused(said) is None:
+        # A refused probe (`429`, `5xx`, timeout) did not measure current windows: ignore any
+        # meters the adapter repeated beside the refusal so cache and history keep the prior
+        # reading instead of treating them as freshly measured.
+        out["meters"], odd = _reported(data.get("meters"), now)
+        if odd:
+            out["error"] = out["error"] or (f"unknown: {adapter.name} reported a meter without "
+                                            "a name and a numeric used%")
     out["pace"] = max((meter["pace"] for meter in out["meters"] if meter["pace"] is not None),
                       default=None)
     if facts.get("none") and not out["error"] and not out["meters"]:
