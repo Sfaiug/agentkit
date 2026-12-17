@@ -141,5 +141,6 @@ class GoCache(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    rerun_on_tmpfs()
+    # In the checkout, as the box shows it, never in a TMPDIR it may hide (/dev/shm).
+    rerun_on_tmpfs(REPO)
     unittest.main()

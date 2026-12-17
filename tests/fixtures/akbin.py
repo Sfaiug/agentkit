@@ -111,17 +111,17 @@ def rerun_boxed(box=_BOX):
                               os.path.abspath(sys.argv[0]), *sys.argv[1:]]))
 
 
-def rerun_on_tmpfs():
-    """Run this test file again with TMPDIR a tmpfs of its own, and exit with its status; inside
-    one, or where bwrap cannot build one, return.
+def rerun_on_tmpfs(at=None):
+    """Run this test file again with TMPDIR a tmpfs on a fresh directory in `at`, the caller's
+    TMPDIR unless named, and exit with its status; inside one, or where bwrap cannot build one,
+    return.
 
     A turn's warm Go cache overlays onto its out dir, which the kernel refuses on another overlay,
-    as a container's root filesystem is. The tmpfs covers a fresh directory alone, made in the
-    checkout the suite writes anyway: the caller's TMPDIR may lie in a /dev a box makes its own
-    (/dev/shm), and /tmp may be read-only."""
+    as a container's root filesystem is. The tmpfs covers that directory alone, with no checkout
+    bind over it, so a test's files stay where it would keep them without one."""
     if "AKBIN_TMPFS" in os.environ or not boxable():
         return
-    with tempfile.TemporaryDirectory(prefix=".ak-test-tmpfs-", dir=REPO) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".ak-test-tmpfs-", dir=at) as tmp:
         mount = str(Path(tmp).resolve())
         sys.exit(subprocess.call(["bwrap", "--dev-bind", "/", "/", "--tmpfs", mount,
                                   "--setenv", "TMPDIR", mount, "--setenv", "AKBIN_TMPFS", "1",
