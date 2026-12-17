@@ -69,6 +69,7 @@ def push(lp):
     if seen and seen not in (lp.state.get("delivery_sha"), *ours):
         return roundloop.note(lp, f"origin already has {branch} at {seen[:12]} and this run did not push "
                         "it; the branch was taken by another run", failed=True)
+    _pin_origin(lp)
     ours.append(head)
     lp.write()
     # --force-with-lease from the start: a rebased branch is a rewrite, and a resumed or
@@ -571,84 +572,6 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 # --- the merge pipeline: PASS -> origin -> a PR -> its checks -> merged -----
 
 
-def _sendable(value):
-    return isinstance(value, str) and not re.search(r"[\0\ud800-\udfff]", value)
-
-
-def _branch(ref):
-    # Git excludes ASCII controls and spaces, but takes Unicode, including joiners.
-    return (_sendable(ref) and ref.strip() and ref != "HEAD" and not ref.startswith("-")
-            and not ref.endswith(".") and ".." not in ref and "@{" not in ref
-            and not re.search(r"[\x00-\x20\x7f~^:?*\\[]", ref)
-            and all(part and not part.startswith(".") and not part.endswith(".lock")
-                    for part in ref.split("/")))
-
-
-def _matches_source(url, origin, target, source, current, *, revert):
-    def endpoint(web, *, checkout=False):
-        # remote_key ignores ports across Git transports. Two HTTPS ports can serve different repos.
-        host = web.netloc.rsplit("@", 1)[-1] if checkout else web.netloc
-        if not re.fullmatch(r"[\w.-]+(?::[0-9]+)?", host, re.ASCII) or web.port == 0:
-            raise ValueError
-        return web.hostname, web.port or 443
-
-    def pull(address):
-        if not _sendable(address) or not PR_URL.fullmatch(address.removesuffix("/")):
-            raise ValueError
-        _, owner, name, number = pr_parts(address)
-        return endpoint(urlsplit(address)), f"{owner}/{name}".lower(), number
-
-    def identity(repo):
-        name, clone = repo["full_name"], repo["clone_url"]
-        if (not isinstance(name, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", name, re.ASCII)
-                or any(part in (".", "..") for part in name.split("/"))
-                or not _sendable(clone)):
-            raise ValueError
-        # GitHub ignores case. Two bare origins on disk can share the entire owner/name.
-        if clone.startswith("/"):
-            if not clone.rstrip("/").removesuffix(".git").lower().endswith(f"/{name.lower()}"):
-                raise ValueError
-            return name.lower(), clone
-        web = urlsplit(clone)
-        if endpoint(web) != server or clone.lower() != f"https://{web.netloc}/{name}.git".lower():
-            raise ValueError
-        return name.lower(), remote_key(clone)
-
-    try:
-        server, slug, number = pull(url)
-        if "html_url" in current and pull(current["html_url"]) != (server, slug, number):
-            return False
-        if not _sendable(origin):
-            return False
-        # A relative path can itself spell the normalized host/owner/name.
-        if not origin.startswith("/"):
-            if not re.fullmatch(r"(?:https://|ssh://|[^/:\s]+:(?!//))[^\s?#]+", origin):
-                return False
-            remote = urlsplit(origin)
-            if remote.port == 0 or (remote.scheme == "https" and endpoint(remote, checkout=True) != server):
-                return False
-        ours = gitcall.owner_name(origin), origin if origin.startswith("/") else remote_key(origin)
-        base, head = current["base"], current["head"]
-        if ours[0] != slug or identity(base["repo"]) != ours:
-            return False
-        if not _branch(target) or base["ref"] != target:
-            return False
-        if isinstance(source, str):
-            ref, expected = source, ours
-        else:
-            ref, expected = source["ref"], identity(source["repo"])
-        if not _branch(ref) or head["ref"] != ref:
-            return False
-        fork = expected[0] != ours[0]
-        if fork:
-            # A fork can share the target's branch name, and may since have been deleted.
-            return revert and (current["state"] == "closed" if head["repo"] is None
-                               else identity(head["repo"]) == expected)
-        return ref != target and expected == ours and identity(head["repo"]) == ours
-    except (KeyError, TypeError, ValueError):    # missing fields, wrong JSON shapes, bad URLs or UTF-8
-        return False
-
-
 def landed(url, origin, sha, target, source, current, *, revert):
     """Does this REST reply confirm the delivery for adding revert instructions or deleting
     the branch? A reviewed source pins both the branch and its repository before the merge."""
@@ -664,8 +587,88 @@ def landed(url, origin, sha, target, source, current, *, revert):
                 or current["merged"] is not True or not commit(merge) or not commit(sha) or len(merge) != len(sha)
                 or current["head"]["sha"] != sha):
             return False
-        return not revert or current["body"] is None or _sendable(current["body"])
+        return not revert or current["body"] is None or sendable(current["body"])
     except (KeyError, TypeError, ValueError):
+        return False
+
+
+def sendable(value):
+    return isinstance(value, str) and not re.search(r"[\0\ud800-\udfff]", value)
+
+
+def _head_ref(ref):
+    # Git excludes ASCII controls and spaces, but takes Unicode, including joiners.
+    return (sendable(ref) and not ref.endswith(".") and ".." not in ref and "@{" not in ref
+            and not re.search(r"[\x00-\x20\x7f~^:?*\\[]", ref)
+            and all(part and not part.startswith(".") and not part.endswith(".lock")
+                    for part in ref.split("/")))
+
+
+def _matches_source(url, origin, target, source, current, *, revert):
+    def branch(ref):
+        return _head_ref(ref) and ref.strip() and ref != "HEAD" and not ref.startswith("-")
+
+    def endpoint(web, *, checkout=False):
+        # remote_key ignores ports across Git transports. Two HTTPS ports can serve different repos.
+        host = web.netloc.rsplit("@", 1)[-1] if checkout else web.netloc
+        if not re.fullmatch(r"[\w.-]+(?::[0-9]+)?", host, re.ASCII) or web.port == 0:
+            raise ValueError
+        return web.hostname, web.port or 443
+
+    def pull(address):
+        if not sendable(address) or not PR_URL.fullmatch(address.removesuffix("/")):
+            raise ValueError
+        _, owner, name, number = pr_parts(address)
+        return endpoint(urlsplit(address)), f"{owner}/{name}".lower(), number
+
+    def identity(repo):
+        name, clone = repo["full_name"], repo["clone_url"]
+        if (not isinstance(name, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", name, re.ASCII)
+                or any(part in (".", "..") for part in name.split("/"))
+                or not sendable(clone)):
+            raise ValueError
+        # GitHub ignores case. Two bare origins on disk can share the entire owner/name.
+        if clone.startswith("/"):
+            if not clone.rstrip("/").removesuffix(".git").lower().endswith(f"/{name.lower()}"):
+                raise ValueError
+            return name.lower(), clone
+        web = urlsplit(clone)
+        if endpoint(web) != server or clone.lower() != f"https://{web.netloc}/{name}.git".lower():
+            raise ValueError
+        return name.lower(), remote_key(clone)
+
+    try:
+        server, slug, number = pull(url)
+        if "html_url" in current and pull(current["html_url"]) != (server, slug, number):
+            return False
+        if not sendable(origin):
+            return False
+        # A relative path can itself spell the normalized host/owner/name.
+        if not origin.startswith("/"):
+            if not re.fullmatch(r"(?:https://|ssh://|[^/:\s]+:(?!//))[^\s?#]+", origin):
+                return False
+            remote = urlsplit(origin)
+            if remote.port == 0 or (remote.scheme == "https" and endpoint(remote, checkout=True) != server):
+                return False
+        ours = gitcall.owner_name(origin), origin if origin.startswith("/") else remote_key(origin)
+        base, head = current["base"], current["head"]
+        if ours[0] != slug or identity(base["repo"]) != ours:
+            return False
+        if not branch(target) or base["ref"] != target:
+            return False
+        if isinstance(source, str):
+            ref, expected = source, ours
+        else:
+            ref, expected = source["ref"], identity(source["repo"])
+        if not branch(ref) or head["ref"] != ref:
+            return False
+        fork = expected[0] != ours[0]
+        if fork:
+            # A fork can share the target's branch name, and may since have been deleted.
+            return revert and (current["state"] == "closed" if head["repo"] is None
+                               else identity(head["repo"]) == expected)
+        return ref != target and expected == ours and identity(head["repo"]) == ours
+    except (KeyError, TypeError, ValueError):    # missing fields, wrong JSON shapes, bad URLs or UTF-8
         return False
 
 
@@ -674,30 +677,44 @@ def delivery_source(state):
     if state.get("delivery_conflict"):
         return None
     if not state.get("review_pr"):
-        return state.get("branch") if _branch(state.get("branch")) else None
+        return state.get("branch") if _head_ref(state.get("branch")) else None
     source = state.get("delivery_source")
-    if isinstance(source, dict) and _branch(source.get("ref")) and isinstance(source.get("repo"), dict):
-        if all(_sendable(source["repo"].get(key)) for key in ("full_name", "clone_url")):
-            return source
+    if isinstance(source, dict) and _head_ref(source.get("ref")) and isinstance(source.get("repo"), dict):
+        return source
 
 
-def _observe_source(lp, url, current):
-    state = lp.state
-    if state.get("delivery_conflict"):
+def _pin_origin(lp):
+    if "delivery_origin" in lp.state:
         return
     try:
         origin = gitcall.git(lp.wt, "remote", "get-url", "origin")
+        # Never put checkout credentials on the receipt.
+        if not origin.startswith("/"):
+            origin = re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
+            if "?" in origin or "#" in origin:
+                origin = None
     except (config.Error, OSError):
         origin = None
-    pinned = state.get("delivery_sha")
-    source = delivery_source(state) if pinned else current["head"]
-    if not _matches_source(url, origin, lp.target.removeprefix("origin/"), source, current, revert=True):
-        state["delivery_conflict"] = True
-        if pinned:      # the first observation is written with the intended head
+    lp.state["delivery_origin"] = origin
+    if not origin:
+        lp.state["delivery_conflict"] = True
+
+
+def source_conflict(state, current):
+    if not state.get("delivery_sha") or state.get("delivery_conflict"):
+        return False
+    url = state.get("pr") or state.get("review_pr") or ""
+    origin = state.get("delivery_origin", url.partition("/pull/")[0])
+    target = (state.get("target") or state["base"]).removeprefix("origin/")
+    return not _matches_source(url, origin, target, delivery_source(state), current, revert=True)
+
+
+def observe_delivery(lp):
+    def observe(current):
+        if source_conflict(lp.state, current):
+            lp.state["delivery_conflict"] = True
             lp.write()
-    elif not pinned:
-        state["delivery_source"] = {"ref": source["ref"], "repo": {
-            key: source["repo"][key] for key in ("full_name", "clone_url")}}
+    return observe
 
 
 def merged(lp, url, method, current=None):
@@ -794,7 +811,7 @@ def merged_anyway(lp, url, upstream, rc, out, current=None):
     """
     if current is None:
         try:
-            current = pr_head(lp.run_dir, url, delivery=lp)
+            current = pr_head(lp.run_dir, url, observe=observe_delivery(lp))
         except gitcall.Stopped:
             raise
         except config.Error:
@@ -867,7 +884,7 @@ def do_merge(lp, url, upstream):
             if frc != 0:
                 return roundloop.note(lp, f"git fetch origin failed: {fetched[-400:]}", failed=True)
             try:
-                current = pr_head(lp.run_dir, url, delivery=lp)
+                current = pr_head(lp.run_dir, url, observe=observe_delivery(lp))
             except gitcall.Stopped:
                 raise
             except config.Error as exc:
@@ -1314,7 +1331,7 @@ def merge_own_pr(lp, url):
     upstream = lp.target if lp.target.startswith("origin/") else f"origin/{lp.target}"
 
     def deliver():
-        current = pr_head(lp.run_dir, url, delivery=lp)
+        current = pr_head(lp.run_dir, url, observe=observe_delivery(lp))
         remote = current["head"]
         expected = own_pr_heads(lp.state)
         ours = (remote["sha"] in expected
@@ -1333,7 +1350,11 @@ def merge_own_pr(lp, url):
         pinned = gitcall.git(lp.wt, "rev-parse", "HEAD")
         # Keep the intended push before calling Git: a killed push may have gone through.
         if not lp.state.get("delivery_sha"):
-            _observe_source(lp, url, current)
+            _pin_origin(lp)
+            if _matches_source(url, lp.state["delivery_origin"], upstream.removeprefix("origin/"),
+                               remote, current, revert=True):
+                lp.state["delivery_source"] = {"ref": remote["ref"], "repo": {
+                    key: remote["repo"][key] for key in ("full_name", "clone_url")}}
         lp.state["delivery_sha"] = pinned
         lp.write()
         if remote["sha"] != pinned:
@@ -1345,7 +1366,7 @@ def merge_own_pr(lp, url):
     return join_line(lp, upstream, deliver)
 
 
-def pr_head(cwd, url, *, delivery=None):
+def pr_head(cwd, url, *, observe=None):
     """The pull request as GitHub describes it now, its head named, or an error: what a push
     to its branch and a merge of it stand on.
 
@@ -1355,19 +1376,17 @@ def pr_head(cwd, url, *, delivery=None):
     may have moved or gone since."""
     api, owner, repo, number = pr_parts(url)
     current, why = gh_json(cwd, *api, f"repos/{owner}/{repo}/pulls/{number}")
-    if (delivery and delivery.state.get("delivery_sha") and isinstance(current, dict)
-            and current.get("state") == "open"):
+    if observe and isinstance(current, dict) and current.get("state") == "open":
         # Even a failed ls-remote can follow a contradictory GitHub answer.
-        _observe_source(delivery, url, current)
+        observe(current)
     head = current.get("head") if isinstance(current, dict) else None
     if not isinstance(head, dict) or not head.get("sha"):
         raise config.Error(f"cannot read the PR: {why}")
     if current.get("state") == "open":
         branch, source = _pr_branch(head)
-        if not source:
-            raise config.Error("cannot read the PR head from git: GitHub names no head repository")
         ref = f"refs/heads/{branch}"
-        _, head["sha"], out = remote_tip(cwd, source, ref)
+        _, head["sha"], out = (remote_tip(cwd, source, ref) if source
+                               else (1, None, "GitHub names no head repository"))
         if not head["sha"]:
             raise config.Error(f"cannot read the PR head from git: {out[-400:] or f'no {ref}'}")
     return current
@@ -1384,9 +1403,9 @@ def remote_tip(cwd, source, ref):
 def _pr_branch(remote):
     branch, repo = remote.get("ref"), remote.get("repo")
     source = repo.get("clone_url") if isinstance(repo, dict) else None
-    if not _branch(branch):
+    if not _head_ref(branch):
         raise config.Error("invalid PR head ref")
-    return branch, source if _sendable(source) else None
+    return branch, source if sendable(source) else None
 
 
 def push_pr_branch(lp, remote, lease):

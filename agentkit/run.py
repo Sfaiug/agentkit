@@ -27,7 +27,7 @@ from . import (box, command_help, config, gate, gc, gitcall, history, host, job 
                land as landing, orch, plan, record as run_record, status, stop, task as taskfile,
                transitions, turns, usage, versions, waiter, watch, worker, worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
-    finish_blocked, join_line, land, merge, merge_own_pr, own_pr_heads, pr_head,
+    finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
     push_pr_branch, release_line)
 from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
     push, require_review_pass, rights, wait_checks)
@@ -1829,7 +1829,7 @@ def cmd_merge(argv):
     lp.step("merge")
     try:
         # A run whose push was rejected has no PR to check; there is a whole delivery to retry.
-        info = pr_view(state["pr"], delivery=lp) if state.get("pr") else None
+        info = pr_view(state["pr"], observe=observe_delivery(lp)) if state.get("pr") else None
         if info is not None:
             if info.get("headRefOid") != head or info.get("baseRefName") != lp.target.removeprefix("origin/"):
                 note(lp, "PR head or target changed since PASS; a new run is required", failed=True)
@@ -2413,13 +2413,13 @@ def follow_run(run_dir, cfg, offset=0):
 # --- a PR reviewed alone: the reviewer only ------------------------------------
 
 
-def pr_view(url, *, delivery=None):
+def pr_view(url, *, observe=None):
     """The PR as GitHub describes it, its state, base and head as one `pr_head` read gives them:
     a state from another read beside that head could name a merge of a commit that never merged."""
     data, why = gh_json(config.RUNS, "pr", "view", url, "--json", "number,title,body,author,url,isDraft")
     if not isinstance(data, dict):
         raise config.Error(f"gh pr view {url} failed: {why}")
-    author, current = data.get("author") or {}, pr_head(config.RUNS, url, delivery=delivery)
+    author, current = data.get("author") or {}, pr_head(config.RUNS, url, observe=observe)
     data.update(author=author.get("login") or "?", headRefOid=current["head"]["sha"],
                 baseRefName=(current.get("base") or {}).get("ref"),
                 state="MERGED" if current.get("merged") else (current.get("state") or "?").upper())
@@ -2836,7 +2836,7 @@ def review_pr(cfg, run_dir, url, opts, log):
             state.update(state="running", **run_record.process_owner(), error=None, finished_at=None)
             run_record.save_state(run_dir, state)
             lp = pr_loop(cfg, run_dir, state, opts, log)
-            state = settle_pr_round(lp, url, pr_view(url, delivery=lp))
+            state = settle_pr_round(lp, url, pr_view(url, observe=observe_delivery(lp)))
         else:
             state = review_pr_round(cfg, run_dir, url, opts, log)
         if not state.get("own_pr_wait"):
@@ -2984,10 +2984,9 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         # Kept through post failures and cleared only when this verdict is settled.
         state["own_pr_round_pending"] = rnd
     state.pop("own_pr_wait", None)       # this head is checked out and recorded
-    state.pop("delivery_sha", None)      # a push an earlier round meant to make proves nothing here
-    state.pop("delivery_source", None)
-    state.pop("delivery_conflict", None)
-    state.pop("review", None)            # nor does its review: this head's comes with this round
+    # A previous round's intended push and review prove nothing about this head.
+    for key in ("delivery_sha", "delivery_origin", "delivery_source", "delivery_conflict", "review"):
+        state.pop(key, None)
     run_record.save_state(run_dir, state)
     join_session_project(session_at_launch)     # a review is a launch too, and votes
     history_start(state, log)
