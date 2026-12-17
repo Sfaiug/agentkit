@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
@@ -416,22 +417,47 @@ def fails(tree, cmd, env):
     bin_dir = tree.parent / "node_modules" / ".bin"
     if bin_dir.is_dir():
         env = {**env, "PATH": os.pathsep.join([env.get("PATH", os.defpath), str(bin_dir)])}
-    proc = subprocess.Popen(["bash", "-c", cmd], cwd=tree, env=env, text=True,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT, start_new_session=True)
+    proc = None
+
+    def spawn():
+        nonlocal proc
+        proc = subprocess.Popen(["bash", "-c", cmd], cwd=tree, env=env, text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+
+    def stop():
+        nonlocal proc
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            proc = None
+
+    interrupted = None
     try:
-        proc.wait(timeout=CHECK_LIMIT)
+        with ThreadPoolExecutor(1) as pool:
+            # submit can queue work before registering the new thread for shutdown.
+            pool.submit(lambda: None).result()
+            # Queue cleanup behind any interrupted spawn. Python runs signal handlers
+            # on the main thread, so another Ctrl-C cannot split the worker's kill and wait.
+            while True:
+                try:
+                    pool.submit(stop if interrupted else spawn).result()
+                    break
+                except (KeyboardInterrupt, SystemExit) as exc:
+                    interrupted = interrupted or exc
+        if interrupted is None:
+            proc.wait(timeout=CHECK_LIMIT)
+            return proc.returncode != 0
     except subprocess.TimeoutExpired:
         raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
                            "an unfinished check proves nothing") from None
     finally:
-        # No child may outlive the checkout, including after an interruption.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
-    return proc.returncode != 0
+        stop()
+        if interrupted is not None:
+            raise interrupted
 
 
 @contextmanager
