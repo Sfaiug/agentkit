@@ -50,13 +50,14 @@ def supervise(command, deadline, env):
     shell = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL, env=env)
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
     while True:
+        # ECHILD proves the list was already empty at this poll, even if reporting stalls.
+        checked_at = time.monotonic()
         try:
             pid, status_code = os.waitpid(shell.pid if shell.returncode is None else -1, WAIT_FLAGS)
         except ChildProcessError:
             if shell.returncode is None:
                 raise
-            # A writer can exit past the deadline before we get scheduled to stop it.
-            return {"returncode": shell.returncode, "timed_out": time.monotonic() >= deadline}
+            return {"returncode": shell.returncode, "timed_out": checked_at >= deadline}
         if pid:
             if shell.returncode is None:
                 shell.returncode = os.waitstatus_to_exitcode(status_code)

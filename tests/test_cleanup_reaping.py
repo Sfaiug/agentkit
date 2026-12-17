@@ -60,14 +60,14 @@ class CleanupReaping(unittest.TestCase):
         self.addCleanup(self.service.wait)
         self.addCleanup(self.service.stdin.close)
 
-    def start(self, command, budget=30, env=b"LANG=C\0LC_CTYPE=C\0VALUE=a=\xff\0"):
+    def start(self, command, budget=30, env=b"LANG=C\0LC_CTYPE=C\0VALUE=a=\xff\0", python=()):
         self.report, write = os.pipe()
         self.addCleanup(os.close, self.report)
         self.log = self.root / "log"
         self.deadline = time.monotonic() + budget
         with os.fdopen(write, "wb"), self.log.open("wb") as log:
             self.proc = subprocess.Popen(
-                [sys.executable, RUNNER, command.replace("@fd", str(write)),
+                [sys.executable, *python, RUNNER, command.replace("@fd", str(write)),
                  str(self.deadline), str(write)],
                 cwd=self.root, pass_fds=(write,), preexec_fn=inherited_signals,
                 stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
@@ -123,6 +123,23 @@ class CleanupReaping(unittest.TestCase):
         self.proc.send_signal(signal.SIGCONT)
         self.result(0, timed_out=True)
         self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+
+    def test_delay_after_reaping_proof_is_not_a_timeout(self):
+        delay = """
+import os, runpy, sys, time
+waitpid = os.waitpid
+def wait(*args):
+    try:
+        return waitpid(*args)
+    except ChildProcessError:
+        time.monotonic = lambda: float('inf')
+        raise
+os.waitpid = wait
+runpy.run_path(sys.argv.pop(1), run_name='__main__')
+"""
+        self.start("setsid bash -c 'echo done > finished' & exit 0", python=("-c", delay))
+        self.result(0)
+        self.assertEqual((self.root / "finished").read_text(), "done\n")
 
     def test_shell_itself_times_out(self):
         self.start("bash -c 'echo $$ $PPID > ready; read line < release' & wait", 2)
