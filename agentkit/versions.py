@@ -350,6 +350,14 @@ def repair(*paths):
                                                      if (path / ".git").is_file()))[0] == 0
 
 
+def _busy(path, held):
+    """Whether `path` resolves to a held location, failing closed if resolution fails."""
+    try:
+        return retention.busy(path.resolve(), held)
+    except (OSError, RuntimeError):
+        return True
+
+
 def tidy(live):
     """Each version under `VERSIONS` no process uses or move keeps (`kept`), and that holds
     nothing git finds changed or added in it, gone.  Each worktree's record of where it is is put
@@ -368,12 +376,17 @@ def _tidy(live):
     if not repair(live, *found):
         return      # a record still crossed would have git remove the live one's
     held, keep = gc.tmp_processes()[0], kept()
+    if held is None:
+        return      # unknown process use keeps every version; skip every git status
     for path in found:
+        if path == keep or _busy(path, held):
+            continue    # skip git status for a version this pass cannot remove
         code, changes = git(path, "--no-optional-locks", "status", "--porcelain")
         # a checkout cut off part way lists only what it never wrote: nobody's work; a status
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
-        if not changed and path != keep and not retention.busy(path.resolve(), held):
+        # re-resolve after status: a link can change to a held path while git runs
+        if not changed and path != keep and not _busy(path, held):
             remove(path)
 
 
