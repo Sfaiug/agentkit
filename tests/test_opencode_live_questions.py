@@ -171,20 +171,49 @@ class OpencodeLiveQuestions(Sandbox):
         self.write_hook("UserPromptSubmit")
         self.write_db(OPEN)
         finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
-        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        self.assertEqual(self.look(CLIPPED, advance=5)["word"], "needs you")
         quoted = finished.replace("or subscribe", "Use esc interrupt to stop an in-flight turn, or subscribe")
         self.assertNotEqual(quoted, finished)
         renamed = PROMPT.replace("fixture-workspace", "esc interrupt repro")
         self.assertNotEqual(renamed, PROMPT)
         for composer in (finished, quoted, PROMPT, renamed, QUOTED_DRAFT):
             for pane in (composer, "", "  "):
-                self.assertEqual(self.look(pane)["word"], "working")
+                self.assertEqual((self.look(pane)["word"], watch.seat_read(SEAT)["hooked"]), ("needs you", "working"))
             self.assertEqual(watch.screen_state("opencode", composer)[0], "at_prompt")
-            self.assertEqual(self.card_pass(), [])
+            self.assertEqual(self.card_pass(), [CARD])
             self.assertEqual(config.session_record(SEAT)["conversation"], SESSION)
             self.assertEqual(receipt.read_text(), SESSION)
-            self.assertEqual(self.look(CLIPPED)["word"], "needs you")
-        self.assertEqual(self.look(QUOTED_DRAFT + CLIPPED)["word"], "needs you")
+            self.assertEqual((self.look(CLIPPED)["word"], watch.seat_read(SEAT)["state"]), ("needs you", "asking"))
+        self.assertEqual((self.look(QUOTED_DRAFT + CLIPPED)["word"], watch.seat_read(SEAT)["state"]), ("needs you", "asking"))
+
+    def test_legacy_tab_question(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
+        state = lambda: watch.session_state(SEAT, now=self.now, session={"name": SEAT, "attached": False}, cfg=self.cfg, auth_out={}, gh_out={}, token_out={})
+        card = lambda: opencode.card(config.session_record(SEAT), self.root, SESSION)
+        put = lambda p, ms=10_005_000: self.write_db([(SESSION, "user", ms - 500, {"text": "Pick."}, ()), (SESSION, "assistant", ms, {"content": []}, (p,))])
+        done = tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]})
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        put(done)
+        self.assertEqual((card(), self.look(CLIPPED)["word"], self.card_pass()), (None, "working", []))
+        self.write_db(OPEN)
+        self.assertEqual(card()["question_ids"], [json.dumps(["sqlite", SESSION, "call_acme"])])
+        first = self.look(CLIPPED, attached=True)
+        self.assertEqual((first["word"], first["reason"], self.card_pass(attached=True, advance=notify.CARD_WAIT + 5),
+                          self.card_pass(attached=False, advance=1), self.card_pass(attached=False)),
+                         ("needs you", "Which color?", [], [], [CARD]))
+        for pane in (finished, "", CLIPPED):
+            got = self.look(pane, looked=pane == finished)
+            self.assertEqual((got["word"], got["reason"], got["since"], self.card_pass()), ("needs you", "Which color?", first["since"], [CARD]))
+        # Closure on completion while away; parts without a nonempty string id get no handle.
+        self.assertEqual(self.look(finished, looked=True)["word"], "needs you")
+        put(done)
+        self.assertEqual((card(), state()["word"], self.card_pass(), self.look(finished)["word"]), (None, "working", [CARD], "working"))
+        t_ms = int((self.now + 1) * 1000)
+        for bad in ({}, {"id": ""}, {"id": 7}):
+            put({k: v for k, v in tool_part("running", t_ms, "No id?").items() if k != "id"} | bad, t_ms)
+            self.assertNotIn("question_ids", card())
+            self.assertEqual((self.look(CLIPPED)["word"], self.look(finished)["word"], self.card_pass()), ("needs you", "working", [CARD]))
 
     def test_answerable_across_tabs(self):
         opencode.launched(SEAT, self.root, SESSION)
