@@ -4275,8 +4275,15 @@ def _model_keyed(places, here, column):
     return (at if len(mine) >= 4 else 0, len(mine) - 1) if len(mine) in (2, 5) else at
 
 
+def _model_status(line, last, status, room):
+    """Two spaces past both the text and the last cell a press can act on."""
+    shown = line.rstrip()
+    after = shown + " " * max(2, last + 2 - terminal.cells(shown)) + status
+    return after if terminal.cells(after) <= room else None
+
+
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
-                rows=CONFIG_ROWS, shows=None, room=None):
+                rows=CONFIG_ROWS, shows=None, room=None, in_use=None):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
@@ -4301,7 +4308,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     each role folds onto a line of its own under the label, its head before it instead of over it.
     `scope`, whom the marks are for -- NEW_SEATS or a seat's name, None in a window of its own
     -- is the For line over the headings, and a seat's efforts are its record's
-    (config.at_efforts).
+    (config.at_efforts).  `in_use` records the running status by model row and line within it,
+    so it follows the row even when meters scroll with the page.
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4381,6 +4389,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     for harness in dict.fromkeys(models[name]["harness"] for name in names):
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
+            row = ("model", name)
             texts = orch.role_texts(selected, name, marks) if selected else ()
             spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
@@ -4400,7 +4409,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     first += width[number]
                     continue
                 text = texts[number] if number < 3 else efforts[name, number]
-                keyed = at == ("model", name) and number == column
+                keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
                 if number >= 3:   # an effort is its cells and then its word, the keys' lit whole
@@ -4413,8 +4422,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                          text + " " * (width[number] - terminal.cells(text)))
                 if number < 3 and moves is not None:
                     moves.append((len(lines) + len(parts), ("mark", name, number), text,
-                                  motion.toggled(text, width[number], kind,
-                                                 at == ("model", name), first)))
+                                  motion.toggled(text, width[number], kind, at == row, first)))
                 # a mark is its whole column, an effort its own text: only cells a press acts on
                 last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
                 if cell_acts(cfg, selected, selected, name, number, levels=levels[name]):
@@ -4422,8 +4430,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
                                   efforts[name, number],
-                                  _effort_moves(levels[name], efforts[name, number], kind,
-                                                at == ("model", name),
+                                  _effort_moves(levels[name], efforts[name, number], kind, at == row,
                                                 first + terminal.cells(leads[name, number]),
                                                 first if leads[name, number] and not spent
                                                 else None)))
@@ -4433,23 +4440,25 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
             # cells past the row's last cell as each column sits past the one before, or below
             # as a non-celled line of the row when the row is too wide
             said, beneath = "", []
-            if texts and texts[0] == marks[4] and name == selected["orchestrator"]:
+            running = texts and texts[0] == marks[4] and name == selected["orchestrator"]
+            if running:
                 said = "in use"
             elif texts and spent and name == selected.get("back_to") != selected["orchestrator"]:
                 when = back_at(spent.get("resets_at"))
                 said = "out of usage" + (f" · back {when}" if when else "")
             if said:
-                shown = line.rstrip()
-                after = (shown + " " * max(2, last + 2 - terminal.cells(shown))
-                         + terminal.styled(said, "dim"))
-                if terminal.cells(after) <= room:
+                status = terminal.styled(said, "dim")
+                if after := _model_status(line, last, status, room):
                     line = after
-                elif 4 + terminal.cells(said) <= room:
-                    beneath = [("    " + terminal.styled(said, "dim"), [])]
+                elif 4 + terminal.cells(status) <= room:
+                    beneath = [("    " + status, [])]
+                if running and in_use is not None and (after or beneath):
+                    in_use[row] = (len(parts) + len(beneath),
+                                   terminal.bright(status) if at == row else status)
             for number, (part, cells) in enumerate([*parts, (line, cells), *beneath]):
-                places[len(lines)] = (("model", name), cells)
+                places[len(lines)] = (row, cells)
                 lines.append(terminal.highlight(part.rstrip(), number == 0, band=False)
-                             if at == ("model", name) else part.rstrip())
+                             if at == row else part.rstrip())
     if not rows:
         return lines, places
     lines.append("")
@@ -4903,7 +4912,8 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False, enter_identity=None):
+               room_keys=None, flash=None, wake=None, ticks=False, enter_identity=None,
+               decorate=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4933,7 +4943,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.  A `flash` row blinks once drawn (`blink`,
-    `held_cells`), the read then ending None so it is drawn again.
+    `held_cells`), the read then ending None so it is drawn again.  `decorate` may change the
+    displayed text given the lines and their places once the page is known.
     """
     # the key line the room is sized by, one a hover does not change, so hover never scrolls
     # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
@@ -4949,9 +4960,12 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     shown, first = body[top:top + room], 3 + len(over)     # the screen row of the page's first
     if began is not None and clock is None:
         clock = motion.Clock()
-    spots = terminal.frame(title, [*over, *shown, *under, *said], keys, first=lead,
-        enter_identity=enter_identity,
-        places={**(over_places or {}), **page_places(places, top, room, len(over))},
+    lines = [*over, *shown, *under, *said]
+    visible = page_places(places, top, room, len(over))
+    if decorate:
+        decorate(lines, visible)
+    spots = terminal.frame(title, lines, keys, first=lead,
+        enter_identity=enter_identity, places={**(over_places or {}), **visible},
         drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
                                              else first + line - top
                                              if top <= line < top + room else
@@ -5127,9 +5141,24 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 enter="open" if opens(here) else "start" if born else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
+        in_use = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under, shows=shows,
-                                   room=drawn_room)
+                                   room=drawn_room, in_use=in_use)
+
+        def keep_in_use(lines, visible):
+            # The status is on the model's last line. Try earlier visible lines only if needed.
+            for index, (row, cells, part) in reversed(visible.items()):
+                if row not in in_use:
+                    continue
+                status_line, status = in_use[row]
+                if part == status_line:
+                    return
+                last = max((end for _, end, _ in cells), default=0)
+                if after := _model_status(lines[index], last, status, drawn_room):
+                    lines[index] = after
+                    return
+
         # agentkit's build, read under the page so every page shows it, and what was said under it
         version_line = f"Version {version or '?'}"
         shown_note = (note.fit(terminal.layout_width() - 2,
@@ -5153,6 +5182,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                                             over_places=meters,
                                             keyed=keyed,
                                             room_keys=room_keys,
+                                            decorate=keep_in_use if in_use else None,
                                             wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
