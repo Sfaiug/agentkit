@@ -8,12 +8,13 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import apply_panel, menu, terminal
+from agentkit import apply_panel, menu, session_rosters, terminal
+from test_session_rosters import make_cfg
 
 
 TARGETS = [("role", "orchestrator"), ("role", "executor"), ("role", "reviewer"), ("choose",)]
-SEATS = [f"acme-{i}" for i in range(16)]
 LONG = "fix-webhook-reconciliation-timeout-while-reloading-the-queue"
+SEATS = [f"acme-{i}" for i in range(15)] + [LONG]
 
 
 class ApplyPanel(unittest.TestCase):
@@ -29,10 +30,15 @@ class ApplyPanel(unittest.TestCase):
                     self.summary_and_status(width, utf8)
                     self.colour_keeps_the_same_places()
 
-    def draw(self, *args, **kwargs):
-        lines, places, targets, insert = apply_panel.render(*args, **kwargs)
+    def draw(self, roles, seats, checked, changes, expanded=False, **kwargs):
+        cfg = make_cfg()
+        records = dict.fromkeys(seats, cfg["defaults"])
+        with patch.object(session_rosters, "render", return_value=(["roster"], {}, [])):
+            lines, places, targets = apply_panel.render(
+                cfg, roles, records, checked, changes, expanded, labels={}, **kwargs)
+        if expanded:
+            self.assertEqual(lines.pop(-2), "roster")
         self.assertEqual(targets, TARGETS)
-        self.assertEqual(insert, len(lines) - 1)
         for line in lines:
             self.assertLessEqual(terminal.cells(line), terminal.width(), line)
             self.assertEqual(line, line.rstrip())
@@ -47,7 +53,7 @@ class ApplyPanel(unittest.TestCase):
         ticks = "    " + "   ".join(controls[:3])
         body = [title, ticks] if width == 40 else [title + ticks]
         body += [f"  {controls[-1]}  All 16 selected", "  13 of 16 sessions will change"]
-        args = {"executor"}, 16, SEATS, 13
+        args = {"executor"}, SEATS, SEATS, 13
         lines, places, targets = self.draw(*args)
         self.assertEqual(lines, body)
         spots = {}
@@ -93,7 +99,7 @@ class ApplyPanel(unittest.TestCase):
         ]
         for roles, checked, changes, summary, status in cases:
             for expanded in (False, True):
-                lines, places, _ = self.draw(roles, 16, checked, changes, expanded, width=width)
+                lines, places, _ = self.draw(roles, SEATS, checked, changes, expanded, width=width)
                 arrow = ("▸↓" if utf8 else ">v")[expanded]
                 disclosure = max(places)
                 label = f"{arrow} Choose sessions"
@@ -107,7 +113,7 @@ class ApplyPanel(unittest.TestCase):
                                   "# orch   . builds   # reviews", lines[disclosure - 1])
 
     def colour_keeps_the_same_places(self):
-        args = {"executor"}, 1, {"fix-api"}, 1
+        args = {"executor"}, {"fix-api"}, {"fix-api"}, 1
         plain, places, _ = self.draw(*args)
         self.assertIn("fix-api", plain[-2])
         with patch.object(terminal, "colour_depth", return_value=24):
