@@ -2,10 +2,28 @@
 
 import unittest
 from unicodedata import normalize
+from unittest.mock import patch
 from test_session_rosters import _spans, make_cfg, session_rosters, terminal
 
 
 class RosterLabels(unittest.TestCase):
+    def test_ascii_removed_orchestrator_headings(self):
+        cfg = make_cfg()
+        labels = session_rosters.model_labels(cfg)
+        seats = {}
+        with patch.object(terminal, "utf8", return_value=False):
+            for name, model in (("fix-api", "café"), ("fix-web", r"caf\xe9")):
+                seats[name] = {"orchestrator": model, "workers": ["astra"]}
+                for width in (40, 100):
+                    lines, places, targets = session_rosters.render(cfg, seats, seats, labels=labels, width=width)
+                    self.assertTrue("".join(lines).isascii())
+                    self.assertEqual(session_rosters.members(targets, ("model", model)), {name})
+                    for kind in ("group", "only"):
+                        captions = {terminal.plain(terminal.columns(lines[row], lo, hi))
+                                    for row, lo, hi, _, target in _spans(places) if target[0] == kind}
+                        self.assertEqual(len(captions), len(seats))
+                        self.assertTrue(all(r"caf\xe9" in caption for caption in captions))
+
     def test_group_and_only_buttons_name_their_own_alias(self):
         cfg = make_cfg()
         cfg["models"]["second"] = cfg["models"]["fable"]
