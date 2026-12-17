@@ -41,11 +41,8 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -272,6 +269,9 @@ def post(payload, files, message, receipt=None):
         result.update(status="blocked", error="webhook is not an http(s) URL")
         print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
         return 1
+    # Load the HTTP client only when a post goes out; short-lived commands pay none.
+    from http.client import HTTPException
+    import urllib.request
     body, ctype = json.dumps(payload).encode(), "application/json"
     target = url
     try:
@@ -339,6 +339,8 @@ def pinged(user_id):
 
 def retry_after(exc):
     """Discord's seconds, or HTTP's seconds/date header, bounded like our own backoff."""
+    from email.utils import parsedate_to_datetime
+    from http.client import HTTPException
     delay = 0
     value = exc.headers.get("Retry-After", "") if exc.headers else ""
     try:
@@ -1968,6 +1970,7 @@ def check():
         # failed check like any other, and the caller has to tell those two apart
         print("notify: fail (the configured webhook is not an http(s) URL)", file=sys.stderr)
         return 1
+    import urllib.request
     try:
         # inside the try: Request() itself rejects a URL urlopen would never reach, and that is
         # a failed check like any other, not a traceback

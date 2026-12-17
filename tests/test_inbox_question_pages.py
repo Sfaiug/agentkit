@@ -57,7 +57,7 @@ class InboxQuestionPages(unittest.TestCase):
         stack.enter_context(patch.object(orch, "find", return_value=seat))
         stack.enter_context(patch.object(watch, "seat_model", return_value=("claude", "anthropic")))
         stack.enter_context(patch.object(watch, "KEY_GAP", 0))
-        stack.enter_context(patch.object(notify.urllib.request, "urlopen", side_effect=self.post))
+        stack.enter_context(patch("urllib.request.urlopen", side_effect=self.post))
 
     def tmux(self, *args, **_kw):
         if args[0] == "send-keys":

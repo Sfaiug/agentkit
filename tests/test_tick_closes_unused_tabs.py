@@ -269,13 +269,61 @@ class V5AE(unittest.TestCase):
         # offline fixtures may forbid every urlopen call and still see none.
         with patch.object(watch, "gh_json", return_value=(None, "offline")), \
                 patch.object(watch.browser, "tidy") as tidy, \
-                patch.object(notify.urllib.request, "urlopen") as request:
+                patch("urllib.request.urlopen") as request:
             said = io.StringIO()
             with redirect_stdout(said):
                 self.assertEqual(watch.main([]), 0)
             self.assertIn("PR checks skipped", said.getvalue())
             self.assertEqual(tidy.call_count, 1)
             request.assert_not_called()
+
+    def test_v5ae_browser_defers_http_client_and_first_cdp_operations_work(self):
+        self.serve([page("A", "Alpha", "https://a.example/"),
+                    page("B", "Beta", "https://b.example/")])
+        env = {**os.environ, "HOME": str(self.root), "PYTHONPATH": str(REPO)}
+        # 1. First operation is cdp(), followed by close_tab(), 404, URLError and TimeoutError.
+        proc = subprocess.run([sys.executable, "-S", "-c", f"""
+import io, sys, urllib.error
+from contextlib import redirect_stdout
+from agentkit import browser
+HEAVY = ("urllib.request", "http.client", "ssl")
+assert not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules]
+browser.CDP = {self.fake.url!r}
+assert browser.cdp("/json/version")["Browser"] == "Fake Chromium/1.0"
+assert "urllib.request" in sys.modules
+browser.close_tab("A")
+try:
+    browser.close_tab("missing")
+    raise AssertionError("expected 404")
+except urllib.error.HTTPError as exc:
+    assert exc.code == 404
+from unittest.mock import patch
+for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
+    with patch("urllib.request.urlopen", side_effect=exc):
+        for call in (lambda: browser.cdp("/json/version"), lambda: browser.close_tab("B")):
+            try:
+                call()
+                raise AssertionError("expected failure")
+            except type(exc):
+                pass
+        out = io.StringIO()
+        with patch.object(browser, "unit_states", return_value=None), redirect_stdout(out):
+            assert browser.status([]) == 0
+        assert "unreachable" in out.getvalue()
+"""], cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # 2. First operation in a fresh interpreter can also be close_tab() directly.
+        proc = subprocess.run([sys.executable, "-S", "-c", f"""
+import sys
+from agentkit import browser
+HEAVY = ("urllib.request", "http.client", "ssl")
+assert not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules]
+browser.CDP = {self.fake.url!r}
+browser.close_tab("B")
+assert "urllib.request" in sys.modules
+"""], cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.fake.closed, ["A", "B"])
 
 
 if __name__ == "__main__":

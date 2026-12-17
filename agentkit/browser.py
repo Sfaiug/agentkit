@@ -37,7 +37,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 from . import command_help, config, harness
@@ -152,6 +151,8 @@ def unit_states():
 
 def cdp(path):
     """One CDP HTTP read.  Raises OSError/ValueError when the browser is not there."""
+    # Load urllib.request here so commands that never talk to CDP pay none of http.client/ssl.
+    import urllib.request
     with urllib.request.urlopen(CDP + path, timeout=CDP_TIMEOUT) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -192,6 +193,7 @@ def idle_word(seconds):
 
 def close_tab(target_id):
     """Close one tab through CDP's HTTP endpoint.  Raises when it does not close."""
+    import urllib.request
     with urllib.request.urlopen(CDP + "/json/close/" + target_id,
                                timeout=CDP_TIMEOUT) as response:
         response.read()
