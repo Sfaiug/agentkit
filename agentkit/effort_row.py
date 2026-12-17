@@ -1,5 +1,6 @@
-"""One model's effort checklist for one role: the lines `c` draws under that model, its name and
-role heading first, then every effort it may run that role at, each a square mark and its word.
+"""One model's efforts for one role on `c`: its closed cell (`cell`), and its open checklist, the
+lines drawn under that model, its name and role heading first, then every effort it may run that
+role at, each a square mark and its word (`render`).
 """
 
 from . import terminal
@@ -61,6 +62,24 @@ def render(name, role, offered, chosen, focus=None):
     return [terminal.highlight(text, band=False)
             if places.get(number, (None,))[0] == ("effort", focus) else text
             for number, text in enumerate([*lines, line])], places, targets
+
+
+def cell(offered, chosen, fallback, room):
+    """(text, cells): the closed cell of a model offering the efforts `offered`, in order, for a
+    role marked at the efforts `chosen`, or at `fallback` where none are, its words `room` cells
+    at most.  One effort is its word after its level (terminal.effort_cells); several are their
+    words in marked order, `high + xhigh`, and no level, as no one level is theirs; what does not
+    fit is their count, `2 efforts`, and no level.  A word is drawn as the checklist's (_label).
+    A click reads the same answer, so a press on a cell with no level is on its words."""
+    words = chosen or [fallback]
+    plain = not terminal.utf8()
+    text = " + ".join(_label(word, plain) for word in words)
+    if terminal.cells(text) > room:
+        return f"{len(words)} effort{'s' * (len(words) > 1)}", []
+    if len(words) > 1:
+        return text, []
+    return text, terminal.effort_cells(len(offered), offered.index(words[0]) + 1
+                                       if words[0] in offered else 0)
 
 
 def _label(word, plain):
