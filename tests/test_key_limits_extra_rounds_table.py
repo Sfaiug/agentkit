@@ -6,7 +6,6 @@ from fixtures.akbin import REAL_TMUX
 from test_key_limits_arrow_steps import KEY_LINE
 from test_key_limits_page import EXTRA_HEADING, NAMES, TASK_NOTE, flat
 from test_key_limits_rounds_table import TABLE, open_at, over
-from test_key_limits_size_table import unbarred
 
 
 def rows(screen):
@@ -19,15 +18,16 @@ def rows(screen):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ExtraRoundsTable(unittest.TestCase):
     def opened(self, review_rounds):
-        term = open_at(self, review_rounds)
+        term = open_at(self, review_rounds, size=(117, 40))
         term.keys("j", "j", "j")
         term.wait(f"› {NAMES[3]}")
         return term
 
     def test_only_rounds_four_and_five_show_as_one_and_two(self):
         term = self.opened(3)
-        # 2's `over  in all` leaves no room for the bars
-        table = unbarred([TABLE[0], "1" + TABLE[4][1:], "2" + TABLE[5][1:]])
+        # 5 of the 25 tasks that took extra rounds merged in round 1: 20% by either row
+        table = [TABLE[0], "1" + TABLE[4][1:].replace("36%", "20%"),
+                 "2" + TABLE[5][1:].replace("36%", "20%")]
         for marked in ((2,), (1, 2)):
             term.keys("Left")  # from two extra rounds to one, then off
             want = [line.split() for line in over(table, *marked)]

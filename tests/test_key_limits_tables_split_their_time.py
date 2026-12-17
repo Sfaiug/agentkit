@@ -22,19 +22,15 @@ class LimitsTablesSplitTheirTime(unittest.TestCase):
                 if rounds == 2:
                     reviews.append((name, 2, "medium"))
         home = paid_home(self, {}, runs, reviews, "fix-api-1-0")
-        # Both groups spent 75 hours across ten tasks live.
-        columns = ("  tasks     merged               building  reviewing  own tests  waiting"
-                   "         usage")
-        waited = ("          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    4.0 h"
-                  "  $0.55 · 1.2%")
-        reviewed = ("          20  50% 30–70  ───━━•━━───     1.0 h      4.0 h      0.5 h    2.0 h"
-                    "             -")
-        # the rescoping table's share merged in their first run leaves no room for the bars
+        # Both groups spent 75 hours across ten tasks live; each table's share column drops bars.
+        rounds = ["rounds  tasks     merged  merged by then  building  reviewing  own tests  waiting         usage",
+                  "1          20  50% 30–70             25%     2.0 h      1.0 h      0.5 h    4.0 h  $0.55 · 1.2%",
+                  "2          20  50% 30–70             50%     1.0 h      4.0 h      0.5 h    2.0 h             -"]
         issues = ["issues  tasks     merged  in first run  building  reviewing  own tests  waiting         usage",
                   "0          20  50% 30–70           50%     2.0 h      1.0 h      0.5 h    4.0 h  $0.55 · 1.2%",
                   "3          20  50% 30–70           50%     1.0 h      4.0 h      0.5 h    2.0 h             -"]
         for row, heading, table in [
-                ("Review rounds", ROUNDS, ["rounds" + columns, "1" + waited, "2" + reviewed]),
+                ("Review rounds", ROUNDS, rounds),
                 (RESCOPE, (f"{ISSUES} · last 30 days",), issues)]:
             with self.subTest(row=row):
                 opened(self, home, row).wait(drawn(table, heading))
