@@ -190,10 +190,11 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual([self.looked("three", three)[0] for _ in "ab"], ["needs you"] * 2)
         self.assertEqual(self.looked("worked-on")[0], "working")
         self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], ids)
-        pages = {name: pane for name, pane, _ in PAGES}
-        for name in ("second-105", "last-105", "second-56", "second-30", "last-30", "second-24",
-                     "last-24", "first-24"):
-            self.assertEqual([self.looked(name, pages[name])[0] for _ in "ab"] + [
+        # each page drawing a progress row, and a lone question's footer padded inside its ink
+        for name, pane, _ in [*PAGES[2:], ("padded", [*OPEN, f"\x1b[2m{HINT}  \x1b[0m "], "")]:
+            if "\x1b[" in pane[-1]:        # a styled capture draws the progress row faint
+                pane = [f"\x1b[2m{row}\x1b[0m" if row == "  2 of 3" else row for row in pane]
+            self.assertEqual([self.looked(name, pane)[0] for _ in "ab"] + [
                 self.looked("worked-on")[0]], ["needs you"] * 2 + ["working"], name)
         self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
 
