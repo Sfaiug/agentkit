@@ -341,6 +341,7 @@ Path.write_text = paused_write
         receipt = codex.prepare('acme-seat', self.cwd, 'acme-thread')
         old.send_signal(signal.SIGTERM)
         self.wait_for(lambda: Path(str(gate) + '.waiting').exists())
+        (home / 'fake-tui.json').unlink()
         proc, _, _ = self.start('acme-thread', receipt=receipt, ready=False)
         time.sleep(.3)
         self.assertEqual(json.loads((home / 'fake-server.json').read_text())['pid'], before)
@@ -354,6 +355,8 @@ Path.write_text = paused_write
             self.assertEqual(client.call('remoteControl/status/read')['status'], 'connected')
         finally:
             client.close()
+        # The replacement TUI publishes its receipt once its first turn's hooks have finished.
+        self.wait_for(lambda: (home / 'fake-tui.json').exists())
         self.stop(proc, home)
 
     def test_sigkill_wrapper_stops_server_and_tui(self):

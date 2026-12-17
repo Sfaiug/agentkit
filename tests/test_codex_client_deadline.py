@@ -117,6 +117,20 @@ class Deadline(unittest.TestCase):
             client.call("thread/read")
         self.assertEqual(self.sent, sent)
 
+    def test_expiry_while_setting_timeout_sends_nothing(self):
+        client = codex.Client(self.path, deadline=101)
+        sent = self.sent.copy()
+        settimeout = self.sock.settimeout
+
+        def delayed(seconds):
+            settimeout(seconds)
+            self.now = 101
+
+        with patch.object(self.sock, "settimeout", delayed), self.assertRaises(TimeoutError):
+            client.call("thread/read")
+        self.assertEqual(self.sent, sent)
+        self.assertEqual(self.sock.gettimeout(), 15)
+
     def test_late_decoded_reply_already_in_buffer(self):
         self.chunks = [READY + ANSWER]
         client = codex.Client(self.path, deadline=101)
@@ -144,6 +158,28 @@ class Deadline(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             client.call("thread/read")
         self.assertEqual([limit for _, limit in self.exchanges[-3:]], [15, 10, 5])
+
+    def test_expiry_after_receive_rejects_result(self):
+        client = codex.Client(self.path)
+        self.chunks.append(ANSWER)
+        receive = client.receive
+
+        def delayed():
+            message = receive()
+            self.now = 115
+            return message
+
+        with patch.object(client, "receive", delayed), self.assertRaises(TimeoutError):
+            client.call("thread/read")
+
+    def test_next_call_can_finish_a_frame_started_at_the_previous_deadline(self):
+        client = codex.Client(self.path)
+        self.chunks += [ANSWER[:3], ANSWER[3:], frame({"id": 3, "result": {"thread": "acme"}})]
+        self.tick = 7.5  # send and first read use the whole RPC budget
+        with self.assertRaises(TimeoutError):
+            client.call("thread/read")
+        self.tick = 0
+        self.assertEqual(client.call("thread/read"), {"thread": "acme"})
 
     def test_shorter_receive_timeout_preserves_partial_notification(self):
         self.sock.settimeout(1)

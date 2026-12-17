@@ -968,12 +968,14 @@ class Client:
         try:
             timeout = self.socket.gettimeout()
             self.socket.settimeout(15 if timeout is None else min(15, timeout))
-            self._exchange(self.socket.connect, path)
+            with self._exchange():
+                self.socket.connect(path)
             key = base64.b64encode(os.urandom(16)).decode()
             request = (f"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
                        "Sec-WebSocket-Version: 13\r\n\r\n").encode()
-            self._exchange(self.socket.sendall, request)
+            with self._exchange():
+                self.socket.sendall(request)
             while b"\r\n\r\n" not in self.buffer:
                 self.more()
                 if len(self.buffer) > 65536:
@@ -990,21 +992,23 @@ class Client:
             self.close()
             raise
 
-    def _exchange(self, operation, value):
+    @contextlib.contextmanager
+    def _exchange(self):
         timeout = self.socket.gettimeout()
         self.socket.settimeout(_remaining(self.deadline, timeout))
         try:
-            result = operation(value)
+            _remaining(self.deadline)
+            yield
         finally:
             self.socket.settimeout(timeout)
         _remaining(self.deadline)
-        return result
 
     def more(self):
-        chunk = self._exchange(self.socket.recv, 65536)
-        if not chunk:
-            raise config.Error("Codex app server closed its socket")
-        self.buffer += chunk
+        with self._exchange():
+            chunk = self.socket.recv(65536)
+            if not chunk:
+                raise config.Error("Codex app server closed its socket")
+            self.buffer += chunk
 
     def send(self, value, opcode=1):
         _remaining(self.deadline)
@@ -1013,7 +1017,8 @@ class Client:
         header = bytes([128 | opcode, 128 | size]) if size < 126 else (
             bytes([128 | opcode, 254]) + struct.pack("!H", size))
         frame = header + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data))
-        self._exchange(self.socket.sendall, frame)
+        with self._exchange():
+            self.socket.sendall(frame)
 
     def receive(self):
         """The next message.  Its bytes leave the buffer once it is whole, as a control frame's
@@ -1078,6 +1083,7 @@ class Client:
                 raise config.Error(error["message"])
             if "error" in message or not isinstance(message.get("result"), dict):
                 raise config.Error("Invalid Codex app server reply")
+            _remaining(self.deadline)
             return message["result"]
         finally:
             self.deadline = previous
