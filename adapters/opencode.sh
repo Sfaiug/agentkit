@@ -675,7 +675,12 @@ except (ValueError, RecursionError):
     local flags=(-q) ubody body rc call
     [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
     probe_call() {
-      curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/$call" \
+      local args=("${flags[@]}" -s -m 8)
+      # Let curl report transfer failures separately from the usage HTTP status.
+      if [ -z "$ACCOUNT" ] && [ "$call" = usage ]; then
+        args+=(--no-fail --no-fail-with-body)
+      fi
+      curl "${args[@]}" -w $'\n%{http_code}' "$API/tokenPlan/$call" \
         -H @<(printf '%s\n' "$1") 2>/dev/null | response_json curl
     }
     for call in usage detail; do
@@ -687,12 +692,11 @@ except (ValueError, RecursionError):
         body=$(probe_call "$1")
         rc=$?
       fi
-      # --fail-with-body exits 22 even for a completed HTTP refusal.
-      if [ "$call" = usage ] && [ "$body" = 403 ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 22 ]; }; then
+      [ "$rc" -eq 0 ] || body=000
+      if [ "$call" = usage ] && [ "$body" = 403 ]; then
         ubody=null
         continue
       fi
-      [ "$rc" -eq 0 ] || body=000
       case "$body" in
         000) note "console API unreachable from the provider key"; return ;;
         401|403) note "provider key refused (HTTP $body)"; return ;;

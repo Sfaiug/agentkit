@@ -1,7 +1,9 @@
 """A completed MiMo usage 403 still permits a plan reading in the same probe."""
 
 import json
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from test_opencode import FIXTURES, OpenCodeFixture
 
@@ -48,13 +50,47 @@ class DetailAfterRefusal(OpenCodeFixture):
     def test_key(self):
         self.check_route("tokenPlan")
 
-    def test_curl_fail_with_body(self):
-        self.FAKE_CURL += 'if [ "$name" = tokenPlan_usage ]; then exit 22; fi\n'
-        self.fake_curl()
-        self.answer("tokenPlan_usage", 403, "Forbidden")
-        self.answer("tokenPlan_detail", 200, self.expired)
-        self.assertIs(self.reading()["expired"], True)
-        self.assertEqual(self.asked_urls(), [API + "usage", API + "detail"])
+    def test_curlrc_cannot_hide_an_incomplete_refusal(self):
+        # curl can report exit 22 for both a complete and a broken transfer.
+        calls = []
+        expired = self.expired.encode()
+
+        class Console(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append(self.path)
+                usage = self.path.endswith("/usage")
+                body = b"Forbidden" if usage else expired
+                self.send_response(403 if usage else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body[:4] if usage and truncated else body)
+
+            def log_message(self, *_):
+                pass
+
+        (self.bin / "curl").write_text(r"""#!/usr/bin/env bash
+PATH=/usr/bin:/bin exec curl --proto =http "${@/https:\/\/platform.xiaomimimo.com/$LOCAL}"
+""")
+        with HTTPServer(("127.0.0.1", 0), Console) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                for option in ("fail", "fail-with-body"):
+                    (self.home / ".curlrc").write_text(option + "\n")
+                    for truncated in (False, True):
+                        with self.subTest(option=option, truncated=truncated):
+                            calls.clear()
+                            answer = self.reading(LOCAL=f"http://127.0.0.1:{server.server_port}")
+                            expected = ["/api/v1/tokenPlan/usage"]
+                            if truncated:
+                                self.assertNotIn("expired", answer)
+                            else:
+                                self.assertIs(answer["expired"], True)
+                                expected.append("/api/v1/tokenPlan/detail")
+                            self.assertEqual(calls, expected)
+            finally:
+                server.shutdown()
+                thread.join()
 
     def browser(self):
         self.FAKE_VENV = self.FAKE_VENV.replace('cat "$dir/bridge-eval"', """
