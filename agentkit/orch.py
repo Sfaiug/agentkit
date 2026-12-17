@@ -4665,11 +4665,28 @@ def _project_git(argv, env, deadline, data=None, streams=subprocess.PIPE):
             ["/bin/sh", "-c", "read -r ok || kill -KILL 0"], process_group=0, env={},
             stdin=subprocess.PIPE, bufsize=0, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL) as leader, leader.stdin:
+        # Popen.__exit__ can skip reaping on KeyboardInterrupt.
+        children.callback(leader.wait)
         proc = children.enter_context(subprocess.Popen(
             command, env=env, process_group=leader.pid, stdout=streams,
             stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
             stderr=subprocess.PIPE if supervised else streams))
-        output, report = proc.communicate(input=data, timeout=remaining())
+        children.callback(proc.wait)
+
+        # communicate and wait both call _wait inside their KeyboardInterrupt
+        # handlers, assuming the child received Ctrl-C too. This group didn't.
+        wait, prior = proc._wait, sys.exception()
+
+        def wait_for_git(timeout):
+            if isinstance(exc := sys.exception(), KeyboardInterrupt) and exc is not prior:
+                leader.stdin.close()
+            return wait(timeout=timeout)
+
+        proc._wait = wait_for_git
+        try:
+            output, report = proc.communicate(input=data, timeout=remaining())
+        finally:
+            del proc._wait
         remaining()
         code = proc.returncode
         if supervised and not code:

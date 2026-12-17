@@ -72,28 +72,42 @@ class ProjectCommand(unittest.TestCase):
     def read(self, mode, interrupt=False):
         os.environ["MODE"] = mode
         ready = self.tree / "ready"
-        communicate = subprocess.Popen.communicate
-        comparisons = []
+        popen = subprocess.Popen
+        comparisons, leaders, commands = [], [], set()
+        communicate, wait = popen._communicate, popen._wait
         clock = self.enterContext(patch.object(orch, "time"))
         clock.monotonic.return_value = 0
 
-        def observe(proc, *args, **kw):
+        def launch(argv, **kw):
+            proc = popen(argv, **kw)
+            commands.add(argv[0])
+            if argv[0] == "/bin/sh":
+                leaders.append(proc)
+            return proc
+
+        def observe_wait(proc, *args, **kw):
+            if interrupt and proc in comparisons:
+                self.assertTrue(leaders[-1].stdin.closed, "waiting before cancellation")
+            return wait(proc, *args, **kw)
+
+        def observe(proc, data, end, timeout):
             if "-G^" in proc.args:
                 comparisons.append(proc)
                 if mode == "wait":
                     await_condition(ready.exists)
                     if interrupt:
-                        raise KeyboardInterrupt
-                    return communicate(proc, timeout=0)
+                        signal.raise_signal(signal.SIGINT)
+                    return communicate(proc, data, time.monotonic(), 0)
                 if mode == "late":
-                    result = communicate(proc, *args, **kw)
+                    result = communicate(proc, data, end, timeout)
                     clock.monotonic.return_value = 10
                     return result
-            return communicate(proc, *args, **kw)
+            return communicate(proc, data, end, timeout)
 
         try:
-            with (patch.object(subprocess.Popen, "communicate", observe),
-                  patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch):
+            with (patch.object(popen, "_communicate", observe),
+                  patch.object(popen, "_wait", observe_wait),
+                  patch.object(subprocess, "Popen", launch)):
                 if interrupt:
                     with self.assertRaises(KeyboardInterrupt):
                         orch.changed_files(self.state, self.home.path)
@@ -101,7 +115,7 @@ class ProjectCommand(unittest.TestCase):
                     paths = orch.changed_files(self.state, self.home.path)
                     self.assertEqual(paths, [] if mode in ("wait", "late") else ["a file.txt"])
             if signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL:
-                self.assertEqual({c.args[0][0] for c in launch.call_args_list}, {"/bin/sh", "git"})
+                self.assertEqual(commands, {"/bin/sh", "git"})
                 self.assertEqual(len(comparisons), 1)
                 self.assertIsNotNone(comparisons[0].returncode)
             await_condition(ready.exists)
@@ -111,6 +125,8 @@ class ProjectCommand(unittest.TestCase):
                 await_condition(lambda: not self.running())
         finally:
             (self.tree / "release").touch()
+            for proc in comparisons:
+                proc.wait(timeout=5)
             await_condition(lambda: not self.running())
         self.assertEqual((self.tree / "finished").exists(), mode == "success")
 
