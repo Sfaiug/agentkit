@@ -603,20 +603,25 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(len(gate._heavy_held()), 0)
 
     def test_a_piece_beside_a_sibling_takes_its_turn_once_the_cores_have_room_for_it(self):
-        hold = gate._GateHold(ExitStack(), [1, 2], more=lambda *_: ([], 2), cost=(0.8, 410))
-        first = hold.take(lambda: False)    # beside none of its own: no look
+        turns = [(self.root / f"cpu-{index}").open("a") for index in range(2)]
+        for turn in turns:
+            self.addCleanup(turn.close)
         waits = []
 
         def take(wanted):
+            hold = gate._GateHold(ExitStack(), list(turns), more=lambda *_: ([], 2),
+                                  cost=(0.8, 410))
+            first = hold.take(lambda: False)    # beside none of its own: no look
             with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(
                     {"cpus": 4, "cpu_wanted": wanted})}), \
                     patch.object(hold.lock, "wait", waits.append):
-                return hold.take(lambda: bool(waits))
-        self.assertIsNone(take(3.3))
+                return hold, first, hold.take(lambda: bool(waits))
+        self.assertIsNone(take(3.3)[2])
         self.assertEqual(waits, [gate.GATE_POLL])
         waits.clear()
         # 4 cores less 3.2 threads leave 0.8 of one, float dust aside
-        hold.give(take(3.2))
+        hold, first, second = take(3.2)
+        hold.give(second)
         self.assertEqual(waits, [])
 
         def look():    # the sibling ends while this piece looks
