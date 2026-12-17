@@ -233,7 +233,14 @@ raw_rows = '''(?mx)
   shift\+←[ ]?(?:\x1b\[[0-9;]*m)*
   \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*2(?:;[0-9;]*)?m(?:\x1b\[[0-9;]*m)*
   [ ]?to[ ]answer(?:\x1b\[[0-9;]*m)*$'''
-rows = '^  \? \d+ questions?(?: · \d+s)?\n    shift\+← to answer\n(?:─+\n)?[▌›»] .*(?:\n(?:─+|  .*))*\Z|^  enter submit(?:   |\n  )\^\] skip(?:   |\n  )shift\+→ (?:main prompt|prev(?: question|…))(?:(?:   |\n  )shift\+← next(?: question|…))?\Z'
+rows = '''(?x)
+  ^[ ]{2}\?[ ]\d+[ ]questions?(?:[ ]·[ ]\d+s)?\n[ ]{4}shift\+←[ ]to[ ]answer\n
+  (?:─+\n)?[▌›»][ ].*(?:\n(?:─+|[ ]{2}.*))*\Z
+| ^[ ]{2}enter[ ]submit
+  [ \n][ ]{2}\^\][ ]skip
+  (?:[ \n][ ]{2}option[ ]\d+/\d+)?
+  [ \n][ ]{2}shift\+→[ ](?:main[ ]prompt|prev(?:[ ]question|…))
+  (?:[ \n][ ]{2}shift\+←[ ](?:next(?:[ ]question|…)|queued[ ]messages))?\Z'''
 
 [[rule]]
 id = "working.interrupt"

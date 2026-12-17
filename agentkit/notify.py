@@ -1171,24 +1171,25 @@ def _visible_queued(captured, evidence):
     if not evidence.startswith("enter submit"):
         return None
     raws = [line.rstrip() for line in captured.splitlines() if watch.strip_sgr(line).strip()]
-    tail = " ".join(watch.strip_sgr(raws[-1]).split()) if raws else ""
+    # The queued messages shortcut can wrap onto its own row after the last question.
+    tail = watch.strip_sgr(" ".join(raws[-2:])).rstrip()
+    tail = tail.removesuffix("shift+← queued messages").rstrip()
     if tail.endswith("shift+→ main prompt"):
         return 1
-    if tail.endswith(("shift+← next question", "shift+→ prev question")):
-        styled = "\x1b[" in captured
-        dims = watch.dim_rows(raws) if styled else ()
-        i = len(raws) - 1
-        while i > 0 and watch.strip_sgr(raws[i - 1]).startswith("  "):
-            i -= 1
-        for j in range(i, len(raws)):
-            plain = watch.strip_sgr(raws[j]).rstrip()
-            if plain.startswith(("  └ ", "  ↳ ", "    ")):
-                continue
-            if ((not styled or dims[j])
-                    and (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", plain))
-                    and 1 <= int(m[1]) <= int(m[2]) >= 2):
-                return int(m[2])
-            break
+    styled = "\x1b[" in captured
+    dims = watch.dim_rows(raws) if styled else ()
+    i = len(raws) - 1
+    while i > 0 and watch.strip_sgr(raws[i - 1]).startswith("  "):
+        i -= 1
+    for j in range(i, len(raws)):
+        plain = watch.strip_sgr(raws[j]).rstrip()
+        if plain.startswith(("  └ ", "  ↳ ", "    ")):
+            continue
+        if ((not styled or dims[j])
+                and (m := re.match(r"^  (\d+) of (\d+)(?: · \d+s)?$", plain))
+                and 1 <= int(m[1]) <= int(m[2]) >= 2):
+            return int(m[2])
+        break
     return None
 
 
