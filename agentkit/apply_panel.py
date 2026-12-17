@@ -1,9 +1,33 @@
-"""Controls above the optional session roster on the config screen."""
+"""Apply controls and optional session roster under the config grid."""
 
-from . import config, orch, terminal
+from unicodedata import normalize
+
+from . import config, orch, session_rosters, terminal
 
 
-def _selection(checked, total):
+def _only(cfg, records, checked, labels):
+    groups = {}
+    for name, selection in config.session_selections(cfg, records).items():
+        key = session_rosters._group_key(cfg, selection)
+        groups.setdefault(key[1] if key[0] == "model" else None, set()).add(name)
+    unreadable = groups.pop(None, None)
+    if len(groups) < 2:
+        return None
+
+    def label(model):
+        return normalize("NFC", terminal.plain(session_rosters._model_label(labels, model)))
+
+    model = next((name for name, members in groups.items() if members == checked), None)
+    if model is None:
+        return None
+    shown = label(model)
+    if unreadable and shown == "Unreadable record":
+        return None
+    if all(label(other) != shown for other in (groups.keys() | labels.keys()) - {model}):
+        return shown
+
+
+def _selection(checked, total, only):
     count = len(checked)
     if not count:
         return "None selected"
@@ -11,7 +35,10 @@ def _selection(checked, total):
         return terminal.plain(next(iter(checked)), spaced=True).strip()
     if count == total:
         return f"All {total} selected"
-    return f"{count} of {total} selected"
+    summary = f"{count} of {total} selected"
+    if only:
+        summary += (" · " if terminal.utf8() else "  ") + f"{only} only"
+    return summary
 
 
 def _status(included, count, changes):
@@ -26,7 +53,7 @@ def _status(included, count, changes):
     return f"{changes} of {count} sessions will change"
 
 
-def render(included, total, checked, changes, expanded=False, *, at=None, width=None):
+def _controls(included, total, checked, changes, expanded=False, *, only=None, at=None, width=None):
     """Return lines, matrix_key places, ordered targets and the roster insertion index.
 
     `included` holds config role names, `checked` the selected session names.
@@ -67,7 +94,7 @@ def render(included, total, checked, changes, expanded=False, *, at=None, width=
 
     arrow = terminal.styled(opened if expanded else closed, "accent")
     row([(("choose",), f"{arrow} Choose sessions")])
-    summary = _selection(checked, total)
+    summary = _selection(checked, total, only)
     if terminal.cells(lines[-1]) + 2 + terminal.cells(summary) <= room:
         lines[-1] += "  " + terminal.styled(summary, "muted")
     else:
@@ -78,3 +105,18 @@ def render(included, total, checked, changes, expanded=False, *, at=None, width=
     status = _status(included, len(checked), changes)
     lines.extend("  " + terminal.styled(part, "muted") for part in terminal.wrap(status, room - 2))
     return lines, places, targets, insert
+
+
+def render(cfg, included, records, checked, changes, expanded=False, *, labels, at=None, width=None):
+    """Return matrix lines, places and ordered targets for the listed raw session records."""
+    checked = records.keys() & checked
+    only = _only(cfg, records, checked, labels) if 1 < len(checked) < len(records) else None
+    lines, places, targets, insert = _controls(
+        included, len(records), checked, changes, expanded, only=only, at=at, width=width)
+    if expanded:
+        roster, spans, buttons = session_rosters.render(
+            cfg, records, checked, labels=labels, at=at, width=width)
+        lines[insert:insert] = roster
+        places.update((insert + row, place) for row, place in spans.items())
+        targets.extend(buttons)
+    return lines, places, targets

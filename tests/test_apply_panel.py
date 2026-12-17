@@ -30,7 +30,7 @@ class ApplyPanel(unittest.TestCase):
                     self.colour_keeps_the_same_places()
 
     def draw(self, *args, **kwargs):
-        lines, places, targets, insert = apply_panel.render(*args, **kwargs)
+        lines, places, targets, insert = apply_panel._controls(*args, **kwargs)
         self.assertEqual(targets, TARGETS)
         self.assertEqual(insert, len(lines) - 1)
         for line in lines:
