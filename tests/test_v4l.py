@@ -615,13 +615,12 @@ esac
                                             text=True, capture_output=True)
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
-    def test_smoke_checks_forced_harnesses_when_the_default_is_not_claude(self):
+    def test_smoke_check_6_expects_the_default_orchestrator_whatever_is_used_up(self):
         source = (REPO / "tests/smoke.sh").read_text()
         block = source[source.index("# --- 6: orch"):source.index("# --- 6c:")]
         with tempfile.TemporaryDirectory(prefix=".ak-test-v4l-", dir=REPO) as directory:
             root = Path(directory)
-            # Claude, Codex and Muse installed here, whatever the caller's PATH holds: the pick
-            # passes over a model whose program is not
+            # Claude, Codex and Muse installed here, whatever the caller's PATH holds
             for name in ("tmux", "claude", "codex", "muse"):
                 (root / name).write_text("#!/bin/sh\nexit 1\n")
                 (root / name).chmod(0o755)
@@ -629,9 +628,8 @@ esac
                    "U": str(root / "usage.json"), "AGENTKIT_SESSION": "",
                    "AGENTKIT_ADAPTER_DIR": str(REPO / "adapters"),
                    "PATH": f"{root}:{REPO / 'bin'}:{os.environ['PATH']}"}
-            for anthropic, openai, expected in ((10, 10, "opus"), (100, 10, "astra"),
-                                                (100, 100, "spark")):
-                with self.subTest(default=expected):
+            for anthropic, openai in ((10, 10), (100, 10), (100, 100)):
+                with self.subTest(anthropic=anthropic, openai=openai):
                     for path in (root / "orchhome/.agentkit/state").glob("session-*.json"):
                         path.unlink()
                     providers = {}
@@ -645,7 +643,8 @@ esac
                     result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr +
                                      (root / "orch-fable.log").read_text())
-                    self.assertIn(f"orch: {expected} (", (root / "orch.log").read_text())
+                    log = (root / "orch.log").read_text()
+                    self.assertIn("orch: opus (" + ("WARN opus:" if anthropic >= 100 else ""), log)
 
     def test_smoke_skips_spent_dependencies_before_github_and_mcp_calls(self):
         source = (REPO / "tests/smoke.sh").read_text()

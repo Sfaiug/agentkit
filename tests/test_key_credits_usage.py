@@ -120,9 +120,10 @@ class CreditsGoAfterEveryWindow(unittest.TestCase):
                                                  ("dune", "default"): (dune, {})},
                                models=models)
                 self.assertEqual(usage(home)["pick_order"], order)
-                # the default orchestrator is passed over, saying why, while ripple has room
+                # the default orchestrator stays echo with its credits reason and no WARN
                 said = next(line for line in seat(home) if line.startswith("orch: "))
-                self.assertTrue(said.startswith(f"orch: {order[0]} ("), said)
+                self.assertTrue(said.startswith("orch: echo ("), said)
+                self.assertNotIn("WARN", said)
                 self.assertIn("12 credits left", said)
 
 

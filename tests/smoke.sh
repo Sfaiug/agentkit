@@ -1990,28 +1990,11 @@ printf '\n\n\n' | HOME="$ORCHHOME" ak orch --dry-run smoke-orch-default >"$WORK/
 PICK=$(sed -n 's/^orch: \([a-z0-9-]*\) .*/\1/p' "$WORK/orch.log" | head -1)
 AUSED=$(jq -r '.providers.anthropic.meters[] | select(.name=="weekly_all") | .used' "$U")
 SUSED=$(jq -r '.providers.anthropic.meters[] | select(.window_secs==18000) | .used' "$U" | head -1)
-# opus, the default orchestrator, wins unless the Claude week or the 5h session window it runs
-# in is spent; pace is not consulted at all, so an Opus at 97% used is still the orchestrator.
-# Past it the models go in config order, fable, astra, spark, grok, gemini, mimo: a spent Claude week
-# or session takes Fable out too and hands the seat to astra, a spent openai as well to spark,
-# and a spent meta as well to grok, which reports no meter and is never spent.
-WANT=$(python3 - "$U" <<'PY'
-import json, sys
-u = json.load(open(sys.argv[1]))
-def spent(provider, gate=None):
-    meters = u["providers"][provider]["meters"]
-    return not meters or any(m["used"] >= 100 for m in meters
-                             if gate is None or m["name"] in (gate, "weekly_all")
-                             or m.get("window_secs") == 18000)
-print("opus" if not spent("anthropic", "weekly_all") else "fable" if not spent("anthropic", "weekly_scoped") else "astra" if not spent("openai") else "spark" if not spent("meta") else "grok")
-PY
-)
+# opus, the default orchestrator, stays whatever is spent; pace is not consulted either,
+# so a spent Claude week or 5h session warns on opus rather than passing it over.
+WANT=opus
 CMD=$(tail -1 "$WORK/orch-fable.log")
-# Past a spent Claude and OpenAI the pick stands on meta's meter too: its probe down there is
-# no bystander's, and leaves no reading to say whether spark or grok is the pick.
-if [ "$WANT" = grok ] && METER_WHY=$(meter_unavailable "$U" meta); then
-  skip "6: provider meter unavailable ($METER_WHY)"
-elif grep -q -- '--model' <<<"$CMD" && grep -q -- '--effort' <<<"$CMD" && grep -q '^claude\|claude$\| claude ' <<<"$CMD" &&
+if grep -q -- '--model' <<<"$CMD" && grep -q -- '--effort' <<<"$CMD" && grep -q '^claude\|claude$\| claude ' <<<"$CMD" &&
    [ "$PICK" = "$WANT" ] && grep -q -- '--model claude-fable-5-1' "$WORK/orch-fable.log"; then
   ok "6 ak orch --dry-run: picked $PICK (Claude weekly_all $AUSED% used, session ${SUSED:-none}%), claude cmd with --model/--effort, --model fable forces fable"
 else
@@ -2532,23 +2515,24 @@ else
   no "8b default orchestrator over pace: $LINE"; sed 's/^/      /' "$WORK/orch-overpace.log" | head -4
 fi
 
-# 8c: anthropic and openai both at 100% used -> spark takes the seat (meta reports nothing), exit 0
+# 8c: anthropic and openai both at 100% used -> default opus stays with a WARN naming it alone, exit 0
 fixture 100 40  100 40  100 40
 LINE=$(pickof "$WORK/orch-exhausted.log" smoke-pace-spent)
-if grep -q '^orch: spark (' <<<"$LINE" && ! grep -q WARN <<<"$LINE" &&
-   grep -q '^rc=0$' "$WORK/orch-exhausted.log"; then
-  ok "8c anthropic and openai exhausted, spark takes the seat: $LINE"
+if grep -q '^orch: opus (WARN opus:' <<<"$LINE" && grep -q 'launching opus anyway' <<<"$LINE" &&
+   ! grep -q 'spark' <<<"$LINE" && grep -q '^rc=0$' "$WORK/orch-exhausted.log"; then
+  ok "8c anthropic and openai exhausted, default opus stays with a WARN: $LINE"
 else
   no "8c anthropic and openai exhausted: $LINE"; sed 's/^/      /' "$WORK/orch-exhausted.log" | head -4
 fi
 
-# 8d: the 5h session window gates the orchestrator choice too: opus, and fable, whose `meter =`
-# names a weekly cap its own gate would otherwise answer from alone
+# 8d: the 5h session window gates the orchestrator choice too: a spent 5h session meter warns on
+# the default opus with both weekly caps at 50%, never falling back to astra
 fixture 50 0  50 0  63 18.2  100
 LINE=$(pickof "$WORK/orch-session.log" smoke-pace-session)
-if grep -q '^orch: astra (' <<<"$LINE" && grep -q 'skipped fable: session 100.0% used' <<<"$LINE" &&
-   ! grep -q WARN <<<"$LINE" && grep -q '^rc=0$' "$WORK/orch-session.log"; then
-  ok "8d a spent 5h session meter takes Opus and Fable out with both weekly caps at 50%, and astra takes the seat: $LINE"
+if grep -q '^orch: opus (WARN opus: session 100.0% used' <<<"$LINE" &&
+   grep -q 'launching opus anyway' <<<"$LINE" && ! grep -q 'astra' <<<"$LINE" &&
+   grep -q '^rc=0$' "$WORK/orch-session.log"; then
+  ok "8d a spent 5h session meter warns on Opus with both weekly caps at 50%: $LINE"
 else
   no "8d spent session meter: $LINE"; sed 's/^/      /' "$WORK/orch-session.log" | head -4
 fi

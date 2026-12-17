@@ -165,29 +165,6 @@ _LITERAL = {}              # ... and the `systemd-run` a seat's scope runs, and 
 _PROCESSES = {}            # the last reading of the process table, when, and whether it is held
 
 
-def seat_models(cfg):
-    """(names, left out): the models a seat may run on, as a pick tries them -- the default
-    orchestrator, then every other offered model in list order -- and, by name, why each of
-    the rest may not: its harness not installed (`config.harness_present`) while another
-    model has its own installed.  Where none has,
-    none is left out for that: a pick still has its default, which `refuse_start` refuses."""
-    default = cfg["defaults"]["orchestrator"]
-    names = [default, *(name for name in config.offered(cfg) if name != default)]
-    harness = {name: cfg["models"][name]["harness"] for name in names}
-    # one look a harness, so its models agree however an install moves meanwhile
-    live = versions.live()
-    installed = {each: config.harness_present(each, live) for each in set(harness.values())}
-    missing = {name: f"{harness[name]} is not installed" for name in harness
-               if not installed[harness[name]]}
-    out = missing if len(missing) < len(names) else {}
-    return [name for name in names if name not in out], out
-
-
-def in_order(cfg):
-    """The models a seat may run on, as a pick tries them (`seat_models`)."""
-    return seat_models(cfg)[0]
-
-
 def refuse_start(cfg, model, providers, prompting=True):
     """The account a new seat on `model` opens on (`opening_account`), refusing one that
     cannot open here in `create`'s order: no working seat login, then its harness not installed
@@ -204,30 +181,18 @@ def refuse_start(cfg, model, providers, prompting=True):
 
 
 def choose(cfg, providers):
-    """(model, reason).  The default orchestrator, while it has something left to spend.
+    """(model, reason).  Always the default orchestrator (`[defaults] orchestrator`), never
+    passing it over for another offered model.
 
-    Pace does not enter into it.  The orchestrator is the seat the user works from, so the only
-    reason to pass the default over is that it cannot be spent at all: its gate meter, or the
-    5h session window it runs inside, reads 100% used, or `seat_models` leaves it out.  Then the
-    first model in that order that can still be spent takes the seat.  Never refuses for usage
-    either -- a refusal costs more than an overspend, so with every model spent the first is
-    launched anyway with a WARN.  A model
-    on credits (`usage.on_credits`) goes after every one with a window left.
+    The owner, 24 Nov 2026: "I want the user to have full controll … orch just the one model
+    picked"; 16 Dec 2026: "Only marked models".  Pace does not enter into it, and usage never
+    refuses the seat either -- when `usage.model_spent` says the default is spent, it launches
+    anyway with a WARN naming it alone; otherwise it keeps `model_spent`'s reason word for word
+    (on credits included).  A default whose harness is not installed is refused at `refuse_start`.
     """
-    (names, out), default = seat_models(cfg), cfg["defaults"]["orchestrator"]
-    notes = [f"skipped {default}: {out[default]}"] if default in out else []
-    default, credits = names[0], None
-    for name in names:
-        spent, why = usage.model_spent(cfg, name, providers)
-        if not spent and not usage.on_credits(cfg, name, providers):
-            return name, "; ".join([why] + notes)
-        if not spent and credits is None:
-            credits = name, "; ".join([why] + notes)
-        notes.append(f"skipped {name}: {why}")
-    if credits:
-        return credits
-    return default, (f"WARN {'; '.join(notes)}; every model is exhausted, "
-                     f"launching {default} anyway")
+    default = cfg["defaults"]["orchestrator"]
+    spent, why = usage.model_spent(cfg, default, providers)
+    return default, (f"WARN {default}: {why}; launching {default} anyway" if spent else why)
 
 
 @contextmanager
@@ -4915,17 +4880,11 @@ def ask_name(taken, default=None, auto=False, screen=None):
 def prompt_orchestrator(cfg, default, providers, reason):
     """Orchestrator first: a number or a model name. Enter takes the default; Esc goes back.
 
-    Every model is a choice.  When `choose()`
-    passed the default orchestrator over, its reason follows the bracket in its own words: the
-    skipped models, or the whole WARN when every model is spent anyway.  With the default
-    taken, nothing follows.
+    Every model is a choice.  When `choose()` gave a WARN, it follows the bracket in its own
+    words; otherwise nothing follows.
     """
     names = config.offered(cfg)
-    suffix = ""
-    if default != cfg["defaults"]["orchestrator"] or reason.startswith("WARN"):
-        _, own_why = usage.model_spent(cfg, default, providers)
-        lead = own_why + "; "
-        suffix = f" ({reason[len(lead):] if reason.startswith(lead) else reason})"
+    suffix = f" ({reason})" if reason.startswith("WARN") else ""
     answer = terminal.ask("Orchestrator", default, names, read=_seat_read, suffix=suffix)
     if answer is None:
         return BACK

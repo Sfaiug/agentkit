@@ -69,9 +69,9 @@ class NoModelReady(unittest.TestCase):
         menu.wait("fix-api")
         return menu
 
-    def refused(self, menu):
+    def refused(self, menu, expected=REFUSED):
         """Wait for the refusal, framed or printed as the line the terminal wraps."""
-        menu.wait(lambda _: REFUSED in " ".join(menu.screen(copied=True).split()))
+        menu.wait(lambda _: expected in " ".join(menu.screen(copied=True).split()))
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_enter_on_the_new_row_says_why_and_saves_no_seat(self):
@@ -94,16 +94,18 @@ class NoModelReady(unittest.TestCase):
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_picking_a_model_whose_program_is_missing_on_tab_models_is_refused(self):
-        self.uninstall("claude")
+        self.uninstall("codex")
         menu = self.row()
         menu.keys("Tab")
+        menu.wait("6 Astra")
+        # opus is installed and marked; move to astra, mark it to orchestrate and start
+        menu.keys("Down")
         menu.wait(PICKER_KEYS)
-        # opus is first on the picker (cursor starts on it); mark it to orchestrate and start
         menu.keys("Space")
-        menu.wait(lambda screen: any("Opus 5.5" in line and "[●]" in line
+        menu.wait(lambda screen: any("6 Astra" in line and "[●]" in line
                                      for line in screen.splitlines()))
         menu.keys("Enter")
-        self.refused(menu)
+        self.refused(menu, f"new session: astra: codex {HINT}")
         self.assertEqual(self.seats(), [])
         self.assertEqual(self.launched(), [])
         self.assertNotEqual(self.home.tmux("has-session", "-t", "=fix-api").code, 0)
@@ -184,15 +186,17 @@ class NoModelReady(unittest.TestCase):
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_the_new_rows_dry_run_refuses_a_model_picked_on_tab_models_whose_program_is_missing(
             self):
-        self.uninstall("claude")
+        self.uninstall("codex")
         menu = self.row("attach", "--dry-run")
         menu.keys("Tab")
+        menu.wait("6 Astra")
+        menu.keys("Down")
         menu.wait(PICKER_KEYS)
         menu.keys("Space")
-        menu.wait(lambda screen: any("Opus 5.5" in line and "[●]" in line
+        menu.wait(lambda screen: any("6 Astra" in line and "[●]" in line
                                      for line in screen.splitlines()))
         menu.keys("Enter")
-        self.refused(menu)
+        self.refused(menu, f"new session: astra: codex {HINT}")
         self.assertEqual(self.seats(), [])
         self.assertEqual(self.launched(), [])
 

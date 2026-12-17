@@ -3,7 +3,7 @@
 A throwaway HOME holds every config and cache here, so the owner's ~/.agentkit is never read
 or written; meters are hand-written dicts and no adapter is asked anything.  What is pinned is
 the shipped `[defaults]`, the way a config from before it still reads, the orchestrator choice
-falling through a spent default in list order, the default workers answering wherever no
+keeping a spent default with a WARN, the default workers answering wherever no
 session does, and a provider taken out whole -- its models, its places in the defaults, its
 usage row and its probe -- except the last one, which cannot go.
 """
@@ -129,26 +129,31 @@ class Defaults(unittest.TestCase):
         self.path.write_text(OLD.replace('B = ["opus", "astra", "fable"]', 'B = ["fable"]'))
         self.assertEqual(config.load()["defaults"], {"orchestrator": "fable", "workers": ["fable"]})
 
-    def test_a_spent_default_orchestrator_falls_through_in_list_order(self):
+    def test_a_spent_default_orchestrator_stays_with_a_warn(self):
         cfg = config.load()
         fine = self.providers(cfg)
-        self.assertEqual(orch.choose(cfg, fine)[0], "opus")
-        # opus is spent, and so is fable on the same provider: the next in file order is astra
+        model, reason = orch.choose(cfg, fine)
+        self.assertEqual(model, "opus")
+        self.assertNotIn("WARN", reason)
+        # opus is spent while astra is fresh: the default still takes the seat, with a WARN naming opus alone
         spent = self.providers(cfg, anthropic=100)
         model, reason = orch.choose(cfg, spent)
-        self.assertEqual(model, "astra")
-        self.assertIn("skipped opus: weekly_all 100.0% used", reason)
-        self.assertIn("skipped fable:", reason)
-        # `n` offers it with Enter, the skips beside it, and the default workers after it
+        self.assertEqual(model, "opus")
+        self.assertTrue(reason.startswith("WARN"), reason)
+        self.assertIn("opus: weekly_all 100.0% used", reason)
+        self.assertIn("launching opus anyway", reason)
+        self.assertNotIn("fable", reason)
+        self.assertNotIn("astra", reason)
+        # `n` offers it with Enter, the WARN beside it, and the default workers after it
         out = io.StringIO()
         with patch.object(terminal, "readline",
                           side_effect=lambda prompt="": print(prompt, end="") or ""), \
                 redirect_stdout(out):
             self.assertEqual(orch.select(cfg, spent, prompting=True),
-                             ("astra", reason, ["opus", "astra"]))
-        self.assertIn("Orchestrator [astra] (skipped opus:", out.getvalue())
+                             ("opus", reason, ["opus", "astra"]))
+        self.assertIn("Orchestrator [opus] (WARN opus:", out.getvalue())
         self.assertIn("Workers [opus astra]:", out.getvalue())
-        # with every model spent the default still takes the seat, with a WARN
+        # with every model spent the default still takes the seat, with a WARN naming it alone
         everything = self.providers(cfg, anthropic=100, openai=100)
         for prov in everything.values():
             prov["meters"] = [self.meter(m["name"], 100) for m in prov["meters"]]
@@ -157,6 +162,7 @@ class Defaults(unittest.TestCase):
         self.assertEqual(model, "opus")
         self.assertTrue(reason.startswith("WARN"), reason)
         self.assertIn("launching opus anyway", reason)
+        self.assertNotIn("fable", reason)
 
     def test_workers_outside_a_session_are_the_default_workers(self):
         cfg = config.load()
