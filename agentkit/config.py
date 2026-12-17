@@ -2076,7 +2076,7 @@ def card_path(name):
 
 
 def _json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(read_regular(path).decode("utf-8"))
 
 
 def _read_json(path, shared=False):

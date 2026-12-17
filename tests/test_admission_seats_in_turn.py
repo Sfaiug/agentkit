@@ -19,7 +19,7 @@ READINGS = {"free_mb": 4096, "mem_total_mb": 16384, "cpus": 8, "load": 1,
             "slice_cpu_pressure": 5}
 
 
-class AdmissionSeatsInTurn(unittest.TestCase):
+class AdmissionFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-seat-turns-", dir=REPO)
         self.addCleanup(tmp.cleanup)
@@ -65,6 +65,8 @@ class AdmissionSeatsInTurn(unittest.TestCase):
             self.assertEqual((running, place), (0, ahead), name)
             self.assertEqual(others[:place] + [name] + others[place:], expected)
 
+
+class AdmissionSeatsInTurn(AdmissionFixture, unittest.TestCase):
     def backlog(self):
         for number in range(1, 4):
             self.queued(f"acme-{number}", number, "acme")
