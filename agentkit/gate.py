@@ -11,11 +11,12 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from contextlib import ExitStack, contextmanager, nullcontext
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -3090,6 +3091,78 @@ def _running_commands(pid):
     return running
 
 
+def _git_realpath(entry):
+    """Resolve `entry` component-by-component as Git's `strbuf_realpath` does for ceilings."""
+    resolved, parts, hops = Path(os.sep), deque(p for p in entry.split(os.sep) if p), 0
+    while parts:
+        part = parts.popleft()
+        if part == ".":
+            continue
+        if part == "..":
+            resolved = resolved.parent
+            continue
+        candidate = resolved / part
+        try:
+            mode = os.lstat(candidate).st_mode
+            if not stat.S_ISLNK(mode):
+                resolved = candidate
+                continue
+            hops += 1
+            if hops > 33:  # Git's `strbuf_realpath` checks `num_symlinks++ > MAXSYMLINKS` (32)
+                return None
+            target = os.readlink(candidate)
+        except OSError:
+            return None
+        if os.path.isabs(target):
+            resolved = Path(os.sep)
+        parts.extendleft(reversed([p for p in target.split(os.sep) if p]))
+    return str(resolved)
+
+
+def _git_ceilings():
+    """Ceiling directories from `GIT_CEILING_DIRECTORIES`, matching Git's strict/raw rules."""
+    ceilings, canonicalize = set(), True
+    for entry in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
+        if not entry:
+            canonicalize = False
+            continue
+        if not os.path.isabs(entry):
+            continue
+        path = (_git_realpath(entry) if canonicalize else
+                entry[:-1] if entry.endswith(os.sep) else entry)
+        if path and path != os.sep:
+            ceilings.add(path)
+    return ceilings
+
+
+def _has_git_checkout(cwd):
+    """Whether `cwd` sits in or points at a Git checkout whose gate inventory must succeed.
+
+    Only provable absence skips the checked before/after listings: a plain or scratch workspace
+    has no checkout work to protect, whereas any `.git` marker within Git's discovery ceiling
+    (even a broken file or dangling link) or any explicit `GIT_DIR` (even empty) must complete
+    both Git reads before marking paths as artifacts.
+    """
+    if "GIT_DIR" in os.environ:
+        return True
+    try:
+        here = Path(cwd).resolve()
+    except (OSError, RuntimeError):
+        return True
+    ceilings = _git_ceilings()
+    for directory in (here, *here.parents):
+        if directory != here and str(directory) in ceilings:
+            break
+        try:
+            os.lstat(directory / ".git")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
@@ -3180,7 +3253,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
-    before = set(gitcall.dirty_paths(cwd))
+    # Only a complete checkout diff may mark paths as gate artifacts; a plain directory skips both reads.
+    before = set(gitcall.dirty_paths(cwd, check=True)) if _has_git_checkout(cwd) else None
     chunks, ok, held_none = [], True, False  # whether a chosen go's tree held none of its tests
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -3410,7 +3484,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
-    artifacts.update(set(gitcall.dirty_paths(cwd)) - before)
+    if before is not None:
+        artifacts.update(set(gitcall.dirty_paths(cwd, check=True)) - before)
     if clean_timings is not None and clean and ok and not held_none:
         clean_timings.update(clean)
     return (None if held_none and ok else ok), text
