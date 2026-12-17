@@ -1,0 +1,193 @@
+"""A newly approved flaky-test repair joins the next full check after a green prefix."""
+
+import json
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path[:0] = [str(TESTS), str(TESTS.parent)]
+
+from agentkit import config, gate, gitcall, host, land, look, record
+from fixtures.akline import READINGS, SUITE, Line
+from fixtures.sandbox import Sandbox
+
+TARGET_TEST = ('s=$(git rev-parse --git-common-dir)\n'
+               'if [ -n "${AK_ONLY:-}" ]; then : >"$s/alone"; until [ -e "$s/go" ]; do sleep 0.05; done; exit 0; fi\n'
+               '[ ! -f branch8 ] || [ -f fixed ]\n')
+HUNG_TEST = ('s=$(git rev-parse --git-common-dir)\n'
+             'if [ -f branch8 ] && [ ! -e "$s/hung" ]; then : >"$s/hung"; trap \': >"$s/stopped"; exit 1\' TERM; sleep 40; fi\n')
+
+
+class RepairArrivalLine(unittest.TestCase):
+    def batch(self, extra=None, linked=False, silence=None):
+        line = Line({"t/a.sh": "true\n", "t/b.sh": "true\n", "t/c.sh": "true\n",
+                     "t/target.sh": TARGET_TEST, **(extra or {})})
+        self.addCleanup(line.close)
+        repo = line.home.path / "linked" if linked else None
+        if linked:
+            line.rig.git("worktree", "add", "--detach", str(repo), "main")
+        updates = {**({"repo": str(repo)} if linked else {}), **({"silence_minutes": silence} if silence is not None else {})}
+        for n in range(1, 9):
+            line.member({"branch8": "8\n"} if n == 8 else {f"m{n}.txt": f"{n}\n"})
+            if updates:
+                path = line.members[-1] / "run.json"
+                path.write_text(json.dumps({**json.loads(path.read_text()), **updates}))
+        return line
+
+    def park_repair(self, line, name, files, **overrides):
+        head = line.rig.branch(f"ak/{name}", files)
+        tree, directory = line.rig.git("rev-parse", f"{head}^{{tree}}"), line.home.path / ".agentkit" / "runs" / name
+        directory.mkdir(parents=True)
+        (directory / "task.md").write_text(f"# {name}\n\n## Done when\n```bash\ntrue\n```\n")
+        (directory / "run.json").write_text(json.dumps({
+            "run_id": name, "state": "waiting", "rounds": 3, "scope": "none", "run_depth": 2,
+            "repo": str(line.rig.path), "worktree": str(line.rig.path), "branch": f"ak/{name}",
+            "base": "origin/main", "target": "main", "base_sha": line.base, "merge_method": "squash",
+            "repair": {"target": "main", "command": "target.sh", "flaky": 1000.0},
+            "review": {"verdict": "PASS", "done_when": True, "passed_head_sha": head, "head_sha": head, "tree_sha": tree},
+            "waiting_on": {"line": line.line, "joined": 0.5}, **overrides}))
+        return directory
+
+    def run_arrival(self, line, on_alone):
+        storage, deadline = line.rig.path / ".git", time.monotonic() + 180
+        lander = line.home.spawn("run", "--lander", line.line, env={"AK_HOST_READINGS": READINGS})
+        while not (storage / "alone").exists():
+            self.assertIsNone(lander.poll(), line.home.log("spawn-1.err").read_text())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        on_alone()
+        (storage / "go").touch()
+        self.assertEqual(lander.wait(timeout=300), 0, line.home.log("spawn-1.err").read_text())
+
+    def test_eligible_repair_joins_next_pass_after_green_prefix(self):
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                line, repairs = self.batch(linked=linked), []
+                self.run_arrival(line, lambda: repairs.append(self.park_repair(line, "repair-target", {"fixed": "1\n"})))
+                self.assertEqual(line.whole(), 2)
+                self.assertTrue(all("land" in line.verdict(n) for n in range(1, 5))
+                                and all(not (line.verdict(n).keys() & {"land", "fix"}) for n in range(5, 9)))
+                old_log = next(line.members[7].glob("lander-*.log"))
+                old_tree, runs_dir = old_log.stem.removeprefix("lander-"), line.home.path / ".agentkit" / "runs"
+                self.assertEqual({p.name for p in runs_dir.iterdir() if p.is_dir()}, {*(f"fix-{n}" for n in range(1, 9)), "repair-target"})
+                self.assertTrue(all("hint" not in (p.read_text() if p.exists() else "")
+                                    for p in ((runs_dir / line.line).with_suffix(s) for s in (".green", ".passes"))))
+                second = line.land()
+                self.assertEqual((second.code, line.whole(), old_log.exists()), (0, 3, True), second.out + second.err)
+                self.assertIn("land", json.loads((repairs[0] / "run.json").read_text())["waiting_on"])
+                self.assertTrue(all("land" in line.verdict(n) and "fix" not in line.verdict(n)
+                                    and "repair-target" in line.verdict(n)["after"] for n in range(5, 9))
+                                and line.verdict(8)["land"] != old_tree)
+
+    def test_still_failing_combined_stack_stays_rejected(self):
+        line = self.batch({"t/combo.sh": "! { [ -f branch8 ] && [ -f fixed ]; }\n"})
+        self.run_arrival(line, lambda: self.park_repair(line, "repair-target", {"fixed": "1\n"}))
+        self.assertEqual((line.whole(), "fix" in line.verdict(8), line.land().code), (2, False, 0))
+        self.assertTrue("fix" in line.verdict(8) and all("land" in line.verdict(n) for n in range(5, 8)))
+
+    def test_ineligible_absent_and_interrupted_keep_ordinary_attribution(self):
+        for mode in ("absent", "ineligible", "silence"):
+            with self.subTest(mode=mode):
+                line = self.batch({"t/a.sh": HUNG_TEST} if mode == "silence" else None,
+                                  silence=0.04 if mode == "silence" else None)
+                def on_alone():
+                    if mode == "silence":
+                        self.park_repair(line, "repair-target", {"fixed": "1\n"})
+                    elif mode == "ineligible":
+                        for name, f, ov in (
+                            ("r-other", "u", {"repair": {"target": "main", "command": "other.sh", "flaky": 1000.0}}),
+                            ("r-active", "a", {"pid": os.getpid(), "process_identity": host.process_identity(os.getpid())}),
+                            ("r-fail", "r", {"review": {"verdict": "FAIL", "head_sha": line.base}}),
+                            ("r-norev", "c", {"checks_only": True, "review": {"verdict": "PASS", "head_sha": line.base, "no_review": True, "reviewer": None}}),
+                            ("r-bad", "b", {"repair": {"target": "main", "command": "target.sh", "flaky": 10**400}})):
+                            self.park_repair(line, name, {f: "1\n"}, **ov)
+                self.run_arrival(line, on_alone)
+                self.assertEqual(line.whole(), 5 if mode == "silence" else 4)
+                if mode == "silence":
+                    self.assertTrue((line.rig.path / ".git" / "stopped").exists())
+                self.assertTrue(all("land" in line.verdict(n) for n in range(1, 8)) and "fix" in line.verdict(8))
+                self.assertEqual(set(line.verdict(8)["after"]), {f"fix-{n}" for n in range(1, 8)})
+
+
+class RepairArrivalRules(Sandbox):
+    def hint(self, **kw):
+        return land._flaky_hint(**{"checks": [SUITE], "suite": SUITE, "marks": [1], "red": {"command": SUITE, "piece": "1/2"},
+                                   "parts": [], "exits": [[1, 0, 1], [0]], "flaky": ["t/target.sh::case_1"], "over": (), **kw})
+
+    def test_flaky_hint_and_check_tree_require_exact_split_exit_pattern(self):
+        red = lambda **kw: {"command": SUITE, "piece": "1/2", **kw}
+        self.assertEqual((self.hint(), self.hint(flaky=["t/target.sh#blk"]),
+                          self.hint(red=red(piece="1/1"), exits=[[1, 0, 1]]),
+                          self.hint(red=red(piece="2/2"), exits=[[0], [1, 0, 1]])), ("t/target.sh",) * 4)
+        for label, case in (
+            ("over", dict(over=("t/x.sh",))), ("extra", dict(checks=["true", SUITE])),
+            ("unsharded", dict(checks=["sh s.sh"], suite="sh s.sh", red={"command": "sh s.sh", "piece": "1/1"})),
+            ("mark_0", dict(marks=[0])), ("mark_2", dict(marks=[2])), ("mark_sig", dict(marks=[143])), ("mark_bool", dict(marks=[True])),
+            ("short", dict(red=red(short=True))), ("cut", dict(red=red(interrupted=True))), ("confirmed", dict(red=red(tests=["t/target.sh"]))),
+            ("excused", dict(red=red(excused=["t/x.sh"]))), ("parts", dict(parts=[{"command": SUITE, "piece": "1/2", "tests": ["t/target.sh"]}])),
+            ("bad_piece", dict(red=red(piece="0/2"))), ("lead_zero", dict(red=red(piece="01/2"))), ("moved", dict(exits=[])),
+            ("no_alone", dict(exits=[[1, 1], [0]])), ("other_retry", dict(exits=[[1, 0, 1], [1, 0]])), ("silence", dict(exits=[[1, 0, 1], [None, 0]])),
+            ("two_red", dict(exits=[[1, 0, 1], [1, 0, 1]])), ("exit_2", dict(exits=[[2, 0, 1], [0]])), ("few", dict(exits=[[1, 0, 1]])),
+            ("many", dict(exits=[[1, 0, 1], [0], [0]])), ("bool_exits", dict(exits=[[True, False, True], [False]])),
+            ("no_flake", dict(flaky=[])), ("two_flakes", dict(flaky=["t/target.sh", "t/other.sh"])), ("empty_file", dict(flaky=["::case"]))):
+            with self.subTest(label):
+                self.assertIsNone(self.hint(**case))
+
+        def check_tree(moved):
+            def fake_dw(*_a, marks, pieces, flaky, exits, **_kw):
+                marks.append(1)
+                pieces[SUITE] = {"1/2": 1, "2/2": 0}
+                flaky.append("t/target.sh::case_1")
+                exits.extend([[1, 0, 1], [0]])
+                return False, "FAIL t/target.sh"
+            state = {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}
+            with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}),
+                  patch.object(land, "_flaked"), patch.object(gate, "gate_turn"),
+                  patch.object(gate, "run_done_when", side_effect=fake_dw),
+                  patch("agentkit.run.git_out", side_effect=[(0, ""), (int(moved), "")])):
+                return land._check_tree(self.root, state, self.root, "b" * 40, [SUITE], lambda _: None, SUITE)
+        self.assertEqual((check_tree(False).get("hint"), check_tree(True).get("hint")), ("t/target.sh", None))
+
+    def test_waiting_flaky_repair_reads_afresh_revalidates_and_rejects_bad(self):
+        turn, repo, loop = config.RUNS / ".merge-acme.lock", self.root / "acme", self.root / "loop"
+        repo.mkdir()
+        loop.symlink_to(loop.name)
+        rep, rev, wait = ({"target": "main", "command": "t/target.sh", "flaky": 50.0},
+                          {"verdict": "PASS", "head_sha": "abc1234"}, {"line": turn.name, "joined": 1})
+        good = {"run_id": "ok", "state": "waiting", "repo": str(repo), "target": "main",
+                "base": "origin/main", "review": rev, "repair": rep, "waiting_on": wait}
+        find = lambda seen=set(): land._waiting_flaky_repair(turn, repo, "origin/main", "t/target.sh", seen)
+        def park(name, fields):
+            (config.RUNS / name).mkdir()
+            record.save_state(config.RUNS / name, {**good, "run_id": name, **fields})
+        with look.one_look():
+            self.assertEqual(record.runs(), [])
+            for name, fields in (
+                ("wrong_file", {"repair": {**rep, "command": "t/other.sh"}}), ("non_flaky", {"repair": {"target": "main", "command": "t/target.sh"}}),
+                ("revert", {"repair": {**rep, "revert": True}}), ("wrong_target", {"target": "rel"}), ("wrong_r_target", {"repair": {**rep, "target": "rel"}}),
+                ("wrong_repo", {"repo": str(self.root / "other")}), ("wrong_line", {"waiting_on": {"line": ".merge-other.lock", "joined": 1}}),
+                ("fix", {"waiting_on": {**wait, "fix": {"line": "x"}}}), ("land", {"waiting_on": {**wait, "land": "t"}}),
+                ("looks", {"waiting_on": {**wait, "looks": True}}), ("merged", {"merged": True}), ("on_target", {"on_target": True}),
+                ("no_head", {"review": {"verdict": "PASS"}}), ("no_review", {"review": {**rev, "no_review": True}}), ("checks_only", {"checks_only": True}),
+                ("no_reviewers", {"reviewers": []}), ("zero_rounds", {"policy": {"review_rounds": 0}}), ("hex_zero", {"policy": {"review_rounds": "0x0"}}),
+                ("null_reviewer", {"review": {**rev, "reviewer": None}}), ("big_flaky", {"repair": {**rep, "flaky": 10**400}}),
+                ("big_joined", {"waiting_on": {**wait, "joined": 10**400}}), ("big_started", {"started_at": 10**400}),
+                ("nul_repo", {"repo": f"{repo}\x00"}), ("loop_repo", {"repo": str(loop)}), ("big_pid", {"pid": 2**31}),
+                ("bad_repair", {"repair": "x"}), ("bad_review", {"review": ["PASS"]}), ("bad_target", {"target": ["main"]}),
+                ("bad_flaky", {"repair": {**rep, "flaky": "1"}}), ("bad_pid_id", {"process_identity": "bad"})):
+                park(name, fields)
+            self.assertIsNone(find())
+            park("repair-ok", {})
+            with patch.object(record, "process_active", return_value=False):
+                self.assertEqual((find(), find({"repair-ok"})), (config.RUNS / "repair-ok", None))
+            for attr, val in (("process_active", True), ("read_state", {**good, "state": "running"}), ("read_state", None)):
+                with patch.object(record, attr, return_value=val):
+                    self.assertIsNone(find())
+
+
+if __name__ == "__main__":
+    unittest.main()

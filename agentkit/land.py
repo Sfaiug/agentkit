@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (config, gitcall, landing_history, prompts, record, suite_times, transitions, turns,
-               update, versions)
+from . import (config, gitcall, landing_history, look, prompts, record, suite_times, transitions,
+               turns, update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -212,7 +212,7 @@ def member(state):
                      and handback.followup_open(state)
                      and (record.process_active(state) or transitions.tick_resumes(state))))
             and isinstance(wait.get("line"), str)
-            and type(wait.get("joined")) in (int, float))
+            and record.finite_number(wait.get("joined")))
 
 
 def line(turn):
@@ -631,6 +631,79 @@ def _file(test):
     """The file `test` is in: its name up to its first `::` (a pytest node) or `#` (a smoke
     block), all of it with neither."""
     return test.split("::")[0].split("#")[0]
+
+
+def _flaky_hint(checks, suite, marks, red, parts, exits, flaky, over=()):
+    """Test file (`_file`) a fresh whole split of `suite` suggests watching for a ready repair on."""
+    from . import gate
+    if (over or not suite or list(checks) != [suite] or not gate.names_shard(suite)
+            or marks != [1] or type(marks[0]) is not int or not red
+            or red.get("command") != suite or red.get("short") or red.get("interrupted")
+            or red.get("tests") or red.get("excused") or "over" in red or parts
+            or len(flaky) != 1 or not isinstance(flaky[0], str) or not flaky[0]):
+        return None
+    piece = red.get("piece")
+    if not (isinstance(piece, str) and re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", piece)):
+        return None
+    part, total = map(int, piece.split("/"))
+    if not (part <= total and len(exits) == total
+            and all(isinstance(c, list) and all(type(x) is int for x in c) for c in exits)
+            and exits.count([1, 0, 1]) == 1 and exits.count([0]) == total - 1):
+        return None
+    return _file(flaky[0]) or None
+
+
+def _waiting_flaky_repair(turn, repo, upstream, hint_file, seen_members):
+    """Eligible inactive waiting flaky repair on `turn` outside `look`, rechecked under its lock."""
+    def repo_key(path):
+        resolved = Path(path).resolve()
+        return gitcall.main_checkout(resolved).resolve() if (resolved / ".git").exists() else resolved
+
+    def matches(state):
+        try:
+            wait, repair, review = state["waiting_on"], state.get("repair"), state.get("review")
+            if (not isinstance(state, dict) or state.get("state") != "waiting"
+                    or state.get("on_target") or not member(state) or wait["line"] != turn.name
+                    or {"fix", "land"} & wait.keys() or wait.get("looks") or record.no_review(state)
+                    or not isinstance(repair, dict) or not isinstance(review, dict)):
+                return False
+            flaky, target = repair.get("flaky"), repair.get("target")
+            head, c_repo, pid = review.get("head_sha"), state.get("repo"), state.get("pid")
+            started, reviewer = state.get("started_at"), review.get("reviewer")
+            if (repair.get("revert") or repair.get("command") != hint_file
+                    or not (flaky is True or record.finite_number(flaky) and flaky > 0)
+                    or not isinstance(target, str)
+                    or target.removeprefix("origin/") != upstream.removeprefix("origin/")
+                    or _upstream(state) != upstream or review.get("verdict") != "PASS"
+                    or review.get("no_review")
+                    or ("reviewer" in review and not (isinstance(reviewer, str) and reviewer.strip()))
+                    or not (isinstance(head, str) and head.strip() and "\x00" not in head)
+                    or not (isinstance(c_repo, str) and c_repo and "\x00" not in c_repo)
+                    or not (pid is None or type(pid) is int and 0 <= pid < 2**31)
+                    or not isinstance(state.get("process_identity"), (type(None), dict))
+                    or not (started is None or record.finite_number(started))):
+                return False
+            return c_repo == str(repo) or repo_key(c_repo) == expected_repo
+        except (AttributeError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+            return False
+
+    try:
+        expected_repo = repo_key(repo)
+    except (OSError, RuntimeError, ValueError):
+        expected_repo = Path(repo)
+    try:
+        with look.aside():
+            members = line(turn)
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
+        return None
+    for directory, state in members:
+        if directory.name in seen_members or not matches(state):
+            continue
+        with record.recovery_lock(directory):
+            current = record.read_state(directory)
+            if matches(current) and not record.process_active(current):
+                return directory
+    return None
 
 
 def _first_holding(stacks, red, tests):
@@ -1315,11 +1388,11 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), or {} where it ran out of memory again."""
     log_path = directory / f"lander-{tree}.log"
-    parts = []
+    parts, exits, flaky = [], [], []
     identity = gitcall.commit_identity(scratch)
     with landing_history.check(directory, state, identity, "check", batch) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
-                               parts=parts, over=over, attempt=attempt)
+                               exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt)
         if red.get("short"):
             log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
                 "alone: nobody is blamed; the next pass checks it again")
@@ -1330,7 +1403,8 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
             return {"land": tree, **red}
         fix = {"line": prompts.first_failure(text), "log": str(log_path), **red}
         attempt.outcome = "fail"
-        return {"fix": fix, "parts": parts}
+        hint = _flaky_hint(checks, suite, attempt.marks, red, parts, exits, flaky, over)
+        return {"fix": fix, "parts": parts, **({"hint": hint} if hint else {})}
 
 
 def _waits_for_company(turn, held, stacks, checks, suite, log):
@@ -1549,6 +1623,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                          and positions.get(entry.get("tested"), -1) >= positions[tree]
                          and checked(entry, commands(positions[entry["tested"]])))}
             answers = {}
+            flaky_hints = {}    # (tree, checks, excused): file from a fresh whole split's sole flake
+            checked_repairs = set()
             passed_alone = {}   # (index, what failed): whether just that passed run alone there
             probed_red = set()  # (index, what failed): a probe found just that red there
             for _, _, _, tree, checks, excused in stacks:
@@ -1605,6 +1681,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
+                        if hint := answer.pop("hint", None):
+                            flaky_hints[tree, own, excused] = hint
                     answers[tree, own, excused] = answer
                     # beside the target's own red, it may be nothing else; cut off
                     # (`red_part`'s `interrupted`), nothing at all
@@ -1771,6 +1849,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         unchecked = [index for index, stack in enumerate(stacks)
                                      if stack[3:] not in answers]
                         narrowing, command, owner = None, None, 0
+                        red_index, green_end = None, unchecked[0] if unchecked else 0
                         if batched and unchecked:
                             # Narrow the first unresolved red between the last green and it.
                             red_index = next((index for index in range(unchecked[0], len(stacks))
@@ -1850,6 +1929,26 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                   excused, group)
                                 running[job] = index, None, narrowing
                             else:
+                                if (batched and red_index is not None and index < red_index
+                                        and not (running or over or target_red or carried)
+                                        and held.moved and green_end > 0
+                                        and (hint_file := flaky_hints.get(red_key := tuple(stacks[red_index][3:])))
+                                        and (red_key, green_end) not in checked_repairs):
+                                    trees = {s[3] for s in stacks[:green_end]}
+                                    tail = verdicts.get(stacks[green_end - 1][0], {})
+                                    if (all(green_delivery(v := verdicts.get(s[0], {}))
+                                            and v.get("tested", v["land"]) in trees for s in stacks[:green_end])
+                                            and tail.get("tested", tail["land"]) == tail["land"]):
+                                        checked_repairs.add((red_key, green_end))
+                                        target_issue = (_red(turn, target_tree)[1]
+                                                        and (passed(turn, target_tree) or {}).get("tested") != target_tree)
+                                        seen = {m.name for m, _ in (*prefix, *members)}
+                                        if not target_issue and (repair := _waiting_flaky_repair(
+                                                turn, repo, upstream, hint_file, seen)):
+                                            log(f"{repair.name} repairs {hint_file} and is ready "
+                                                "in line: ending this pass after the green prefix")
+                                            short = True
+                                            break
                                 checks = commands(index) if batched else own
                                 if _waits_for_company(turn, held, stacks[:index + 1], checks,
                                                       suite, log):
