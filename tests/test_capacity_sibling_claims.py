@@ -23,7 +23,8 @@ SUITE, COST, MB = "echo $AK_SHARD", (1, 500), 1024 ** 2
 
 class SiblingClaims(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=REPO)))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix=".ak-test-sibling-claims-", dir=REPO)))
         self.cg, self.membership = self.root / "cg", self.root / "cgroup"
         self.main = self.cg / "main.slice"
         self.runs = self.main / "runs.slice"
