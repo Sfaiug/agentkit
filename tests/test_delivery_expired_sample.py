@@ -1,0 +1,168 @@
+"""An expired health sample is the run as it stands once its deployment was checked.
+
+Offline: `HealthAfterMerge` with temporary HOME, fake seats, and an injected clock.
+"""
+
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+from test_health_after_merge import NOW, PR, HealthAfterMerge
+from agentkit import history, record, watch
+
+DEPLOYED = "exit 0"
+KEY = watch.after_merge_repo(PR)[3]
+FAILS = f"{PR}; this merge is live and its health fails; "
+
+
+class ExpiredSample(HealthAfterMerge):
+    def expired(self, output, name="run-a", age=watch.AFTER_MERGE_WINDOW + 60, deployed=DEPLOYED,
+                **extra):
+        """A merge past its window, deployed long ago where `deployed`, its last probe failing;
+        `extra` recorded too."""
+        directory = self.merged(self.declare("exit 1", deployed), name=name, age=age)
+        with record.record(directory) as current:
+            current.update(health={"command": "exit 1", "output": output}, **extra)
+            if deployed:
+                current.update(deployed=deployed, deployed_passed=True, deployed_at=NOW - age)
+        return directory
+
+    def during_deployment(self, directory, passes=True, **replacement):
+        """The follower records `replacement` while the tick checks that run's deployment, which
+        `passes` or not; any other passes."""
+        def probe(_repo, _sha, command, checked, **_kw):
+            if checked[0] != directory:
+                return True, ""
+            self.probes.side_effect = None      # once, later probes run for real
+            with record.record(directory) as current:
+                current.update(replacement)
+            return passes, ""
+
+        self.probes.side_effect = probe
+
+    def newer(self, unobserved=False):
+        """An older red and a newer deployed release sampled failing at startup, or `unobserved`:
+        no probe seen and its deployment still to be found, which the tick then checks."""
+        older = self.expired("old red", deployed=None)
+        newer = self.expired("stale-502", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30)
+        if unobserved:
+            with record.record(newer) as current:
+                current["health"] = {"command": "exit 1"}
+                current.pop("deployed_at")
+        return older, newer
+
+    def test_an_ordinary_expiry_tells_the_oldest_red_once_and_consumes_each_members_evidence(self):
+        older, newer = self.newer()
+        self.tick()
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn(f"{PR}; old red.", self.lines[0][1])
+        self.assertEqual(self.state["after_merge"][KEY]["run"], "run-a")
+        for directory in (older, newer):
+            self.assertNotIn("health", record.read_state(directory))
+        self.assertEqual([call.args[2] for call in self.probes.call_args_list], [DEPLOYED])
+        self.assertEqual(history.get("run-a")["broke_after_merge"], "health")
+        self.tick(NOW + 1)
+        self.assertEqual(len(self.lines), 1)
+
+    def test_a_pass_recorded_during_deployment_counts_as_passed_and_reverts_nothing(self):
+        _, newer = self.newer()
+        with record.record(newer) as current:
+            current["health_failures"] = watch.REVERT_FAILURES
+        self.during_deployment(newer, live_at=NOW - 5, health={"command": "exit 1"},
+                               health_failures=0)
+        self.tick()
+        self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
+        self.launch.assert_not_called()
+        self.assertEqual(record.read_state(newer)["health"], {"command": "exit 1"})
+        self.assertEqual(history.get("run-b")["live_at"], NOW - 5)
+        self.assertEqual(history.get("run-a")["broke_after_merge"], "")
+        self.assertEqual(self.probes.call_count, 1)
+
+    def test_a_failure_recorded_during_deployment_supplies_the_one_diagnostic_told(self):
+        for output, told in (("500 after restart", "500 after restart"),
+                             ("", "command exited nonzero without output")):
+            with self.subTest(output=output):
+                self.setUp()
+                directory = self.expired("stale-502")
+                self.during_deployment(directory, health={"command": "exit 1", "output": output})
+                self.tick()
+                self.tick(NOW + 1)
+                self.assertEqual(len(self.lines), 1)
+                self.assertIn(f"{FAILS}{told}.", self.lines[0][1])
+                self.assertNotIn("health", record.read_state(directory))
+                self.assertEqual(history.get("run-a")["broke_after_merge"], "health")
+
+    def test_evidence_that_is_not_this_samples_own_holds_every_red_and_revert_back(self):
+        for unobserved, sample, replacement in (
+                (False, {}, {"pid": 4242}),                 # resumed meanwhile
+                (False, {}, {"merge_sha": "b" * 40}),
+                (False, {}, {"health": {"command": "exit 3", "output": "another probe"}}),
+                (False, {}, {"health": {"output": "a probe of no command"}}),
+                (False, {}, {"health": {"command": "exit 1"}}),     # its red gone without a pass
+                (False, {"live_at": NOW - 100}, {"health": None}),  # an earlier live mark: no pass
+                (True, {}, {"health": {"command": "exit 1", "output": "first red"}}),
+                (True, {}, {"pid": 4242})):
+            with self.subTest(unobserved=unobserved, sample=sample, replacement=replacement):
+                self.setUp()
+                older, newer = self.newer(unobserved)
+                with record.record(newer) as current:
+                    current.update(health_failures=watch.REVERT_FAILURES, **sample)
+                self.during_deployment(newer, **replacement)
+                self.tick()
+                self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
+                self.launch.assert_not_called()
+                self.assertIn("output", record.read_state(older)["health"])
+
+    def test_a_newer_release_unknown_at_expiry_holds_an_older_revert_back(self):
+        self.declare(None)      # a parent to revert to
+        self.expired("old red", health_failures=watch.REVERT_FAILURES)
+        newer = self.expired("stale-502", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30,
+                             deployed="exit 3")
+        # moved to another merge while its old one, not deployed, was checked
+        self.during_deployment(newer, passes=False, merge_sha="b" * 40)
+        self.tick()
+        self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
+        self.launch.assert_not_called()
+        self.assertEqual(history.get("run-a")["broke_after_merge"], "")
+
+    def test_a_record_gone_after_the_deployment_check_holds_an_older_red_back(self):
+        older, newer = self.newer(unobserved=True)
+        check = watch.after_merge_deployed
+
+        def gone(directory, *args):
+            passed = check(directory, *args)
+            (newer / "run.json").unlink(missing_ok=True)
+            return passed
+
+        with patch.object(watch, "after_merge_deployed", gone):
+            self.tick()
+        self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
+        self.assertIn("output", record.read_state(older)["health"])
+
+    def test_a_probe_recorded_after_the_notice_is_never_erased(self):
+        directory = self.expired("stale-502")
+        replacement = {"command": "exit 1", "output": "a newer probe"}
+
+        def typing(seat, line, log, **_kw):
+            with record.record(directory) as current:
+                current["health"] = replacement
+            return self.send(seat, line, log)
+
+        with patch.object(watch, "type_at_prompt", typing):
+            self.tick()
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn(f"{FAILS}stale-502.", self.lines[0][1])
+        self.assertEqual(record.read_state(directory)["health"], replacement)
+
+
+def load_tests(loader, tests, pattern):
+    """Only this file's own cases: the stage's run from their own file."""
+    return unittest.TestSuite(ExpiredSample(name) for name in loader.getTestCaseNames(ExpiredSample)
+                              if name in vars(ExpiredSample))
+
+
+if __name__ == "__main__":
+    unittest.main()
