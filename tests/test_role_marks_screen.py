@@ -13,9 +13,9 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, orch, staffing, terminal, usage
+from agentkit import config, menu, orch, role_choices, staffing, terminal, usage
 from fixtures.sandbox import Sandbox
-from test_config_matrix import Screen as ConfigScreen, row
+from test_config_matrix import CHILD, Screen as ConfigScreen, row
 from test_new_session_screen import Screen, RIGHT, LEFT, DOWN, ENTER, SPACE, highlighted, marks
 
 
@@ -133,6 +133,23 @@ class RoleMarks(Sandbox):
                 self.assertNotIn(2, {cell[2] for cell in cells})
         self.assertIn("[.]", next(lines[line] for line, (row, _) in places.items()
                                   if row == second))
+
+    def test_a_record_of_no_pool_draws_its_one_main_and_each_role_s_one_effort(self):
+        legacy = {"orchestrator": "astra", "back_to": "opus", "workers": ["opus"], "reviewers": [],
+                  "efforts": {"opus": {"effort": "high", "exec_effort": "turbo"}},
+                  "continue_with": {"workers": ["mimo"]}}
+        unused = {**legacy, role_choices.FIELD: {"orchestrator": {"gone": ["max", "low"]},
+                                                 "executor": {"mimo": ["low", "high"]},
+                                                 "reviewer": {"opus": ["low", "max"]}}}
+        with patch.object(terminal, "layout_width", return_value=120), \
+                patch.object(terminal, "utf8", return_value=True):
+            lines, places = menu.config_body(self.cfg, selected=legacy, rows=())
+            self.assertEqual(menu.config_body(self.cfg, selected=unused, rows=()), (lines, places))
+        rows = {r[1]: terminal.plain(lines[ln], True).split() for ln, (r, _) in places.items()}
+        self.assertEqual(rows["opus"], ["Opus", "5.5", "●", "━━━──", "high", "■", "─────", "turbo", "□"])
+        self.assertEqual(rows["astra"], ["6", "Astra", "▒", "━━━━──", "xhigh", "□", "□", "in", "use"])
+        self.assertEqual(rows["mimo"], ["MiMo", "V2.6", "Pro", "○", "▒", "━━", "high", "□"])
+        self.assertEqual(rows["fable"], ["Fable", "5.1", "○", "□", "□"])
 
     def test_roles_the_label_cannot_make_fit_fold_under_it_on_every_narrow_width(self):
         selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
@@ -352,6 +369,18 @@ class RoleMarksScreen(unittest.TestCase):
         screen.click(mark, number, lambda lines: marks(row(lines, "opus")[1]) == "●■□")
         self.assertEqual(screen.record()["reviewers"], [])
         screen.leave()
+
+    def test_a_page_of_one_line_keeps_a_moved_seat_s_row_over_its_words(self):
+        child = CHILD.replace("usage.collect =", "from agentkit import watch\n"
+                              "watch.token_standing = lambda: 'claude worker token expires "
+                              "2027-01-03 (in 18 days)'\n"
+                              "config.update_session(session, orchestrator='fable', back_to='opus')"
+                              "\nusage.collect =", 1)
+        screen = ConfigScreen(self, workers=["opus"], child=child, cols=40, rows=11)
+        screen.frame()
+        lines = screen.through(RIGHT)
+        screen.leave()
+        self.assertTrue(any("Fable" in line and "xhigh" in line for line in lines), lines)
 
     def test_new_session_copies_explicit_defaults_and_creates_with_changed_reviewers(self):
         screen = Screen(self, reviewers=["astra"])
