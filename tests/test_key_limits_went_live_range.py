@@ -47,11 +47,11 @@ def shows(barred):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class MergeRange(unittest.TestCase):
     def test_a_wide_terminal_draws_each_rows_range_as_a_bar(self):
-        open_at(self, 0, size=(120, 40)).wait(shows(barred=True))
+        open_at(self, 0, size=(118, 40)).wait(shows(barred=True))
 
     def test_a_narrower_one_drops_the_bar_and_keeps_rate_and_range(self):
-        # 110 cells fit every column, not the bar beside them
-        open_at(self, 0, size=(110, 40)).wait(shows(barred=False))
+        # 117 cells fit every column, not the bar beside them (118)
+        open_at(self, 0, size=(117, 40)).wait(shows(barred=False))
 
 
 if __name__ == "__main__":

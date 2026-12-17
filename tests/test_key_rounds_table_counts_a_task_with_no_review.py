@@ -23,7 +23,7 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
         table = [TABLE[0],
                  "0          20  50% 30–70  ───━━•━━───             25%     2.0 h      0.0 h      0.5 h    2.0 h  $0.55 · 1.2%",
                  "1" + TABLE[2][1:].replace("31%", "50%")]
-        shown = opened(self, home, "Review rounds", size=(120, 40)).wait(drawn(table, HEADING))
+        shown = opened(self, home, "Review rounds", size=(110, 40)).wait(drawn(table, HEADING))
         note = "tasks: built by Bolt max or Crux medium, reviewed by any model, whoever planned"
         self.assertIn(f"  {note}", [line.rstrip() for line in shown.splitlines()])
 
@@ -38,7 +38,7 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
             "1          20  50% 30–70  ───━━•━━───             25%     2.0 h      1.0 h      0.5 h    2.0 h              -",
         ]
         home = paid_home(self, {"review_rounds": 3}, reviewed + failed, reviews, "fix-docs-0")
-        term = opened(self, home, "Review rounds", size=(120, 40))
+        term = opened(self, home, "Review rounds", size=(119, 40))
         shown = term.wait(drawn(table, HEADING))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
         term.keys(*["Left"] * 3)
@@ -46,7 +46,7 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
                           and drawn(table, HEADING)(screen))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
         home = paid_home(self, {"review_rounds": 0}, reviewed + failed, reviews, "fix-docs-0")
-        shown = opened(self, home, "Review rounds", size=(120, 40)).wait(drawn(table, HEADING))
+        shown = opened(self, home, "Review rounds", size=(119, 40)).wait(drawn(table, HEADING))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
 
 

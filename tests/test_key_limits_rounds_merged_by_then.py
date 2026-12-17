@@ -35,7 +35,7 @@ EXTRA = [
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class RoundsMergedByThen(unittest.TestCase):
     def test_both_rounds_tables_show_cumulative_merged_share_and_issues_does_not(self):
-        term = open_at(self, 1, rows=ROWS, size=(120, 40))
+        term = open_at(self, 1, rows=ROWS, size=(118, 40))
         term.wait(drawn(ROUNDS, HEADING))
         term.keys("j", "j", "j")
         term.wait(drawn(EXTRA, (f"{LIMITS['extra_rounds'][3]} · last 30 days",)))

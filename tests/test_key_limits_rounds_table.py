@@ -71,7 +71,7 @@ class RoundsTable(unittest.TestCase):
         open_at(self, 3).wait(drawn(over(unbarred(TABLE), 4, 5), HEADING))
 
     def test_left_moves_over_onto_the_row_it_now_passes_and_off_keeps_in_all(self):
-        term = open_at(self, 3, size=(120, 40))
+        term = open_at(self, 3, size=(118, 40))
         term.wait(drawn(over(unbarred(TABLE), 4, 5), HEADING))
         for arrows, table in ((["Left"], over(unbarred(TABLE), 3, 4, 5)),
                               (["Right"], over(unbarred(TABLE), 4, 5)),
@@ -136,7 +136,7 @@ class ARunThatMergedInItsFourthRound(unittest.TestCase):
 
     def test_its_task_shows_over_the_rounds_held(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
-        opened(self, self.home, "Review rounds", size=(120, 40)).wait(
+        opened(self, self.home, "Review rounds", size=(115, 40)).wait(
             lambda screen: re.search(r"rounds tasks merged merged by then building reviewing own tests waiting usage "
                                      r"4 1 100% 21–100 ──━━━━━━━━• 100% (\S+ h ){4}- over",
                                      " ".join(screen.split())))

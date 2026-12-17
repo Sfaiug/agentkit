@@ -18,7 +18,7 @@ def rows(screen):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ExtraRoundsTable(unittest.TestCase):
     def opened(self, review_rounds):
-        term = open_at(self, review_rounds)
+        term = open_at(self, review_rounds, size=(117, 40))
         term.keys("j", "j", "j")
         term.wait(f"› {NAMES[3]}")
         return term
