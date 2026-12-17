@@ -201,5 +201,7 @@ function Install-AkInWsl([string]$Distro = 'ak', [string]$User = 'ak', [string]$
   $ErrorActionPreference = 'Stop'
   Assert-WslName $Distro; Assert-WslUser $User
   if ($InstallUrl -cnotmatch '\Ahttps://[^\s''"\\]+\z') { throw "windows-machine: invalid install URL '$InstallUrl'" }
-  Invoke-Wsl "-d $Distro -u $User --exec bash -ls -- $InstallUrl" 'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'
+  # Pass the script via -c without redirecting stdin so wsl.exe inherits the console TTY for first-run prompts.
+  $cmd = 'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'
+  Invoke-Wsl "-d $Distro -u $User --exec bash -lc `"$($cmd.Replace('"', '\"'))`" _ $InstallUrl"
 }

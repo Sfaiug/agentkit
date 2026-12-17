@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "install.ps1"
 LINE = re.search(r'--exec python3 -c "([^"]*)" \$b64', SCRIPT.read_text()).group(1)
-INSTALL = re.search(r"--exec bash -ls -- \$InstallUrl\" '(.*)'", (ROOT / "tools/windows-machine.ps1").read_text()).group(1)
+INSTALL = re.search(r"\$cmd = '(.*)'", (ROOT / "tools/windows-machine.ps1").read_text()).group(1)
 PWSH = shutil.which("pwsh")
 WORDS = ([], [""], ["run", "", 'fix "menu"', ""])
 AK = "#!{python}\nimport json, sys\nprint(json.dumps(sys.argv[1:]), flush=True)\nsys.exit(7)\n"
@@ -53,7 +53,7 @@ class WindowsWsl2Server(unittest.TestCase):
             self.assertEqual((ran.returncode, json.loads(ran.stdout)), (7, words), ran.stderr)
 
     def test_wsl_runs_the_linux_installer_as_a_server(self):
-        ran = subprocess.run(["bash", "-s", "--", "https://acme.example/install"], input=INSTALL, capture_output=True, text=True, env=self.env())
+        ran = subprocess.run(["bash", "-c", INSTALL, "_", "https://acme.example/install"], capture_output=True, text=True, env=self.env())
         self.assertEqual((ran.returncode, ran.stdout), (0, "--server\n"), ran.stderr)
 
     def ps(self, code, cwd=None, **env):
@@ -103,7 +103,7 @@ class WindowsWsl2Server(unittest.TestCase):
         self.assertEqual((ran.returncode, sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file()), (self.tmp / "my home").exists()),
                          (0, [".agentkit/ak.ps1", ".local/bin/ak.cmd", ".wslconfig"], False), ran.stderr)
         self.assertEqual(log, ["--status", "-l -v", "-d ak -u root --exec sh -e -s -- ak d", "--terminate ak", "-l --running -q",
-                               "keep ak", "-d ak -u ak --exec bash -ls -- https://agorsy.com/install"])
+                               "keep ak", f"-d ak -u ak --exec bash -lc {INSTALL} _ https://agorsy.com/install"])
         self.assertEqual(((home / ".wslconfig").read_text().splitlines()[:2], "`wsl --shutdown` applies" in ran.stdout),
                          (["[wsl2]", "memory=16GB"], True))
         self.assertEqual((home / ".local/bin/ak.cmd").read_bytes(),
