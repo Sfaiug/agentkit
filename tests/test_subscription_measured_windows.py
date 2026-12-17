@@ -129,6 +129,7 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
                 row = self.roundtrip(usage._kept(first, failed, at))
                 self.assertEqual(usage.display_reading(row, at)["meters"], [])
                 self.assertEqual(row["fetched_at"], NOW)
+                self.assertEqual(row.get("probed_meters"), first["probed_meters"])
                 self.assertEqual(row["probe_error"], error)
                 self.assertEqual(row["probe_failed_at"], at)
                 self.assertEqual(row["stale_since"], at)
