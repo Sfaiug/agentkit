@@ -1,6 +1,21 @@
-"""Pure effort-checklist edits on an in-memory defaults, seat, or Apply draft."""
+"""Pure role-choice edits on an in-memory defaults, seat, or Apply draft."""
 
 from . import config, role_choices
+
+
+def _role_edit(record, role):
+    raw_table = record.get(role_choices.FIELD)
+    table = raw_table if isinstance(raw_table, dict) else {}
+    raw_role = table.get(role)
+    return table, raw_role if isinstance(raw_role, dict) else {}
+
+
+def _with_role(record, table, role, choices):
+    return {**record, role_choices.FIELD: {**table, role: choices}}
+
+
+def _stored_levels(levels):
+    return isinstance(levels, list) and bool(levels) and all(isinstance(word, str) for word in levels)
 
 
 def toggle(cfg, record, role, model, word, offered):
@@ -33,8 +48,36 @@ def toggle(cfg, record, role, model, word, offered):
         if word not in available:
             raise config.Error(f"effort {word!r} is not offered for {model}")
         updated = [*levels, word]
-    raw_table = record.get(role_choices.FIELD)
-    table = raw_table if isinstance(raw_table, dict) else {}
-    raw_role = table.get(role)
-    choices = raw_role if isinstance(raw_role, dict) else {}
-    return {**record, role_choices.FIELD: {**table, role: {**choices, model: updated}}}
+    table, choices = _role_edit(record, role)
+    return _with_role(record, table, role, {**choices, model: updated})
+
+
+def toggle_orchestrator(cfg, record, model):
+    """Return `record` with `model` toggled in the orchestrator pool, or `record` unchanged on
+    its last effective orchestrator.
+
+    Reads the effective pool through `role_choices.marked` and edits only the orchestrator table
+    under `role_choices.FIELD`, seeding legacy records from `marked` and keeping running/back_to
+    fields, untouched lists, stored order, dormant or unavailable entries, and other roles intact.
+    """
+    if not isinstance(record, dict):
+        raise config.Error("record must be a table")
+    if not isinstance(model, str):
+        raise config.Error(f"model must be text, got {model!r}")
+    role = "orchestrator"
+    current = role_choices.marked(cfg, record, role)
+    table, choices = _role_edit(record, role)
+    if model in current:
+        if len(current) == 1:
+            return record
+        return _with_role(record, table, role, {name: levels for name, levels in choices.items()
+                                                if name != model})
+    if model not in config.offered(cfg):
+        raise config.Error(f"{model!r} is not a configured model")
+    probe = {role: model, **({"efforts": record["efforts"]} if "efforts" in record else {})}
+    levels = role_choices.marked(cfg, probe, role).get(model)
+    if not levels or not levels[0].strip():
+        raise config.Error(f"{model!r} has no usable orchestration effort")
+    seeded = {name: efforts for name, efforts in current.items()
+              if not _stored_levels(choices.get(name))}
+    return _with_role(record, table, role, {**choices, **seeded, model: levels})
