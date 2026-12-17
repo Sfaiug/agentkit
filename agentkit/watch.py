@@ -9895,28 +9895,33 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 # Discover a late deployment once even unobserved, so it opens a fresh window.
                 if st.get("deployed") and (observed or not st.get("deployed_at")):
                     after_merge_deployed(run_dir, st, key, sha, now, probes)
-                # A probe the follower recorded since this run was read decides; a record gone,
-                # or another attempt's, merge's or command's, leaves a red unknown.
-                current = run_record.read_state(run_dir)
-                if (not current or not handback.same_attempt(st, current)
-                        or current.get("merge_sha") != st.get("merge_sha")
-                        or (current.get("health") or {}).get("command", command) != command):
-                    return ("unknown", None, None) if observed else None
+                # The follower may have recorded a probe since this run was read: the record as it
+                # stands decides, and only while it is still this attempt's and merge's.
+                current = run_record.read_state(run_dir) or {}
+                if not (handback.same_attempt(st, current)
+                        and current.get("merge_sha") == st.get("merge_sha")):
+                    return "unknown", None, None
                 st.clear()
                 st.update(current)
+                if st.get("live_at") and st.get("health") == (
+                        {"command": command} if st.get("deployed") else None):
+                    return live_passed(run_dir, st, now, log, records)  # what a pass leaves
                 health = st.get("health") or {}
-            if "output" in health or not st.get("live_at"):     # else a pass, as any live run's
-                if not observed or "output" not in health:
-                    # Never synthesize a failure without an observed failed probe.
-                    return None
-                # One typed line: a line break would reach the seat as Enter and send half of it.
-                output = health.get("output") or "command exited nonzero without output"
-                deployment = []
-                if st.get("deployed"):
-                    deployment = ["this merge is live and its health fails" if st.get("deployed_passed")
-                                  else "the live product does not run this merge yet"]
-                return "failed", f"health: {command}", "; ".join(
-                    [pr_url, *deployment, *(part for part in output.splitlines() if part.strip())])
+                if health.get("command") != command or ("output" in health) != observed:
+                    # Gone, another command's, a red gone without a pass, or a first red that the
+                    # next tick's own sample tells: none tells for or against this release now.
+                    return "unknown", None, None
+            if not observed:
+                # Never synthesize a failure without an observed failed probe.
+                return None
+            # One typed line: a line break would reach the seat as Enter and send half of it.
+            output = health.get("output") or "command exited nonzero without output"
+            deployment = []
+            if st.get("deployed"):
+                deployment = ["this merge is live and its health fails" if st.get("deployed_passed")
+                              else "the live product does not run this merge yet"]
+            return "failed", f"health: {command}", "; ".join(
+                [pr_url, *deployment, *(part for part in output.splitlines() if part.strip())])
     if dry_run:
         if not st.get("live_notified"):
             log(f"would tell its launching seat: {handback.live_sentence(st, run_dir)}")
@@ -10162,16 +10167,18 @@ def broke_after_merge(run_id, log):
 
 
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
-    """Only the newest merge whose deployment passes now may undo a broken live release."""
+    """Only the newest merge whose deployment passes now may undo a broken live release, and
+    not while its health is unknown: the failures counted on its record may not be its own."""
     if dry_run:
         return None
     for release in reversed(statuses):
-        _, _, directory, st, sha, pr_url, _, _, _ = release
+        _, _, directory, st, sha, pr_url, verdict, _, _ = release
         if sha and st.get("deployed") and after_merge_deployed(directory, st, key, sha, now, probes):
             break
     else:
         return None
-    if st.get("health_failures", 0) < REVERT_FAILURES or now - st["deployed_at"] < REVERT_GRACE:
+    if (verdict == "unknown" or st.get("health_failures", 0) < REVERT_FAILURES
+            or now - st["deployed_at"] < REVERT_GRACE):
         return None
     if gitcall.git_out(st["repo"], "cat-file", "-e", f"{sha}^")[0]:
         depth = ("--deepen=1",) if gitcall.git(st["repo"], "rev-parse", "--is-shallow-repository") == "true" else ()

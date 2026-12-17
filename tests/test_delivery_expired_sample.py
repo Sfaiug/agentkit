@@ -38,10 +38,16 @@ class ExpiredSample(HealthAfterMerge):
 
         self.probes.side_effect = probe
 
-    def newer(self):
-        """An older red and a newer deployed release sampled failing at startup."""
+    def newer(self, unobserved=False):
+        """An older red and a newer deployed release sampled failing at startup, or `unobserved`:
+        no probe seen and its deployment still to be found, which the tick then checks."""
         older = self.expired("old red", deployed=None)
-        return older, self.expired("stale-502", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30)
+        newer = self.expired("stale-502", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30)
+        if unobserved:
+            with record.record(newer) as current:
+                current["health"] = {"command": "exit 1"}
+                current.pop("deployed_at")
+        return older, newer
 
     def test_an_ordinary_expiry_tells_the_oldest_red_once_and_consumes_each_members_evidence(self):
         older, newer = self.newer()
@@ -84,10 +90,38 @@ class ExpiredSample(HealthAfterMerge):
                 self.assertNotIn("health", record.read_state(directory))
                 self.assertEqual(history.get("run-a")["broke_after_merge"], "health")
 
-    def test_evidence_of_another_attempt_holds_an_older_red_back_and_tells_nothing(self):
-        older, newer = self.newer()
-        self.during_deployment(newer, pid=4242)   # resumed meanwhile
-        self.tick()
+    def test_evidence_that_is_not_this_samples_own_holds_every_red_and_revert_back(self):
+        for unobserved, sample, replacement in (
+                (False, {}, {"pid": 4242}),                 # resumed meanwhile
+                (False, {}, {"merge_sha": "b" * 40}),
+                (False, {}, {"health": {"command": "exit 3", "output": "another probe"}}),
+                (False, {}, {"health": {"output": "a probe of no command"}}),
+                (False, {}, {"health": {"command": "exit 1"}}),     # its red gone without a pass
+                (False, {"live_at": NOW - 100}, {"health": None}),  # an earlier live mark: no pass
+                (True, {}, {"health": {"command": "exit 1", "output": "first red"}}),
+                (True, {}, {"pid": 4242})):
+            with self.subTest(unobserved=unobserved, sample=sample, replacement=replacement):
+                self.setUp()
+                older, newer = self.newer(unobserved)
+                with record.record(newer) as current:
+                    current.update(health_failures=watch.REVERT_FAILURES, **sample)
+                self.during_deployment(newer, **replacement)
+                self.tick()
+                self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
+                self.launch.assert_not_called()
+                self.assertIn("output", record.read_state(older)["health"])
+
+    def test_a_record_gone_after_the_deployment_check_holds_an_older_red_back(self):
+        older, newer = self.newer(unobserved=True)
+        check = watch.after_merge_deployed
+
+        def gone(directory, *args):
+            passed = check(directory, *args)
+            (newer / "run.json").unlink(missing_ok=True)
+            return passed
+
+        with patch.object(watch, "after_merge_deployed", gone):
+            self.tick()
         self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.assertIn("output", record.read_state(older)["health"])
 
