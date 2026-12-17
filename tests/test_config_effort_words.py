@@ -1,7 +1,7 @@
 """`c` draws each role's marked efforts (`role_choices.marked`) in its visible cells. Offline."""
 
 from contextlib import redirect_stdout
-import copy, io, sys, unittest
+import copy, io, re, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,7 +10,7 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, menu, orch, role_choices, terminal
 from agentkit.role_choices import FIELD
 from fixtures.sandbox import Sandbox
-from test_config_matrix import CHILD, Screen
+from test_config_matrix import CHILD, DOWN, RIGHT, Screen
 
 ROLES = tuple(config.ROLE_EFFORTS)
 SHAPES = [(width, utf8) for width in (120, 40) for utf8 in (True, False)]
@@ -37,7 +37,8 @@ class ConfigEffortWords(Sandbox):
         self.assertEqual(len(labels), len({config.model_name(self.cfg, name) for name in rows}))
         for drawn in rows.values():
             self.assertNotEqual(drawn[0][2], "…", drawn)
-            heads = [part.split()[0] for part in drawn[1:]]
+            roles = drawn[1:-1] if len(drawn) in (2, 5) else drawn[1:]
+            heads = [part.split()[0] for part in roles]
             self.assertIn(len(heads), (0, len(orch.ROLE_HEADS)), drawn)
             self.assertTrue(all(head[0] != "…" and role.startswith(head.rstrip("…"))
                                 for role, head in zip(orch.ROLE_HEADS, heads)), drawn)
@@ -56,11 +57,12 @@ class ConfigEffortWords(Sandbox):
 
     def has_note(self, page, name, word="in use"):
         lines, places = page
-        last = max(line for line, (row, _) in places.items() if row == ("model", name))
-        tail = terminal.plain(lines[last], True).rsplit("  ", 1)[-1]
-        under = terminal.plain(lines[last + 1], True) if last + 1 < len(lines) else ""
-        return word in tail.split(" · ") or (
-            under.startswith("    ") and word in under[4:].split(" · ") and last + 1 not in places)
+        mine = [line for line, (row, _) in places.items() if row == ("model", name)]
+        last = terminal.plain(lines[mine[-1]], True)
+        if len(mine) in (2, 5):
+            return (not places[mine[-1]][1] and last.startswith("    ")
+                    and word in last[4:].split(" · "))
+        return word in last.rsplit("  ", 1)[-1].split(" · ")
 
     def single(self, name, word, width, utf8):
         levels = menu.effort_levels(self.cfg["models"][name], self.cfg)
@@ -150,7 +152,7 @@ class ConfigEffortWords(Sandbox):
         for width, utf8, page, rows, cells, _ in self.shapes(record):
             self.assertTrue(self.has_note(page, "astra"), (width, utf8))
             if width > 40:
-                self.assertEqual(len(rows["astra"]), 1)
+                self.assertEqual(len(rows["astra"]), 2)
                 self.assertFalse(rows["astra"][0].endswith("in use"))
                 self.assertEqual(cells["astra", 5], " + ".join([*EVERY, "ultra"]))
         child = CHILD.replace("usage.collect =", "if session:\n    config.update_session(session, "
@@ -162,6 +164,40 @@ class ConfigEffortWords(Sandbox):
         screen.through(f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode())
         screen.leave()
         self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
+
+    def test_wrapped_status_is_reachable_on_one_line_page_and_bar_click_survives_resize(self):
+        one_line = CHILD.replace(
+            "usage.collect =", "from agentkit import watch\n"
+            "watch.token_standing = lambda: 'claude worker token expires 2027-01-03 (in 18 days)'\n"
+            "config.update_session(session, orchestrator='fable', back_to='opus', "
+            "reviewers=['fable'], role_choices={'reviewer': {'fable': "
+            f"{EVERY!r}}}}})\nusage.collect =", 1)
+        screen = Screen(self, workers=["opus"], child=one_line, cols=65, rows=10)
+        frames = [screen.frame(), *(screen.through(RIGHT) for _ in range(5)), screen.through(DOWN)]
+        after = screen.through(DOWN)
+        screen.leave()
+        self.assertTrue(any("in use" in line for line in frames[-1]), frames[-1])
+        self.assertTrue(any("Opus" in line for line in after), after)
+
+        word = "adaptive-extended-reasoning-mode"
+        resized = CHILD.replace("usage.collect =", f"""
+import fcntl, struct, termios
+config.update_session(session, reviewers=[], efforts={{"opus": {{"effort": "xhigh", "exec_effort": {word!r}}}}})
+read_key = terminal.read_key
+def resize_after_click(*args, **kwargs):
+    pressed = read_key(*args, **kwargs)
+    if pressed and pressed.name == "click":
+        fcntl.ioctl(sys.stdin.fileno(), termios.TIOCSWINSZ, struct.pack("HHHH", 50, 40, 0, 0))
+    return pressed
+terminal.read_key = resize_after_click
+usage.collect =""", 1)
+        screen = Screen(self, workers=["opus"], child=resized, cols=120, rows=50)
+        number, line = next((n, ln) for n, ln in enumerate(screen.frame(), 1) if word in ln)
+        bar = re.search(r"[━─]+(?= +" + word + ")", line)
+        col = bar.start() + 2
+        screen.through(f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode())
+        screen.leave()
+        self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "medium")
 
 
 if __name__ == "__main__":
