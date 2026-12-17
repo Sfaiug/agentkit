@@ -1277,14 +1277,19 @@ def add_worktree(repo, path, *args, mark=None):
     """(exit code, output) of `git worktree add` making `path`, locked as `MAKING` until git
     has made it and, given `mark`, that file, naming this process as its maker
     (`record.process_owner`), is in the checkout's own git directory."""
-    with repository_lock(repo):
+    with repository_lock(repo) as (repo_env, _):
         no_auto_gc(repo)
-        code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args)
+        # Pin worktree commands to `repo` while keeping caller config and replace-object overrides.
+        env = {name: value for name, value in repo_env.items()
+               if name not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+                               "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE")}
+        code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,
+                            env=env)
         if code == 0:
             if mark:
                 (git_dir(path, env=project_env(path)) / mark).write_text(
                     json.dumps(run_record.process_owner()))
-            code, out = git_out(repo, "worktree", "unlock", str(path))
+            code, out = git_out(repo, "worktree", "unlock", str(path), env=env)
     return code, out
 
 

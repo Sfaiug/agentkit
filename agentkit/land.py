@@ -402,7 +402,8 @@ def _scratch(repo, commit, opened):
     scratch = Path(opened.enter_context(tempfile.TemporaryDirectory(dir=config.WT, prefix="land-")))
     opened.callback(os.close, os.open(scratch, os.O_RDONLY))
     code, out = gitcall.add_worktree(repo, scratch, "--detach", commit, mark=SCRATCH_MARK)
-    opened.callback(run.git_out, repo, "worktree", "remove", "--force", str(scratch))
+    opened.callback(run.git_out, repo, "worktree", "remove", "--force", str(scratch),
+                    env=gitcall.project_env(repo))
     return (scratch, "") if not code else (None, f"[exit {code}]\nERROR: checkout of {commit} failed\n{out}")
 
 

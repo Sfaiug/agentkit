@@ -179,17 +179,26 @@ class RepositoryPathBytes(unittest.TestCase):
         other = self.root / "other"
         subprocess.run(["git", "-C", str(self.root), "clone", "-q", "--local", str(repo),
                         str(other)], env=env, check=True, capture_output=True)
-        commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True,
+        shared = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True,
                                 capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "local",
+                        "--allow-empty"], env=env, check=True, capture_output=True)
+        local = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True,
+                               capture_output=True, text=True).stdout.strip()
         with patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
-            with ExitStack() as opened:
-                scratch, why = land._scratch(repo, commit, opened)
-                self.assertIsNotNone(scratch, why)
-                registrations = [project / ".git" / "worktrees" / scratch.name
-                                 for project in (repo, other)]
-                self.assertEqual(sum(path.is_dir() for path in registrations), 1)
-            self.assertFalse(scratch.exists())
-            self.assertFalse(any(path.exists() for path in registrations))
+            for commit in (shared, local):
+                with ExitStack() as opened:
+                    scratch, why = land._scratch(repo, commit, opened)
+                    self.assertIsNotNone(scratch, why)
+                    correct = repo / ".git" / "worktrees" / scratch.name
+                    wrong = other / ".git" / "worktrees" / scratch.name
+                    self.assertTrue((correct / land.SCRATCH_MARK).is_file())
+                    self.assertFalse((correct / "locked").exists())
+                    self.assertFalse(wrong.exists())
+                self.assertFalse(scratch.exists())
+                self.assertFalse(correct.exists())
+                self.assertFalse(wrong.exists())
 
     def test_add_worktree_keeps_caller_git_settings(self):
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
