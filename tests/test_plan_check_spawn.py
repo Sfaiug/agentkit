@@ -1,4 +1,4 @@
-"""An interrupt inside Popen must leave neither Bash nor its background job behind."""
+"""Interrupting a check must leave neither Bash nor its background job behind."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -38,11 +38,11 @@ def children():
 
 
 class PlanCheckSpawn(unittest.TestCase):
-    def test_interrupted_spawn(self):
+    def test_interrupted_check(self):
         subreaper()  # Adopt the group if the probe itself times out.
         existing = children()
         for sig in (signal.SIGINT, signal.SIGTERM):
-            for leader in ("exit", "wait", "repeat", "cleanup"):
+            for leader in ("exit", "wait", "repeat", "cleanup", "final"):
                 with self.subTest(signal=sig.name, leader=leader), tempfile.TemporaryDirectory() as home:
                     try:
                         subprocess.run([sys.executable, __file__, "--probe", sig.name, leader],
@@ -65,6 +65,7 @@ class PlanCheckSpawn(unittest.TestCase):
         killpg = os.killpg
         release = threading.Event()
         shell = child = None
+        end = "exit" if leader in ("exit", "final") else "wait"
 
         def interrupt(args, **kw):
             nonlocal shell, child
@@ -72,12 +73,13 @@ class PlanCheckSpawn(unittest.TestCase):
             shell = real_popen(args, **kw)
             with shell.stdout:
                 child = os.pidfd_open(int(shell.stdout.readline()))
-            if leader == "exit":
+            if end == "exit":
                 os.waitid(os.P_PID, shell.pid, os.WEXITED | os.WNOWAIT)
             else:
                 self.assertIsNone(shell.poll())
             self.assertFalse(select.select([child], [], [], 0)[0])
-            signal.pthread_kill(threading.main_thread().ident, sig)
+            if leader != "final":
+                signal.pthread_kill(threading.main_thread().ident, sig)
             if leader == "repeat":
                 self.assertTrue(release.wait(10))
             return shell
@@ -94,6 +96,9 @@ class PlanCheckSpawn(unittest.TestCase):
             return call
 
         def interrupt_cleanup(group, signum):
+            if leader == "final":
+                self.assertEqual(shell.returncode, 0)
+                signal.raise_signal(sig)
             killpg(group, signum)
             if leader == "cleanup" and not release.is_set():
                 os.waitid(os.P_PID, shell.pid, os.WEXITED | os.WNOWAIT)
@@ -113,7 +118,6 @@ class PlanCheckSpawn(unittest.TestCase):
                   patch.object(os, "killpg", interrupt_cleanup),
                   patch.object(subprocess, "Popen", interrupt)):
                 with self.assertRaises(cancelled) as caught:
-                    end = "exit" if leader == "exit" else "wait"
                     plan.fails(Path.home(), f"sleep 60 & echo $!; {end}", env)
                 if sig == signal.SIGTERM:
                     self.assertEqual(caught.exception.code, 128 + sig)

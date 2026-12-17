@@ -435,29 +435,30 @@ def fails(tree, cmd, env):
             proc.wait()
             proc = None
 
-    interrupted = None
-    try:
-        with ThreadPoolExecutor(1) as pool:
-            # submit can queue work before registering the new thread for shutdown.
-            pool.submit(lambda: None).result()
-            # Queue cleanup behind any interrupted spawn. Python runs signal handlers
-            # on the main thread, so another Ctrl-C cannot split the worker's kill and wait.
+    with ThreadPoolExecutor(1) as pool:
+        # submit can queue work before registering the new thread for shutdown.
+        pool.submit(lambda: None).result()
+        interrupted = None
+        try:
+            pool.submit(spawn).result()
+            proc.wait(timeout=CHECK_LIMIT)
+            return proc.returncode != 0
+        except subprocess.TimeoutExpired:
+            raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
+                               "an unfinished check proves nothing") from None
+        except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted = exc
+        finally:
+            # Queue cleanup behind spawn even if Bash has already exited. Only the
+            # main thread runs signal handlers, so Ctrl-C cannot split the worker's kill and wait.
             while True:
                 try:
-                    pool.submit(stop if interrupted else spawn).result()
+                    pool.submit(stop).result()
                     break
                 except (KeyboardInterrupt, SystemExit) as exc:
                     interrupted = interrupted or exc
-        if interrupted is None:
-            proc.wait(timeout=CHECK_LIMIT)
-            return proc.returncode != 0
-    except subprocess.TimeoutExpired:
-        raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
-                           "an unfinished check proves nothing") from None
-    finally:
-        stop()
-        if interrupted is not None:
-            raise interrupted
+            if interrupted is not None:
+                raise interrupted
 
 
 @contextmanager
