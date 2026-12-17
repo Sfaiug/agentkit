@@ -28,12 +28,14 @@ CHANGE = "COALESCE(NULLIF(attempts.change, ''), attempts.run_id)"
 # reads it whole in any encoding.
 GIT_ID = ("typeof({0}) = 'text' AND length({0}) IN (40, 64) "
           "AND trim({0}, '0123456789abcdefABCDEF') = '' AND trim({0}, '0') <> ''")
-# An attempt's live moment, NULL unless it passed, finishing no earlier than it started, with a
-# real merge and a receipt from its finish through `now`: the later of that receipt and the end of its first passing `health` check of that
-# run and merge (in either case), after the run's finish and ending by `now` (so each moment
-# finite); none without that check.  `{checks}` is the table read (`proven`).
+# An attempt's live moment, NULL unless it passed, finishing no earlier than its finite start, with
+# a real merge and a receipt from its finish through `now`: the later of that receipt and the end
+# of its first passing `health` check of that run and merge (in either case), after the run's
+# finish and ending by `now` (so each moment finite); none without that check.  `{checks}` is the
+# table read (`proven`).
 PROVEN = (f"CASE WHEN attempts.final_state = 'pass' AND {GIT_ID.format('attempts.merge_sha')} "
-          "AND attempts.started_at <= attempts.finished_at AND attempts.finished_at <= attempts.live_at AND attempts.live_at <= :now "
+          "AND abs(attempts.started_at) < 9e999 AND attempts.started_at <= attempts.finished_at "
+          "AND attempts.finished_at <= attempts.live_at AND attempts.live_at <= :now "
           "THEN MAX(attempts.live_at, (SELECT MIN(finished_at) FROM {checks} "
           "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha COLLATE NOCASE "
           f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.finished_at <= started_at "

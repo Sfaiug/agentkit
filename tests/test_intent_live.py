@@ -11,6 +11,7 @@ git answering nothing.
 """
 
 from contextlib import closing
+import math
 from pathlib import Path
 import sqlite3
 import unittest
@@ -108,8 +109,10 @@ class IntentLive(Sandbox):
         self.probe("r2", NOW - 4 * HOUR, NOW + HOUR)    # late: it ends after the moment asked
         self.assertIsNone(self.live())
         self.assertEqual(history.dones(0, NOW + HOUR)[0][2], NOW + HOUR)
-        history.update_run("r2", finished_at=NOW - 9 * HOUR)     # before its start at NOW - 8h
-        self.assertIsNone(history.dones(0, NOW + HOUR)[0][2])
+        for start, finish in ((NOW - 8 * HOUR, NOW - 9 * HOUR),     # finished before it started
+                              (-math.inf, NOW - 5 * HOUR)):         # its start overflowed
+            history.update_run("r2", started_at=start, finished_at=finish)
+            self.assertIsNone(history.dones(0, NOW + HOUR)[0][2])
 
     def test_a_lost_run_keeps_the_intent_from_counting_as_live(self):
         self.proven("r1", NOW - 7 * HOUR, NOW - 6 * HOUR)
