@@ -19,8 +19,11 @@ from test_key_models_own_tables import MODELS, NOVA, WIDE, used_home
 
 # orchestrating 7 points of a $200 plan, building 12 of another, reviewing 4 of a $500 plan,
 # each week 12/52 of a month, over all 20 tasks
-TEAM = ("Your team now: 0 of 20 tasks merged, 30.0 h of work and 25.0 h of wait in all, "
-        "$13.39 in all: orchestrating $3.23, building $5.54, reviewing $4.62")
+TEAM = ["Your team now: 0 of 20 tasks merged, 30.0 h of work and 25.0 h of wait in all, "
+        "$13.39 in all",
+        "  orchestrating  ━━━━━━╸────  $3.23 · 7.0% in all",
+        "  building       ━━━━━━━━━━━  $5.54 · 12.0% in all",
+        "  reviewing      ━━━━━━━━━──  $4.62 · 4.0% in all"]
 ROWS = [f"● {NOVA} high 20 0% 0–16 - - - 30.0 h 25.0 h $3.23 · 7.0% in all",
         "■ Bolt 3 max 20 0% 0–16 0% 3.0 30.0 h 25.0 h $5.54 · 12.0% in all",
         "■ Crux 2[ medium 20 0% 0–16 4.0 - - 30.0 h 25.0 h $4.62 · 4.0% in all"]
@@ -38,8 +41,7 @@ class YourRunsRowNoneMergedSaysItsTotal(unittest.TestCase):
             done = home.ak("models", env={**ENV, "COLUMNS": str(WIDE)})
         self.assertEqual(done.code, 0, done.err)
         shown = done.out.splitlines()
-        # the team line breaks between its clauses where it passes the edge
-        self.assertEqual(" ".join(shown[:shown.index("")]), TEAM)
+        self.assertEqual(shown[:shown.index("")], TEAM)
         self.assertEqual([" ".join(line.split()) for line in shown
                           if line.startswith(("●", "■"))], ROWS)
 

@@ -1,9 +1,10 @@
 """`ak models` prints a line on the team now, a table per role as `your runs` opens it,
 and one muted line under the last table saying what their short headings count.
-It asks no board and needs none held.  The
-line on the team now: the team now's tasks, those that merged and per merged task the hours
-of work and of wait and, where every plan they took points of has a price, what they
-took per merged task in money, in all and by role, a role that took none left out; then each
+It asks no board and needs none held.  The line on top of `ak models`: the team now's tasks, those that merged and per merged task the
+hours of work and of wait and, where every plan they took points of has a price, the total they
+took per merged task in money; under it, one indented line for each role that took usage (a role
+that took none left out), with a bar of its share of the largest role's money where every plan is
+priced (dropped first on a narrow width) and its amount and week share; then each
 role's rows in `own`'s order, those in use marked, each with its tasks, the share that merged
 then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
 its role's own numbers, work and wait (per merged task, building and reviewing in work, the task's
@@ -362,23 +363,34 @@ class ModelsOwnTables(unittest.TestCase):
     def test_the_team_s_line_says_what_a_merged_task_took_in_all_and_by_role(self):
         # crux reviewing 3 of the $500 plan's 4 points: 3 * $500 / 20 tasks / 100 * 12 / 52 to
         # the cent; the sum is the cents shown, though all of it, $0.669..., would read $0.67
-        spent = ["$0.66 per merged task:", "orchestrating $0.16,", "building $0.33,",
-                 "reviewing $0.17"]
         with used_home("executor", *["reviewer"] * 3) as home:
-            self.assertEqual(self.priced(home=home)[:2], [f"{USED_TEAM}, {spent[0]}",
-                                                          " ".join(spent[1:])])
-            # on 40 cells it breaks between its clauses
-            self.assertEqual(self.priced(columns=40, home=home)[:5], [
+            self.assertEqual(self.priced(home=home)[:4], [
+                f"{USED_TEAM}, $0.66 per merged task",
+                "  orchestrating  ━━━━━╸─────  $0.16 · 0.4%",
+                "  building       ━━━━━━━━━━━  $0.33 · 0.6%",
+                "  reviewing      ━━━━━╸─────  $0.17 · 0.2%"])
+            # on 40 cells the bars drop first and the team line breaks between its clauses
+            self.assertEqual(self.priced(columns=40, home=home)[:6], [
                 "Your team now: 20 of 20 tasks merged,",
-                "1.5 h of work and 1.2 h of wait per", f"merged task, {spent[0]}",
-                " ".join(spent[1:3]), spent[3]])
+                "1.5 h of work and 1.2 h of wait per",
+                "merged task, $0.66 per merged task",
+                "  orchestrating  $0.16 · 0.4%",
+                "  building       $0.33 · 0.6%",
+                "  reviewing      $0.17 · 0.2%"])
 
     def test_a_role_that_took_no_points_is_left_out_of_the_team_s_line(self):
-        self.assertEqual(self.priced()[:2], [f"{USED_TEAM}, $0.67 per merged task:",
-                                             "orchestrating $0.16, building $0.51"])
+        self.assertEqual(self.priced()[:4], [
+            f"{USED_TEAM}, $0.67 per merged task",
+            "  orchestrating  ━━━╸───────  $0.16 · 0.4%",
+            "  building       ━━━━━━━━━━━  $0.51 · 0.8%",
+            ""])
 
     def test_a_plan_with_no_price_leaves_the_team_s_line_its_hours(self):
-        self.assertEqual(self.priced("EUR")[:2], [USED_TEAM, ""])
+        self.assertEqual(self.priced("EUR")[:4], [
+            USED_TEAM,
+            "  orchestrating  €0.15 · 0.4%",
+            "  building       0.8%",
+            ""])
 
 if __name__ == "__main__":
     unittest.main()

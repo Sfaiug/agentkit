@@ -28,8 +28,9 @@ class ASeatsTasksCarryItsOwnChanges(WeekMeters):
     seat, turn = run_usage.ModelsJsonRunUsage.seat, run_usage.ModelsJsonRunUsage.turn
 
     def counted(self, *rows):
-        """`ak models --json`'s `runs` of `rows` and the team line's second line, nova's seat at
-        high taking 300 points (3,000,000 tokens of anvil-1) on Max at $260 a month."""
+        """`ak models --json`'s `runs` of `rows` and the orchestrating role line under the team
+        line, nova's seat at high taking 300 points (3,000,000 tokens of anvil-1) on Max at $260
+        a month."""
         for n in range(3):      # a reading holds 100 at most: one login's week filled thrice
             self.read(50 - 3 * n, 0)
             self.read(49 - 3 * n, 100)
@@ -49,8 +50,9 @@ class ASeatsTasksCarryItsOwnChanges(WeekMeters):
         self.assertEqual([(row["usage"]["orchestrator"], row["usage_own"]["orchestrator"])
                           for row in (team, *team["rounds"], *found["rounds"])],
                          [(points(200), points(100))] * 3)
-        # 300 points of $260 a month over 20 merged tasks, a week 12/52 of a month
-        self.assertEqual(took, "orchestrating $9.00")
+        # 300 points (100 of them own changes) of $260 a month over 20 merged tasks
+        self.assertEqual(took,
+                         "  orchestrating  ━━━━━━━━━━━  $9.00 · 15.0%  $3.00 of it its own changes")
 
     def nothing_carried(self, found):
         """Every `usage_own` of `found`'s one team, its crew and their views, empty."""
