@@ -5,29 +5,38 @@ from unicodedata import normalize
 from . import config, orch, session_rosters, terminal
 
 
-def _only(cfg, records, checked, labels):
+def _groups(cfg, records):
     groups = {}
     for name, selection in config.session_selections(cfg, records).items():
         key = session_rosters._group_key(cfg, selection)
         groups.setdefault(key[1] if key[0] == "model" else None, set()).add(name)
-    unreadable = groups.pop(None, None)
-    if len(groups) < 2:
+    return groups
+
+
+def _only(groups, checked, labels, room):
+    models = groups.keys() - {None}
+    if len(models) < 2:
         return None
 
     def label(model):
         return normalize("NFC", terminal.plain(session_rosters._model_label(labels, model)))
 
-    model = next((name for name, members in groups.items() if members == checked), None)
+    model = next((name for name in models if groups[name] == checked), None)
     if model is None:
         return None
     shown = label(model)
-    if unreadable and shown == "Unreadable record":
+    if not terminal.utf8() and not shown.isascii():
         return None
-    if all(label(other) != shown for other in (groups.keys() | labels.keys()) - {model}):
+    if None in groups and shown == "Unreadable record":
+        return None
+    # A break inside a long word can look exactly like a break at a space.
+    wrapped = terminal.wrap(shown, room)
+    others = (models | labels.keys()) - {model}
+    if all(terminal.wrap(label(other), room) != wrapped for other in others):
         return shown
 
 
-def _selection(checked, total, only):
+def _selection(checked, total, groups, labels, room):
     count = len(checked)
     if not count:
         return "None selected"
@@ -36,7 +45,7 @@ def _selection(checked, total, only):
     if count == total:
         return f"All {total} selected"
     summary = f"{count} of {total} selected"
-    if only:
+    if only := _only(groups, checked, labels, room):
         summary += (" · " if terminal.utf8() else "  ") + f"{only} only"
     return summary
 
@@ -53,15 +62,14 @@ def _status(included, count, changes):
     return f"{changes} of {count} sessions will change"
 
 
-def _controls(included, total, checked, changes, expanded=False, *, only=None, at=None, width=None):
-    """Return lines, matrix_key places, ordered targets and the roster insertion index.
-
-    `included` holds config role names, `checked` the selected session names.
-    The roster goes before the status when expanded, after all panel targets.
-    """
+def render(cfg, included, records, checked, changes, expanded=False, *, labels, at=None, width=None):
+    """Return matrix lines, places and ordered targets for the listed raw session records."""
     room = terminal.layout_width(width)
+    checked = records.keys() & checked
+    utf8 = terminal.utf8()
+    groups = _groups(cfg, records) if 1 < len(checked) < len(records) or expanded and not utf8 else {}
     lines, places, targets = [], {}, []
-    on, off, closed, opened = ("■", "□", "▸", "↓") if terminal.utf8() else ("#", ".", ">", "v")
+    on, off, closed, opened = ("■", "□", "▸", "↓") if utf8 else ("#", ".", ">", "v")
 
     def row(controls, title=""):
         lead = ""
@@ -94,29 +102,24 @@ def _controls(included, total, checked, changes, expanded=False, *, only=None, a
 
     arrow = terminal.styled(opened if expanded else closed, "accent")
     row([(("choose",), f"{arrow} Choose sessions")])
-    summary = _selection(checked, total, only)
+    summary = _selection(checked, len(records), groups, labels, room - 4)
     if terminal.cells(lines[-1]) + 2 + terminal.cells(summary) <= room:
         lines[-1] += "  " + terminal.styled(summary, "muted")
     else:
         lines.extend("    " + terminal.styled(part, "muted")
                      for part in terminal.wrap(summary, room - 4, spaced=True))
 
-    insert = len(lines)
+    if expanded:
+        if not utf8:
+            # Include removed models and escape before the roster measures its buttons.
+            labels = {name: session_rosters._model_label(labels, name).encode(
+                "ascii", "backslashreplace").decode() for name in (labels.keys() | groups.keys()) - {None}}
+        roster, spans, buttons = session_rosters.render(
+            cfg, records, checked, labels=labels, at=at, width=room)
+        places.update((len(lines) + row, place) for row, place in spans.items())
+        lines.extend(roster)
+        targets.extend(buttons)
+
     status = _status(included, len(checked), changes)
     lines.extend("  " + terminal.styled(part, "muted") for part in terminal.wrap(status, room - 2))
-    return lines, places, targets, insert
-
-
-def render(cfg, included, records, checked, changes, expanded=False, *, labels, at=None, width=None):
-    """Return matrix lines, places and ordered targets for the listed raw session records."""
-    checked = records.keys() & checked
-    only = _only(cfg, records, checked, labels) if 1 < len(checked) < len(records) else None
-    lines, places, targets, insert = _controls(
-        included, len(records), checked, changes, expanded, only=only, at=at, width=width)
-    if expanded:
-        roster, spans, buttons = session_rosters.render(
-            cfg, records, checked, labels=labels, at=at, width=width)
-        lines[insert:insert] = roster
-        places.update((insert + row, place) for row, place in spans.items())
-        targets.extend(buttons)
     return lines, places, targets

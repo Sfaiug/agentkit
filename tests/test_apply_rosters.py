@@ -114,6 +114,30 @@ class ApplyRosters(unittest.TestCase):
         self.assertNotIn(first - 1, places)
         self.assertNotIn(first - 2, places)
 
+    def test_labels_distinguished_only_on_a_wide_screen(self):
+        stem = "Fable-Enterprise-Reasoner-2026-12-17"
+        self.labels.update(fable=stem + "Beta", astra=stem + " Beta")
+        for expanded, arrow in ((True, "↓"), (False, "▸")):
+            lines, _, _ = self.panel(self.fable, expanded, width=40)
+            self.assertIn(f"  {arrow} Choose sessions  10 of 16 selected", lines)
+            lines, _, _ = self.panel(self.fable, expanded, width=100)
+            self.assertIn(f"  {arrow} Choose sessions  10 of 16 selected · {stem}Beta only", lines)
+
+    def test_ascii_removed_model(self):
+        self.records = {name: {"orchestrator": model, "workers": ["astra"]} for name, model in
+                        (("fix-api", "café"), ("fix-cache", "café"), ("fix-cli", "astra"))}
+        checked = {"fix-api", "fix-cache"}
+        with patch.object(terminal, "utf8", return_value=False):
+            folded, _, _ = self.panel(checked, width=40)
+            lines, places, targets = self.panel(checked, True, width=40)
+        self.assertTrue("".join(folded + lines).isascii())
+        self.assertEqual(folded[-2:], ["  > Choose sessions  2 of 3 selected",
+                                      "  1 of 2 sessions will change"])
+        key = ("model", "café")
+        self.assertEqual(session_rosters.members(targets, key), checked)
+        row, first, last = next((i, lo, hi) for i, lo, hi, _, t in _spans(places) if t == ("only", key))
+        self.assertEqual(lines[row][first - 1:last], r"Only caf\xe9")
+
 
 if __name__ == "__main__":
     unittest.main()
