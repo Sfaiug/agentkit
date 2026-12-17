@@ -9890,22 +9890,33 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             if not st.get("live_at") or deployed and not passed:
                 return "pending", None, None
         else:
-            if "output" not in health:
-                # Never synthesize a failure without an observed failed probe; still discover a
-                # late deployment once so it opens a fresh observation window.
-                if st.get("deployed") and not st.get("deployed_at") and not dry_run:
+            observed = "output" in health
+            if not dry_run:
+                # Discover a late deployment once even unobserved, so it opens a fresh window.
+                if st.get("deployed") and (observed or not st.get("deployed_at")):
                     after_merge_deployed(run_dir, st, key, sha, now, probes)
-                return None
-            # One typed line: a line break would reach the seat as Enter and send half of it.
-            if st.get("deployed") and not dry_run:
-                after_merge_deployed(run_dir, st, key, sha, now, probes)
-            output = health.get("output") or "command exited nonzero without output"
-            deployment = []
-            if st.get("deployed"):
-                deployment = ["this merge is live and its health fails" if st.get("deployed_passed")
-                              else "the live product does not run this merge yet"]
-            return "failed", f"health: {command}", "; ".join(
-                [pr_url, *deployment, *(part for part in output.splitlines() if part.strip())])
+                # A probe the follower recorded since this run was read decides; a record gone,
+                # or another attempt's, merge's or command's, leaves a red unknown.
+                current = run_record.read_state(run_dir)
+                if (not current or not handback.same_attempt(st, current)
+                        or current.get("merge_sha") != st.get("merge_sha")
+                        or (current.get("health") or {}).get("command", command) != command):
+                    return ("unknown", None, None) if observed else None
+                st.clear()
+                st.update(current)
+                health = st.get("health") or {}
+            if "output" in health or not st.get("live_at"):     # else a pass, as any live run's
+                if not observed or "output" not in health:
+                    # Never synthesize a failure without an observed failed probe.
+                    return None
+                # One typed line: a line break would reach the seat as Enter and send half of it.
+                output = health.get("output") or "command exited nonzero without output"
+                deployment = []
+                if st.get("deployed"):
+                    deployment = ["this merge is live and its health fails" if st.get("deployed_passed")
+                                  else "the live product does not run this merge yet"]
+                return "failed", f"health: {command}", "; ".join(
+                    [pr_url, *deployment, *(part for part in output.splitlines() if part.strip())])
     if dry_run:
         if not st.get("live_notified"):
             log(f"would tell its launching seat: {handback.live_sentence(st, run_dir)}")
@@ -10267,10 +10278,13 @@ def after_merge_checks(state, dry_run, log, now=None):
         def close_health():
             # Once the episode owns the evidence, an expired probe no longer needs polling.
             if not dry_run:
-                for directory in expired_health:
+                for directory, seen in expired_health:
                     with run_record.record(directory) as current:
-                        # Without this failure, its earlier live_at would end the episode as a pass.
-                        if not current.get("live_at"):
+                        # Without this failure, its earlier live_at would end the episode as a pass;
+                        # a probe recorded since it was read is a replacement nobody has heard.
+                        if (not current.get("live_at") and handback.same_attempt(seen, current)
+                                and current.get("merge_sha") == seen.get("merge_sha")
+                                and current.get("health") == seen.get("health")):
                             current.pop("health", None)
 
         for finished, name, run_dir, st, pr_url in found:
@@ -10294,7 +10308,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                 if health:
                     log(f"WARN run {name}'s health could not be followed: {exc}")
             if not after_merge_window(st, now) and health and health[0] == "failed":
-                expired_health.append(run_dir)
+                expired_health.append((run_dir, dict(st)))
             verdict, check, url = health or ("ignored", None, None)
             statuses.append((finished, name, run_dir, st, sha, pr_url, verdict, check, url))
         try:
