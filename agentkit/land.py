@@ -107,11 +107,13 @@ def _answering(turn, kind):
 
 
 def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red=None,
-         red_stacks=None):
+         red_stacks=None, delivery=None):
     """Keep stack evidence, with the `checks` it ran and the lander `code` that ran them,
     separately from target probes awaiting their repair.  A pass a later one of the same tree
     replaces stays on record as its code's (`passed`), as it still proves that code passed the
-    line.  Evidence kept again from an earlier pass (`at`) keeps that pass's code."""
+    line.  Evidence kept again from an earlier pass (`at`) keeps that pass's code.  A newly
+    executed passing batch's final entry may also keep `delivery` (`members` and `trees` in
+    tested stack order)."""
     # Runs check beside the lander and each other; only the evidence write is serialized.
     with turn.with_suffix(".green.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -123,7 +125,9 @@ def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red
             passes[old["code"]] = {"at": max(old["at"], passes.get(old["code"], {}).get("at", 0))}
         checked_at = time.time() if at is None else at
         kept.update({tree: {"at": checked_at, "tested": tested or tree, "leader": leader,
-                            "checks": list(checks), "code": _code() if at is None else code}
+                            "checks": list(checks), "code": _code() if at is None else code,
+                            **({"delivery": delivery} if delivery and at is None and tree == tested
+                               else {})}
                      for tree in trees})
         for tree, entry in (red or {}).items():
             if entry is None:
@@ -1675,11 +1679,27 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
 
             def cover(index, checks, tested, at=None, code=None, failed=()):
                 covered = covered_stacks(index)
+                delivery = None
+                # Only a fresh passing whole batch with a declared suite, distinct member trees
+                # and no later shared key records its exact tested stack order for release decisions.
+                if (at is None and not failed and not stacks[index][5] and len(covered) > 1
+                        and (suite and suite in checks or any(
+                            (declared := gitcall.declared_at(scratch, tree, "tests"))
+                            and declared in checks for _, _, scratch, tree, *_ in covered))):
+                    batch_members = [stack[0].name for stack in covered]
+                    batch_trees = [stack[3] for stack in covered]
+                    keys = {stack[3:] for stack in covered}
+                    if (batch_trees[-1] == tested
+                            and len(set(batch_trees)) == len(batch_trees)
+                            and len(set(batch_members)) == len(batch_members)
+                            and not any(stack[3:] in keys for stack in stacks[index + 1:])):
+                        delivery = {"members": batch_members, "trees": batch_trees}
                 # landed over the target's red, proven green by none: each tree holds that red
                 note(turn, [] if failed else [stack[3] for stack in covered], directory.name,
                      checks=checks, tested=tested, at=at, code=code,
                      red=failed and {stack[3]: {"as": over["tree"]} for stack in covered
-                                     if stack[3] != over["tree"]})
+                                     if stack[3] != over["tree"]},
+                     delivery=delivery)
                 for _, _, _, tree, own, excused in covered:
                     answers[tree, own, excused] = {**green_answer(tree, tested),
                                           **({"over": failed} if failed else {})}
