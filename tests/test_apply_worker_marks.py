@@ -34,6 +34,10 @@ class ApplyWorkerMarks(Sandbox):
         self.assertEqual((cfg, session, change), before)
         return result
 
+    def apply_diff(self, seat, draft, selected, original=None):
+        change = current_roles.changes(self.cfg, seat, self.original if original is None else original, draft, selected)
+        return self.apply_pure(self.cfg, seat, change)
+
     def test_batch_on_sixteen_sessions_applies_to_thirteen_and_has_no_repeat_changes(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["defaults"][FIELD] = {"orchestrator": {"astra": ["low"]}, "reviewer": {"fable": ["low"]}}
@@ -64,31 +68,25 @@ class ApplyWorkerMarks(Sandbox):
                          {"opus": ["high", "xhigh"], "astra": ["xhigh"], "spark": ["xhigh"], "neon": ["high"]})
         self.assertEqual((rich[FIELD], rich["reviewers"], rich["continue_with"], rich["note"]),
                          (rich_choices, ["fable"], continued, "keep"))
-        self.assertNotIn(FIELD, kept)
-        self.assertEqual((kept["reviewers"], role_choices.marked(cfg, kept, "reviewer")),
-                         (["opus", "astra"], {"opus": ["low"], "astra": ["xhigh"]}))
+        self.assertEqual((FIELD in kept, kept["reviewers"], role_choices.marked(cfg, kept, "reviewer")),
+                         (False, ["opus", "astra"], {"opus": ["low"], "astra": ["xhigh"]}))
 
     def test_builder_only_reviewer_only_noop_and_mixed_selection(self):
         add_neon = {**self.original, "workers": ["opus", "astra", "neon"]}
-        empty_rev = self.seat("acme-empty", reviewers=[])
-        applied_empty = self.apply_pure(
-            self.cfg, empty_rev, current_roles.changes(self.cfg, empty_rev, self.original, add_neon, ("executor",)))
-        self.assertEqual((applied_empty["workers"], applied_empty["reviewers"]), (["opus", "astra", "neon"], []))
-        self.assertNotIn(FIELD, applied_empty)
+        applied_empty = self.apply_diff(self.seat("acme-empty", reviewers=[]), add_neon, ("executor",))
+        self.assertEqual((applied_empty["workers"], applied_empty["reviewers"], FIELD in applied_empty),
+                         (["opus", "astra", "neon"], [], False))
 
         # Effort-only edits on builder or reviewer stay independent of membership and keep implicit reviewers.
         legacy = self.seat("acme-legacy")
         for role in ("executor", "reviewer"):
-            draft = {**self.original, FIELD: {role: {"opus": ["xhigh", "high"]}}}
-            applied = self.apply_pure(self.cfg, legacy, current_roles.changes(self.cfg, legacy, self.original, draft, (role,)))
-            self.assertNotIn("reviewers", applied)
-            self.assertEqual((applied["workers"], applied[FIELD]), (["opus", "astra"], {role: {"opus": ["xhigh", "high"]}}))
+            applied = self.apply_diff(legacy, {**self.original, FIELD: {role: {"opus": ["xhigh", "high"]}}}, (role,))
+            self.assertEqual(("reviewers" in applied, applied["workers"], applied[FIELD]),
+                             (False, ["opus", "astra"], {role: {"opus": ["xhigh", "high"]}}))
 
-        rev_draft = {**self.original, "reviewers": ["opus", "fable"]}
-        applied_rev = self.apply_pure(
-            self.cfg, legacy, current_roles.changes(self.cfg, legacy, self.original, rev_draft, ("reviewer",)))
-        self.assertEqual((applied_rev["workers"], applied_rev["reviewers"]), (["opus", "astra"], ["opus", "fable"]))
-        self.assertNotIn(FIELD, applied_rev)
+        applied_rev = self.apply_diff(legacy, {**self.original, "reviewers": ["opus", "fable"]}, ("reviewer",))
+        self.assertEqual((applied_rev["workers"], applied_rev["reviewers"], FIELD in applied_rev),
+                         (["opus", "astra"], ["opus", "fable"], False))
 
         # No-ops return the exact input record unchanged.
         only_orch = current_roles.SessionChanges({"orchestrator": {"astra": ["xhigh"]}}, switch_orchestrator=True)
@@ -113,8 +111,7 @@ class ApplyWorkerMarks(Sandbox):
         # Adding a model whose held effort differs from cfg writes role_choices so marked matches the proposal.
         held_neon = self.seat("acme-held", orchestrator="neon")
         held_neon["efforts"]["neon"]["effort"] = "low"
-        applied_held = self.apply_pure(
-            self.cfg, held_neon, current_roles.changes(self.cfg, held_neon, self.original, add_neon, ("executor",)))
+        applied_held = self.apply_diff(held_neon, add_neon, ("executor",))
         self.assertEqual((role_choices.marked(self.cfg, applied_held, "executor")["neon"],
                           applied_held["efforts"]["neon"]["effort"], applied_held[FIELD]),
                          (["high"], "low", {"executor": {"neon": ["high"]}}))
@@ -123,34 +120,27 @@ class ApplyWorkerMarks(Sandbox):
         # Turning off scalar xhigh keeps session-specific high and spark without leaving xhigh active.
         custom = self.seat("acme-custom", workers=["opus", "astra", "spark"],
                            **{FIELD: {"executor": {"opus": ["xhigh", "high"]}}})
-        untick_xhigh = current_roles.changes(self.cfg, custom, self.original,
-                                             {**self.original, "workers": ["astra"]}, ("executor",))
-        kept_high = self.apply_pure(self.cfg, custom, untick_xhigh)
-        self.assertNotIn("reviewers", kept_high)
-        self.assertEqual((kept_high["workers"], kept_high[FIELD], role_choices.marked(self.cfg, kept_high, "executor")),
-                         (["opus", "astra", "spark"], {"executor": {"opus": ["high"]}},
+        kept_high = self.apply_diff(custom, {**self.original, "workers": ["astra"]}, ("executor",))
+        self.assertEqual(("reviewers" in kept_high, kept_high["workers"], kept_high[FIELD],
+                          role_choices.marked(self.cfg, kept_high, "executor")),
+                         (False, ["opus", "astra", "spark"], {"executor": {"opus": ["high"]}},
                           {"opus": ["high"], "astra": ["xhigh"], "spark": ["xhigh"]}))
 
         # Turning off the extra effort restores sparse scalar storage with no superseded effort active.
         orig_two = {**self.original, FIELD: {"executor": {"opus": ["xhigh", "high"]}}}
-        back_to_scalar = self.apply_pure(
-            self.cfg, custom, current_roles.changes(self.cfg, custom, orig_two, self.original, ("executor",)))
-        self.assertNotIn(FIELD, back_to_scalar)
-        self.assertEqual(role_choices.marked(self.cfg, back_to_scalar, "executor"),
-                         {"opus": ["xhigh"], "astra": ["xhigh"], "spark": ["xhigh"]})
+        back_to_scalar = self.apply_diff(custom, self.original, ("executor",), original=orig_two)
+        self.assertEqual((FIELD in back_to_scalar, role_choices.marked(self.cfg, back_to_scalar, "executor")),
+                         (False, {"opus": ["xhigh"], "astra": ["xhigh"], "spark": ["xhigh"]}))
 
         # Adding a model clears a stale dormant entry so its old effort cannot reactivate.
         dormant = {**self.seat("acme-dormant", reviewers=["opus", "astra"]), FIELD: {"executor": {"neon": ["low"]}}}
-        fresh_neon = self.apply_pure(self.cfg, dormant, current_roles.changes(
-            self.cfg, dormant, self.original, {**self.original, "workers": ["opus", "astra", "neon"]}, ("executor",)))
-        self.assertNotIn(FIELD, fresh_neon)
-        self.assertEqual(role_choices.marked(self.cfg, fresh_neon, "executor")["neon"], ["high"])
+        fresh_neon = self.apply_diff(dormant, {**self.original, "workers": ["opus", "astra", "neon"]}, ("executor",))
+        self.assertEqual((FIELD in fresh_neon, role_choices.marked(self.cfg, fresh_neon, "executor")["neon"]),
+                         (False, ["high"]))
 
         # Emptying both workers and reviewers on a legacy implicit seat makes reviewers explicit empty.
-        legacy = self.seat("acme-none")
-        emptied = self.apply_pure(self.cfg, legacy, current_roles.changes(
-            self.cfg, legacy, self.original, {**self.original, "workers": [], "reviewers": []},
-            ("executor", "reviewer")))
+        emptied = self.apply_diff(
+            self.seat("acme-none"), {**self.original, "workers": [], "reviewers": []}, ("executor", "reviewer"))
         self.assertEqual((emptied["workers"], emptied["reviewers"]), ([], []))
 
     def test_change_session_round_trip_preserves_legacy_scalars_held_levels_and_validation(self):
@@ -161,8 +151,19 @@ class ApplyWorkerMarks(Sandbox):
                           for n in ("one", "two", "three")}}
         listing = config._kept("echo") / f"{config.DEFAULT_ACCOUNT}.json"
         listing.parent.mkdir(parents=True)
-        listing.write_text(json.dumps({"models": [
-            {"id": f"acme-{n}", "efforts": ["high", "xhigh", "legacy"]} for n in ("one", "two", "three")]}))
+        def write_catalog(levels):
+            listing.write_text(json.dumps({"models": [{"id": f"acme-{n}", "efforts": levels}
+                                                      for n in ("one", "two", "three")]}))
+
+        def make_legacy(name, **efforts):
+            seat_path = config.session_path(name)
+            raw = json.loads(seat_path.read_text())
+            raw.pop("reviewers", None)
+            raw["efforts"]["one"].update(efforts)
+            seat_path.write_text(json.dumps(raw, indent=2) + "\n")
+            return seat_path
+
+        write_catalog(["high", "xhigh", "legacy"])
         config.save(cfg)
         cfg = config.load()
 
@@ -171,15 +172,10 @@ class ApplyWorkerMarks(Sandbox):
             "continue_with": {"workers": ["three"]}, "note": "keep",
             FIELD: {"executor": {"one": ["high", "legacy"], "three": ["xhigh"]}}})
         config.update_session("fix-api", workers=["one"])
-        path = config.session_path("fix-api")
-        raw = json.loads(path.read_text())
-        raw["efforts"]["one"]["review_effort"] = "legacy"
-        raw.pop("reviewers", None)
-        path.write_text(json.dumps(raw, indent=2) + "\n")
+        path = make_legacy("fix-api", review_effort="legacy")
 
         # Drop "legacy" from kept catalog; untouched held/scalar levels still need no catalog check.
-        listing.write_text(json.dumps({"models": [
-            {"id": f"acme-{n}", "efforts": ["high", "xhigh"]} for n in ("one", "two", "three")]}))
+        write_catalog(["high", "xhigh"])
         orig, add_two = {"orchestrator": "one", "workers": ["one"]}, {"orchestrator": "one", "workers": ["one", "two"]}
         with patch.object(config, "catalog_held", side_effect=AssertionError):
             config.change_session("fix-api", lambda rec, now: current_roles.changes(
@@ -191,17 +187,16 @@ class ApplyWorkerMarks(Sandbox):
                          ({"executor": {"one": ["high", "legacy"], "three": ["xhigh"]}},
                           {"workers": ["three"]}, "keep"))
 
-        # Effort-only edit on a legacy implicit seat leaves reviewers omitted on disk.
+        # Adding an offered effort alongside a held legacy scalar (executor or reviewer) keeps reviewers omitted.
         config.save_session(cfg, "implicit", "one", ["one"])
-        imp_path = config.session_path("implicit")
-        imp_path.write_text(json.dumps({k: v for k, v in json.loads(imp_path.read_text()).items()
-                                        if k != "reviewers"}, indent=2) + "\n")
-        add_xhigh = {**orig, FIELD: {"executor": {"one": ["high", "xhigh"]}}}
-        config.change_session("implicit", lambda rec, now: current_roles.changes(
-            now, rec, orig, add_xhigh, ("executor",)).with_workers(now, rec))
-        self.assertNotIn("reviewers", json.loads(imp_path.read_text()))
-        self.assertEqual(role_choices.marked(cfg, config.load_session(cfg, "implicit"), "executor"),
-                         {"one": ["high", "xhigh"]})
+        imp_path = make_legacy("implicit", exec_effort="legacy", review_effort="legacy")
+        for role in ("executor", "reviewer"):
+            add_xhigh = {**orig, FIELD: {role: {"one": ["legacy", "xhigh"]}}}
+            config.change_session("implicit", lambda rec, now, d=add_xhigh, r=role: current_roles.changes(
+                now, rec, orig, d, (r,)).with_workers(now, rec))
+            self.assertEqual(("reviewers" in json.loads(imp_path.read_text()),
+                              role_choices.marked(cfg, config.load_session(cfg, "implicit"), role)),
+                             (False, {"one": ["legacy", "xhigh"]}))
 
         # Existing validation still refuses an unknown added effort and leaves the file untouched.
         before_bytes = path.read_bytes()

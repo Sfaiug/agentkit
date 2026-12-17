@@ -165,14 +165,21 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
         _check_role(role)
         if not isinstance(choices, dict):
             raise config.Error(f"{where}.{role} must be a table of models")
+        raw_prior = _table(previous, role)
         # only a pair valid as stored was accepted: one mended from a malformed pair is new
-        prior = {name: levels for name, levels in _table(previous, role).items() if _valid(levels)}
+        prior = {name: levels for name, levels in raw_prior.items() if _valid(levels)}
+        offered = set(config.offered(cfg)) if cfg is not None else None
+        prior_names = set(names(previous, role, offered)) if offered is not None and previous is not None else set()
         for name, levels in choices.items():
             path = f"{where}.{role}.{name}"
             if not _valid(levels):
                 raise config.Error(f"{path} must list distinct nonblank efforts")
             if cfg is not None and (role in explicit or levels != prior.get(name)):
-                _check_new(cfg, marks, role, name, levels, prior.get(name, ()), path)
+                accepted = prior.get(name, ())
+                if not accepted and name not in raw_prior and name in prior_names:
+                    if (scalar := scalar_effort(cfg, previous, role, name)) is not None:
+                        accepted = (scalar,)
+                _check_new(cfg, marks, role, name, levels, accepted, path)
             kept.setdefault(role, {})[name] = list(levels)
     return {**record, FIELD: kept} if kept else record
 
