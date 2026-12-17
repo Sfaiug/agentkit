@@ -83,6 +83,68 @@ class CancelledTurn(unittest.TestCase):
         hold.give(original)
         self.assertTrue(is_locked(original))
 
+    def test_stop_set_while_waiting_for_condition_lock_releases_surplus_turn(self):
+        turns = self.make_turns(2)
+        hold = gate._GateHold(ExitStack(), turns[:1], more=lambda *_: (turns[1:], 2),
+                              cost=(0.8, 410))
+        original = hold.take(lambda: False)
+        start, locked, sampled, over = (threading.Event() for _ in range(4))
+        claimed = []
+
+        def keep_condition_until_cancel():
+            if start.wait(3):
+                with hold.lock:
+                    locked.set()
+                    if sampled.wait(3):
+                        over.set()
+
+        def look():
+            start.set()
+            if not locked.wait(3):
+                raise RuntimeError("condition holder did not start")
+            return None
+
+        def stopped():
+            result = over.is_set()
+            if locked.is_set():
+                sampled.set()
+            return result
+
+        sibling = threading.Thread(target=keep_condition_until_cancel)
+        sibling.start()
+        try:
+            with patch.object(host, "cpu_room", look):
+                taken = hold.take(stopped, claim=lambda: claimed.append(True) or True)
+        finally:
+            sibling.join()
+
+        self.assertTrue(over.is_set())
+        self.assertIsNone(taken)
+        self.assertEqual(claimed, [])
+        hold.give(taken)
+        self.assertEqual([is_locked(turn) for turn in turns], [True, False])
+        self.assertEqual((hold.slots, hold.idle), ([original], []))
+        self.assertFalse(hold.taking.locked())
+
+    def test_stop_during_empty_more_does_not_wait_a_poll(self):
+        turns = self.make_turns(1)
+        stop = threading.Event()
+        waits = []
+
+        def more(*_args):
+            stop.set()
+            return [], 1
+
+        hold = gate._GateHold(ExitStack(), turns, more=more, cost=(0.8, 410))
+        original = hold.take(lambda: False)
+        with patch.object(hold.lock, "wait", waits.append):
+            taken = hold.take(stop.is_set)
+
+        self.assertIsNone(taken)
+        self.assertEqual(waits, [])
+        self.assertEqual((hold.slots, hold.idle), ([original], []))
+        self.assertFalse(hold.taking.locked())
+
     def test_refused_claim_releases_surplus_turn_while_original_runs(self):
         turns = self.make_turns(2)
         claims = []
