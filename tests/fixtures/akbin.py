@@ -116,11 +116,12 @@ def rerun_on_tmpfs():
     one, or where bwrap cannot build one, return.
 
     A turn's warm Go cache overlays onto its out dir, which the kernel refuses on another overlay,
-    as a container's root filesystem is. The tmpfs covers a fresh directory alone, with no
-    checkout bind over it, so neither /tmp nor a checkout-local TMPDIR breaks the box."""
+    as a container's root filesystem is. The tmpfs covers a fresh directory in /tmp alone, with no
+    checkout bind over it: never under the caller's TMPDIR, which may lie in a /dev a box makes
+    its own (/dev/shm), and leaving the rest of /tmp, where a checkout may lie, as it was."""
     if "AKBIN_TMPFS" in os.environ or not boxable():
         return
-    with tempfile.TemporaryDirectory(prefix="ak-tmpfs-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ak-tmpfs-", dir="/tmp") as tmp:
         mount = str(Path(tmp).resolve())
         sys.exit(subprocess.call(["bwrap", "--dev-bind", "/", "/", "--tmpfs", mount,
                                   "--setenv", "TMPDIR", mount, "--setenv", "AKBIN_TMPFS", "1",
