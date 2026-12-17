@@ -681,21 +681,24 @@ def delivery_source(state):
     return state.get("branch") if _head_ref(state.get("branch")) else None
 
 
-def _origin(lp):
+def _origin(lp, *, strict=False):
     try:
-        origin = gitcall.git(lp.wt, "remote", "get-url", "origin")
+        origin = gitcall.git(lp.wt, "remote", "get-url", "origin") if getattr(lp, "wt", None) else ""
         # A PR URL can corroborate an unpinned network origin, never a local path.
         if origin.startswith("/"):
             return None if lp.state.get("delivery_sha") or lp.state.get("pushed") else origin
-        return None if re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
+        return None if not origin or re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
     except (config.Error, OSError):
+        if strict:
+            raise
         return None
 
 
 def source_conflict(state, current):
-    target = (state.get("target") or state["base"]).removeprefix("origin/")
+    target = (state.get("target") or state.get("base") or "").removeprefix("origin/")
     return (state.get("delivery_sha") and not state.get("delivery_conflict")
-            and not _matches_source(state.get("pr"), state.get("delivery_origin"), target,
+            and not _matches_source(state.get("pr") or state.get("review_pr"),
+                                    state.get("delivery_origin"), target,
                                     delivery_source(state), current, revert=True))
 
 
@@ -710,7 +713,7 @@ def observe_delivery(lp):
     return observe
 
 
-def merged(lp, url, method, current=None):
+def merged(lp, url, method, upstream, current=None):
     """Record the PR as merged, with what proving it live stands on, then delete its head
     branch; True, for the merge step to return.
 
@@ -722,76 +725,86 @@ def merged(lp, url, method, current=None):
     lp.state.update(merged=True, **watch.merge_record(lp.wt, lp.state.get("delivery_sha")))
     lp.write()
     lp.log(f"--- merge: merged {url} with --{method}")
-    why = ""
-    if current is None:
-        try:
-            api, owner, repo, number = pr_parts(url)
+    own, origin, why = current is None, None, ""
+    try:
+        if own:
+            api, owner, repo, number = pr_parts(url) or ("", "", "", "")
+            if not api:
+                raise config.Error(f"not a PR URL: {url}")
             current, why = gh_json(lp.run_dir, *api, f"repos/{owner}/{repo}/pulls/{number}", once=True)
-        except config.Error as exc:     # a stopped gh too
-            why = str(exc)
-        say_how_to_revert(lp, url, method, current, why)
-    delete_head(lp, url, current, why)
+        if isinstance(current, dict):
+            origin = lp.state["delivery_origin"] if "delivery_origin" in lp.state else _origin(lp, strict=True)
+    except (OSError, config.Error) as exc:     # a stopped gh or git too
+        why = why or str(exc)
+    revert = own and method != "rebase"     # a rebase lands a commit per commit
+    sha, target = lp.state.get("delivery_sha"), upstream.removeprefix("origin/")
+    source = delivery_source(lp.state)
+    can_revert = revert and landed(url, origin, sha, target, source, current, revert=True)
+    can_delete = landed(url, origin, sha, target, source, current, revert=False)
+    if can_revert:
+        say_how_to_revert(lp, url, method, current)
+    elif revert and can_delete:
+        lp.log(f"WARN could not add how to revert it to {url}: "
+               f"{why or 'GitHub returned no usable PR description'}")
+    if can_delete:
+        delete_head(lp, url, current)
+    elif not can_revert and not (
+            not revert and isinstance(current, dict)
+            and landed(url, origin, sha, target, source, {**current, "body": ""}, revert=True)):
+        lp.log(f"WARN left the description and head branch of {url} as they are: "
+               f"{why or f'could not confirm GitHub merged this delivery into {upstream}'}")
     return True
 
 
-def delete_head(lp, url, current, why):
-    """Delete the head branch of the merged PR `current` (else `why` not) where `gh pr merge
+def delete_head(lp, url, current):
+    """Delete the head branch of the merged PR `current` where `gh pr merge
     --delete-branch` would: in the PR's own repository, never a fork's.  ak's own call, not
     that flag: gh exits 1 on a merge that went through whenever its delete fails, and then
     nothing says the merge call made the merge.  A branch already gone, as GitHub's own
     delete on merge leaves it, is no failure; a failed delete leaves the branch."""
     try:
-        # gh exits 0 on a PR it only queued to merge, which deleting its head would close
-        if not isinstance(current, dict) or not current.get("merged"):
-            raise config.Error(why or "GitHub does not call it merged")
-        head, base = current.get("head") or {}, current.get("base") or {}
-        source = head.get("repo") or {}
-        if not source.get("full_name") or source["full_name"] != (base.get("repo") or {}).get("full_name"):
-            return
+        head = current["head"]
         api, owner, repo, _ = pr_parts(url)
         rc, out = gitcall.gh(lp.run_dir, *api, "-X", "DELETE",
                              f"repos/{owner}/{repo}/git/refs/heads/{quote(head['ref'], safe='')}",
                              once=True)
         if rc != 0:
             # whether it is gone is git's answer, never the words of GitHub's refusal
-            read, tip, _ = remote_tip(lp.run_dir, source["clone_url"], f"refs/heads/{head['ref']}")
+            read, tip, _ = remote_tip(lp.run_dir, head["repo"]["clone_url"], f"refs/heads/{head['ref']}")
             if read != 0 or tip:
                 raise config.Error(out[-400:] or "gh timed out")
-    except config.Error as exc:     # a stopped gh or git too
+    except (OSError, config.Error) as exc:     # a stopped gh or git too
         lp.log(f"WARN could not delete the head branch of {url}: {exc}")
 
 
-def say_how_to_revert(lp, url, method, current, why):
+def say_how_to_revert(lp, url, method, current):
     """Append `## How to revert` to the description of the PR this run's own merge call just
-    merged, `current` as GitHub describes it now (else `why` not): the command undoing the one
+    merged, `current` as GitHub describes it now: the command undoing the one
     commit that merge made on the target.  Only that call knows how the PR landed, so a merge
     found done any other way gets none, nor does a rebase, which lands a commit per commit.  A
     reviewed PR keeps its author's description, never the one `pr_body` writes, so `## Final
     check` goes ahead of it there."""
-    if method == "rebase":
-        return
     try:
-        sha = isinstance(current, dict) and current.get("merged") and current.get("merge_commit_sha")
-        if not sha:
-            raise config.Error(why or "GitHub does not call it merged")
         api, owner, repo, number = pr_parts(url)
-        revert = f"git revert {'-m 1 ' if method == 'merge' else ''}{sha}"
+        revert = f"git revert {'-m 1 ' if method == 'merge' else ''}{current['merge_commit_sha']}"
         checked = (f"\n\n## Final check\n\n{handback.final_check_line(lp.state, lp.cmds)}"
                    if lp.state.get("review_pr") else "")
-        body = github_body((current.get("body") or "").rstrip(), lp.run_dir.name,
+        body = github_body((current["body"] or "").rstrip(), lp.run_dir.name,
                            f"{checked}\n\n## How to revert\n\n```bash\n{revert}\n```\n")
         rc, out = gitcall.gh(lp.run_dir, *api, "-X", "PATCH", f"repos/{owner}/{repo}/pulls/{number}",
                              "-f", f"body={body}", once=True)
         if rc != 0:
             raise config.Error(out[-400:] or "gh timed out")
-    except config.Error as exc:     # a stopped gh too: the merge is done whatever it answers
+    except (OSError, config.Error) as exc:     # a stopped gh too: the merge is done whatever it answers
         lp.log(f"WARN could not add how to revert it to {url}: {exc}")
 
 
 def is_delivery(lp, current, upstream):
     """Is this PR (`pr_head`) still this run's delivery: the reviewed head, aimed at `upstream`?"""
-    return (current["head"]["sha"] == lp.state["delivery_sha"]
-            and (current.get("base") or {}).get("ref") == upstream.removeprefix("origin/"))
+    head, base = (current.get("head"), current.get("base")) if isinstance(current, dict) else (None, None)
+    sha = lp.state.get("delivery_sha")
+    return (isinstance(head, dict) and isinstance(base, dict) and isinstance(sha, str) and bool(sha)
+            and head.get("sha") == sha and base.get("ref") == upstream.removeprefix("origin/"))
 
 
 def merged_anyway(lp, url, upstream, rc, out, current=None):
@@ -809,11 +822,12 @@ def merged_anyway(lp, url, upstream, rc, out, current=None):
             raise
         except config.Error:
             return False
-    if not (current.get("merged") and is_delivery(lp, current, upstream)):
+    if not (isinstance(current, dict) and current.get("merged") is True
+            and is_delivery(lp, current, upstream)):
         return False
     answered = "stopped" if rc is None else f"exited {rc}"     # a stop's words are its output
     lp.log(f"WARN gh pr merge {answered}, yet GitHub merged the PR: {out[-400:]}")
-    return merged(lp, url, lp.state["merge_method"], current)
+    return merged(lp, url, lp.state["merge_method"], upstream, current)
 
 
 def do_merge(lp, url, upstream):
@@ -909,7 +923,7 @@ def do_merge(lp, url, upstream):
                 # uses the remaining retries to re-check before authorizing a merge.
                 ready = current.get("mergeable") is True
         if rc == 0:
-            return merged(lp, url, method)
+            return merged(lp, url, method, upstream)
         if lost:
             # the last attempt's 5xx may have merged too, and no re-check followed it
             if merged_anyway(lp, url, upstream, rc, out):
@@ -1367,14 +1381,17 @@ def pr_head(cwd, url, *, observe=None):
     push succeeds, where GitHub's own read of it can show the head from before a push for
     seconds.  A merged or closed PR keeps the head GitHub closed it on, what merged: its branch
     may have moved or gone since."""
-    api, owner, repo, number = pr_parts(url)
+    api, owner, repo, number = pr_parts(url) or ("", "", "", "")
+    if not api:
+        raise config.Error(f"cannot read the PR: not a PR URL: {url}")
     current, why = gh_json(cwd, *api, f"repos/{owner}/{repo}/pulls/{number}")
     if observe and isinstance(current, dict) and current.get("state") == "open":
         # Even a failed ls-remote can follow a contradictory GitHub answer.
         observe(current)
     head = current.get("head") if isinstance(current, dict) else None
-    if not isinstance(head, dict) or not head.get("sha"):
-        raise config.Error(f"cannot read the PR: {why}")
+    if not (isinstance(head, dict) and isinstance(head.get("sha"), str) and head["sha"]
+            and isinstance(current.get("base"), (dict, type(None)))):
+        raise config.Error(f"cannot read the PR: {why or 'GitHub described it in another shape'}")
     if current.get("state") == "open":
         branch, source = _pr_branch(head)
         ref = f"refs/heads/{branch}"
