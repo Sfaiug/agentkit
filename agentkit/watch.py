@@ -6655,7 +6655,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         background work, its conversation its own.  Whether that settled the seat."""
         moves = [a for a in orch.account_order(cfg, model, readings, home) if takes(a)]
         if not (moves and live.get("state") == "at_prompt"
-                and not holding(cfg, name, hook_facts(name))
+                and not holding(cfg, name, hook_facts(name), harness, record)
                 and not _turn_in_flight(harness, live)[0] and orch.resumable(record)):
             return False
         if dry_run:
@@ -6671,7 +6671,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # of 21 Oct 2026: a prompt from the phone in that instant may be lost), and
             # still holding no background work a turn ended on since the first.
             return (between_turns(name, harness, record, live.get("opened_at"), pane)
-                    and not holding(cfg, name, hook_facts(name))
+                    and not holding(cfg, name, hook_facts(name), harness, record)
                     and moved_failed(seat_read(name).get("midturn")))
         with state_lock():
             if not still():

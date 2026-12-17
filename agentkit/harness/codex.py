@@ -1118,6 +1118,40 @@ def in_flight(client, thread):
                for a in agents if a["status"]["type"] == "active"])
 
 
+def connection_socket(record, *, allow_untagged=False):
+    """The Unix socket of that seat's current launch's app server (`tools/codex-seat.py`), or
+    None where `connection.json` is missing, unreadable, malformed, or tagged for another launch.
+    With `allow_untagged=True` (`holds` alone), an old socket-only file with no `launch` tag
+    still resolves; a present malformed or mismatched tag never falls through."""
+    if not isinstance(record, dict):
+        return None
+    receipt = read(record)
+    remote, expected = receipt.get("remote"), receipt.get("launch")
+    if not (isinstance(remote, str) and remote and "/" not in remote and "\x00" not in remote
+            and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{32}", expected)):
+        return None
+    def unique(pairs):
+        seen = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError(f"duplicate key: {key}")
+            seen[key] = value
+        return seen
+
+    try:
+        with (remote_home(remote) / "connection.json").open() as fh:
+            data = json.load(fh, object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    sock = data.get("socket")
+    if not isinstance(sock, str) or not sock.strip() or "\x00" in sock:
+        return None
+    if "launch" not in data:
+        return sock if allow_untagged and set(data) == {"socket"} else None
+    return sock if data["launch"] == expected else None
+
 
 def holds(record):
     """The type of each piece of background work that seat's thread runs now (`in_flight`),
@@ -1125,15 +1159,18 @@ def holds(record):
     (tools/codex-seat.py `connected`), or None where that server cannot be asked: no work's end
     starts a turn whose Stop would list it afresh."""
     thread = conversation(record)
+    sock = thread and connection_socket(record, allow_untagged=True)
+    if not sock:
+        return None
     try:
-        with (remote_home(read(record)["remote"]) / "connection.json").open() as fh:
-            client = Client(json.load(fh)["socket"])
+        client = Client(sock)
         try:
-            return [task["type"] for task in in_flight(client, thread)] if thread else None
+            return [task["type"] for task in in_flight(client, thread)]
         finally:
             client.close()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
         return None
+
 
 def trust(hooks, matchers=None):
     """The `-c` that trusts exactly these command-line hooks, and nobody else's.

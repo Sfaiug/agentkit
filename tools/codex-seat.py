@@ -207,7 +207,7 @@ def serve(cmd, receipt, parent):
         if not Path(receipt).exists():
             return 0
         home = seat_home(receipt)
-        return connected(cmd, home, alive)
+        return connected(cmd, home, alive, data["launch"])
 
 
 def settings_changed(path, stopped):
@@ -249,7 +249,7 @@ def settings_changed(path, stopped):
         stopped.wait(1)
 
 
-def connected(cmd, home, alive):
+def connected(cmd, home, alive, launch):
     env = {**os.environ, "CODEX_HOME": str(home)}
     env.pop("CODEX_SQLITE_HOME", None)
     cmd, prompt = first_prompt(cmd)
@@ -273,7 +273,7 @@ def connected(cmd, home, alive):
     if "CODEX_SQLITE_HOME" in os.environ:
         server += ["-c", "shell_environment_policy.set.CODEX_SQLITE_HOME="
                    + json.dumps(os.environ["CODEX_SQLITE_HOME"])]
-    proc = tui = None
+    proc = tui = part = None
     stopped = threading.Event()
     try:
         # The home's lock excludes the old server. Its interrupted backfill's
@@ -293,8 +293,12 @@ def connected(cmd, home, alive):
                     raise config.Error(f"Codex seat server did not start; see {home / 'server.log'}")
                 time.sleep(.05)
             # Written before the TUI starts a turn, whose Stop asks the server (`in_flight`).
-            with (home / "connection.json").open("w") as fh:
-                json.dump({"socket": str(path)}, fh)
+            with tempfile.NamedTemporaryFile("w", dir=home, prefix=".connection-",
+                                             delete=False) as fh:
+                part = Path(fh.name)
+                json.dump({"socket": str(path), "launch": launch}, fh)
+            part.replace(home / "connection.json")
+            part = None
             # --remote is global and must precede the resume subcommand. The server above
             # holds the seat's permissions; since 0.160 a remote resume whose TUI asks for
             # its own is refused.
@@ -339,6 +343,8 @@ def connected(cmd, home, alive):
                 tui.wait()
         stop(proc)
         runtime.cleanup()
+        if part is not None:
+            part.unlink(missing_ok=True)
         (home / "connection.json").unlink(missing_ok=True)
         (home / "agentkit-enrollments.json").write_text(json.dumps(enrollments(home)))
         if home.with_suffix(".forgotten").exists():
