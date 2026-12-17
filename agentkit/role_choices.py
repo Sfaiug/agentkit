@@ -154,6 +154,7 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
     table = record.pop(FIELD)
     if not isinstance(table, dict):
         raise config.Error(f"{where} must be a table of roles")
+    marks = record if marks is None else marks
     kept = {}
     for role, choices in table.items():
         _check_role(role)

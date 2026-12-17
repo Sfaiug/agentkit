@@ -143,18 +143,19 @@ class CurrentRoleChanges(Sandbox):
             for added, want in ((["astra", "opus"], {"opus": ["", "xhigh"], "astra": ["xhigh"]}),
                                 (["astra", "neon"], {"opus": [""], "astra": ["xhigh"], "neon": ["high"]})):
                 res = self.diff(blank, orig_a, {**orig_a, key: added}, (role,))
-                saved = config._as_read(self.cfg, "acme-blank", apply_changes(blank, res))
-                self.assertEqual((res.roles, role_choices.marked(self.cfg, saved, role)), ({role: want}, want))
-                self.assertFalse(self.diff(saved, orig_a, {**orig_a, key: added}, (role,)))
+                # In-memory drafts keep legacy blank scalars; stored session reads refuse blank role_choices.
+                applied = config.own_efforts(self.cfg["models"], "acme-blank", apply_changes(blank, res))
+                self.assertEqual((res.roles, role_choices.marked(self.cfg, applied, role)), ({role: want}, want))
+                self.assertFalse(self.diff(applied, orig_a, {**orig_a, key: added}, (role,)))
             sp = self.seat("acme-sp", reviewers=["opus", "astra"])
             sp["efforts"]["opus"][eff_key] = " "
             for seat, draft, want in ((sp, d_opus, {"opus": [" ", "xhigh"], "astra": ["xhigh"]}),
                                       *((nonblank, {**d_opus, "efforts": {"opus": {"effort": "xhigh", eff_key: e}}},
                                          {"astra": ["xhigh"], "opus": ["xhigh", e]}) for e in ("", " "))):
                 res = self.diff(seat, orig_a, draft, (role,))
-                saved = config._as_read(self.cfg, "acme-sp", apply_changes(seat, res))
-                self.assertEqual((res.roles, role_choices.marked(self.cfg, saved, role)), ({role: want}, want))
-                self.assertFalse(self.diff(saved, orig_a, draft, (role,)))
+                applied = config.own_efforts(self.cfg["models"], "acme-sp", apply_changes(seat, res))
+                self.assertEqual((res.roles, role_choices.marked(self.cfg, applied, role)), ({role: want}, want))
+                self.assertFalse(self.diff(applied, orig_a, draft, (role,)))
 
     def test_orchestrator_switch_pool_expansion_and_exclusions(self):
         orig = {"orchestrator": "fable", "workers": ["opus", "astra"]}
