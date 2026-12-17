@@ -124,9 +124,19 @@ class ExpiredSample(HealthAfterMerge):
         # moved to another merge while its old one, not deployed, was checked
         self.during_deployment(newer, passes=False, merge_sha="b" * 40)
         self.tick()
+        self.assertTrue(record.read_state(newer)["deployed_passed"])
         self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.launch.assert_not_called()
         self.assertEqual(history.get("run-a")["broke_after_merge"], "")
+
+    def test_a_resume_during_rollback_selection_blocks_an_older_revert(self):
+        self.declare(None)
+        self.expired("old red", health_failures=watch.REVERT_FAILURES)
+        newer = self.merged(self.declare(None, "exit 3"), name="run-b")
+        self.during_deployment(newer, passes=False, pid=4242, merged=False, deployed_passed=True)
+        self.tick()
+        self.assertTrue(record.read_state(newer)["deployed_passed"])
+        self.launch.assert_not_called()
 
     def test_a_record_gone_after_the_deployment_check_holds_an_older_red_back(self):
         older, newer = self.newer(unobserved=True)

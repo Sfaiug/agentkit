@@ -168,6 +168,28 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertEqual(record.read_state(directory)["health_failures"], 3)
         self.launch.assert_called_once()
 
+    def test_a_deployment_probe_leaves_a_resumed_attempt_untouched(self):
+        sha = self.declare("exit 1", "exit 0")
+        for age in (60, watch.AFTER_MERGE_WINDOW + 60):
+            with self.subTest(age=age):
+                directory = self.merged(sha, name=f"run-{age}", age=age)
+                with record.record(directory) as current:
+                    current.update(health={"command": "exit 1", "output": "starting"}, deployed="exit 0")
+                resumed = {}
+
+                def probe(_repo, _sha, command, **_kw):
+                    if command == "exit 1":
+                        return False, "starting"
+                    with record.record(directory) as current:
+                        current.update(pid=4242, merged=False, health_failures=0)
+                        current.pop("health")
+                        resumed.update(current)
+                    return True, ""
+
+                self.probes.side_effect = probe
+                self.tick()
+                self.assertEqual(record.read_state(directory), resumed)
+
     def test_a_recorded_live_pass_does_not_hide_a_later_failed_probe_at_expiry(self):
         directory = self.merged(self.declare("exit 0", "exit 0"))
         self.tick()
