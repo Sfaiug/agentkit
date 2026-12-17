@@ -64,16 +64,17 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
 
     def open_page(self, *, env=None):
         """Open `config · machines` and wait until all rows are drawn."""
+        sep = " - " if env and env.get("LC_ALL") == "C" else " · "
         self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
                              env={"AK_NOW": LATER, **(env or {"NO_COLOR": "1"})})
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen
+        self.term.wait(lambda screen: f"agentkit{sep}config " in screen
                        and "Machines" in screen and "esc back" in screen)
         self.term.keys(*(["Down"] * 5))       # one model, then the fifth config row
         self.term.wait(lambda screen: "› Machines" in screen or "> Machines" in screen)
         self.term.keys("Enter")
-        return self.term.wait(lambda screen: "config · machines" in screen
+        return self.term.wait(lambda screen: f"config{sep}machines" in screen
                               and "+ add a machine" in screen and "esc back" in screen
                               and "acme-idle" in screen)
 

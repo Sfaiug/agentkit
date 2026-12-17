@@ -598,13 +598,22 @@ def header_line(screen, clock, term_width=None):
     The title gives way, never the clock: a name too wide sheds its first parts, where you came
     from, then what is left is cut, to leave the clock and one space whole.
     """
+    ascii_ = not utf8()
     room = layout_width(term_width)
+    if ascii_:
+        clock = clock.encode("ascii", "backslashreplace").decode()
     if room <= cells(clock):
-        return styled(cut(clock, room), "muted")
+        shown = cut(clock, room)
+        return styled(shown.replace("…", ".") if ascii_ else shown, "muted")
+    sep = " - " if ascii_ else " · "
     parts = ["agentkit", *(screen.split(" · ") if screen else [])]
-    while len(parts) > 2 and cells(" · ".join(parts)) > room - cells(clock) - 1:
+    if ascii_:
+        parts = [part.encode("ascii", "backslashreplace").decode() for part in parts]
+    while len(parts) > 2 and cells(sep.join(parts)) > room - cells(clock) - 1:
         del parts[1]
-    title = cut(" · ".join(parts), room - cells(clock) - 1)
+    title = cut(sep.join(parts), room - cells(clock) - 1)
+    if ascii_:
+        title = title.replace("…", ".")
     at = len(parts[0])
     return (title[:at] + styled(title[at:], "muted") + " " * (room - cells(title) - cells(clock))
             + styled(clock, "muted"))
@@ -612,11 +621,12 @@ def header_line(screen, clock, term_width=None):
 
 def rule_line(term_width=None, filled=0):
     """One rule in the border's colour the width of the layout, the `filled` part of it (0 to 1) from the left in
-    the accent: how far `ak`'s own update has got.  That part is drawn heavy (`━`), so it reads
-    where there is no colour to fill it with."""
+    the accent: how far `ak`'s own update has got.  That part is drawn heavy (`━`, or `=` without
+    UTF-8), so it reads where there is no colour to fill it with."""
     room = layout_width(term_width)
     done = round(room * max(0, min(1, filled)))
-    return styled("━" * done, "accent") + styled("─" * (room - done), "border")
+    full, empty = "━─" if utf8() else "=-"
+    return styled(full * done, "accent") + styled(empty * (room - done), "border")
 
 
 AFTER = ("→", ">")      # a key pointing right stands after its word, on the side it points to

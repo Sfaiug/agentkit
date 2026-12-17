@@ -224,10 +224,10 @@ def fading(line):
 
 
 def titled(header, x):
-    """A screen's header, `agentkit · <its name>` and the time, with that name written out to
-    `x` of it, 0 to 1, as its page opens: the cells after it blank, every style kept.  One with
-    no name as drawn."""
-    named = re.fullmatch(r"(agentkit)( · .*?)( +\S+)", terminal.ANSI.sub("", header))
+    """A screen's header, `agentkit · <its name>` (or ` - ` without UTF-8) and the time, with
+    that name written out to `x` of it, 0 to 1, as its page opens: the cells after it blank, every
+    style kept.  One with no name as drawn."""
+    named = re.fullmatch(r"(agentkit)((?: · | - ).*?)( +\S+)", terminal.ANSI.sub("", header))
     if not named:
         return header
     keep, end = named.start(2) + round(len(named[2]) * max(0, min(1, x))), named.end(2)
