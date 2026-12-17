@@ -80,14 +80,14 @@ def _ours(program):
     return shutil.which(program, path=os.pathsep.join(filter(os.path.isabs, os.get_exec_path())))
 
 
-def _git(args, env, cwd, **kwargs):
+def _git(args, env, cwd, *, text=True, **kwargs):
     git = _ours("git")
     if git is None:
         from . import config
         raise config.Error("worker box needs git in a directory PATH names in full")
     return subprocess.run([git, *args], cwd=cwd,
                           env={**env, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"},
-                          capture_output=True, text=True, timeout=10, **kwargs)
+                          capture_output=True, text=text, timeout=10, **kwargs)
 
 
 def _go_cache(env):
@@ -263,9 +263,11 @@ def _writable(clean, cwd, out_dir, state, places, logins):
         if (workspace / ".git").exists():
             git_env = {key: value for key, value in clean.items()
                        if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
-            result = _git(["rev-parse", "--absolute-git-dir", "--git-common-dir"], git_env,
-                          workspace, check=True)
-            writable.update((workspace / path).resolve() for path in result.stdout.splitlines())
+            for flag in ("--absolute-git-dir", "--git-common-dir"):
+                # One path per Git answer, as raw bytes: a path may hold newlines, carriage
+                # returns or bytes outside the locale encoding; only Git's single trailing LF goes.
+                result = _git(["rev-parse", flag], git_env, workspace, check=True, text=False)
+                writable.add((workspace / os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve())
     if out_dir is not None:
         writable.add(Path(out_dir).resolve())
     return writable
