@@ -66,6 +66,7 @@ WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
 USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
 ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, WEBHOOK_ENV, USER_ID_ENV)
 RETRY_BACKOFF = (60, 180, 600, 1800, 3600)
+WATCHER_SOURCES = ("auth:", "stuck:", "stall:", "wait:")
 USAGE = command_help.NOTIFY_USAGE
 
 
@@ -440,6 +441,26 @@ def record(session, kind, text, **extra):
     tmp.replace(path)
 
 
+def _watcher_source(source):
+    """Whether a notice source belongs to ak's watcher rather than a seat's own question."""
+    return isinstance(source, str) and source.startswith(WATCHER_SOURCES)
+
+
+def _has_question_id(data):
+    ids = data.get("question_ids")
+    if isinstance(ids, dict):
+        return any(isinstance(qid, str) and qid.strip() for qid in ids.values())
+    return ids is not None
+
+
+def _legacy_wait_alert(data):
+    """Older standalone wait: notices had watcher False before wait: joined WATCHER_SOURCES."""
+    return (data.get("watcher") is False
+            and isinstance(data.get("source"), str) and data["source"].startswith("wait:")
+            and "questions" not in data
+            and not _has_question_id(data))
+
+
 def last(session, include_seen=False):
     """The last notification, every reader's (`parsed`), so only read; resolved history stays on
     disk but off the menu."""
@@ -450,7 +471,7 @@ def last(session, include_seen=False):
     if (not isinstance(data, dict) or data.get("kind") != "needs"
             or not isinstance(data.get("text"), str) or (resolved(data) and not include_seen)):
         return None
-    return data
+    return {**data, "watcher": True} if _legacy_wait_alert(data) else data
 
 
 def resolved(data):
@@ -991,9 +1012,9 @@ def _remember(event):
     session = event["session"]
     if not session:
         return
+    source = event.get("source")
     record(session, event["kind"], event["text"], **event.get("receipt", {}),
-           time=event["created_at"],
-           watcher=str(event.get("source") or "").startswith(("auth:", "stuck:", "stall:")))
+           time=event["created_at"], source=source, watcher=_watcher_source(source))
 
 
 def _remember_retry(event, session):
@@ -1689,8 +1710,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     previous = last(name, include_seen=True)
     if event_id and previous and previous.get("source") == event_id:
         return previous
-    extra = {"source": event_id,
-             "watcher": str(event_id or "").startswith(("auth:", "stuck:", "stall:"))}
+    extra = {"source": event_id, "watcher": _watcher_source(event_id)}
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
         # The seat's own question outranks a watcher's alert: its owner is asked already, and
         # the seat's screen says what the alert would.  Taken in its place, the question was
