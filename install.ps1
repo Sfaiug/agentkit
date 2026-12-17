@@ -43,8 +43,9 @@ foreach ($k in @($paths.Keys)) {
 }
 $homeDir = if ($paths['-HomeDir']) { $paths['-HomeDir'] } elseif ($HOME) { $HOME } else { $env:USERPROFILE }
 $installDir = if ($paths['-InstallDir']) { $paths['-InstallDir'] } else { [IO.Path]::Combine($homeDir, 'agentkit') }
-$stateDir = [IO.Path]::Combine($homeDir, '.agentkit', 'state')
-$tmpDir = [IO.Path]::Combine($homeDir, '.agentkit', 'tmp')
+$akDir = [IO.Path]::Combine($homeDir, '.agentkit')
+$stateDir = [IO.Path]::Combine($akDir, 'state')
+$tmpDir = [IO.Path]::Combine($akDir, 'tmp')
 $binDir = [IO.Path]::Combine($homeDir, '.local', 'bin')
 $serverFile = [IO.Path]::Combine($stateDir, 'server')
 
@@ -67,14 +68,14 @@ if (-not $server -and $null -eq $alias) {
 
 if (-not $server) {
   if ($alias -cnotmatch $HostRe) { [Console]::Error.WriteLine("install.ps1: invalid server alias '$alias'"); exit 2 }
-  foreach ($d in @($stateDir, $tmpDir, $binDir)) { [IO.Directory]::CreateDirectory($d) | Out-Null }
+  foreach ($d in @($stateDir, $tmpDir)) { [IO.Directory]::CreateDirectory($d) | Out-Null }
   [IO.File]::WriteAllText($serverFile, "$alias`n", $Utf8)
   $akPs1 = @'
 # agentkit Windows client shim (PS 5.1+ and 7+); delegates to bin/ak when Python 3.11+ exists.
 $PSNativeCommandUseErrorActionPreference = $false
 $HostRe = '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
-$homeDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$homeDir = Split-Path -Parent $PSScriptRoot
 $installDir = __INSTALL_DIR__
 $binAk = [IO.Path]::Combine($installDir, 'bin', 'ak')
 if (Test-Path -LiteralPath $binAk -PathType Leaf) {
@@ -165,7 +166,7 @@ exit $code
 '@
   $akPs1 = $akPs1.Replace('__INSTALL_DIR__', (ConvertTo-PSLiteral $installDir))
 } else {
-  [IO.Directory]::CreateDirectory($binDir) | Out-Null
+  [IO.Directory]::CreateDirectory($akDir) | Out-Null
   $helper = [IO.Path]::Combine([string]$PSScriptRoot, 'tools', 'windows-machine.ps1')
   if ($paths['-MachineHelper']) { . $paths['-MachineHelper'] }
   elseif ($PSScriptRoot -and (Test-Path -LiteralPath $helper -PathType Leaf)) { . $helper }
@@ -202,10 +203,13 @@ try { & wsl.exe -d ak -u ak --exec python3 -c "o=__import__('os');a=[x.decode()f
 exit $LASTEXITCODE
 '@
 }
-[IO.File]::WriteAllText([IO.Path]::Combine($binDir, 'ak.ps1'), $akPs1, $Utf8)
-$akCmd = '@echo off' + "`r`n" + 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ak.ps1" %*' + "`r`n"
+[IO.Directory]::CreateDirectory($binDir) | Out-Null
+[IO.File]::WriteAllText([IO.Path]::Combine($akDir, 'ak.ps1'), $akPs1, $Utf8)
+$akCmd = '@echo off' + "`r`n" + 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\..\.agentkit\ak.ps1" %*' + "`r`n"
 $akCmdPath = [IO.Path]::Combine($binDir, 'ak.cmd')
 [IO.File]::WriteAllText($akCmdPath, $akCmd, $Utf8)
+# On PATH an older ak.ps1 shadows ak.cmd even when Restricted prevents it from running.
+[IO.File]::Delete([IO.Path]::Combine($binDir, 'ak.ps1'))
 
 if (-not $skipPath) {
   if ($binDir.Contains(';')) {

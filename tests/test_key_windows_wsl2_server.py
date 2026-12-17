@@ -74,11 +74,11 @@ class WindowsWsl2Server(unittest.TestCase):
                            STATUS_RC="1", H="O’Brien/home", I="O’Brien/kit")
         quote = lambda path: "'" + re.sub("['\u2018-\u201b]", r"\g<0>\g<0>", str(path)) + "'"
         again = f"& {quote(SCRIPT)} --server -HomeDir {quote(home)} -InstallDir {quote(kit)} -MachineHelper {quote(self.helper)} -SkipPath"
-        self.assertEqual((ran.returncode, ran.stdout.splitlines()[-1], log, (home / ".local/bin/ak.ps1").exists()),
+        self.assertEqual((ran.returncode, ran.stdout.splitlines()[-1], log, (home / ".agentkit/ak.ps1").exists()),
                          (0, "  " + again, ["--status", "--install --no-distribution"], False), ran.stderr)
         (self.tmp / "elsewhere").mkdir()   # PowerShell starts elsewhere after a reboot
         ran, _ = self.ps(again + "; exit $LASTEXITCODE", cwd=self.tmp / "elsewhere")
-        self.assertEqual((ran.returncode, (home / ".local/bin/ak.ps1").is_file()), (0, True), ran.stderr)
+        self.assertEqual((ran.returncode, (home / ".agentkit/ak.ps1").is_file()), (0, True), ran.stderr)
 
     def test_input_ending_at_the_prompt_cancels_before_anything_starts(self):
         if not PWSH: self.skipTest("no pwsh on PATH")
@@ -95,21 +95,26 @@ class WindowsWsl2Server(unittest.TestCase):
 
     def test_a_relative_home_holds_wslconfig_and_shims_whose_words_reach_ak_whole(self):
         (self.tmp / "elsewhere").mkdir(); home = self.tmp / "elsewhere/my home"
+        (home / ".local/bin").mkdir(parents=True)
+        (home / ".local/bin/ak.ps1").write_text("exit 1")
         # Set-Location moves PowerShell but not .NET's current directory, where a path .NET resolved would land.
         install = "Set-Location elsewhere; & $env:INSTALL --server -HomeDir 'my home' -SkipPath -MachineHelper $env:HELPER; exit $LASTEXITCODE"
         ran, log = self.ps(install, RUNNING="Debian\r\n", LOCALAPPDATA=r"D:\app")
         self.assertEqual((ran.returncode, sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file()), (self.tmp / "my home").exists()),
-                         (0, [".local/bin/ak.cmd", ".local/bin/ak.ps1", ".wslconfig"], False), ran.stderr)
+                         (0, [".agentkit/ak.ps1", ".local/bin/ak.cmd", ".wslconfig"], False), ran.stderr)
         self.assertEqual(log, ["--status", "-l -v", "-d ak -u root --exec sh -e -s -- ak d", "--terminate ak", "-l --running -q",
                                "keep ak", "-d ak -u ak --exec bash -ls -- https://agorsy.com/install"])
         self.assertEqual(((home / ".wslconfig").read_text().splitlines()[:2], "`wsl --shutdown` applies" in ran.stdout),
                          (["[wsl2]", "memory=16GB"], True))
-        self.assertFalse((home / ".local/bin/ak.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertEqual((home / ".local/bin/ak.cmd").read_bytes(),
+                         b'@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\\..\\.agentkit\\ak.ps1" %*\r\n')
+        ak = home / ".agentkit/ak.ps1"
+        self.assertFalse(ak.read_bytes().startswith(b"\xef\xbb\xbf"))
         ran, _ = self.ps(install.replace("my home", "new home"))   # nothing else running
         self.assertEqual((ran.returncode, "`wsl --shutdown` applies" in ran.stdout), (0, False), ran.stderr)
         for mode in ("Legacy", "Standard"):   # Legacy is Windows PowerShell 5.1's
             ran, _ = self.ps("$PSNativeCommandArgumentPassing = $env:MODE; foreach ($w in (ConvertFrom-Json $env:WORDS -NoEnumerate)) { & $env:AK @w; $LASTEXITCODE }; "
-                             "& $env:AK \"a`0b\"; $LASTEXITCODE; $env:PATH = ''; & $env:AK run; $LASTEXITCODE", MODE=mode, WORDS=json.dumps(WORDS), AK=str(home / ".local/bin/ak.ps1"))
+                             "& $env:AK \"a`0b\"; $LASTEXITCODE; $env:PATH = ''; & $env:AK run; $LASTEXITCODE", MODE=mode, WORDS=json.dumps(WORDS), AK=str(ak))
             self.assertEqual(ran.stdout.splitlines(), [line for words in WORDS for line in (json.dumps(words), "7")] + ["2", "1"], (mode, ran.stderr))
 
 
