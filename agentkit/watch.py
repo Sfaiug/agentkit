@@ -10309,12 +10309,15 @@ def after_merge_checks(state, dry_run, log, now=None):
             # Once the episode owns the evidence, an expired probe no longer needs polling.
             if not dry_run:
                 for directory, seen in expired_health:
-                    with run_record.record(directory) as current:
-                        # Without this failure, its earlier live_at would end the episode as a pass;
-                        # a probe recorded since it was read is a replacement nobody has heard.
-                        if (not current.get("live_at") and same_merge(seen, current)
-                                and current.get("health") == seen.get("health")):
-                            current.pop("health", None)
+                    try:
+                        with run_record.record(directory) as current:
+                            # Without this failure, its earlier live_at would end the episode as a pass;
+                            # a probe recorded since it was read is a replacement nobody has heard.
+                            if (not current.get("live_at") and same_merge(seen, current)
+                                    and current.get("health") == seen.get("health")):
+                                current.pop("health", None)
+                    except run_record.Unreadable:
+                        continue    # archived meanwhile: no probe polls it, and other repositories wait
 
         for finished, name, run_dir, st, pr_url in found:
             if (not after_merge_window(st, now) and st.get("live_at")
