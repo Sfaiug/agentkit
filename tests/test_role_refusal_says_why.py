@@ -143,10 +143,10 @@ class RoleRefusalSaysWhy(Sandbox):
                 legacy = {**good, "reviewers": ["alpha", "beta"]}
                 after, note = orch.role_mark(self.cfg, legacy, "alpha", 1, {})
                 self.assertEqual((note, after["workers"]), ("", []))
-                # With its marked reviewer gone, a new seat falls back past the malformed harness.
+                # With its marked reviewer uninstalled, a new seat keeps its mark rather than picking an unmarked model.
                 self.cfg["defaults"]["reviewers"] = ["gamma"]
-                with patch.object(orch, "seat_models", return_value=(["alpha", "beta"], {"gamma": "not installed"})):
-                    self.assertEqual(orch.default_crew(self.cfg, {}, "alpha")["reviewers"], ["alpha"])
+                with patch.object(config, "harness_present", side_effect=lambda h, *a, **kw: h != "cobalt"):
+                    self.assertEqual(orch.default_crew(self.cfg, {}, "alpha")["reviewers"], ["gamma"])
 
     def test_role_refusal_names_stuck_model_and_reason(self):
         down = usage.Readings({})

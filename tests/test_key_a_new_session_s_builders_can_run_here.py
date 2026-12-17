@@ -1,7 +1,8 @@
-"""A new seat's builders and reviewers are models whose programs are installed here: with the
-marked ones' programs missing and one other model's installed, `n` shows that model on the new
-row's `build and review`, names none whose program is missing, and Enter makes the seat with it;
-with every program installed, the row is today's.
+"""A new seat's builders and reviewers stay within the marked models: with one marked builder's
+program missing and another marked one installed, `n` shows only the installed marked model on
+`build and review` and Enter makes the seat with it; with every marked program missing and an
+unmarked model's installed, `n` keeps the marks rather than picking the unmarked model; with
+every program installed, the row is today's.
 
 Black-box: the program `AK_BIN` names runs from outside (tests/fixtures/akbin.py), its menu on a
 terminal of tests/fixtures/akterm.py, its harnesses tests/fixtures/fakeadapter.py's; a missing
@@ -50,11 +51,11 @@ class BuildersCanRunHere(unittest.TestCase):
         at = next(n for n, row in enumerate(rows) if row.startswith("›"))
         return rows[at], rows[at + 1], menu
 
-    def test_with_marked_programs_missing_n_shows_and_starts_the_installed_model(self):
-        self.uninstall("claude", "codex")
+    def test_with_one_marked_program_missing_n_drops_only_it_within_the_marks(self):
+        self.uninstall("codex")
         row, under, menu = self.new_row()
-        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Spark 1\.3 Contributor xhigh  new$")
-        self.assertEqual(under, "     build and review: Spark 1.3 Contributor xhigh")
+        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Opus 5\.5 xhigh  new$")
+        self.assertEqual(under, "     build and review: Opus 5.5 xhigh")
         menu.type("fix-api")
         menu.keys("Enter")
         path = self.home.path / ".agentkit/state/session-fix-api.json"
@@ -65,7 +66,23 @@ class BuildersCanRunHere(unittest.TestCase):
             time.sleep(0.05)
         record = json.loads(path.read_text())
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
-                         ("spark", ["spark"], ["spark"]))
+                         ("opus", ["opus"], ["opus"]))
+
+    def test_with_all_marked_programs_missing_n_keeps_the_marks(self):
+        self.uninstall("claude", "codex")
+        _, under, menu = self.new_row()
+        self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
+        menu.type("fix-api")
+        menu.keys("Enter")
+        path = self.home.path / ".agentkit/state/session-fix-api.json"
+        deadline = time.monotonic() + 30
+        while not path.exists():
+            self.assertLess(time.monotonic(), deadline,
+                            f"fix-api never started; the terminal shows:\n{menu.screen()}")
+            time.sleep(0.05)
+        record = json.loads(path.read_text())
+        self.assertEqual((record["workers"], record["reviewers"]),
+                         (["opus", "astra"], ["opus", "astra"]))
 
     def test_with_every_program_installed_the_row_is_todays(self):
         row, under, _ = self.new_row()

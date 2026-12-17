@@ -5784,38 +5784,25 @@ def unhanded(path, before):
 
 
 def default_crew(cfg, providers, default):
-    """What a new seat starts from: `default` orchestrating, and [defaults]' executors and
-    reviewers, each with something left to spend and not left out by `seat_models` as not
-    installed.  A group [defaults] leaves empty stays empty: with no executor the orchestrator
-    builds everything, with no reviewer a change lands on its checks.  A group with none left
-    falls back by tier -- a fresh model not the other group's own first -- among those a run
-    could start from, else any fresh one; with none left at all, `default`, launched anyway as
-    `choose` launches it, reviews and nobody builds."""
-    names = config.offered(cfg)
-    order, out = seat_models(cfg)
-    fresh = [name for name in names if name not in out
-             and not spent_note(cfg, name, providers)]
-    model = next((name for name in [default, *order] if name in fresh), None)
+    """What a new seat starts from: `default` orchestrating, and for builders and reviewers the
+    group's marked models (`[defaults]`) that are left, in marked order -- offered by config.toml,
+    with an installed harness (`config.harness_present`) and not used up (`spent_note`).  A group
+    with none left keeps every marked model, as marked; a group `[defaults]` leaves empty stays
+    empty: with no executor the orchestrator builds everything, with no reviewer a change lands on
+    its checks.  Nothing else enters: not the orchestrator, not the other group, not a model
+    nobody marked."""
     base = cfg["defaults"]
     marked = {"workers": base["workers"], "reviewers": base.get("reviewers", base["workers"])}
-    selected = {"orchestrator": model or default,
-                **{role: [name for name in marked[role] if name in fresh] for role in marked}}
-    for role, other in (("workers", "reviewers"), ("reviewers", "workers")):
-        if not selected[role] and marked[role]:
-            if not fresh:
-                selected[role] = [default] if role == "reviewers" else []
-                continue
-            peers = selected[other] or ([model] if role == "reviewers" and model else fresh)
-            permitting = [name for name in fresh if not role_refusal(
-                cfg, {**selected, role: [name], other: peers}, providers)]
-            pool = permitting or fresh
-
-            def tier(name):
-                return min((staffing.pair_tier(cfg, name, peer), staffing.same_model(cfg, name, peer))
-                           for peer in peers)
-
-            selected[role] = [min(pool, key=tier)]
-    return selected
+    offered = set(config.offered(cfg))
+    names = {name for group in marked.values() for name in group if name in offered}
+    live = versions.live()
+    present = {h for h in {cfg["models"][name]["harness"] for name in names}
+               if config.harness_present(h, live)}
+    left = {name for name in names
+            if cfg["models"][name]["harness"] in present and not spent_note(cfg, name, providers)}
+    return {"orchestrator": default,
+            **{role: [name for name in group if name in left] or list(group)
+               for role, group in marked.items()}}
 
 
 def worker_names(cfg, raw):
