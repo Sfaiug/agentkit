@@ -1012,8 +1012,9 @@ def _remember(event):
     session = event["session"]
     if not session:
         return
+    source = event.get("source")
     record(session, event["kind"], event["text"], **event.get("receipt", {}),
-           time=event["created_at"], watcher=_watcher_source(event.get("source")))
+           time=event["created_at"], source=source, watcher=_watcher_source(source))
 
 
 def _remember_retry(event, session):

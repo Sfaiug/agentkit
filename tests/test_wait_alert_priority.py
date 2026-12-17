@@ -81,15 +81,24 @@ class WaitAlertPriority(Wait):
         self.assertNotIn("questions", second)
 
     def test_remember_classifies_wait_source_as_watcher(self):
-        event = {"session": OTHER, "kind": "needs", "text": ALERT, "created_at": NOW}
+        event = {"session": OTHER, "kind": "needs", "text": ALERT, "created_at": NOW,
+                 "receipt": {"message_id": "1", "webhook": "sink"}}
         for offset, source in enumerate((f"auth:{OTHER}:claude:{NOW}", f"stuck:{OTHER}:{NOW}",
                                          f"stall:{OTHER}:{NOW}", f"wait:{OTHER}:{NOW}")):
             with self.subTest(source=source):
                 notify._remember({**event, "created_at": NOW + offset, "source": source})
                 notice = notify.last(OTHER)
+                self.assertEqual(notice["source"], source)
                 self.assertTrue(notice["watcher"])
                 self.assertFalse(watch.owner_question(notice))
+        # A repeated _said with the same wait source keeps the remembered timestamp and receipt.
+        with notify.session_lock(OTHER) as seat:
+            notify._said(seat, "needs", ALERT, event_id=f"wait:{OTHER}:{NOW}", at=NOW + 60)
+        repeated = notify.last(OTHER)
+        self.assertEqual((repeated["source"], repeated["time"], repeated.get("message_id")),
+                         (f"wait:{OTHER}:{NOW}", NOW + 3, "1"))
         notify._remember({**event, "created_at": NOW + 10, "source": None})
+        self.assertIsNone(notify.last(OTHER)["source"])
         self.assertFalse(notify.last(OTHER)["watcher"])
 
     def test_legacy_standalone_wait_notice_normalizes_on_read_without_writing_disk(self):
