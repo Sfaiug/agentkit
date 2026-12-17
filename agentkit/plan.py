@@ -425,13 +425,24 @@ def fails(tree, cmd, env):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.STDOUT, start_new_session=True)
 
+    def noop():
+        pass
+
+    interrupted = None
     try:
-        # If interrupted during Popen, join the worker before cleanup looks for its handle.
         with ThreadPoolExecutor(1) as pool:
             # submit can queue work before registering the new thread for shutdown.
-            pool.submit(lambda: None).result()
-            pool.submit(spawn).result()
-        proc.wait(timeout=CHECK_LIMIT)
+            pool.submit(noop).result()
+            # A second Ctrl-C can cut join short. Wait behind any queued spawn
+            # before leaving the pool, even if submit never returned its future.
+            while True:
+                try:
+                    pool.submit(noop if interrupted else spawn).result()
+                    break
+                except (KeyboardInterrupt, SystemExit) as exc:
+                    interrupted = interrupted or exc
+        if interrupted is None:
+            proc.wait(timeout=CHECK_LIMIT)
     except subprocess.TimeoutExpired:
         raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
                            "an unfinished check proves nothing") from None
@@ -443,6 +454,8 @@ def fails(tree, cmd, env):
             except ProcessLookupError:
                 pass
             proc.wait()
+        if interrupted is not None:
+            raise interrupted
     return proc.returncode != 0
 
 
