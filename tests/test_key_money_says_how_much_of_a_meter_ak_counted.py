@@ -38,7 +38,7 @@ class MoneyCountsMeters(WeekMeters):
         self.assertIsNone(plans["past"]["counted"])
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-    def test_only_the_plan_with_a_share_says_it_after_its_price(self):
+    def test_a_plan_whose_meter_rose_says_its_share_or_none_after_its_price(self):
         paid = {"EUR": {"acme": {"max": 180}}}
         akconfig.write(self.home, {"anvil": {"harness": "echo", "provider": "acme"}},
                        providers={"acme": {"mode": "subscription", "accounts": LOGINS["acme"]}},
@@ -53,7 +53,7 @@ class MoneyCountsMeters(WeekMeters):
             ("VAT", "none"),
             ("Acme · max", "€180 a month · your price · counts 75% of its meter"),
             ("Acme · flat", "no price in euros"),
-            ("Acme · past", "no price in euros · no login now"),
+            ("Acme · past", "no price in euros · no login now · counts none of its meter"),
             ("In all", "€180 a month · 1 login not counted")))
         # A redraw reads prices again but keeps the comparison the page opened with.
         (self.home.path / ".agentkit/history.db").unlink()

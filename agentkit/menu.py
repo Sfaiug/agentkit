@@ -7043,7 +7043,7 @@ def plan_rows(cfg, counts, counted, write):
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
         if (share := counted.get((provider, on))) is not None:
-            parts.append(f"counts {round(100 * share)}% of its meter")
+            parts.append(f"counts {f'{round(100 * share)}%' if share else 'none'} of its meter")
         named = company_name(cfg, provider) + ("" if on is None
                                                else f" · {plan_name(cfg, provider, on)}")
         # the row is its provider's and plan's, whatever config.toml read again names them (who)

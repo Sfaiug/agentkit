@@ -50,6 +50,9 @@ def issues(first_issues, limit, width, paid):
     """`first_issues` at `rescope_findings` `limit` (`_drawn`): a row of each number of issues,
     fewest first, marked `at or over` a limit on.  The mark places the limit among past first
     reviews' raw counts and never says what a run will do, which such a count cannot tell."""
+    # `usage` is what going on in the same run cost, near enough for no column of its own: over
+    # 30 days to 17 Dec 2026 the first run was 94-98% of a task's work at up to five issues and
+    # 86-96% from six on.
     rows = [(str(row["issues"]), row, row["live"],
              "at or over" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
