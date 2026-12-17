@@ -73,9 +73,8 @@ class ConfirmedReads(RecordReads):
                 self.assertIs(hit(), value)
             raise error(self.path)
 
-        hits = self.shared, self.current, opened, None
-        errors = PermissionError, FileNotFoundError
-        for cache, hit, error in product(("warm", "import"), hits, errors):
+        for cache, hit, error in product(("warm", "import"), (self.shared, self.current, opened, None),
+                                         (PermissionError, FileNotFoundError)):
             with self.subTest(cache=cache, hit=hit, error=error):
                 value = self.prepare(cache)
                 entry = parsed._KEPT[os.fspath(self.path), record._state]
@@ -197,11 +196,13 @@ class ConfirmedReads(RecordReads):
         self.assertEqual(read(), self.old)
         with self.interrupt(os, "stat", lambda: (self.point_at(self.replacement), self.forget(), read())):
             self.assertEqual(read(), self.new)
-        with self.on_stat(self.fail_after(read)), self.assertRaises(FileNotFoundError):
+        with self.on_stat(self.fail_after(lambda: self.assertEqual(read(), self.new))), \
+                self.assertRaises(FileNotFoundError):
             read()
         self.check_cached(None)
         self.prepare("import")
-        with self.on_stat(self.fail_after(self.shared)), self.assertRaises(FileNotFoundError):
+        with self.on_stat(self.fail_after(lambda: self.assertIs(self.shared(), self.old))), \
+                self.assertRaises(FileNotFoundError):
             read()
         self.check_cached(self.old)
         self.prepare("import")
