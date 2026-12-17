@@ -411,10 +411,11 @@ def _clear_left():
     one removes none of its own (two left 187, about 28 GiB, 10 Nov 2026).  One whose mark names
     no maker yet is gc's."""
     for scratch in config.WT.glob("land-*"):
-        code, private = gitcall.git_out(scratch, "rev-parse", "--absolute-git-dir")
         try:
-            maker = None if code else json.loads(Path(private, SCRATCH_MARK).read_text())
-        except (OSError, ValueError):
+            maker = json.loads((gitcall.git_dir(scratch) / SCRATCH_MARK).read_text())
+        except gitcall.Stopped:
+            raise
+        except (config.Error, OSError, ValueError):
             continue
         if isinstance(maker, dict) and not record.process_active(maker):
             # twice: one killed before `add_worktree` unlocked it is still locked as its own

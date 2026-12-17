@@ -326,7 +326,7 @@ STOPS = {"rebase": ("rebase-merge", "rebase-apply"), "merge": ("MERGE_HEAD",),
 
 def in_progress(wt, *hows):
     """Is a `git <how>` of `hows` still sitting in the worktree, unfinished?"""
-    own = _git_dir(wt, "--absolute-git-dir")
+    own = git_dir(wt)
     return any((own / name).exists() for how in hows for name in STOPS[how])
 
 
@@ -1282,8 +1282,7 @@ def add_worktree(repo, path, *args, mark=None):
         code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args)
         if code == 0:
             if mark:
-                (_git_dir(path, "--absolute-git-dir") / mark).write_text(
-                    json.dumps(run_record.process_owner()))
+                (git_dir(path) / mark).write_text(json.dumps(run_record.process_owner()))
             code, out = git_out(repo, "worktree", "unlock", str(path))
     return code, out
 
@@ -1493,6 +1492,11 @@ def _git_dir(repo, *args, env=None):
     # Only Git's final LF is framing. The path itself uses the filesystem encoding.
     named = _git_stdout(repo, "rev-parse", *args, env=env)
     return Path(os.fsdecode(named.removesuffix(b"\n")))
+
+
+def git_dir(repo, env=None):
+    """The checkout's own absolute git directory."""
+    return _git_dir(repo, "--absolute-git-dir", env=env)
 
 
 def common_dir(repo, env=None):

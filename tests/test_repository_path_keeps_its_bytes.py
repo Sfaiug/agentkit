@@ -1,7 +1,8 @@
 """A repository is found where its path's bytes say, whatever they are: a linked worktree names
-its main checkout and the same repository, a run's checkout is made and the repository locks,
-each through the shared git directory read byte for byte and named as the filesystem names it --
-under an ASCII filesystem encoding too."""
+its main checkout and the same repository, a run's checkout is made, marked and cleared when
+abandoned, in-progress state is seen and the repository locks, each through git directory paths
+read byte for byte and named as the filesystem names them -- under an ASCII filesystem encoding
+too."""
 
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gitcall
+from agentkit import config, gitcall, land
 
 # a carriage return, which text folds into a newline; a byte that is not UTF-8; and UTF-8, which
 # an ASCII filesystem encoding spells otherwise
@@ -120,10 +121,36 @@ class RepositoryPathBytes(unittest.TestCase):
                 with gitcall.repository_lock(repo) as (_, common):
                     self.assertEqual(common, repo / ".git")
 
+    def test_a_marked_worktree_is_marked_unlocked_and_cleared_when_abandoned(self):
+        config.WT.mkdir(parents=True, exist_ok=True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        for number, name in enumerate(NAMES):
+            with self.subTest(name=name):
+                repo, _ = self.repository(name)
+                marked = self.root / f"marked-{number}"
+                code, out = gitcall.add_worktree(repo, marked, "--detach", "HEAD",
+                                                 mark=land.SCRATCH_MARK)
+                self.assertEqual(code, 0, out)
+                private = repo / ".git" / "worktrees" / marked.name
+                self.assertTrue((private / land.SCRATCH_MARK).is_file())
+                self.assertFalse((private / "locked").exists())
+                self.assertFalse(gitcall.in_progress(marked, "merge"))
+                (private / "MERGE_HEAD").touch()
+                self.assertTrue(gitcall.in_progress(marked, "merge"))
+
+                scratch = config.WT / f"land-{number}"
+                subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach",
+                                str(scratch), "HEAD"], env=env, check=True, capture_output=True)
+                (repo / ".git" / "worktrees" / scratch.name / land.SCRATCH_MARK).write_text(
+                    '{"pid": null}')
+                land._clear_left()
+                self.assertFalse(scratch.exists())
+
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
     def test_each_name_is_found_alike(self):
-        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"}
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
         encoding = subprocess.run([sys.executable, "-c", "import sys; print(sys.getfilesystemencoding())"],
                                   env=env, capture_output=True, text=True, check=True).stdout
         self.assertEqual(encoding.strip(), "ascii")
