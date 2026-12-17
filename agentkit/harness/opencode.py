@@ -787,7 +787,7 @@ def card(record, cwd, conversation):
     (hooks/opencode-seat `publishForms`), so a question part opencode.db still shows running
     after an interrupt is none, and so is one in a session it has not read yet.  A launch that
     publishes no list reads that part, in the session's latest turn row (ignoring parts from
-    before `launched`)."""
+    before `launched`), keeping its native call id scoped to the session when supplied."""
     try:
         forms = json.loads((path_for(record) / "forms.json").read_bytes()).get(conversation)
         return {"event": "Question", "kind": "", "text": forms[0]["text"], "at": forms[0]["at"],
@@ -810,7 +810,9 @@ def card(record, cwd, conversation):
             asked = state.get("input", {}).get("questions") if isinstance(state.get("input"), dict) else None
             text = next((q["question"] for q in (asked if isinstance(asked, list) else ())
                          if isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"].strip()), "")
-            return {"event": "Question", "kind": "", "text": text, "at": at}
+            call = part.get("id")
+            return {"event": "Question", "kind": "", "text": text, "at": at,
+                    **({"question_ids": [json.dumps(["sqlite", conversation, call])]} if isinstance(call, str) and call else {})}
     return None
 
 
