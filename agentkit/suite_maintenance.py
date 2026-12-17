@@ -2,11 +2,12 @@
 
 from fractions import Fraction
 import hashlib
+import json
 from pathlib import PurePosixPath
 import re
 import subprocess
 
-from . import config, local_objects
+from . import config, delivery_latency, local_objects
 
 _REGULAR = ("100644", "100755")
 
@@ -14,6 +15,35 @@ _REGULAR = ("100644", "100755")
 def _file(name):
     return (not re.search(r"::|[#\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffd]", name)
             and all(part not in ("", ".", "..") for part in name.split("/")))
+
+
+def earned(db, line, repository, command, tree, until, asked=()):
+    """Return (path, blob, count, score, key) for the next review, or None.
+    The score counts measured budgets after dropping the worst run, not potential savings.
+    """
+    from . import landing_history
+
+    files = landing_history.spend(db, line, repository, command, 0, until)
+    deadline = Fraction(max(delivery_latency.TARGETS))
+    asked = set(asked)
+    best = None
+    for path, (blob, seen) in sorted(files.items()):
+        if seen[0][1] != tree:
+            continue
+        key = hashlib.sha256(json.dumps([line, repository, command, path, blob]).encode()).hexdigest()
+        if key in asked:
+            continue
+        shares, excesses = [], []
+        for _, _, seconds, total, _ in seen:
+            seconds = Fraction(seconds)
+            shares.append(seconds / Fraction(total))
+            excesses.append(seconds - deadline)
+        score = sum(shares) - max(shares)
+        if min(excesses) > 0:
+            score = max(score, (sum(excesses) - max(excesses)) / deadline)
+        if score >= 1 and (best is None or score > best[3]):
+            best = path, blob, len(seen), score, key
+    return best
 
 
 def expensive(cwd, tree, report):
