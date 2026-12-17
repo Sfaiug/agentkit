@@ -1255,18 +1255,34 @@ def proof_count(findings):
     return len(proofs) + separate
 
 
+def care_review_refusal(state):
+    """Why a test-maintenance care follow-up cannot run its required independent review, else None."""
+    if run_record.policy_of(state)["review_rounds"] == 0 or state.get("rounds") == 0:
+        return ("test maintenance follow-up requires independent review, "
+                "but review_rounds is 0")
+    if (run_record.review_off(state) or state.get("reviewers") == []
+            or ("reviewers" not in state and state.get("workers") == [])):
+        return ("test maintenance follow-up requires independent review, "
+                "but no reviewers are permitted for this run")
+    return None
+
+
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
     validation = getattr(lp, "validation", {})
     head = None if lp.scratch else validation.get("head_sha")
     action = (lambda: fails_on_base(lp, head=head)) if ok and needs_base_proof(lp) else None
+    care = run_record.care_followup(lp.state)
     # settled each time a round would go to review, from every file the change touches then: a
-    # task's change touching only paths its target marks checks-only lands once its checks pass
-    if ok and not (lp.scratch or lp.state.get("review_pr")) and transitions.checks_only(
+    # task's change touching only paths its target marks checks-only lands once its checks pass;
+    # a test-maintenance care follow-up keeps independent review even on marked paths
+    if ok and not (lp.scratch or lp.state.get("review_pr") or care) and transitions.checks_only(
             lp.wt, lp.state.get("target_sha") or lp.upstream):
         lp.state["checks_only"] = True
-    else:
-        lp.state.pop("checks_only", None)
+    elif lp.state.pop("checks_only", None) is not None:
+        lp.save()
+    if care and (why := care_review_refusal(lp.state)):
+        raise turns.Blocked(why, f"## Blocked\n\n{why}")
     if run_record.no_review(lp.state):
         if lp.state.get("review_pr"):
             restore_review_checkout(lp, "tests")
