@@ -223,7 +223,7 @@ class Screen:
                 lines.lit = next(((number, (terminal.ANSI.sub("", found[1]).split() or [""])[-1])
                                   for number, line in enumerate(raw)
                                   for found in [SELECTED.search(line)] if found), None)
-                if lines and lines[0].startswith("agentkit ·"):    # a narrow one sheds `config`
+                if lines and lines[0].startswith(("agentkit ·", "agentkit -")):    # a narrow one sheds `config`
                     return lines if where is None or where(lines) else None
             return None
         return self.until(ready, "the config screen")
