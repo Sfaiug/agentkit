@@ -7,6 +7,7 @@ itself is `run`'s, called through the module so a test that patches the loop pat
 """
 
 import json
+import math
 import os
 import sys
 import threading
@@ -1379,6 +1380,36 @@ def job_waiting(seat):
     return False
 
 
+def job_merged_ahead(job_dir, task, thread):
+    """Whether an ordered job's next task may start while `task` still runs: its worker `thread`
+    lives in this job, and its run's own record says that run of this job ended a merged PASS
+    after the task started, written by the process it names, whose whole identity reads the same
+    now.  A merge is never taken back, so the run's plan checks and follow-ups go on beside the
+    next task and its worker settles it as ever; whatever else the record says, malformed
+    included, is a no, and so is an identity unread: recovery may count that process live
+    (`record.process_active`), an early start may not."""
+    run_id = task.get("run_id")
+    if task.get("state") != "running" or not (thread and thread.is_alive() and run_id):
+        return False
+    try:
+        state = record.read_state(config.RUNS / run_id, shared=True) or {}
+        record.kept_policy(state)
+    except (TypeError, AttributeError, ValueError):     # a policy its readers cannot read
+        return False
+    started, finished = task.get("started_at"), state.get("finished_at")
+    pid, owner = state.get("pid"), state.get("process_identity")
+    return (state.get("job_id") == Path(job_dir).name and state.get("run_id") == run_id
+            and state.get("state") == "pass" and state.get("verdict") == "PASS"
+            and state.get("merged") is True and state.get("merge_failed", False) is False
+            and isinstance(state.get("policy", {}), dict)
+            and {type(started), type(finished)} <= {int, float}
+            and 0 < started < finished < math.inf
+            and type(pid) is int and pid > 0 and isinstance(owner, dict)
+            and owner == (current := host.process_identity(pid))
+            # equal is not the same: JSON's 12.0 equals the 12 ticks /proc reads
+            and all(type(owner[key]) is type(value) for key, value in current.items()))
+
+
 def job_admission(job_dir, job, now=None):
     """Why the tick may relaunch this job whose launcher is gone, or nothing: a person's.
 
@@ -1517,12 +1548,17 @@ def run_job_loop(cfg, job_dir, job):
             log(task["verdict_line"])
         running = sum(1 for task in job["tasks"] if task["state"] == "running")
         # queued tasks with no brake start at once; provider budgets only.  An ordered job's
-        # task waits until the one before it merged, and never starts once that one ended unmerged.
+        # task waits until the one before it merged (`job_merged_ahead`), and never starts once
+        # that one ended unmerged.
         for index, task in enumerate(job["tasks"]):
             if task["state"] != "queued" or task["name"] in threads:
                 continue
-            before = job["tasks"][index - 1]["state"] if index else "merged"
-            if opts.get("--in-order") and before != "merged":
+            ahead = job["tasks"][index - 1] if index else {"state": "merged"}
+            # read once: its worker may settle it while its record is read, and a merge seen
+            # late is no reason to skip
+            before = ahead["state"]
+            if (opts.get("--in-order") and before != "merged"
+                    and not job_merged_ahead(job_dir, ahead, threads.get(ahead["name"]))):
                 if before in JOB_TERMINAL:
                     task.update(state="skipped", finished_at=time.time())
                     task["verdict_line"] = job_verdict_line(task)
