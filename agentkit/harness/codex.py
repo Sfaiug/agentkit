@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import shlex
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -168,7 +169,7 @@ def read(record):
                 data = json.load(fh)
             if isinstance(data, dict) and data.get("launch") == record["codex_launch"]:
                 return data
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             unread(exc)
     return {}
 
@@ -889,10 +890,13 @@ def side(event):
 
 @contextlib.contextmanager
 def _locked_receipt(path):
-    """Lock an existing launch receipt in place; never recreate a removed one."""
-    with Path(path).open("r+", encoding="utf-8") as fh:
+    """Lock an existing launch receipt in place; never follow a symlink or recreate a removed one."""
+    flags = getattr(os, "O_NOFOLLOW", 0)
+    with open(path, "r+", encoding="utf-8",
+              opener=lambda name, mode: os.open(name, mode | flags)) as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
-        if os.fstat(fh.fileno()).st_nlink == 0:
+        info = os.fstat(fh.fileno())
+        if info.st_nlink == 0 or not stat.S_ISREG(info.st_mode):
             yield None
             return
         receipt = json.load(fh)
@@ -924,7 +928,7 @@ def capture(path, event):
                 receipt["event"] = event
             # The callback runs under the TUI's actual login, including CODEX_HOME.
             receipt["home"] = str(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).resolve())
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError):
         return
 
 
@@ -1209,20 +1213,22 @@ def prove_connection(conn, sock, home, capture_path=None):
             and home and _peer_is_ancestor(conn)):
         return False
     try:
-        want_receipt, want_home = Path(path).resolve(), Path(home).resolve()
-        with _locked_receipt(path) as receipt:
+        receipt_path = Path(path)
+        want_parent, want_home = receipt_path.parent.resolve(), Path(home).resolve()
+        with _locked_receipt(receipt_path) as receipt:
             if receipt is None:
                 return False
             expected = path_for({"codex_launch": receipt.get("launch")})
             remote = receipt.get("remote")
-            if (not expected or expected.resolve() != want_receipt
+            if (not expected or receipt_path.name != expected.name
+                    or expected.parent.resolve() != want_parent
                     or not (isinstance(remote, str) and remote and "/" not in remote
                             and "\x00" not in remote)
                     or remote_home(remote).resolve() != want_home):
                 return False
             receipt["socket"] = sock
             return True
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError):
         return False
 
 
