@@ -116,32 +116,58 @@ def measured(log, offset=0):
     return found
 
 
+def _reports(path):
+    """One time per label in a complete log. A piece may report nothing."""
+    times = {}
+    for raw in _lines(path):
+        if raw is None:
+            raise ValueError
+        line = raw.decode()
+        if not TIMED.match(line):
+            continue
+        if not line.endswith("\n"):
+            raise ValueError
+        match = PASSED.fullmatch(line[:-1].removesuffix("\r"))
+        if not match:
+            raise ValueError
+        name = match[1]
+        if name in times or "\0" in name or "\ufffd" in name:
+            raise ValueError
+        times[name] = float(match[2])
+    return times
+
+
+def _positive_total(seconds):
+    total = math.fsum(seconds)
+    if not 0 < total < math.inf:
+        raise ValueError
+    return total
+
+
+def selected(path, names):
+    """Seconds from one raw command log, or None unless requests and reports match one to one."""
+    try:
+        times = _reports(path)
+        requested = list(names)
+        if len(requested) != len(times) or set(requested) != times.keys():
+            return None
+        _positive_total(times.values())
+        return times
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
 def inventory(paths):
     """Single measurements, shared labels' counts and costs, total seconds and piece count
     from a clean split's separate logs, or None if the evidence is incomplete."""
     times, pieces = {}, 0
     try:
         for pieces, path in enumerate(paths, 1):
-            seen = set()
-            for raw in _lines(path):
-                if raw is None:
-                    return None
-                line = raw.decode()
-                if not TIMED.match(line):
-                    continue
-                if not line.endswith("\n"):
-                    return None
-                match = PASSED.fullmatch(line[:-1].removesuffix("\r"))
-                if not match:
-                    return None
-                name = match[1]
-                if name in seen or "\0" in name or "\ufffd" in name:
-                    return None
-                seen.add(name)
-                times.setdefault(name, []).append(float(match[2]))
-        total = math.fsum(t for costs in times.values() for t in costs)
-        if pieces < 2 or not 0 < total < math.inf:
+            for name, seconds in _reports(path).items():
+                times.setdefault(name, []).append(seconds)
+        if pieces < 2:
             return None
+        total = _positive_total(t for costs in times.values() for t in costs)
         unique = {name: costs[0] for name, costs in times.items() if len(costs) == 1}
         repeated = {name: (len(costs), math.fsum(costs))
                     for name, costs in times.items() if len(costs) > 1}
