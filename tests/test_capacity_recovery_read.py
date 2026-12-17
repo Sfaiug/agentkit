@@ -67,13 +67,21 @@ class CapacityRecoveryRead(Sandbox):
         path, moved, original = target / "run.json", target.with_name("collected"), (target / "run.json").read_bytes()
         real_lock, real_read = record.recovery_lock, Path.read_text
 
-        def unreadable(action_flag):
-            return lambda p, *a, **kw: (_ for _ in ()).throw(PermissionError("denied")) if action_flag[0] and p == path else real_read(p, *a, **kw)
+        def unreadable(mode):
+            seen = []
+            def read(p, *a, **kw):
+                if p == path:
+                    seen.append(p)
+                    if (mode == "transient" and len(seen) == 2) or (mode == "read" and len(seen) >= 2):
+                        raise PermissionError("denied")
+                return real_read(p, *a, **kw)
+            return read
 
         for case, mutate, expected, mode in (
             ("collected", lambda: target.rename(moved), original, "lock"),
             ("removed", path.unlink, None, "box"),
             ("unreadable", None, original, "read"),
+            ("transient-unreadable", None, original, "transient"),
             ("invalid-json", lambda: path.write_text("{bad"), b"{bad", "box"),
             ("non-dict-json", lambda: path.write_text("[]"), b"[]", "box"),
             ("empty-object", lambda: path.write_text("{}"), b"{}", "box"),
@@ -82,14 +90,13 @@ class CapacityRecoveryRead(Sandbox):
                 moved.exists() and moved.rename(target)
                 path.write_bytes(original)
                 self.reset_spies()
-                flag, first = [False], iter([mutate])
+                first = iter([mutate])
                 with self.subTest(case=case, child=bool(child_env)), ExitStack() as stack:
                     stack.enter_context(patch.dict(os.environ, {config.RUN_DIR_ENV: child_env}))
                     if mode == "lock":
                         stack.enter_context(patch.object(record, "recovery_lock", side_effect=lambda d, **kw: (next(first, lambda: None)(), real_lock(d, **kw))[1]))
-                    elif mode == "read":
-                        stack.enter_context(patch.object(box, "check", side_effect=lambda: flag.__setitem__(0, True)))
-                        stack.enter_context(patch.object(Path, "read_text", unreadable(flag)))
+                    elif mode in ("read", "transient"):
+                        stack.enter_context(patch.object(Path, "read_text", unreadable(mode)))
                     else:
                         stack.enter_context(patch.object(box, "check", side_effect=mutate))
                     with self.assertRaisesRegex(config.Error, f"no resumable run: {target.name}"):
@@ -113,8 +120,10 @@ class CapacityRecoveryRead(Sandbox):
             ("null-round-queued", {**base, "round_summaries": [None]}),
             ("null-final-round-fail", {**base, "state": "fail", "round_summaries": [GOOD_ROUND, None]}),
             ("nonnumeric-finding-fail", {**base, "state": "fail", "round_summaries": [bad_review]}),
+            ("null-finding-fail", {**base, "state": "fail", "round_summaries": [{**bad_review, "finding_count": None}]}),
             ("bool-finding-fail", {**base, "state": "fail", "round_summaries": [{**bad_review, "finding_count": True}]}),
             ("nonnumeric-finding-queued", {**base, "round_summaries": [bad_review]}),
+            ("null-finding-queued", {**base, "round_summaries": [{**bad_review, "finding_count": None}]}),
         )
         for case, damaged in cases:
             raw = json.dumps(damaged).encode()

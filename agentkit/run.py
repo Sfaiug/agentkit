@@ -1936,6 +1936,10 @@ def _resume_child_dir(argv):
                        and not receipt.is_symlink() and receipt.is_file()) else None
 
 
+class _UnreadableResume(config.Error):
+    """Initial locked reread refused a gone or damaged receipt: no error transition or cleanup."""
+
+
 def _readable_last_round(state, *, allow_bad_row=False):
     """Whether the final saved review row, if any, can be checked by `rescope`."""
     summaries = state.get("round_summaries")
@@ -1943,7 +1947,7 @@ def _readable_last_round(state, *, allow_bad_row=False):
         return True
     if not isinstance(summaries, list) or not isinstance(last := summaries[-1], dict):
         return allow_bad_row
-    return "rescope" in last or (count := last.get("finding_count")) is None or run_record.finite_number(count)
+    return "rescope" in last or "finding_count" not in last or run_record.finite_number(last["finding_count"])
 
 
 def _readable_resume_state(state, *, allow_bad_row=False):
@@ -2021,6 +2025,8 @@ def cmd_resume(argv):
         return 2
     try:
         return resume_run(argv)
+    except _UnreadableResume as exc:
+        raise config.Error(str(exc)) from None
     except Exception as exc:
         if starved(exc):
             end_starved(exc, say)   # what its launch wrote stands, a loop that died
@@ -2103,7 +2109,7 @@ def resume_run(argv):
     # already bad before keeps its existing error path.
     if not _readable_resume_state(
             state, allow_bad_row=not rounds_ok and isinstance(state, dict) and state.get("state") != "fail"):
-        raise config.Error(gone)
+        raise _UnreadableResume(gone)
     # The lander's verdict authorizes the member to take back its own record.
     if landing_line(state) and not any(key in state["waiting_on"] for key in ("land", "fix")):
         raise config.Error(f"{run_id} is in line to land; only the lander moves it")
