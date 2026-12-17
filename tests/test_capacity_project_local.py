@@ -51,7 +51,7 @@ class ProjectLocal(unittest.TestCase):
         paths = self.project(repo, work, base)
         self.assertEqual(home.calls("upload-pack"), [])
         self.assertEqual(objects(git, base), [base, "?" + tree])
-        self.assertEqual(paths, [])
+        self.assertEqual(paths, ["    changing: app.py"])
 
         git("cat-file", "-p", tree)
         self.assertIn(tree, objects(git, base))
