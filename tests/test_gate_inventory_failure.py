@@ -53,9 +53,8 @@ class GateInventoryFailure(unittest.TestCase):
         self.git(self.repo, "commit", "-qm", "Base")
 
     def git(self, repo, *args):
-        result = subprocess.run(["git", "-C", str(repo), *args], check=True,
-                                capture_output=True, text=True)
-        return result.stdout.strip()
+        return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
 
     def checkout(self, name="fix-api"):
         directory, wt, branch = config.RUNS / name, config.WT / name, f"ak/{name}"
@@ -73,7 +72,6 @@ class GateInventoryFailure(unittest.TestCase):
 
     def fail_on(self, stage, read_number, result=None):
         match, default = FAILURES[stage]
-        reply = default if result is None else result
         real, reads, seen = gitcall.tool_run, [], []
 
         def tool_run(cmd, *args, **kwargs):
@@ -81,7 +79,7 @@ class GateInventoryFailure(unittest.TestCase):
             if "--no-renames" in cmd:
                 reads.append(cmd)
             if len(reads) == read_number and match(cmd):
-                return reply
+                return default if result is None else result
             return real(cmd, *args, **kwargs)
         return patch.object(gitcall, "tool_run", tool_run), seen
 
@@ -102,8 +100,7 @@ class GateInventoryFailure(unittest.TestCase):
                 with self.subTest(read=read_number, stage=stage):
                     directory, wt, state = self.checkout(f"fail-{read_number}-{stage}")
                     artifacts, log_path = {"earlier.out"}, directory / "donewhen.log"
-                    injected, _ = self.fail_on(stage, read_number)
-                    with injected, self.assertRaises(config.Error) as raised:
+                    with self.fail_on(stage, read_number)[0], self.assertRaises(config.Error) as raised:
                         gate.run_done_when([cmd], wt, log_path, artifacts)
                     self.assertNotIsInstance(raised.exception, gitcall.Stopped)
                     self.assertEqual(artifacts, {"earlier.out"})
@@ -140,8 +137,8 @@ class GateInventoryFailure(unittest.TestCase):
                     gate.run_done_when(["printf ran >> runs.log"], wt, directory / "donewhen.log", artifacts)
                 self.assertEqual(artifacts, {"earlier.out"})
                 self.assertEqual([c for c in seen if c != "config"], ["diff", "ls-files"] * read_number)
-                self.assertEqual((wt / "runs.log").read_text() if (wt / "runs.log").exists() else "",
-                                 "" if read_number == 1 else "ran")
+                self.assertEqual((wt / "runs.log").read_text() if (wt / "runs.log").exists() else None,
+                                 None if read_number == 1 else "ran")
 
     def test_normal_checkout_keeps_nested_artifacts_and_two_inventory_reads(self):
         directory, wt, state = self.checkout("normal")
@@ -166,8 +163,10 @@ class GateInventoryFailure(unittest.TestCase):
         launcher.parent.mkdir()
         launcher.write_text("#!/bin/sh\n")
         link.symlink_to(launcher)
-        sym_ceiling = self.root / "sym-scratch"
-        sym_ceiling.symlink_to(scratch)
+        sym_ceiling = scratch
+        for hop in range(33):
+            (nxt := self.root / f"sym-{hop}").symlink_to(sym_ceiling)
+            sym_ceiling = nxt
         cases = (
             ("plain", self.root / "plain", {}),
             ("ceiling", scratch / "ws", {"GIT_CEILING_DIRECTORIES": str(scratch)}),

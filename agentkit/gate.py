@@ -3108,7 +3108,7 @@ def _git_realpath(entry):
                 resolved = candidate
                 continue
             hops += 1
-            if hops > 32:
+            if hops > 33:  # Git's `strbuf_realpath` checks `num_symlinks++ > MAXSYMLINKS` (32)
                 return None
             target = os.readlink(candidate)
         except OSError:
