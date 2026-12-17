@@ -43,7 +43,7 @@ sys.exit(255)
 """
 ADD = "+ add a machine"
 LINE = re.compile(
-    r"^ *(\(s=\$\(curl -fsSL (?:--proto '=https' )?(\S+)\) && printf '%s\\n' \"\$s\" \| sudo bash -s -- '([^']+)' tailscale\)) *$",
+    r"^ *(/bin/sh -c 's=\$\(curl -fsSL (?:--proto =https )?\"\$1\"\) && printf \"%s\\n\" \"\$s\" \| sudo bash -s -- \"\$2\" tailscale' _ (\S+) '([^']+)') *$",
     re.M,
 )
 TYPED = "ak@acme-new.example"
@@ -219,7 +219,8 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         (pasted / "sudo").write_text(f"#!/bin/sh\ntouch {shlex.quote(str(sudo_called))}\nexec \"$@\"\n")
         (pasted / "sudo").chmod(0o755)
         env = {"PATH": os.pathsep.join([str(pasted), *SYSTEM])}
-        for shell in (shutil.which("bash"), shutil.which("sh")):
+        shells = [s for s in (shutil.which("bash"), shutil.which("sh"), shutil.which("zsh"), shutil.which("fish")) if s]
+        for shell in shells:
             with self.subTest(shell=shell):
                 done = subprocess.run([shell, "-c", line], env=env,
                                       capture_output=True, text=True, timeout=30)
@@ -236,6 +237,56 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         done = subprocess.run([shutil.which("bash"), "-c", line], env=env,
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 2, done.stderr)
+        self.leave()
+
+    def test_pasted_line_handles_key_comments_with_backslashes_and_quotes(self):
+        key_path = self.private_half(self.opened()[2])
+        pub_path = key_path.with_name(f"{key_path.name}.pub")
+        pasted = self.home.root / "pasted-quote"
+        pasted.mkdir()
+        (pasted / "curl").write_text("#!/bin/sh\nprintf 'printf \"%%s|%%s\\\\n\" \"$1\" \"$2\"\\n'\n")
+        (pasted / "curl").chmod(0o755)
+        (pasted / "sudo").write_text("#!/bin/sh\nexec \"$@\"\n")
+        (pasted / "sudo").chmod(0o755)
+        env = {"PATH": os.pathsep.join([str(pasted), *SYSTEM]), "HOME": str(self.home.path)}
+        shells = [s for s in (shutil.which("bash"), shutil.which("sh"), shutil.which("zsh"), shutil.which("fish")) if s]
+        line_re = re.compile(
+            r"^ *(/bin/sh -c 's=\$\(curl -fsSL (?:--proto =https )?\"\$1\"\) && printf \"%s\\n\" \"\$s\" \| sudo bash -s -- \"\$2\" tailscale' _ (.+)) *$",
+            re.M,
+        )
+        for comment in ("workstation C:\\Users\\acme\\.ssh\\", "it's \\\\share\\key\\"):
+            with self.subTest(comment=comment):
+                self.term.keys("Escape")
+                self.term.wait(lambda screen: "curl" not in screen)
+                key_path.unlink()
+                pub_path.unlink()
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment,
+                                "-f", key_path], check=True)
+                want_key = pub_path.read_text().strip()
+                self.term.keys("Enter")
+                self.term.wait(lambda screen: line_re.search(self.term.screen(copied=True)))
+                line, args_part = line_re.search(self.term.screen(copied=True)).groups()
+                # Fish treats \' and \\ specially inside single quotes, so keep backslashes out.
+                i, in_single = 0, False
+                while i < len(args_part):
+                    ch = args_part[i]
+                    if in_single:
+                        self.assertNotEqual(ch, "\\", line)
+                        if ch == "'":
+                            in_single = False
+                    elif ch == "\\":
+                        self.assertLess(i + 1, len(args_part), line)
+                        i += 1
+                    elif ch == "'":
+                        in_single = True
+                    i += 1
+                self.assertFalse(in_single, line)
+                for shell in shells:
+                    with self.subTest(shell=shell):
+                        done = subprocess.run([shell, "-c", line], env=env,
+                                              capture_output=True, text=True, timeout=30)
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertEqual(done.stdout.strip(), f"{want_key}|tailscale")
         self.leave()
 
     @unittest.skipUnless(REAL_SSH and boxable(), "no ssh, or no bwrap boxing a tick")
@@ -292,7 +343,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
                 self.assertTrue(url.startswith("https://"), line)
                 self.assertNotIn("example-password", line)
                 if is_mirror:
-                    self.assertIn("--proto '=https'", line)
+                    self.assertIn("--proto =https", line)
                 self.assertRegex(key, r"^ssh-ed25519 \S+")
                 self.term.keys("Escape")
                 self.term.wait(lambda screen: "curl" not in screen)
