@@ -3090,6 +3090,30 @@ def _running_commands(pid):
     return running
 
 
+def _has_git_checkout(cwd):
+    """Whether `cwd` sits in or points at a Git checkout whose gate inventory must succeed.
+
+    Only provable absence skips the checked before/after listings: a plain or scratch workspace
+    has no checkout work to protect, whereas any `.git` marker (even a broken file or dangling
+    link) or explicit `GIT_DIR` must complete both Git reads before marking paths as artifacts.
+    """
+    if os.environ.get("GIT_DIR"):
+        return True
+    try:
+        here = Path(cwd).resolve()
+    except (OSError, RuntimeError):
+        return True
+    for directory in (here, *here.parents):
+        try:
+            os.lstat(directory / ".git")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
@@ -3180,7 +3204,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
-    before = set(gitcall.dirty_paths(cwd))
+    # Only a complete checkout diff may mark paths as gate artifacts; a plain directory skips both reads.
+    before = set(gitcall.dirty_paths(cwd, check=True)) if _has_git_checkout(cwd) else None
     chunks, ok, held_none = [], True, False  # whether a chosen go's tree held none of its tests
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -3410,7 +3435,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
-    artifacts.update(set(gitcall.dirty_paths(cwd)) - before)
+    if before is not None:
+        artifacts.update(set(gitcall.dirty_paths(cwd, check=True)) - before)
     if clean_timings is not None and clean and ok and not held_none:
         clean_timings.update(clean)
     return (None if held_none and ok else ok), text
