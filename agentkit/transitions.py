@@ -960,6 +960,14 @@ def tick_resumes(state):
     return bool(wt) and Path(wt).is_dir()
 
 
+def _supersession_branch(state, key):
+    # Two receipts can both omit the repo. A malformed repo must not match an omitted one.
+    repo = state.get("repo")
+    if repo is None or isinstance(repo, str):
+        return repo, run_record.text(state, key)
+    return None, None
+
+
 def supersession_index(states):
     """Newest-first replacements per title and per branch: build once, then test runs
     without rescanning.
@@ -983,8 +991,8 @@ def supersession_index(states):
         if other.get("merged") and title:
             index.setdefault(title, []).append(
                 (when, other.get("run_id"), other.get("run_id") or title))
-        branch = run_record.text(other, "from")
-        if branch and (repo := run_record.text(other, "repo")):
+        repo, branch = _supersession_branch(other, "from")
+        if branch:
             entry = (when, other.get("run_id"), other.get("run_id") or branch)
             index.setdefault(("from", repo, branch), []).append(entry)
             if other.get("merged"):
@@ -1009,8 +1017,7 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     only a replacement that merged counts: a relaunch still running settles nothing.
     """
     title = run_record.text(state, "title")
-    repo = run_record.text(state, "repo")
-    branch = repo and run_record.text(state, "branch")
+    repo, branch = _supersession_branch(state, "branch")
     if not (title or branch) or state.get("merged"):
         return None
     mine = state.get("finished_at") or state.get("started_at") or 0
