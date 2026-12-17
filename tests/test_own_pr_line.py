@@ -83,7 +83,7 @@ class OwnPrLineFixture(LanderFixture):
         (out / "final.md").write_text(text)
         return 0, text, "fixture-review", False
 
-    def view(self, url):
+    def view(self, url, **_kw):
         pr = self.prs[url]
         return {"state": pr["state"], "headRefOid": pr["head"], "baseRefName": "main",
                 "author": "owner", "title": "Mend the fence", "body": "Fix the fence"}

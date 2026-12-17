@@ -230,7 +230,7 @@ class JoinLine(Sandbox):
                         with log.open("a") as output:
                             output.write(f"Delivery ending: {word}\n")
 
-                def view(_url):
+                def view(_url, **_kw):
                     run.logger(self.directory)("Merge retry already shown")
                     return info
 
