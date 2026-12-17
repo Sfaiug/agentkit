@@ -178,9 +178,10 @@ def local_cap():
     return min(LOCAL_CEILING, round(TOOL_CAP * max(1, host.load_per_core())))
 
 
-def tool_run(cmd, cwd=None, timeout=None, env=None, once=False):
+def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None):
     """(exit code, stdout, stderr) for every git and gh call this module makes, in `tool_env`
     as `env` changes it (None drops a variable), with `merge_config` for a git that merges.
+    Pass `decode` to read stdout directly from bytes without newline translation.
 
     Git's fetch, push and ls-remote, and gh get one timeout retry, unless `once`. Other calls
     stop so their callers can recover any unfinished checkout edits. The code is None on timeout;
@@ -196,12 +197,13 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False):
         timeout = TOOL_CAP if remote else local_cap()    # every other call asks no remote
     retry = remote and not once
     merges = cmd[0] == "git" and args and args[0] in MERGES
+    text = {} if decode else {"encoding": "utf-8", "errors": "replace"}
     for attempt in range(2):
         try:
             call = {name: value for name, value in {**tool_env(), **(env or {})}.items()
                     if value is not None}
             proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
-                              encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, **text,
                               env=merge_config(cmd[:start], cwd, call, timeout) if merges else call)
             break
         except subprocess.TimeoutExpired:
@@ -210,11 +212,12 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False):
                 return None, "", (f"`{' '.join(cmd[:3])}` was killed after {timeout:g}s{tries}: "
                                   "the remote did not answer")
             time.sleep(1)
-    err = proc.stderr
-    if proc.returncode != 0 and PROMPTED.search(proc.stdout + err):
+    out = decode(proc.stdout) if decode else proc.stdout
+    err = proc.stderr.decode(errors="replace") if decode else proc.stderr
+    if proc.returncode != 0 and PROMPTED.search(out + err):
         err = (err.rstrip() + f"\n`{' '.join(cmd[:3])}` asked for a credential it may not ask for: "
                "check `gh auth status` and the remote's credentials by hand")
-    return proc.returncode, proc.stdout, err
+    return proc.returncode, out, err
 
 
 def stopped(code, text):
@@ -1404,7 +1407,7 @@ def logger(run_dir):
     def log(message):
         line = say(message)
         if not log_is_stdout(run_dir):
-            with (run_dir / "log.txt").open("a") as fh:
+            with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
                 fh.write(line + "\n")
     return log
 
