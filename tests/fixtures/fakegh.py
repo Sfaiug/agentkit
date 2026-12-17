@@ -127,14 +127,14 @@ class GitHub:
         with _locked(self.file) as state:
             state["access"][slug] = permission
 
-    def reply(self, prefix, out="", *, err="", code=0, times=None, acted=False):
+    def reply(self, prefix, out="", *, err="", code=0, times=None, acted=False, over=None):
         """Answer the calls whose space-joined argv starts with `prefix` so, `times` times or
         for good, ahead of everything else; "" is every call.  `acted` has GitHub do what the
         call asks first, as a merge made before its answer failed.  `{in N}` in `out` is the
-        epoch second N seconds after the call, as GitHub names a reset."""
+        epoch second N seconds after the call, as GitHub names a reset; `over` overlays JSON."""
         with _locked(self.file) as state:
             state["replies"].append({"prefix": prefix, "out": out, "err": err, "code": code,
-                                     "times": times, "acted": acted})
+                                     "times": times, "acted": acted, "over": over})
 
     def fail_branch_deletes(self):
         """GitHub answers every branch delete HTTP 500 from now on, gh's merge included."""
@@ -515,6 +515,11 @@ def _jq(value, expression):
     return (value if expression and isinstance(value, str) else json.dumps(value)) + "\n"
 
 
+def _over(data, over):
+    return ({**data, **{key: _over(data.get(key), value) for key, value in over.items()}}
+            if isinstance(data, dict) and isinstance(over, dict) else over)
+
+
 def _parse(argv):
     opts, pos, words = {}, [], iter(argv)
     for word in words:
@@ -548,9 +553,10 @@ def main(file, log, *argv):
         for reply in state["replies"]:
             if " ".join(argv).startswith(reply["prefix"]) and reply["times"] != 0:
                 reply["times"] = None if reply["times"] is None else reply["times"] - 1
-                if reply["acted"]:
-                    _answer(state, list(argv), os.getcwd())
-                out = re.sub(r"\{in (\d+)\}", lambda m: str(int(now) + int(m[1])), reply["out"])
+                if reply["acted"] or reply["over"] is not None:
+                    out = _answer(state, list(argv), os.getcwd())[0]
+                out = (json.dumps(_over(json.loads(out), reply["over"])) if reply["over"] is not None else
+                       re.sub(r"\{in (\d+)\}", lambda m: str(int(now) + int(m[1])), reply["out"]))
                 err, code = reply["err"], reply["code"]
                 break
         else:

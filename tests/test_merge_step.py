@@ -44,9 +44,10 @@ def on_github(repo, state="open", head="f" * 40, base="main", mergeable=True):
                        "head": {"sha": head, "ref": "ak/test", "repo": {"clone_url": str(repo)}}})
 
 
-def make_repos(root):
+def make_repos(root, name="origin.git"):
     """A bare origin, an owner clone that moves it, and a work clone on ak/test."""
-    remote = root / "origin.git"
+    remote = root / name
+    remote.parent.mkdir(parents=True, exist_ok=True)
     run.git(root, "init", "--bare", "--initial-branch=main", str(remote))
     owner = root / "owner"
     run.git(root, "clone", str(remote), str(owner))
@@ -987,15 +988,16 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 with self.subTest(failing=failing, answer=answer):
                     root = self.root / f"{failing}-{answer}"
                     root.mkdir()
-                    _, _, wt = make_repos(root)
+                    origin, _, wt = make_repos(root, "fixture/repo.git")
                     lp, run_dir, _ = make_loop(root, wt)
+                    lp.state["delivery_origin"] = str(origin)
                     asked = []
 
                     def run_capped(cmd, **kwargs):
                         if cmd[0] != "gh":
                             return real(cmd, **kwargs)
-                        asked.append(cmd[1:3])
-                        if cmd[1:3] == ["pr", "merge"]:
+                        asked.append(cmd[1:4] if "-X" in cmd else cmd[1:3])
+                        if cmd[1:3] == ["pr", "merge"] or cmd[1:4] == ["api", "-X", "DELETE"]:
                             return subprocess.CompletedProcess(cmd, 0, "", "")
                         if cmd[1:] == ["api", "rate_limit"]:
                             return subprocess.CompletedProcess(cmd, 0, spent, "")
@@ -1003,8 +1005,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                             if answer == "timeout":
                                 raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
                             return subprocess.CompletedProcess(cmd, 1, "", "API rate limit exceeded")
+                        repo = {"full_name": "fixture/repo", "clone_url": str(origin)}
                         return subprocess.CompletedProcess(cmd, 0, json.dumps(
-                            {"merged": True, "merge_commit_sha": "a" * 40, "body": "b"}), "")
+                            {"number": 7, "state": "closed", "merged": True, "merge_commit_sha": "a" * 40,
+                             "body": "b", "base": {"ref": "main", "repo": repo},
+                             "head": {"sha": lp.state["delivery_sha"], "ref": "ak/test", "repo": repo}}), "")
 
                     with patch.object(gitcall, "run_capped", side_effect=run_capped), \
                             patch.object(gitcall._RUN_CONTEXT, "state", {"run_id": run_dir.name},
@@ -1012,9 +1017,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                             patch.object(model_turns, "run_wait", side_effect=AssertionError("waited")):
                         self.assertTrue(landing(lp, lambda: run.do_merge(lp, URL, "origin/main")))
                     self.assertEqual(asked, [["pr", "merge"], ["api", "repos/fixture/repo/pulls/7"],
-                                             *([["api", "-X"]] if failing == "update" else [])])
+                                             *([] if failing == "read" else
+                                               [["api", "-X", "PATCH"], ["api", "-X", "DELETE"]])])
                     self.assertTrue(record.read_state(run_dir)["merged"])
-                    self.assertIn(f"WARN could not add how to revert it to {URL}", self.log_text(run_dir))
+                    self.assertIn(f"WARN could not add how to revert it to {URL}" if failing == "update" else
+                                  f"WARN left the description and head branch of {URL}", self.log_text(run_dir))
 
     def test_an_own_pr_merge_asks_again_after_a_github_5xx(self):
         _, _, wt = make_repos(self.root)
