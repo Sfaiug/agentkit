@@ -1,10 +1,5 @@
-"""A gate marks newly dirty paths as artifacts only from complete before/after Git reads.
+"""A gate marks newly dirty paths as artifacts only from complete before/after Git reads."""
 
-Real Git repositories and linked worktrees in local temporary storage, with one-shot Git
-inventory failures, timeouts, plain workspaces, broken .git markers, and real branch saves.
-"""
-
-from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
@@ -37,20 +32,16 @@ def git_subcommand(cmd):
 
 class GateInventoryFailure(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="ak-gate-inventory-")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ak-gate-inventory-"))).resolve()
         for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
-        self.stack.enter_context(patch.dict(os.environ, {
+            self.enterContext(patch.object(config, name, self.root / name.lower()))
+        self.enterContext(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_RUN": "", "AGENTKIT_RUN_DIR": "",
             "AGENTKIT_SESSION": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": ""}))
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"):
             os.environ.pop(name, None)
-        self.stack.enter_context(patch.object(worker, "kill_marked"))
+        self.enterContext(patch.object(worker, "kill_marked"))
         config.ensure_dirs()
         self.repo = self.root / "acme"
         self.repo.mkdir()
@@ -217,16 +208,19 @@ class GateInventoryFailure(unittest.TestCase):
         broken_link = self.root / "broken-link"
         broken_link.mkdir()
         (broken_link / ".git").symlink_to(self.root / "missing-target")
-        nested_under_broken = broken_file / "sub"
-        nested_under_broken.mkdir()
+        sub = broken_file / "sub"
+        ws = sub / "ws"
+        ws.mkdir(parents=True)
         plain = self.root / "plain-env"
         plain.mkdir()
         cases = (
             ("broken-file", broken_file, {}),
             ("broken-link", broken_link, {}),
-            ("subdir-broken", nested_under_broken, {}),
-            ("self-ceiling", nested_under_broken,
-             {"GIT_CEILING_DIRECTORIES": str(nested_under_broken)}),
+            ("subdir-broken", ws, {}),
+            ("self-ceiling", ws, {"GIT_CEILING_DIRECTORIES": str(ws)}),
+            ("missing-dotdot-ceiling", ws, {"GIT_CEILING_DIRECTORIES": f"{broken_file}/missing/../sub"}),
+            ("raw-dot-ceiling", ws, {"GIT_CEILING_DIRECTORIES": f":{sub}/."}),
+            ("raw-slash-ceiling", ws, {"GIT_CEILING_DIRECTORIES": f":{broken_file}//sub"}),
             ("explicit-git-dir", plain, {"GIT_DIR": str(self.root / "missing-git-dir")}),
             ("empty-git-dir", plain, {"GIT_DIR": ""}),
         )

@@ -3091,7 +3091,7 @@ def _running_commands(pid):
 
 
 def _git_ceilings():
-    """Ceiling directories from `GIT_CEILING_DIRECTORIES`, matching Git's empty-entry rule."""
+    """Ceiling directories from `GIT_CEILING_DIRECTORIES`, matching Git's strict/raw rules."""
     ceilings, canonicalize = set(), True
     for entry in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
         if not entry:
@@ -3099,10 +3099,15 @@ def _git_ceilings():
             continue
         if not os.path.isabs(entry):
             continue
-        try:
-            ceilings.add(Path(entry).resolve() if canonicalize else Path(os.path.normpath(entry)))
-        except (OSError, RuntimeError):
-            continue
+        if canonicalize:
+            try:
+                path = str(Path(entry).resolve(strict=True))
+            except (OSError, RuntimeError):
+                continue
+        else:
+            path = entry[:-1] if entry.endswith(os.sep) else entry
+        if path and path != os.sep:
+            ceilings.add(path)
     return ceilings
 
 
@@ -3122,7 +3127,7 @@ def _has_git_checkout(cwd):
         return True
     ceilings = _git_ceilings()
     for directory in (here, *here.parents):
-        if directory != here and directory in ceilings:
+        if directory != here and str(directory) in ceilings:
             break
         try:
             os.lstat(directory / ".git")
