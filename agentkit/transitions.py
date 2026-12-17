@@ -960,6 +960,14 @@ def tick_resumes(state):
     return bool(wt) and Path(wt).is_dir()
 
 
+def _supersession_branch(state, key):
+    # Two receipts can both omit the repo. A malformed repo must not match an omitted one.
+    repo = state.get("repo")
+    if repo is None or isinstance(repo, str):
+        return repo, run_record.text(state, key)
+    return None, None
+
+
 def supersession_index(states):
     """Newest-first replacements per title and per branch: build once, then test runs
     without rescanning.
@@ -979,16 +987,16 @@ def supersession_index(states):
         when = other.get("finished_at") or other.get("started_at") or 0
         if not isinstance(when, (int, float)) or isinstance(when, bool):
             continue
-        title = other.get("title")
+        title = run_record.text(other, "title")
         if other.get("merged") and title:
             index.setdefault(title, []).append(
                 (when, other.get("run_id"), other.get("run_id") or title))
-        if other.get("from"):
-            entry = (when, other.get("run_id"), other.get("run_id") or other["from"])
-            index.setdefault(("from", other.get("repo"), other["from"]), []).append(entry)
+        repo, branch = _supersession_branch(other, "from")
+        if branch:
+            entry = (when, other.get("run_id"), other.get("run_id") or branch)
+            index.setdefault(("from", repo, branch), []).append(entry)
             if other.get("merged"):
-                index.setdefault(("merged-from", other.get("repo"), other["from"]),
-                                 []).append(entry)
+                index.setdefault(("merged-from", repo, branch), []).append(entry)
     for entries in index.values():
         entries.sort(key=lambda entry: entry[0], reverse=True)
     return index
@@ -1008,15 +1016,15 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     draw scans the records once instead of once per run per seat. With `merged_only`
     only a replacement that merged counts: a relaunch still running settles nothing.
     """
-    title, branch = state.get("title"), state.get("branch")
+    title = run_record.text(state, "title")
+    repo, branch = _supersession_branch(state, "branch")
     if not (title or branch) or state.get("merged"):
         return None
     mine = state.get("finished_at") or state.get("started_at") or 0
     if not isinstance(mine, (int, float)) or isinstance(mine, bool):
         mine = 0
     if index is not None:
-        relaunched = ("merged-from" if merged_only else "from",
-                      state.get("repo"), branch)
+        relaunched = ("merged-from" if merged_only else "from", repo, branch)
         later = [(when, display) for when, run_id, display in (
                      *index.get(title, ()), *index.get(relaunched, ()))
                  if run_id != state.get("run_id") and when > mine]
@@ -1038,8 +1046,7 @@ def superseded_by(state, records=None, index=None, merged_only=False):
         if merged_only and not other.get("merged"):
             continue
         if not ((title and other.get("merged") and other.get("title") == title) or
-                (branch and other.get("from") == branch
-                 and other.get("repo") == state.get("repo"))):
+                (branch and other.get("from") == branch and other.get("repo") == repo)):
             continue
         if other.get("run_id") == state.get("run_id"):
             continue
