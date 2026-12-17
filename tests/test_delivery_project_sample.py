@@ -1,9 +1,9 @@
 """`ak orch project` ends with the median review rounds of the checkout's last finished tasks.
 
 They are the newest `history.SUMMARY_TASKS` ended tasks, failed ones too, whose launch saved the
-checkout, linked or not, as their project: a worktree since reused for acme keeps bramble's
-rounds out of acme's, and stopped, unknown, suites', unfinished and other kinds of run, and runs
-recording no project, finish or rounds, count for nothing.  Run records alone answer, so a
+checkout, by the name it is filed under, as their project: a worktree since reused for acme
+keeps bramble's rounds out of acme's, and stopped, unknown, suites', unfinished and other kinds of
+run, and runs recording no project, finish or rounds, count for nothing.  Run records alone answer, so a
 history writer holding the database changes nothing; an empty sample prints no line.
 Offline: InFlightByRepo's invented checkouts and seats, with saved run records.
 """
@@ -41,14 +41,16 @@ class ProjectSample(InFlightByRepo):
         return out.getvalue().splitlines()
 
     def test_the_newest_finished_tasks_launched_for_the_checkout(self):
-        self.acme.rename(self.root / "acme-checkout")
-        self.acme.symlink_to(self.root / "acme-checkout")
+        alias = config.CODE / "acme-alias"     # acme listed twice, the second name a link
+        alias.symlink_to(self.acme)
         spare, git_dirs = config.CODE / "spare", orch.git_dirs
         (spare / ".git").mkdir(parents=True)
         self.stack.enter_context(patch.object(orch, "git_dirs", lambda path: (
             (self.acme / ".git").resolve(), True) if Path(path) == spare else git_dirs(path)))
-        self.assertEqual(orch.checkout_of(spare), self.acme)    # bramble's worktree, now acme's
+        self.assertIn(orch.checkout_of(spare), (self.acme, alias))  # bramble's worktree, now acme's
         self.ended("bramble", 1000, 5, repo=str(spare), project=str(self.bramble))
+        self.ended("alias", 1000, 7, project=str(alias))
+        self.ended("smoke", 1000, 99, task=str(config.TMP / "smoke-1" / "task.md"))
         for name, fields in LEFT_OUT.items():
             self.ended(name, 1000, 99, **fields)
         self.assertEqual(self.project("acme"),
@@ -68,6 +70,9 @@ class ProjectSample(InFlightByRepo):
         self.assertEqual(self.project("bramble")[2:], [
             "review rounds on bramble: a median 5 over the last 1 finished task, grouped by",
             "the project path each run recorded"])
+        self.assertEqual(self.project("acme-alias")[-2:], [
+            "review rounds on acme-alias: a median 7 over the last 1 finished task, grouped",
+            "by the project path each run recorded"])
 
 
 def load_tests(loader, tests, pattern):

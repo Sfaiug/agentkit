@@ -4601,8 +4601,8 @@ def in_flight(name, repo, stands=None, sample=None):
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
     however many seats and runs there are.
     A list as `sample` takes, from the same pass over the runs, the review rounds
-    (`round_summaries`) of the newest `history.SUMMARY_TASKS` ended tasks whose launch saved the
-    checkout as their `project`: failures in, stopped runs out, as `history.size_summary` counts.
+    (`round_summaries`) of the newest `history.SUMMARY_TASKS` ended tasks whose launch saved
+    `repo` as their `project`: failures in, stopped runs out, as `history.size_summary` counts.
     """
     from . import menu, watch  # here, not at the top: menu imports this module
     stands = listed() if stands is None else stands
@@ -4612,15 +4612,16 @@ def in_flight(name, repo, stands=None, sample=None):
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
-    rows, ended = [], []
+    rows, ended, suite = [], [], os.path.join(config.TMP, "smoke-")
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory) or {}
         if not transitions.going(state):
             rounds = state.get("round_summaries")
             # saved values alone, never what a path the record names is now: the project its
             # launch settled, so a worktree since reused for another project keeps its runs
-            # where they ran, and the suites' stamp `transitions.history_start` leaves unrecorded
-            if (state.get("project") == str(target) and not state.get("notify_sink")
+            # where they ran, and a suite's stamp or sandbox (`menu.smoke_run`) as written
+            if (state.get("project") == str(repo) and not state.get("notify_sink")
+                    and not any(str(state.get(key)).startswith(suite) for key in ("task", "repo"))
                     and isinstance(rounds, list)
                     and state.get("state") in run_record.ENDED and state["state"] != "stopped"
                     and run_record.finite_number(state.get("finished_at"))
