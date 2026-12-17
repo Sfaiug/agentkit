@@ -34,7 +34,7 @@ RULES = [
                 r"workers if reviewers is None else|reviewers if reviewers is not None else workers|"
                 r"review_bound if review_bound is not None else bound",
      "home": ("agentkit/role_choices.py",),
-     "max": 16},
+     "max": 14},
     # Only the role choices module knows where additional efforts live.
     {"name": "role choices field",
      "flags": (),
