@@ -63,6 +63,34 @@ def failure_fields(payload, sub=False):
             **({"error": error} if error else {})}
 
 
+def _id(mapping, *keys):
+    return next((v for k in keys if isinstance(v := mapping.get(k), str) and v.strip()), None)
+
+
+def _is_num(val):
+    return type(val) in (int, float)
+
+
+def _anon_holds(holds, at):
+    return {f"k:{h}:{i}": [at, [h]] for i, h in enumerate(holds)} if holds and _is_num(at) else {}
+
+
+def _child_owners(payload, tasks, holds, at):
+    if (cid := _id(payload, "agent_id", "agentId")) is not None:
+        return {f"c:{cid}": [at, holds]}
+    owners, counts = {}, {}
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        kind = str(task.get("type") or "task")
+        tid = _id(task, "id", "task_id", "taskId")
+        key = f"t:{tid}" if tid is not None else f"k:{kind}:{counts.setdefault(kind, 0)}"
+        if tid is None:
+            counts[kind] += 1
+        owners[key] = [at, [kind]]
+    return owners
+
+
 def stop_fact(session, payload, at, held=False, sub=False):
     """The Stop or StopFailure of a payload handing over background work, heard `at`, as its one
     writer puts it down: hooks/orchestrator-stop.sh where the harness runs it, hooks/seat-state.sh
@@ -72,19 +100,24 @@ def stop_fact(session, payload, at, held=False, sub=False):
     empty when the payload listed none, so `merge` clears earlier work and omits the key on
     disk.  A parent StopFailure keeps its `failure_fields`; a successful Stop or sub-agent leaves
     `text` empty and adds no `error`.  A child StopFailure marks itself `child` (`True` when it
-    carries no work, `"work"` when it lists tasks) so `config.record_hook_fact` tells blank child
-    reports, nonempty child work, and parent facts apart even when holds are inherited."""
+    carries no work, `"work"` when it lists tasks) and tracks identified children or anonymous
+    task IDs in `child_holds` so `merge` updates only the work that child owns."""
     tasks = handed_over(payload)
     holds = [str(task.get("type") or "task") for task in tasks or ()
              if isinstance(task, dict)]
     event = payload.get("hook_event_name")
     name = event if isinstance(event, str) and event else "Stop"
+    owners = (_child_owners(payload, tasks, holds, at)
+              if sub and name == "StopFailure" and tasks is not None else {})
+    if owners and _id(payload, "agent_id", "agentId") is None:
+        holds = [h for k in sorted(owners) for h in owners[k][1]]
     return {"session": session,
             "event": name,
             "kind": "held" if held else "background" if waits_on(payload) else "",
             **failure_fields(payload, sub=sub), "at": at,
             **({"holds": holds} if holds or tasks is not None else {}),
-            **({"child": "work" if holds else True} if sub and name == "StopFailure" else {})}
+            **({"child": "work" if holds else True} if sub and name == "StopFailure" else {}),
+            **({"child_holds": {"owners": owners}} if owners else {})}
 
 
 def held_work(fact):
@@ -105,64 +138,81 @@ def _holds_at(standing):
         return standing.get("at")
 
 
-def _child_work_at(standing):
-    """A bare child carries the work time in its marker. A parent carrying that same
-    work must drop the marker and still distinguish its time from the last parent list."""
-    child = standing.get("child")
-    if child == "work":
-        return standing.get("at")
-    if type(child) in (int, float):
-        return child
-    return standing.get("child_work_at")
-
-
 def _newer(at, previous):
-    return type(previous) not in (int, float) or at > previous
+    return not _is_num(previous) or at > previous
+
+
+def _work_state(standing):
+    ch = standing.get("child_holds")
+    if isinstance(ch, dict):
+        raw_parent = ch.get("parent")
+        parent = [str(h) for h in raw_parent] if isinstance(raw_parent, list) else []
+        owners = {k: [v[0], [str(h) for h in v[1]]]
+                  for k, v in (ch.get("owners") or {}).items()
+                  if isinstance(v, list) and len(v) == 2
+                  and _is_num(v[0]) and isinstance(v[1], list)}
+        return parent, owners
+    holds = held_work(standing)
+    if standing.get("child") is not None:
+        at = standing["child"] if _is_num(standing.get("child")) else standing.get("at")
+        return [], _anon_holds(holds, at)
+    if _is_num(standing.get("child_work_at")):
+        return [], _anon_holds(holds, standing["child_work_at"])
+    return holds, {}
+
+
+def _apply_work(written, parent, owners):
+    holds = [*parent, *(h for k in sorted(owners) for h in owners[k][1])]
+    written.pop("holds", None)
+    written.pop("child_holds", None)
+    written.pop("child_work_at", None)
+    if holds:
+        written["holds"] = holds
+    if owners:
+        written["child_holds"] = {**({"parent": parent} if parent else {}), "owners": owners}
 
 
 def merge(standing, fact, keep):
-    """Keep the newest event and the newest parent list independently, or return None to
-    leave the record alone. Even an empty list keeps its time so late work cannot reappear."""
-    child = fact.get("child")
-    sc = standing.get("child")
-    if child is True and standing and sc is None:
-        return
-    # A blank child yields to the parent, but work it inherited still has its own time.
-    parent_over_blank = child is None and (sc is True or type(sc) in (int, float))
-    at = sc if parent_over_blank else standing.get("at")
-    late = type(at) in (int, float) and at > fact["at"]
-
-    event = fact.get("event")
-    listed = event in ("Stop", "StopFailure") and isinstance(fact.get("holds"), list)
+    """Keep the newest parent event, newest parent list, and per-child work independently, or
+    return None to leave the record alone.  A child StopFailure supplies work only, never a
+    parent's event, words, error, state or timestamp; an authoritative parent inventory
+    supersedes earlier work and retains later child work."""
+    is_child = fact.get("child") is not None
+    standing_child = standing.get("child") is not None
+    standing_parent = bool(standing) and not standing_child
     holds_at = _holds_at(standing)
-    parent_list = child is None and (listed or event == "Stop" and not late)
-    newer_list = parent_list and _newer(fact["at"], holds_at)
-    if (late and not newer_list) or keep({} if parent_over_blank else standing):
-        return
-
-    written = dict(standing if late else fact)
-    # Newer child work can outlive a parent list. Once it ends, the list's time must
-    # still prevent an older parent report from bringing back work.
-    if newer_list:
-        holds_at = fact["at"]
+    parent, owners = _work_state(standing)
+    if is_child:
+        if keep(standing):
+            return
+        ch = fact.get("child_holds")
+        incoming = (ch.get("owners") if isinstance(ch, dict)
+                    else _anon_holds(held_work(fact), fact["at"]) if fact.get("holds") else {})
+        changed = False
+        if _newer(fact["at"], holds_at):
+            for key, (cat, kinds) in (incoming or {}).items():
+                if key not in owners or _newer(cat, owners[key][0]):
+                    owners[key] = [cat, list(kinds)]
+                    changed = True
+        late = standing_parent or (_is_num(standing.get("at")) and standing["at"] > fact["at"])
+        if late and not changed:
+            return
+        written = dict(standing if late else fact)
+    else:
+        late = standing_parent and _is_num(standing.get("at")) and standing["at"] > fact["at"]
+        event = fact.get("event")
+        listed = event in ("Stop", "StopFailure") and isinstance(fact.get("holds"), list)
+        newer_list = (listed or (event == "Stop" and not late)) and _newer(fact["at"], holds_at)
+        if (late and not newer_list) or keep({} if standing_child else standing):
+            return
+        written = dict(standing if late else fact)
+        if newer_list:
+            holds_at = fact["at"]
+            parent = held_work(fact)
+            owners = {k: v for k, v in owners.items() if _newer(v[0], holds_at)}
     if holds_at is not None:
         written["holds_at"] = holds_at
-
-    child_at = _child_work_at(standing)
-    replace_work = listed if child is not None else newer_list and _newer(holds_at, child_at)
-    if replace_work:
-        work = held_work(fact)
-        written.pop("child_work_at", None)
-    elif late:
-        return written
-    else:
-        work = held_work(standing)
-        if type(child_at) in (int, float):
-            written["child" if child is True else "child_work_at"] = child_at
-    if work:
-        written["holds"] = work
-    else:
-        written.pop("holds", None)
+    _apply_work(written, parent, owners)
     return written
 
 

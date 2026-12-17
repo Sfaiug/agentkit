@@ -1,11 +1,11 @@
-"""A child StopFailure reporting no work leaves the parent turn and its background work intact.
+"""A child StopFailure leaves the parent turn intact and updates only the work that child owns.
 
-A child `StopFailure` is marked `child` in `hook-<seat>.json`; only one with a missing or empty
-task list (`background_tasks` or `backgroundTasks`) yields to parent facts under
-`config.record_hook_fact`'s lock.  Standing parent facts (`UserPromptSubmit`, `Stop` with work,
-`StopFailure` with evidence or blank) keep their `event`, `kind`, `at`, `text`, `error`, and
-`holds` in both write orders; standalone blank child reports stay marked `child`, while nonempty
-child work (including holds carried across a bare child) keeps its timestamp ordering.
+A child `StopFailure` is marked `child` in `hook-<seat>.json` and yields the parent's event,
+words, error, state, and timestamp under `config.record_hook_fact`'s lock, whether its task list
+(`background_tasks` or `backgroundTasks`) is missing, empty, or nonempty.  Standing parent facts
+(`UserPromptSubmit`, `Stop` with work, `StopFailure` with evidence or blank) keep their visible
+fields in both write orders; standalone child reports stay marked `child`, while nonempty child
+work merges only into holds.
 Black-box: Claude's registered hooks in a temporary Home (`tests/fixtures/hookdrive.py`).
 """
 
@@ -212,7 +212,7 @@ class SubscriptionChildParent(unittest.TestCase):
                 after = self.fire("StopFailure", {"agent_id": "a1", "background_tasks": [],
                                                   **CHILD_BILLING}, seat,
                                   env={"PYTHONPATH": self.pypath, "CLOCK": "2002.0"})
-                self.assertEqual(after, fact)
+                self.assertEqual(summary(after), summary(fact))
 
         working = {"agent_id": "a1", "background_tasks": [SUBAGENT], **CHILD_BILLING}
         finished = {"agent_id": "a1", "backgroundTasks": []}
@@ -232,8 +232,9 @@ class SubscriptionChildParent(unittest.TestCase):
         seat = self.seat()
         kept = self.interleave("StopFailure", {**PARENT_FAILED, "background_tasks": []}, seat,
                                1999.0, [(2000.0, False, working), (2001.0, True, bare)])
-        self.assertEqual((kept["at"], kept.get("holds"), self.cut_off(seat)[0]),
-                         (2001.0, ["subagent"], "work"))
+        self.assertEqual(summary(kept),
+                         ("StopFailure", "", 1999.0, BILLING, "billing_error", ["subagent"], None))
+        self.assertEqual(self.cut_off(seat)[0], "work")
 
         prev = self.home.root / "prev"
         shutil.copytree(ROOT / "hooks", prev / "hooks")
