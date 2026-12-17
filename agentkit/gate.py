@@ -1176,6 +1176,9 @@ class _GateHold:
                 fits = None    # the last look's answer, read once: whether the host has room
                 while not stopped():
                     with self.lock:
+                        # A stop may have landed while waiting for `self.lock`.
+                        if stopped():
+                            return None
                         # the last running sibling may have ended during the look
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
                         if idle and (looked or not cost or len(self.idle) == len(self.slots)):
@@ -1206,6 +1209,8 @@ class _GateHold:
                             self.shed(wanted())
                             continue
                     with self.lock:
+                        if stopped():
+                            return None
                         if not self.idle:
                             self.lock.wait(GATE_POLL)
                 return None
