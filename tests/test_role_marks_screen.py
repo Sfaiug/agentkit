@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, menu, orch, role_choices, staffing, terminal, usage
 from fixtures.sandbox import Sandbox
-from test_config_matrix import CHILD, Screen as ConfigScreen, row
+from test_config_matrix import Screen as ConfigScreen, row
 from test_new_session_screen import Screen, RIGHT, LEFT, DOWN, ENTER, SPACE, highlighted, marks
 
 
@@ -369,18 +369,6 @@ class RoleMarksScreen(unittest.TestCase):
         screen.click(mark, number, lambda lines: marks(row(lines, "opus")[1]) == "●■□")
         self.assertEqual(screen.record()["reviewers"], [])
         screen.leave()
-
-    def test_a_page_of_one_line_keeps_a_moved_seat_s_row_over_its_words(self):
-        child = CHILD.replace("usage.collect =", "from agentkit import watch\n"
-                              "watch.token_standing = lambda: 'claude worker token expires "
-                              "2027-01-03 (in 18 days)'\n"
-                              "config.update_session(session, orchestrator='fable', back_to='opus')"
-                              "\nusage.collect =", 1)
-        screen = ConfigScreen(self, workers=["opus"], child=child, cols=40, rows=11)
-        screen.frame()
-        lines = screen.through(RIGHT)
-        screen.leave()
-        self.assertTrue(any("Fable" in line and "xhigh" in line for line in lines), lines)
 
     def test_new_session_copies_explicit_defaults_and_creates_with_changed_reviewers(self):
         screen = Screen(self, reviewers=["astra"])

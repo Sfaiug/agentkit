@@ -5117,12 +5117,16 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column)
         opens = lambda row: row[0] != "model" and (row != YOUR_RUNS or marks)   # else changed in place
         continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w")
-        keys = terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * continues,
-                             *([APPLY_KEY] if fresh else []), "esc back",
-                             space=None if not acts else "step" if column >= 3 else
-                             "main" if continues else "mark",
-                             enter="open" if opens(here) else "start" if born else None)
-        drawn_room = terminal.layout_width()
+
+        def make_keys(shown):
+            return terminal.keys(
+                *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
+                *([APPLY_KEY] if fresh else []), "esc back",
+                space=None if not (acts and shown) else "step" if column >= 3 else
+                "main" if continues else "mark",
+                enter="open" if opens(here) else "start" if born else None)
+
+        keys, drawn_room = make_keys(True), terminal.layout_width()
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under, shows=shows,
                                    room=drawn_room)
@@ -5135,12 +5139,21 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                          refused, page_room((), keys, over) - len(body))
         over, meters, body, places, moves = meters_led((over, meters), body, places,
                                                        note_lines(told), keys, moves)
+        keyed, on_page = _model_keyed(places, here, column), True
+        if on_model and isinstance(keyed, tuple):
+            cell_line = [ln for ln, (row, _) in places.items() if row == here][keyed[0]]
+            fits = lambda k: (p := matrix_page(body, places, here, top, note_lines(told), k, over,
+                                               keyed=keyed))[0] <= cell_line < p[0] + p[1]
+            if not (on_page := fits(keys)) and fits(hide := make_keys(False)):
+                on_page = True
+            elif not on_page:
+                keys = hide
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3,
                                             timeout=STIR,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
-                                            keyed=_model_keyed(places, here, column),
+                                            keyed=keyed,
                                             wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
@@ -5201,7 +5214,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             elif act in ("left", "right"):
                 at = columns.index(column) + (1 if act == "right" else -1)
                 column = columns[min(max(at, 0), len(columns) - 1)]
-            elif act == "space" and column < 3 or act == "w" and continues:
+            elif (can_act := on_page or clicked is not None) and (
+                    act == "space" and column < 3 or act == "w" and continues):
                 # `w`: the owner, 1 Dec 2026, of the model selectors "in every role": "be an
                 # option to say, hey I want the following main models, but if out of usage, then
                 # continue with the following model/s".  Shown two designs, they picked their own
@@ -5215,7 +5229,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
-            elif act == "space" or isinstance(act, int):     # a role's effort
+            elif can_act and (act == "space" or isinstance(act, int)):
                 # a click on one of its cells takes that level, and one on its word, or the blank
                 # before it, steps it on as Space does; the row's other efforts stay as they
                 # are shown
@@ -5241,10 +5255,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                         here[1]]
                     if after.get(key, after.get("effort", "?")) != before:
                         blink(held_cells(places, here, column))
-            if here[0] == "model" and (act in ("left", "right", "space", "w")
-                                       or isinstance(act, int)):
-                mine = [line for line, (row, _) in places.items() if row == here]
-                if mine:
+            if here[0] == "model" and (act in ("left", "right") or (
+                    on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
+                if mine := [line for line, (row, _) in places.items() if row == here]:
                     top = min(top, mine[1 + column % 3 if len(mine) >= 4 else 0])
         except Changed:     # the page it was made on closed; the next pass reads the file
             note = CHANGED
