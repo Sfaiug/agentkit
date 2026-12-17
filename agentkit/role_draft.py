@@ -67,7 +67,7 @@ def toggle(cfg, record, role, model, word, offered):
     return _with_role(record, table, role, {**choices, model: updated})
 
 
-def toggle_orchestrator(cfg, record, model):
+def orchestrator(cfg, record, model):
     """Return `record` with `model` toggled in the orchestrator pool, or `record` unchanged on
     its last effective orchestrator.
 
