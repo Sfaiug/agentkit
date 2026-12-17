@@ -13,10 +13,6 @@ def _groups(cfg, records):
     return groups
 
 
-def _ascii_label(labels, name):
-    return session_rosters._model_label(labels, name).encode("ascii", "backslashreplace").decode()
-
-
 def _only(groups, checked, labels, room):
     models = groups.keys() - {None}
     if len(models) < 2:
@@ -25,13 +21,12 @@ def _only(groups, checked, labels, room):
     model = next((name for name in models if groups[name] == checked), None)
     if model is None:
         return None
-    utf8 = terminal.utf8()
-    if not utf8 and not session_rosters._model_label(labels, model).isascii():
+    if not terminal.utf8() and not session_rosters._model_label(labels, model).isascii():
         return None
 
     def label(name):
-        display = session_rosters._model_label if utf8 else _ascii_label
-        return normalize("NFC", terminal.plain(display(labels, name)))
+        shown = session_rosters._display(session_rosters._model_label(labels, name))
+        return normalize("NFC", terminal.plain(shown))
 
     shown = label(model)
     if None in groups and shown == "Unreadable record":
@@ -74,7 +69,7 @@ def render(cfg, included, records, checked, changes, expanded=False, *, labels, 
     room = terminal.layout_width(width)
     checked = records.keys() & checked
     utf8 = terminal.utf8()
-    groups = _groups(cfg, records) if 1 < len(checked) < len(records) or expanded and not utf8 else {}
+    groups = _groups(cfg, records) if 1 < len(checked) < len(records) else {}
     lines, places, targets = [], {}, []
     on, off, closed, opened = ("■", "□", "▸", "↓") if utf8 else ("#", ".", ">", "v")
 
@@ -117,9 +112,6 @@ def render(cfg, included, records, checked, changes, expanded=False, *, labels, 
                      for part in terminal.wrap(summary, room - 4, spaced=True))
 
     if expanded:
-        if not utf8:
-            # Include removed models and escape before the roster measures its buttons.
-            labels = {name: _ascii_label(labels, name) for name in (labels.keys() | groups.keys()) - {None}}
         roster, spans, buttons = session_rosters.render(
             cfg, records, checked, labels=labels, at=at, width=room)
         places.update((len(lines) + row, place) for row, place in spans.items())

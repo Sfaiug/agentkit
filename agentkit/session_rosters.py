@@ -42,28 +42,27 @@ def members(targets, key):
     return names
 
 
-def _headings(groups, labels, room):
-    # A running model can outlive its catalog entry. Compare its displayed name
-    # and disambiguating alias after escaping, keeping the raw key for selection.
-    def display(text):
-        return text if terminal.utf8() else text.encode("ascii", "backslashreplace").decode()
+def _display(text):
+    return text if terminal.utf8() else text.encode("ascii", "backslashreplace").decode()
 
-    # Compare both buttons as wrapped, including the effort on the group toggle.
+
+def _headings(groups, labels, room):
+    # Compare both buttons as escaped and wrapped, keeping the raw key for selection.
     def captions(label, tail):
         return [normalize("NFC", " ".join(terminal.wrap(text, room)))
                 for text in (label + tail, f"Only {label}")]
 
     headings, used = {}, Counter()
     for key, members in groups.items():
-        label = display(_model_label(labels, key[1])) if key[0] == "model" else "Unreadable record"
+        label = _display(_model_label(labels, key[1])) if key[0] == "model" else "Unreadable record"
         efforts = {effort for _, effort, *_ in members}
         shared = next(iter(efforts)) if len(efforts) == 1 else ""
-        tail = (f" {shared}" if shared and shared != "none" else "") + f" ({len(members)})"
+        tail = (f" {_display(shared)}" if shared and shared != "none" else "") + f" ({len(members)})"
         headings[key] = label, tail, len(efforts) > 1
         used.update(captions(label, tail))
     for key, (label, tail, varies) in sorted(headings.items()):
         if key[0] == "model" and any(used[text] > 1 for text in captions(label, tail)):
-            base = f"{label} [{display(terminal.plain(key[1], spaced=True))}]"
+            base = f"{label} [{_display(terminal.plain(key[1], spaced=True))}]"
             candidate, number = base, 1
             while any(text in used for text in captions(candidate, tail)):
                 number += 1
@@ -184,6 +183,7 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
             if is_model:
                 clauses = ([f"effort: {effort or 'default'}"] if varies else []) + [
                     f"builds: {_format_role(labels, builds)}", f"reviews: {_format_role(labels, reviews)}"]
+                clauses = [_display(c) for c in clauses]
                 joined = sep.join(clauses)
                 for text in ([joined] if terminal.cells(joined) <= inner
                              else [p for c in clauses for p in (terminal.wrap(c, inner) or [c])]):
