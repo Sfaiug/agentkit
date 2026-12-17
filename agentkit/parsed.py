@@ -25,10 +25,11 @@ class _Entry:
     confirmations: int = 0
 
 
-def _match(found, stamp, before=None):
+def _match(found, stamp, before=None, *, promote=True):
     # A forgotten snapshot can still answer the lookup, but only a live hit needs protecting.
     if found is not None and found.stamp == stamp:
-        found.hint = False
+        if promote:
+            found.hint = False
         found.confirmations += 1
         return found
     if before is not None and before.stamp == stamp:
@@ -142,7 +143,7 @@ def current(path, parse):
     if found is None or (stamp := _restat(path)) is None:
         return None
     with _LOCK:
-        match = _match(_KEPT.get(key), stamp, found)
+        match = _match(_KEPT.get(key), stamp, found, promote=False)
     return match.value if match is not None else None
 
 

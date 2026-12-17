@@ -98,16 +98,15 @@ class ConfirmedReads(RecordReads):
             if before:
                 self.point_at(self.replacement)
 
-        caches = ("cold", "warm", "import", "reimport")
-        for cache, hit, before in product(caches, (self.shared, self.current), (False, True)):
+        for cache, hit, before in product(("cold", "warm", "import", "reimport"),
+                                          (self.shared, self.current), (False, True)):
             with self.subTest(cache=cache, hit=hit, before=before):
                 value = self.prepare(cache)
                 self.point_at(self.replacement)
                 with self.interrupt(Path, "open", confirm, before=before):
                     result = self.read(stats=3)
                 self.assertEqual(result, self.new)
-                kept, lost = (result, value) if before else (value, result)
-                self.check_cached(kept, lost)
+                self.check_cached(*((result, value) if before else (value, result)))
 
         # A fresh replacement under a racing hit still avoids caching and re-statting.
         cache, hit, before = "warm", self.current, True
@@ -126,8 +125,7 @@ class ConfirmedReads(RecordReads):
             if action == "error":
                 raise PermissionError
             if action == "forget":
-                self.forget()
-                return
+                return self.forget()
             if action == "publish":
                 self.published = self.shared()
                 return
@@ -148,8 +146,7 @@ class ConfirmedReads(RecordReads):
                     self.assertIs(result, self.published)
                 elif case != "forget":
                     self.point_at(self.a)
-                expected = result if case == "publish" else None if case == "forget" else self.old
-                self.check_cached(expected)
+                self.check_cached(result if case == "publish" else None if case == "forget" else self.old)
 
     def test_publication_during_initial_stat_survives(self):
         self.point_at(self.replacement)
@@ -169,8 +166,8 @@ class ConfirmedReads(RecordReads):
             gate.wait()
             self.assertIs(reader.result(timeout=10), self.reloaded if reload else value)
 
-        caches = ("warm", "import", "reload")
-        for cache, hit, before in product(caches, (self.shared, self.current), (False, True)):
+        for cache, hit, before in product(("warm", "import", "reload"),
+                                          (self.shared, self.current), (False, True)):
             with self.subTest(cache=cache, hit=hit, before=before):
                 value = self.prepare(cache)
                 reload = cache == "reload"
@@ -179,8 +176,7 @@ class ConfirmedReads(RecordReads):
                     reader = pool.submit(hit)
                     gate.wait()
                     self.point_at(self.replacement)
-                    steps = (None, deliver) if reload else (deliver,)
-                    with self.interrupt(Path, "open", *steps, before=before):
+                    with self.interrupt(Path, "open", *((None, deliver) if reload else (deliver,)), before=before):
                         result = self.read(opens=2 if reload else 1, stats=3 if reload else 2)
                 self.assertEqual(result, self.new)
                 self.check_cached(result, value)
@@ -196,21 +192,24 @@ class ConfirmedReads(RecordReads):
                 self.check_cached(self.old if replace else None)
 
     def test_path_only_reads_keep_existing_eviction_and_refresh_behavior(self):
-        def read():
-            return parsed.read(self.path, record._state)
-
+        read = lambda: parsed.read(self.path, record._state)
         self.point_at(self.a)
         self.assertEqual(read(), self.old)
         with self.interrupt(os, "stat", lambda: (self.point_at(self.replacement), self.forget(), read())):
             self.assertEqual(read(), self.new)
-        with self.on_stat(self.fail_after(lambda: self.assertEqual(read(), self.new))), \
-                self.assertRaises(FileNotFoundError):
+        with self.on_stat(self.fail_after(read)), self.assertRaises(FileNotFoundError):
             read()
         self.check_cached(None)
         self.prepare("import")
         with self.on_stat(self.fail_after(self.shared)), self.assertRaises(FileNotFoundError):
             read()
         self.check_cached(self.old)
+        self.prepare("import")
+        self.point_at(self.replacement)
+        with self.interrupt(Path, "open", lambda: (
+                self.point_at(self.a), self.assertIs(self.current(), self.old),
+                self.point_at(self.replacement)), before=True):
+            self.check_cached(read(), self.old)
 
 
 if __name__ == "__main__":
