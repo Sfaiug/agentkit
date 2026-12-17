@@ -16,14 +16,13 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, menu, orch, role_choices, staffing, terminal, usage
 from fixtures.sandbox import Sandbox
 from test_config_matrix import Screen as ConfigScreen, row
-from test_new_session_screen import Screen, RIGHT, LEFT, DOWN, ENTER, SPACE, highlighted, marks
+from test_new_session_screen import (Screen, RIGHT, LEFT, DOWN, ENTER, SPACE, SPENT,
+                                     EVERYTHING_SPENT, highlighted, marks)
 
 
 class RoleMarks(Sandbox):
     def setUp(self):
         super().setUp()
-        # every harness installed here, whatever PATH holds: default_crew passes over one not
-        self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.stack.enter_context(patch.dict(os.environ, {
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AGENTKIT_SESSION": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
@@ -235,53 +234,43 @@ class RoleMarks(Sandbox):
                                                             selected=picked, born=True))
                     self.assertEqual(tuple(picked.values()), expected)
 
-    def test_a_spent_role_keeps_its_marked_models_and_drops_spent_ones_while_another_is_fresh(self):
-        for workers, reviewers, expected in (
-                (["opus"], ["fable"], (["opus"], ["fable"])),
-                (["opus"], ["astra"], (["opus"], ["astra"])),
-                (["astra"], ["opus"], (["astra"], ["opus"])),
-                (["opus", "astra"], ["fable", "spark"], (["astra"], ["spark"]))):
-            self.cfg["defaults"].update(workers=workers, reviewers=reviewers)
-            with self.subTest(workers=workers, reviewers=reviewers), \
-                    patch.object(orch, "spent_note", side_effect=lambda cfg, name, providers:
-                                 "" if name in ("astra", "spark") else "spent"):
-                self.assertEqual(orch.default_crew(self.cfg, {}, "opus"),
-                                 dict(zip(("orchestrator", "workers", "reviewers"),
-                                          ("opus", *expected))))
+    def test_born_keeps_each_groups_marks_even_when_spent_or_empty(self):
+        for workers, reviewers, providers in (
+                (["opus", "astra"], ["fable", "spark"], SPENT),
+                (["opus"], ["astra"], SPENT),
+                (["astra"], ["opus"], SPENT),
+                (["opus"], ["fable"], EVERYTHING_SPENT),
+                (["opus"], [], EVERYTHING_SPENT),
+                (["opus"], [], {})):
+            self.cfg["defaults"].update(workers=workers.copy(), reviewers=reviewers.copy())
+            with self.subTest(workers=workers, reviewers=reviewers, spent=list(providers)), \
+                    patch.object(config, "load", return_value=self.cfg), \
+                    patch.object(usage, "collect", return_value=providers), \
+                    patch.object(orch, "choose", return_value=("astra", "selected")), \
+                    patch.object(orch, "held_names", set):
+                self.assertEqual(menu.born([])["selected"],
+                                 {"orchestrator": "astra", "workers": workers, "reviewers": reviewers})
 
-    def test_no_reviewer_marked_stays_none_and_every_model_spent_keeps_marked_groups(self):
-        for reviewers, spent, workers, expected in ((["fable"], "spent", ["opus"], ["fable"]),
-                                                    ([], "spent", ["opus"], []), ([], "", ["opus"], [])):
-            self.cfg["defaults"].update(workers=["opus"], reviewers=reviewers)
-            with self.subTest(reviewers=reviewers, spent=spent), \
-                    patch.object(orch, "spent_note", return_value=spent):
-                self.assertEqual(orch.default_crew(self.cfg, {}, "astra"),
-                                 {"orchestrator": "astra", "workers": workers,
-                                  "reviewers": expected})
-
-    def test_uninstalled_models_are_dropped_within_marks_and_kept_when_none_is_left(self):
+    def test_born_keeps_both_groups_when_no_mark_can_run_here(self):
         self.cfg["defaults"].update(workers=["opus", "astra"], reviewers=["opus", "astra"])
-        for present, spent, default, expected in (
-                ({"muse"}, set(), "opus", ("opus", ["opus", "astra"], ["opus", "astra"])),
-                ({"codex", "muse"}, set(), "opus", ("opus", ["astra"], ["astra"])),
-                ({"codex", "muse"}, {"astra"}, "opus", ("opus", ["opus", "astra"], ["opus", "astra"])),
-                (set(), set(), "opus", ("opus", ["opus", "astra"], ["opus", "astra"])),
-                (set(), {"opus"}, "opus", ("opus", ["opus", "astra"], ["opus", "astra"]))):
-            with self.subTest(present=present, spent=spent), \
+        for present, providers in (({"muse"}, {}),
+                                   ({"codex", "muse"}, {"openai": EVERYTHING_SPENT["openai"]})):
+            with self.subTest(present=present), \
+                    patch.object(config, "load", return_value=self.cfg), \
+                    patch.object(usage, "collect", return_value=providers), \
                     patch.object(config, "harness_present",
-                                 side_effect=lambda h, *_a, **_kw: h in present), \
-                    patch.object(orch, "spent_note", side_effect=lambda c, n, p:
-                                 "spent" if n in spent else ""):
-                self.assertEqual(orch.default_crew(self.cfg, {}, default),
-                                 dict(zip(("orchestrator", "workers", "reviewers"), expected)))
+                                 side_effect=lambda h, *_a, **_kw: h in present) as check, \
+                    patch.object(orch, "held_names", set):
+                self.assertEqual(menu.born([])["selected"],
+                                 {"orchestrator": "opus", "workers": ["opus", "astra"],
+                                  "reviewers": ["opus", "astra"]})
+                check.assert_not_called()
 
     def test_tab_then_esc_on_the_new_row_keeps_its_picks_spent_ones_too(self):
         picked = {"orchestrator": "opus", "workers": ["opus", "astra"],
                   "reviewers": ["opus", "astra"]}
-        born = {"cfg": self.cfg, "providers": {}, "selected": copy.deepcopy(picked)}
-        with patch.object(orch, "spent_note", side_effect=lambda cfg, name, providers:
-                          "spent" if name == "opus" else ""), \
-                patch.object(terminal, "read_key", side_effect=[terminal.Key("esc")]), \
+        born = {"cfg": self.cfg, "providers": SPENT, "selected": copy.deepcopy(picked)}
+        with patch.object(terminal, "read_key", side_effect=[terminal.Key("esc")]), \
                 redirect_stdout(io.StringIO()):
             self.assertFalse(menu.born_models(born, None))
         self.assertEqual(born["selected"], picked)

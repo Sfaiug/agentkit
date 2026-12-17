@@ -154,15 +154,15 @@ class SessionModels(Sandbox):
     def test_the_body_holds_the_current_groups_and_says_nothing_of_why_a_model_is_spent(self):
         spent = usage.Readings({"anthropic": {"meters": [{
             "name": "weekly_all", "used": 100, "exhausted": True, "resets_at": 10000 + 86400}]}})
-        note = orch.spent_note(self.cfg, "opus", spent)
+        self.assertIsNotNone(usage.spent_meter(self.cfg, "opus", spent))
         with patch.object(terminal, "layout_width", return_value=100):
             lines, _ = menu.config_body(self.cfg, ("model", "opus"), 1,
                                         self.selected("fix-api"), spent)
         self.assertEqual(self.rows(lines)["Opus 5.5"], "●■□")
         self.assertEqual(self.rows(lines)["6 Astra"], "○■■")
         # its row is its marks and effort, dim; its meter over the page says it is spent
-        self.assertTrue(note.startswith("spent · resets "), note)
-        self.assertFalse(any(note in terminal.plain(line) for line in lines))
+        self.assertFalse(any("spent" in terminal.plain(line) or "out of usage" in terminal.plain(line)
+                             for line in lines))
 
     def test_a_dry_run_draws_the_sessions_marks_and_a_seat_without_a_record_new_seats(self):
         with patch.object(update, "agentkit_version", return_value="fixture"), \

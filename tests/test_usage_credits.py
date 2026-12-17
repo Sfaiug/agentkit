@@ -215,7 +215,7 @@ class Picks(unittest.TestCase):
             self.assertEqual(model, "astra")
             self.assertNotIn("WARN", why)
             self.assertIn("62,469 credits left", why)
-        self.assertEqual(orch.spent_note(self.cfg, "astra", self.read(62469.67)), "")
+        self.assertIsNone(usage.spent_meter(self.cfg, "astra", self.read(62469.67)))
 
     def test_a_refused_probe_keeps_the_credits_beside_the_meters_it_keeps(self):
         cached = {"meters": [self.meter(100)], "credits": 62469.67, "probed_at": self.now}

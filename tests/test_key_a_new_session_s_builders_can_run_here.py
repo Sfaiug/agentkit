@@ -1,6 +1,6 @@
-"""A new seat's builders and reviewers stay within the marked models: with one marked builder's
-program missing and another marked one installed, `n` shows only the installed marked model on
-`build and review` and Enter makes the seat with it; with every marked program missing and an
+"""A new seat takes every marked builder and reviewer: with one marked builder's program missing
+and another marked one installed, `n` still shows both marked models on `build and review` and
+Enter saves both on the seat and in `[defaults]`; with every marked program missing and an
 unmarked model's installed, `n` keeps the marks rather than picking the unmarked model; with
 every program installed, the row is today's.
 
@@ -51,22 +51,21 @@ class BuildersCanRunHere(unittest.TestCase):
         at = next(n for n, row in enumerate(rows) if row.startswith("›"))
         return rows[at], rows[at + 1], menu
 
-    def test_with_one_marked_program_missing_n_drops_only_it_within_the_marks(self):
+    def test_with_one_marked_program_missing_n_keeps_both_marks(self):
         self.uninstall("codex")
         row, under, menu = self.new_row()
         self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Opus 5\.5 xhigh  new$")
-        self.assertEqual(under, "     build and review: Opus 5.5 xhigh")
+        self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
         menu.type("fix-api")
         menu.keys("Enter")
+        menu.wait("Ctrl-b m  menu")
         path = self.home.path / ".agentkit/state/session-fix-api.json"
-        deadline = time.monotonic() + 30
-        while not path.exists():
-            self.assertLess(time.monotonic(), deadline,
-                            f"fix-api never started; the terminal shows:\n{menu.screen()}")
-            time.sleep(0.05)
         record = json.loads(path.read_text())
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
-                         ("opus", ["opus"], ["opus"]))
+                         ("opus", ["opus", "astra"], ["opus", "astra"]))
+        defaults = akconfig.read(self.home)["defaults"]
+        self.assertEqual((defaults["workers"], defaults.get("reviewers", defaults["workers"])),
+                         (["opus", "astra"], ["opus", "astra"]))
 
     def test_with_all_marked_programs_missing_n_keeps_the_marks(self):
         akconfig.write(self.home, ["opus", "astra", "spark"], orchestrator="spark",

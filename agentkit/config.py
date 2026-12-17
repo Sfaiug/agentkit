@@ -2763,7 +2763,7 @@ def selection(cfg, seat=None):
 
 def run_defaults(cfg):
     """[defaults] as a run outside any seat binds them: an empty `reviewers` there is new
-    seats' alone (orch.default_crew), so such a run reads them as load does where none is
+    seats' alone (`menu.born`), so such a run reads them as load does where none is
     written -- its builders review, the first model building where they name none.  A config
     with no [defaults] reads as one naming nothing."""
     defaults = cfg.get("defaults") or {}

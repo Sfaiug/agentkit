@@ -19,7 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_close_and_info as pty  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, orch, terminal, transitions, update, watch  # noqa: E402
+from agentkit import config, menu, orch, terminal, transitions, update, usage, watch  # noqa: E402
 
 SEAT = "acme-api"
 SPENT = "anthropic out of usage until 2026-10-15 20:00"
@@ -133,7 +133,7 @@ class OutOfUsageRow(Sandbox):
         config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
         with patch.object(config, "harness_present", return_value=True), \
                 patch.object(orch, "harness_plugin", return_value=Login({None})):
-            self.assertEqual(orch.spent_note(self.cfg, "fable", providers), "spent")
+            self.assertIsNotNone(usage.spent_meter(self.cfg, "fable", providers))
             self.assertEqual(orch._switch_plan(self.cfg, SEAT, "fable", providers),
                              ("", None))      # the owner's switch asks nothing of usage
 

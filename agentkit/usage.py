@@ -2265,9 +2265,8 @@ def model_low(cfg, name, providers):
 
 
 def spent_meter(cfg, name, providers):
-    """The worst meter gating this model that reads 100% used, or None: what the new-session
-    screen calls spent.  Unlike `model_spent`, a meter whose reset nobody knows counts too --
-    the screen only declines to choose the model for him, and says when it resets if it can.
+    """The worst meter gating this model that reads 100% used, or None. The models screen
+    dims a spent model even when its reset is unknown, leaving its marks alone.
     As `model_spent`, it reads them as read (`unheld`): a part held refuses no seat."""
     providers = _read(cfg, name, unheld(providers))
     if on_credits(cfg, name, providers):

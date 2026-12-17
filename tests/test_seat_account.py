@@ -1207,7 +1207,7 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         self.assertEqual(orch.opening_account(self.cfg, "opus", providers, prompting=False),
                          "second")
         self.assertEqual(orch.choose(self.cfg, providers)[0], "opus")
-        self.assertEqual(orch.spent_note(self.cfg, "opus", providers), "")
+        self.assertIsNone(usage.spent_meter(self.cfg, "opus", providers))
         # Drawing the config screen from held meters runs no auth probe on the display thread.
         self.meters(30, 40)
         held = usage.held(self.cfg)
