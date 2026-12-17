@@ -97,7 +97,7 @@ class SlowStart(unittest.TestCase):
         handlers = {sig: signal.getsignal(sig) for sig in
                     (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
         try:
-            return self.api['connected']([str(self.fake)], self.home, wanted)
+            return self.api['connected']([str(self.fake)], self.home, wanted, 'a' * 32)
         finally:
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)
