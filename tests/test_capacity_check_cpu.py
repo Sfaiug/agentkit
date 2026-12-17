@@ -114,7 +114,7 @@ class CheckCpuCeiling(unittest.TestCase):
         # Narrower 1.5-core cgroup cap under 6 shared cores takes 3 (not 12) and updates live.
         self.write(self.runs_dir, "cpu.max", "600000 100000\n")
         self.write(self.worker_dir, "cpu.max", "150000 100000\n")
-        readings = gate._run_readings(check_cpu_limit=True)
+        readings = gate._run_readings(check=True)
         self.assertEqual((readings["slice_cpu_quota"], readings["check_cpu_limit"],
                           gate.places(*COST), self.derived()), (6.0, 1.5, 3, 3))
         with self.hold(marked=False) as held:
@@ -191,7 +191,7 @@ class CheckCpuCeiling(unittest.TestCase):
             snap = {"cpus": 8, "load": 0, "free_mb": 32000}
             capped = {**snap, "check_cpu_limit": 1.5}
             self.assertEqual((self.derived(snap), self.derived(capped), self.derived(capped, unit=False),
-                              host.host_readings(source=snap, check_cpu_limit=True)), (16, 3, 16, snap))
+                              host.host_readings(source=snap, check=True)), (16, 3, 16, snap))
             for payload, expected in ((snap, 16), (capped, 3)):
                 with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(payload)}):
                     self.assertEqual(gate.places(*COST), expected)
