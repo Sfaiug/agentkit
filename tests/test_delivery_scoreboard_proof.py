@@ -142,20 +142,22 @@ class Proof(unittest.TestCase):
 
     def test_an_older_history_without_proof_columns_leaves_receipts_unfinished(self):
         # a history lacking probes, merges, or any proof column keeps the approval cohort unfinished
-        for absent, drop, proven in ((("checks",), None, False), (("merge_sha",), None, False),
-                                     (("live_at",), None, False), ((), ("runs", "finished_at"), False),
-                                     ((), ("checks", "tree"), False), ((), None, True)):
-            with self.subTest(absent=absent, drop=drop), closing(latency.snapshot(*absent)) as db:
+        for absent, proven in ((("checks",), False), (("merge_sha",), False), (("live_at",), False),
+                               (("runs.finished_at",), False), (("checks.tree",), False), ((), True)):
+            with self.subTest(absent=absent), closing(latency.snapshot(*absent)) as db:
                 latency.run(db, "fix-api", 990, live=1055, prove=False)
                 latency.approve(db, "fix-api", 1000)
-                db.execute("UPDATE runs SET finished_at = 1001")
+                if "runs.finished_at" not in absent:
+                    db.execute("UPDATE runs SET finished_at = 1001")
                 if "merge_sha" not in absent:
                     db.execute("UPDATE runs SET merge_sha = ?", (MERGE,))
                 if "checks" not in absent:
-                    db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
-                               "VALUES ('fix-api', 'health', ?, 0, 1057, 1061)", (MERGE,))
-                if drop:
-                    db.execute(f"ALTER TABLE {drop[0]} DROP COLUMN {drop[1]}")
+                    row = {"run_id": "fix-api", "kind": "health", "tree": MERGE, "exit": 0,
+                           "started_at": 1057, "finished_at": 1061}
+                    if "checks.tree" in absent:
+                        del row["tree"]
+                    db.execute(f"INSERT INTO checks ({', '.join(row)}) "
+                               f"VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
                 db.execute("PRAGMA query_only = ON")
                 found = measure(db, latency.SINCE, latency.UNTIL, latency.NOW)
                 self.assertEqual((found["latencies"], found["unfinished"], found["deadlines"]),

@@ -58,10 +58,11 @@ class DeliveryScoreboard(unittest.TestCase):
                                   followup=0, note=0, round=1, verdict=verdict, approved_at=at,
                                   reviewed_head_sha="a" * 40)
         if live is not None and prove:
+            # Complete the probe at `finished` so a future `live` receipt is gated by `live_at <= :now`.
             with closing(sqlite3.connect(history.path())) as db, db:
                 db.execute("INSERT INTO checks (run_id, kind, command, tree, exit, started_at, finished_at) "
                            "VALUES (?, 'health', 'curl -f https://acme.example/health', ?, 0, ?, ?)",
-                           (run_id, MERGE, finished, live))
+                           (run_id, MERGE, finished, finished))
 
     def two_weeks(self):
         self.attempt("fix-api", NOW - 3600, [NOW - 3000], live=NOW - 2970)

@@ -6,6 +6,7 @@ durations by nearest rank."""
 
 import itertools
 import math
+import re
 import sqlite3
 import sys
 import unittest
@@ -34,25 +35,31 @@ def snapshot(*absent, encoding="UTF-8"):
     for table, (schema, migrations) in TABLES.items():
         if table in absent:
             continue
-        db.execute(schema)
+        omitted = {name.removeprefix(f"{table}.") for name in absent
+                   if "." not in name or name.startswith(f"{table}.")}
+        lines = [line for line in schema.splitlines()
+                 if not any(line.lstrip().startswith(f"{name} ") for name in omitted)]
+        db.execute(re.sub(r",\s*\n\)", "\n)", "\n".join(lines)))
         for name, kind in migrations:
-            if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")} | set(absent):
+            if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")} | omitted:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     return db
 
 
 def run(db, run_id, started, *, change=None, state="pass", live=None, project="acme-1", prove=True):
     proving = prove and isinstance(live, (int, float))
+    # Complete the probe at `started` when valid so future `live` receipts are tested by `live_at <= :now`.
+    at = started if proving and isinstance(started, (int, float)) and math.isfinite(started) and started <= live else live
     cols = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
     values = {"run_id": run_id, "repo": "acme", "started_at": started, "final_state": state,
               "live_at": live, "change": change, "suite_repository_id": project,
-              "finished_at": live if proving else None, "merge_sha": MERGE if proving else None}
+              "finished_at": at if proving else None, "merge_sha": MERGE if proving else None}
     kept = {name: value for name, value in values.items() if name in cols}
     db.execute(f"INSERT INTO runs ({', '.join(kept)}) VALUES ({', '.join('?' for _ in kept)})",
                tuple(kept.values()))
     if proving and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checks'").fetchone():
         db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
-                   "VALUES (?, 'health', ?, 0, ?, ?)", (run_id, MERGE, live, live))
+                   "VALUES (?, 'health', ?, 0, ?, ?)", (run_id, MERGE, at, at))
 
 
 def approve(db, run_id, at, head=ONE, verdict="PASS"):
