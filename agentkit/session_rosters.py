@@ -108,7 +108,7 @@ def adjacent(places, here, step):
     return here
 
 
-def render(cfg, sessions, checked, *, labels, at=None, width=None):
+def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
     """Return `(lines, places, targets)` for the current sessions selector.
 
     `sessions` holds each listed seat's record (config.session_records), read here as the
@@ -116,7 +116,9 @@ def render(cfg, sessions, checked, *, labels, at=None, width=None):
     `(row, cells)` for menu's matrix helpers, and `targets` lists distinct
     stable identities: `("all",)`, `("group", key)`, `("only", key)`, `("session", name)`,
     each group's seats after its two buttons (members).
+    `labels` defaults to model_labels(cfg) read now; a redrawing screen passes the ones it read once.
     """
+    labels = model_labels(cfg) if labels is None else labels
     room, records = terminal.layout_width(width), {}
     for name, record in (sessions.items() if isinstance(sessions, dict) else sessions):
         records.setdefault(name, record)

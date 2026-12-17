@@ -151,6 +151,15 @@ class SessionRostersTest(unittest.TestCase):
         self.assertTrue(all(any(w in r for r in w100) for w in (f"Only {canon['fable']}", f"builds: {canon['astra']}", f"reviews: {canon['opus']}"))
                         and any(f"{canon['fable']} xhigh (1)" in r and f"Only {canon['fable']}" in r for r in n40))
 
+    def test_focus_shows_without_colour(self):
+        cfg = {"models": {"fable": {"label": "Fable", "effort": "high"}}}
+        seats = {name: {"orchestrator": "fable", "workers": [], "reviewers": []} for name in ("fix-api", "fix-cache")}
+        with patch.object(terminal, "colour_depth", return_value=0):
+            for width in (40, 100):
+                lines, _, targets = session_rosters.render(cfg, seats, {"fix-api"}, width=width)
+                for target in targets:
+                    self.assertNotEqual(session_rosters.render(cfg, seats, {"fix-api"}, at=target, width=width)[0], lines, (width, target))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
