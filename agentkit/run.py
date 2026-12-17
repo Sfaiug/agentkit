@@ -1928,84 +1928,69 @@ _RESUME_ORIGINS = frozenset({*run_record.GOING, *run_record.ENDED, "interrupted"
 
 def _resume_child_dir(argv):
     """This process's queued run directory when `argv` is its own detached resume, else None."""
-    if ("--bg" in argv or threading.current_thread() is not threading.main_thread()
-            or getattr(jobs._JOB_MUTE, "depth", 0) or (parsed := resume_args(argv)) is None
-            or jobs.receipt_path(config.JOBS / parsed[0]).exists()):
+    if ("--bg" in argv or threading.current_thread() is not threading.main_thread() or getattr(jobs._JOB_MUTE, "depth", 0)
+            or (parsed := resume_args(argv)) is None or jobs.receipt_path(config.JOBS / parsed[0]).exists()):
         return None
     run_dir, receipt = config.RUNS / parsed[0], config.RUNS / parsed[0] / "run.json"
-    return run_dir if (os.environ.get(config.RUN_DIR_ENV) == str(run_dir)
-                       and not run_dir.is_symlink() and run_dir.is_dir()
+    return run_dir if (os.environ.get(config.RUN_DIR_ENV) == str(run_dir) and not run_dir.is_symlink() and run_dir.is_dir()
                        and not receipt.is_symlink() and receipt.is_file()) else None
 
 
-def _own_scope(run_dir, scope):
-    """Whether `scope` is absent/no-op or names this run's own unit (and this attempt's if in one)."""
-    if scope is None or (isinstance(scope, str) and (scope in ("", "none") or scope.startswith("none ("))):
-        return True
-    if not isinstance(scope, str) or not scope_is_real(scope):
-        return False
-    pat, unit = rf"agentkit-run-{re.escape(run_dir.name)}(?:-\d+)?", Path(host.process_cgroup() or "").name
-    return (bool(re.fullmatch(rf"{pat}(?:\.(?:scope|service))?", scope))
-            and (not re.fullmatch(rf"{pat}\.(?:scope|service)", unit) or unit in _scope_units(scope)))
-
-
 def _valid_resume_receipt(state):
-    """Whether handoff state and optional receipt fields read by error handling are well-formed."""
+    """Whether handoff state and receipt fields read by error handling and reporting are valid."""
+    ok = lambda ks, t: all((v := state.get(k)) is None or isinstance(v, t) for k in ks)
     if (((lp := state.get("launch_pending")) is not None and lp is not False)
-            or any(not ((v := state.get(k)) is None or isinstance(v, dict))
-                   for k in ("policy", "review", "waiting_on", "review_pending", "launch_opts"))
-            or any(not ((v := state.get(k)) is None or isinstance(v, str))
-                   for k in ("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "launched_session"))
-            or any(not ((v := state.get(k)) is None or (isinstance(v, list) and all(isinstance(x, str) for x in v)))
-                   for k in ("followups", "followup_runs", "notes", "disputes"))):
+            or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts"), dict)
+            or not ok(("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "findings_file",
+                       "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
+            or any((v := state.get(k)) is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)) for k in ("followups", "followup_runs", "notes", "disputes"))
+            or ((p := state.get("followup_plan")) is not None and not (isinstance(p, list) and all(isinstance(e, dict) and isinstance(e.get("outcome"), str) for e in p)))
+            or ((r := state.get("landing_red_patches")) is not None and not isinstance(r, list))
+            or any((v := state.get(k)) is not None and (type(v) is not int or v < 0) for k in ("rounds", "step_round"))):
         return False
-    if (plan := state.get("followup_plan")) is not None and (
-            not isinstance(plan, list) or any(not isinstance(e, dict) or not isinstance(e.get("outcome"), str) for e in plan)):
-        return False
-    if (reds := state.get("landing_red_patches")) is not None and not isinstance(reds, list):
-        return False
-    if any((v := state.get(k)) is not None and (type(v) is not int or v < 0) for k in ("rounds", "step_round")):
-        return False
-    if (summaries := state.get("round_summaries")) is not None:
-        return isinstance(summaries, list) and all(
-            isinstance(e, dict) and ((f := e.get("files")) is None or (
-                isinstance(f, dict) and all(isinstance(k, str) and type(v) is int for k, v in f.items())
-                and (not f or "round" in e)))
-            for e in summaries)
-    return True
+    if "round_summaries" not in state:
+        return True
+    return (isinstance(summaries := state["round_summaries"], list)
+            and not (state.get("worktree") and not state.get("review_pr") and (
+                not all(k in state for k in ("verdict", "executor", "findings"))
+                or (not run_record.no_review(state) and ("reviewer" not in state or type(state.get("rounds")) is not int))
+                or (not state.get("scratch") and not (isinstance(state.get("branch"), str) and isinstance(state.get("base_sha"), str)))))
+            and all(isinstance(e, dict) and type(e.get("round")) is int and "verdict" in e and (e["verdict"] is None or isinstance(e["verdict"], str))
+                    and "done_when" in e and (type(e["done_when"]) is bool or e["done_when"] is None) and isinstance(e.get("summary"), str)
+                    and ((f := e.get("files")) is None or (isinstance(f, dict) and all(isinstance(k, str) and type(v) is int for k, v in f.items())))
+                    for e in summaries))
 
 
 def _owns_queued_resume(run_dir, state):
     """Whether `state` still names this process's own queued resume launch for `run_dir`."""
-    if (not isinstance(state, dict) or state.get("run_id") != run_dir.name
-            or state.get("state") != "queued" or state.get("slot_waiting") is not True
+    if (not isinstance(state, dict) or state.get("run_id") != run_dir.name or state.get("state") != "queued" or state.get("slot_waiting") is not True
             or not isinstance(state.get("resume_from"), str) or state["resume_from"] not in _RESUME_ORIGINS
-            or type(state.get("pid")) is not int or state["pid"] != os.getpid()
-            or not _own_scope(run_dir, state.get("scope"))
-            or not _valid_resume_receipt(state)
-            or not ((queued_at := state.get("queued_at")) is None or run_record.finite_number(queued_at))
-            or not host.alive(os.getpid())):
+            or type(state.get("pid")) is not int or state["pid"] != os.getpid() or not _valid_resume_receipt(state)
+            or not ((queued_at := state.get("queued_at")) is None or run_record.finite_number(queued_at)) or not host.alive(os.getpid())):
         return False
+    scope = state.get("scope")
+    if not (scope is None or (isinstance(scope, str) and (scope in ("", "none") or scope.startswith("none (")))):
+        pat, unit = rf"agentkit-run-{re.escape(run_dir.name)}(?:-\d+)?", Path(host.process_cgroup() or "").name
+        if not (isinstance(scope, str) and scope_is_real(scope) and re.fullmatch(rf"{pat}(?:\.(?:scope|service))?", scope)
+                and (not re.fullmatch(rf"{pat}\.(?:scope|service)", unit) or unit in _scope_units(scope))):
+            return False
     # Read process identity once: a second failing read must never fall back to PID liveness.
     if not isinstance(current := host.process_identity(os.getpid()), dict):
         return False
     saved, started = state.get("process_identity"), state.get("started_at")
     if saved is not None:
-        return ((started is None or run_record.finite_number(started))
-                and isinstance(saved, dict) and isinstance(saved.get("boot"), str) and bool(saved["boot"])
-                and type(saved.get("ticks")) is int and type(current.get("ticks")) is int
-                and saved["boot"] == current.get("boot") and saved["ticks"] == current["ticks"])
+        return ((started is None or run_record.finite_number(started)) and isinstance(saved, dict)
+                and isinstance(saved.get("boot"), str) and bool(saved["boot"]) and type(saved.get("ticks")) is int
+                and type(current.get("ticks")) is int and saved["boot"] == current.get("boot") and saved["ticks"] == current["ticks"])
     # Legacy launches lack process_identity: require finite birth time and this exact resume cmdline.
-    birth = current.get("started_at")
-    if not (run_record.finite_number(started) and run_record.finite_number(birth) and birth <= started + 1):
+    if not (run_record.finite_number(started) and run_record.finite_number(birth := current.get("started_at")) and birth <= started + 1):
         return False
     try:
         args = Path(f"/proc/{os.getpid()}/cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
     except OSError:
         return False
     return any(Path(arg).name == "ak" and args[i + 1:i + 3] == ["run", "resume"] and "--bg" not in args[i + 3:]
-               and (parsed := resume_args(args[i + 3:])) is not None and parsed[0] == run_dir.name
-               for i, arg in enumerate(args))
+               and (parsed := resume_args(args[i + 3:])) is not None and parsed[0] == run_dir.name for i, arg in enumerate(args))
 
 
 def cmd_resume(argv):
@@ -2025,8 +2010,7 @@ def cmd_resume(argv):
             with run_record.recovery_lock(directory):
                 state = None if (directory / "run.json").is_symlink() else run_record.read_state(directory)
                 if _owns_queued_resume(directory, state):
-                    # Narrow any real scope on the single error transition so neither cleanup
-                    # nor a later reap expands a bare name or leaves the run queued on save failure.
+                    # Narrow any real scope on the single error transition so cleanup and reap never expand it.
                     state = mark_state(directory, "error", str(exc), narrow_scope=True)
                     record_result(directory, state, logger(directory))
                     stop_run_tree(state)
