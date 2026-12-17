@@ -10638,7 +10638,7 @@ def doctor(argv):
 
     for name in config.offered(cfg):
         entry = cfg["models"][name]
-        takes = config.efforts(entry.get("harness"), entry.get("model"), listing)
+        takes = config.efforts(entry.get("harness"), config.model_id(entry), listing)
         for key in config.ROLE_EFFORTS.values():
             if (key == "effort" or key in entry) and entry.get(key) not in takes:
                 wrong.append(f"{key}  {name}: {entry.get('model')} takes {' '.join(takes)}, "
