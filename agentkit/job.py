@@ -1393,15 +1393,15 @@ def job_merged_ahead(job_dir, task, thread):
         return False
     try:
         state = record.read_state(config.RUNS / run_id, shared=True) or {}
-        record.kept_policy(state)
-    except (TypeError, AttributeError, ValueError):     # a policy its readers cannot read
+    except TypeError:     # a run id that cannot name a path
         return False
+    policy = state.get("policy", {})
     started, finished = task.get("started_at"), state.get("finished_at")
     pid, owner = state.get("pid"), state.get("process_identity")
     return (state.get("job_id") == Path(job_dir).name and state.get("run_id") == run_id
             and state.get("state") == "pass" and state.get("verdict") == "PASS"
             and state.get("merged") is True and state.get("merge_failed", False) is False
-            and isinstance(state.get("policy", {}), dict)
+            and isinstance(policy, dict) and policy.keys() == record.kept_policy(state).keys()
             and {type(started), type(finished)} <= {int, float}
             and 0 < started < finished < math.inf
             and type(pid) is int and pid > 0 and isinstance(owner, dict)
