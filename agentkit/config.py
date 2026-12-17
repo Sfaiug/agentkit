@@ -2168,12 +2168,16 @@ def _followed(name, read):
     raise Error(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
 
 
+def _follow_readable_renames(name):
+    return _lookup_session(name, lambda path: _session_file(path, record=False))[0]
+
+
 def current_session(*, allow_unreadable=False):
     """The session this process runs in, by its current name, or None outside a seat.
     With `allow_unreadable`, follow readable rename pointers up to a damaged record."""
     name = os.environ.get(SESSION_ENV)
     if name and allow_unreadable:
-        return _lookup_session(name, lambda path: _session_file(path, record=False))[0]
+        return _follow_readable_renames(name)
     return resolve_session(name) if name else None
 
 
@@ -2513,7 +2517,13 @@ def own_efforts(models, name, data):
     runs = [data.get("orchestrator"), *(data.get("workers") or ()), *(data.get("reviewers") or ())]
     taken = {model: efforts_of(models[model]) for model in runs if isinstance(model, str)
              and isinstance(models.get(model), dict) and model not in held}
-    if not taken or normalize_session(name) == resolve_session(audit.NAME):
+    if not taken:
+        return data
+    try:
+        audit_name = _follow_readable_renames(audit.NAME)
+    except Error:       # a broken rename chain cannot disqualify other seats
+        audit_name = audit.NAME
+    if normalize_session(name) == audit_name:
         return data
     return {**data, "efforts": {**held, **taken}}
 
