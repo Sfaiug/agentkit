@@ -2414,7 +2414,7 @@ def update_session(name, change=None, /, **fields):
         if field in fields and field in data:
             cfg = load()
             submitted, stored = fields[field], previous.get(field)
-            if isinstance(submitted, dict) and submitted and field in previous:
+            if isinstance(submitted, dict) and field in previous:
                 if not isinstance(stored, dict):
                     raise Error(f"{path}.{field} must be a table of roles")
                 data[field] = {**stored, **submitted}
@@ -2422,7 +2422,7 @@ def update_session(name, change=None, /, **fields):
                 cfg, name, {k: v for k, v in data.items() if k != field}, prune=True)
             data = role_choices.checked(data, path, cfg, marks=marks, previous=previous,
                                         explicit=submitted if isinstance(submitted, dict) else ())
-            if isinstance(submitted, dict) and submitted:
+            if isinstance(submitted, dict):
                 if merged := _preserve_empty_roles(data.get(field), stored, submitted):
                     data[field] = merged
         if data == previous:
@@ -2476,20 +2476,27 @@ def change_session(name, change):
         changed = role_choices.checked(changed, path, cfg, previous=data)
         if changed == record:
             return changed
-        if ({k: v for k, v in changed.items() if k != field}
-                == {k: v for k, v in record.items() if k != field}):
-            # A change to role_choices alone validates over effective marks without persisting
-            # fallbacks or erasing raw empty tables on unrelated roles.
-            written = dict(data)
-            touched = raw_table if isinstance(raw_table, dict) else ()
-            if table := _preserve_empty_roles(changed.get(field), data.get(field), touched):
-                written[field] = table
-            else:
-                written.pop(field, None)
-        else:
+        if any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
+               for k in ("orchestrator", "workers", "reviewers")):
             written = changed
             if field in data and changed.get(field) == record.get(field):
                 written = {**changed, field: data[field]}
+        else:
+            # Non-membership edits validate over effective marks without persisting
+            # temporary fallbacks or erasing raw empty tables on unrelated roles.
+            written = dict(data)
+            for key in (record.keys() | changed.keys()) - {field}:
+                if changed.get(key) != record.get(key) or (key in changed) != (key in record):
+                    if key in changed:
+                        written[key] = changed[key]
+                    else:
+                        written.pop(key, None)
+            if changed.get(field) != record.get(field):
+                touched = raw_table if isinstance(raw_table, dict) else ()
+                if table := _preserve_empty_roles(changed.get(field), data.get(field), touched):
+                    written[field] = table
+                else:
+                    written.pop(field, None)
         if written != data:
             _write_json(path, written, prepare=False)
     return changed

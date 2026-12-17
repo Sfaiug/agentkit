@@ -129,6 +129,14 @@ class DirectSessionEfforts(Sandbox):
                              ({**table, "executor": OTHER}, {**table, "executor": OTHER}))
             merged = config.change_session("fix-api", lambda r, _: r | {FIELD: {**r[FIELD], "reviewer": PAIR | OTHER}})
             self.assertEqual((merged["note"], merged[FIELD]), ("rebuilt", {"reviewer": PAIR | OTHER, "executor": OTHER}))
+            both = {"reviewer": PAIR | OTHER, "executor": OTHER}
+            before = self.files()
+            for res in (config.update_session("fix-api", role_choices={}),
+                        config.update_session("fix-api", lambda _: {FIELD: {}})):
+                self.assertEqual((res[FIELD], self.files()), (both, before))
+            noted = config.update_session("fix-api", role_choices={}, note="empty-patch")
+            self.assertEqual((noted["note"], noted[FIELD], json.loads(self.seat.read_text())[FIELD]),
+                             ("empty-patch", both, both))
             cleared = config.update_session("fix-api", role_choices={"executor": {}})
             self.assertEqual((cleared[FIELD], json.loads(self.seat.read_text())[FIELD]),
                              ({"reviewer": PAIR | OTHER}, {"reviewer": PAIR | OTHER}))
@@ -162,7 +170,20 @@ class DirectSessionEfforts(Sandbox):
                 reopened = config.load_session(config.load(), kind)
                 self.assertEqual((reopened["workers"], reopened["reviewers"], reopened[FIELD]),
                                  (["two"], ["two"], {"orchestrator": PAIR}))
+        note_edits = (("copied", lambda r, _: copy.deepcopy(r) | {"note": "copied"}),
+                      ("rebuilt", lambda r, _: r | {"note": "rebuilt", FIELD: {"reviewer": OTHER}}))
+        for note, _ in note_edits:
+            config.save_session(self.cfg, note, "one", ["two"], {"reviewers": ["two"], FIELD: {"reviewer": OTHER}})
+        config.save({**self.cfg, "models": {"one": self.cfg["models"]["one"]}})
+        for note, cb in note_edits:
+            path = config.session_path(note)
+            raw = json.loads(path.read_text())
+            config.change_session(note, cb)
+            self.assertEqual(json.loads(path.read_text()), raw | {"note": note})
         config.save(self.cfg)
+        for note, _ in note_edits:
+            reopened = config.load_session(config.load(), note)
+            self.assertEqual((reopened["workers"], reopened["reviewers"]), (["two"], ["two"]))
         for name, extra in (("executor", {"reviewers": ["two"], "note": "keep"}),
                             ("reviewer", {"reviewers": ["two"], "note": "keep"}),
                             ("implicit", {"note": "keep"})):
