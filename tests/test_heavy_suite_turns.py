@@ -148,6 +148,54 @@ class HeavySuiteTurns(unittest.TestCase):
                 self.assertEqual(len(gate._heavy_held()), 1)
             self.assertEqual(len(gate._heavy_held()), 0)
 
+    def test_failed_pool_growth_leaves_probed_turn_free_while_original_runs(self):
+        directory = self.record("pieces", ACME)
+        free = gate.gate_lock(ACME, 1)
+        free.touch()
+        open_path = Path.open
+
+        def limited(path, *args, **kwargs):
+            if path == gate.gate_lock(ACME, 2):
+                # Older suites can try the slot without taking the cost lock.
+                with open_path(free, "a") as check, self.assertRaises(BlockingIOError):
+                    fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                raise OSError(errno.EMFILE, "open limit reached")
+            return open_path(path, *args, **kwargs)
+
+        with patch.object(gate, "_room_readings", side_effect=[SATURATED, SMALL]):
+            hold = gate._acquire_gate_turn(directory, directory / "gate.log", None,
+                                           'echo "$AK_SHARD"', self.root, wait=False)
+            self.addCleanup(hold.release)
+            original = hold.take(lambda: False)
+            with patch.object(Path, "open", limited), self.assertRaises(OSError) as error:
+                hold.take(lambda: False)
+        self.assertEqual(error.exception.errno, errno.EMFILE)
+        self.assertFalse(hold.taking.locked())
+        with free.open("a") as check:
+            fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with Path(original.name).open("a") as check, self.assertRaises(BlockingIOError):
+            fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_turn_shed_after_the_probe_is_locked_again_when_taken(self):
+        directory = self.record("pieces", ACME)
+        with patch.object(gate, "_room_readings", return_value={}), \
+                patch.object(gate, "derived_heavy_limit", return_value=2) as limit, \
+                patch.object(host, "cpu_room", return_value=None):
+            hold = gate._acquire_gate_turn(directory, directory / "gate.log", None,
+                                           'echo "$AK_SHARD"', self.root, wait=False)
+            self.addCleanup(hold.release)
+            hold.take(lambda: False)
+            finishing = hold.idle[0]
+            # Delay the sibling's unlock until admission has probed the same handle.
+            with patch.object(fcntl, "flock"):
+                hold.shed()
+            def finish(*_args, **_kw):
+                fcntl.flock(finishing, fcntl.LOCK_UN)
+                return 2
+            limit.side_effect = finish
+            self.assertIs(hold.take(lambda: False), finishing)
+        self.assertEqual(len(gate._heavy_held()), 2)
+
     def test_red_pieces_going_again_whole_hold_a_turn_each_then_one(self):
         # three fit, so six pieces; two fail their first go, naming no test, and go again whole
         directory = self.record("reds", ACME)
