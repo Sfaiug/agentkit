@@ -1,4 +1,4 @@
-"""Compare a draft with one session for both the inline count and the writer."""
+"""Compare a draft with current sessions for both the inline count and the writer."""
 
 from dataclasses import dataclass
 
@@ -74,3 +74,19 @@ def changes(cfg, session, original, draft, selected):
                 and role_choices.implicit_reviewers(session) else None)
     return SessionChanges(roles=roles, switch_orchestrator=switch_orchestrator,
                           preserve_reviewers=preserve)
+
+
+def batch(cfg, records, checked, original, draft, selected):
+    """Return proposed changes by name and refused names, both in listed order."""
+    selected = _selected(selected)
+    if not selected:
+        return {}, []
+    checked = set(checked)
+    ticked = {name: record for name, record in records.items() if name in checked}
+    proposed, refused = {}, []
+    for name, session in config.session_selections(cfg, ticked).items():
+        if session is None:
+            refused.append(name)
+        elif change := changes(cfg, session, original, draft, selected):
+            proposed[name] = change
+    return proposed, refused
