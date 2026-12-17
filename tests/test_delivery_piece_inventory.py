@@ -19,7 +19,7 @@ class DeliveryPieceInventory(unittest.TestCase):
             path = self.root / str(index)
             path.write_bytes(piece if isinstance(piece, bytes) else piece.encode())
             paths.append(path)
-        return suite_times.inventory(paths)
+        return suite_times.inventory(iter(paths))
 
     def test_only_a_label_seen_once_has_a_single_measurement(self):
         self.assertEqual(self.inventory(
@@ -34,6 +34,11 @@ class DeliveryPieceInventory(unittest.TestCase):
     def test_a_split_can_have_only_repeated_labels(self):
         self.assertEqual(self.inventory("PASS  check (0s)\n", "PASS  check (1s)\n"),
                          ({}, {"check": (2, 1)}, 1, 2))
+
+    def test_total_rounds_once_across_pieces(self):
+        big = 2 ** 53
+        self.assertEqual(self.inventory(f"PASS  a ({big}s)\nPASS  b (1s)\n", "PASS  c (1s)\n"),
+                         ({"a": big, "b": 1, "c": 1}, {}, big + 2, 2))
 
     def test_a_complete_line_can_fill_the_read_buffer(self):
         name = "x" * (suite_times.LINE - len("PASS   (1s)\n"))
@@ -76,6 +81,16 @@ class DeliveryPieceInventory(unittest.TestCase):
         self.assertIsNone(suite_times.inventory([good, self.root / "missing"]))
         self.assertIsNone(self.inventory("", "no reports\n"))
         self.assertIsNone(self.inventory("PASS  x (0s)\n", ""))
+
+    def test_error_listing_pieces_after_two_good_logs_invalidates_the_split(self):
+        def paths():
+            for name in ("a", "b"):
+                path = self.root / name
+                path.write_text(f"PASS  {name} (1s)\n")
+                yield path
+            raise OSError
+
+        self.assertIsNone(suite_times.inventory(paths()))
 
 
 if __name__ == "__main__":
