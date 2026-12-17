@@ -26,7 +26,7 @@ import time
 import tomllib
 import uuid
 
-from .. import config
+from .. import config, host
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
 CAPTURE_ENV = "AGENTKIT_CODEX_CAPTURE"
@@ -887,6 +887,23 @@ def side(event):
             and event.get("transcript_path", "") is None)
 
 
+@contextlib.contextmanager
+def _locked_receipt(path):
+    """Lock an existing launch receipt in place; never recreate a removed one."""
+    with Path(path).open("r+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        if os.fstat(fh.fileno()).st_nlink == 0:
+            yield None
+            return
+        receipt = json.load(fh)
+        before = dict(receipt) if isinstance(receipt, dict) else None
+        yield receipt if before is not None else None
+        if before is not None and receipt != before:
+            fh.seek(0)
+            json.dump(receipt, fh)
+            fh.truncate()
+
+
 def capture(path, event):
     """Record harness input, never an invented id: the launch's first start of a thread of the
     owner's (`proven`).  A start of one not the owner's, as a subagent's, is not that, so the
@@ -898,18 +915,15 @@ def capture(path, event):
     try:
         # In-place under a lock: unlinking on stop wins even if this hook is already running.
         # The hook never creates a file, and only its launch's receipt can be changed.
-        with Path(path).open("r+", encoding="utf-8") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            receipt = json.load(fh)
+        with _locked_receipt(path) as receipt:
+            if receipt is None:
+                return
             # Compaction also emits SessionStart, but starts no thread.
             if not receipt.get("event") and event.get("source") in ("startup", "resume") and proven(
                     event.get("session_id"), event.get("transcript_path"), receipt.get("cwd")):
                 receipt["event"] = event
             # The callback runs under the TUI's actual login, including CODEX_HOME.
             receipt["home"] = str(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).resolve())
-            fh.seek(0)
-            json.dump(receipt, fh)
-            fh.truncate()
     except (OSError, ValueError, TypeError, AttributeError):
         return
 
@@ -1120,9 +1134,10 @@ def in_flight(client, thread):
 
 def connection_socket(record, *, allow_untagged=False):
     """The Unix socket of that seat's current launch's app server (`tools/codex-seat.py`), or
-    None where `connection.json` is missing, unreadable, malformed, or tagged for another launch.
-    With `allow_untagged=True` (`holds` alone), an old socket-only file with no `launch` tag
-    still resolves; a present malformed or mismatched tag never falls through."""
+    None where `connection.json` is missing, unreadable, malformed, or belongs to another launch.
+    For a bare socket-only file, a launch receipt whose proven `socket` matches the current path
+    resolves; a known mismatch gives no answer, even with `allow_untagged=True` (`holds` alone).
+    Tagged connections remain authoritative."""
     if not isinstance(record, dict):
         return None
     receipt = read(record)
@@ -1130,6 +1145,21 @@ def connection_socket(record, *, allow_untagged=False):
     if not (isinstance(remote, str) and remote and "/" not in remote and "\x00" not in remote
             and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{32}", expected)):
         return None
+    data = connection_file(remote_home(remote))
+    if not data:
+        return None
+    sock = data["socket"]
+    if "launch" not in data:
+        if set(data) != {"socket"}:
+            return None
+        if "socket" in receipt:
+            return sock if receipt["socket"] == sock else None
+        return sock if allow_untagged else None
+    return sock if data["launch"] == expected else None
+
+
+def connection_file(home):
+    """Parsed `connection.json` in `home` with unique keys and a usable `socket`, or None."""
     def unique(pairs):
         seen = {}
         for key, value in pairs:
@@ -1137,20 +1167,63 @@ def connection_socket(record, *, allow_untagged=False):
                 raise ValueError(f"duplicate key: {key}")
             seen[key] = value
         return seen
-
     try:
-        with (remote_home(remote) / "connection.json").open() as fh:
+        with (Path(home) / "connection.json").open() as fh:
             data = json.load(fh, object_pairs_hook=unique)
     except (OSError, ValueError, RecursionError):
         return None
-    if not isinstance(data, dict):
-        return None
-    sock = data.get("socket")
-    if not isinstance(sock, str) or not sock.strip() or "\x00" in sock:
-        return None
-    if "launch" not in data:
-        return sock if allow_untagged and set(data) == {"socket"} else None
-    return sock if data["launch"] == expected else None
+    sock = data.get("socket") if isinstance(data, dict) else None
+    return data if isinstance(sock, str) and sock.strip() and "\x00" not in sock else None
+
+
+def _peer_is_ancestor(conn):
+    """Whether `conn`'s same-user Unix peer is a live ancestor of this process."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        return False
+    try:
+        peer_pid, peer_uid, _ = struct.unpack(
+            "iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
+    except (OSError, AttributeError, struct.error):
+        return False
+    if peer_pid <= 1 or peer_uid != os.geteuid():
+        return False
+    pid, seen, child_start = os.getpid(), set(), None
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        stat = host.proc_stat(pid)
+        if stat is None or stat.exited or (child_start is not None and stat.start > child_start):
+            return False
+        if stat.ppid == peer_pid:
+            peer = host.proc_stat(peer_pid)
+            return peer is not None and not peer.exited and peer.start <= stat.start
+        pid, child_start = stat.ppid, stat.start
+    return False
+
+
+def prove_connection(conn, sock, home, capture_path=None):
+    """Record `sock` on this hook's existing launch receipt when `conn`'s same-user peer is a
+    live ancestor of this hook and the receipt matches its launch and `home`."""
+    path = os.environ.get(CAPTURE_ENV) if capture_path is None else capture_path
+    if not (isinstance(path, str) and path and "\x00" not in path
+            and isinstance(sock, str) and sock.strip() and "\x00" not in sock
+            and home and _peer_is_ancestor(conn)):
+        return False
+    try:
+        want_receipt, want_home = Path(path).resolve(), Path(home).resolve()
+        with _locked_receipt(path) as receipt:
+            if receipt is None:
+                return False
+            expected = path_for({"codex_launch": receipt.get("launch")})
+            remote = receipt.get("remote")
+            if (not expected or expected.resolve() != want_receipt
+                    or not (isinstance(remote, str) and remote and "/" not in remote
+                            and "\x00" not in remote)
+                    or remote_home(remote).resolve() != want_home):
+                return False
+            receipt["socket"] = sock
+            return True
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def holds(record):

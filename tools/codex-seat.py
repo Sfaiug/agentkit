@@ -21,9 +21,10 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import config
-from agentkit.harness.codex import (SEAT_STATE, STOP_RULE, Client, claimed, conversation,
-                                    drop_closed_seat, first_prompt, in_flight, main, pairing_home,
-                                    remote_home, seat_conversations, side)
+from agentkit.harness.codex import (SEAT_STATE, STOP_RULE, Client, claimed, connection_file,
+                                    conversation, drop_closed_seat, first_prompt, in_flight, main,
+                                    pairing_home, prove_connection, remote_home,
+                                    seat_conversations, side)
 
 
 CONVERSATIONS = ("sessions", "archived_sessions")
@@ -395,9 +396,14 @@ def stop_hook():
         event = json.loads(payload)
         if side(event):
             return 0
-        with (Path(os.environ["CODEX_HOME"]) / "connection.json").open() as fh:
-            client = Client(json.load(fh)["socket"])
+        home = Path(os.environ["CODEX_HOME"])
+        data = connection_file(home)
+        client = Client(data["socket"])
         try:
+            # Bare connections belong to pre-upgrade wrappers; tagged launches need no proof.
+            if (isinstance(event, dict) and event.get("hook_event_name") == "Stop"
+                    and set(data) == {"socket"}):
+                prove_connection(client.socket, data["socket"], home)
             payload = json.dumps({**event, "background_tasks": in_flight(client,
                                                                           event["session_id"])})
         finally:
