@@ -122,8 +122,9 @@ def _load(value):
     return "?" if value is None else f"{value:g}"
 
 
-def _run_readings():
-    return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup)
+def _run_readings(*, check_cpu_limit=False):
+    return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
+                              **({"check_cpu_limit": True} if check_cpu_limit else {}))
 
 
 def host_status_line():
@@ -1273,7 +1274,8 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     unreadable gate fails open to the other resource, and to one suite where
     neither answers.  `job_cpus` and `job_mem_mb` are one job's cost, such as a suite
     piece's as measured (`suite_cost`). With `unit`, pieces also fit the caller's soft
-    limit and the remaining room under every enclosing hard memory cap.
+    limit, the remaining room under every enclosing hard memory cap and this process's
+    own CPU ceiling.
     Running and new never pass what the slice's cores and memory fit with nothing running:
     a held piece's use dips while it waits, and room read in a dip piled 60 turns on 8 cores.
     Of the `running` turns, those `others` hold take what their holders say a piece costs
@@ -1285,7 +1287,7 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
         others = _heavy_held()
         running = len(others)
     if readings is None:
-        readings = _run_readings()
+        readings = _run_readings(check_cpu_limit=unit)
     more = _more(readings, running, job_cpus, job_mem_mb, unit, others)
     return 1 if more is None else max(1, running + more)
 
@@ -1295,25 +1297,27 @@ def places(piece_cpus, piece_mem_mb):
     check reads its room: a red stack's narrowing runs as many probes here in a round where no
     suite helper has a place (land._round). 0 where none fits."""
     others = _heavy_held()
-    return _more(_room_readings(), len(others), piece_cpus, piece_mem_mb, True, others) or 0
+    return _more(_room_readings(check_cpu_limit=True), len(others), piece_cpus, piece_mem_mb, True, others) or 0
 
 
 def fits_whole(command, cwd):
     """Whether the host has room now, beside the turns held here, for every piece of the suite
     `command` at once, as `derived_heavy_limit` reads it at a piece's measured cost under the
-    check's own memory limits.  A suite in pieces takes each turn the host frees
-    (`_GateHold.take`), so it has as many as fit with nothing using the host: in its cores and
-    the slice's, its memory and the slice's, and the check's soft and hard memory limits (the
-    room left under the hard ones where only that is read); one not cut into pieces is one.
+    check's own CPU and memory limits.  A suite in pieces takes each turn the host frees
+    (`_GateHold.take`), so it has as many as fit with nothing using the host: in its cores,
+    the slice's and this check's, its memory and the slice's, and the check's soft and hard
+    memory limits (the room left under the hard ones where only that is read); one not cut into
+    pieces is one.
     Where neither resource answers it has, as the derived limit fails open."""
     cpus, mem_mb = suite_cost(command, cwd, None)[1:]
-    readings, others = _run_readings(), _heavy_held()
+    readings, others = _run_readings(check_cpu_limit=True), _heavy_held()
     room = _more(readings, len(others), cpus, mem_mb, True, others)
     every = 1
     if names_shard(command):
         limits = (host._slice_or_unit_memory(readings), host._unit_memory(readings))
         wholes = [(host._reading(readings, "cpus", "nproc"), cpus),
                   (host._reading(readings, "slice_cpu_quota"), cpus),
+                  (_check_cpu_limit(readings), cpus),
                   (host._reading(readings, "mem_total_mb"), mem_mb),
                   (host._reading(readings, "unit_memory_max_mb", "unit_memory_max_headroom_mb"),
                    mem_mb),
@@ -1322,10 +1326,15 @@ def fits_whole(command, cwd):
     return room is None or room >= max(1, every)
 
 
-def _room_readings():
+def _check_cpu_limit(readings):
+    limit = host._reading(readings, "check_cpu_limit")
+    return limit if limit is not None and math.isfinite(limit) and limit > 0 else None
+
+
+def _room_readings(*, check_cpu_limit=False):
     """The run readings a check reads its room in: at the top CPU weight (the line's checker) the
     use lower-weighted runs hold is its own (`host.kept_cpu`)."""
-    readings = _run_readings()
+    readings = _run_readings(check_cpu_limit=check_cpu_limit)
     kept = host.kept_cpu(orch.run_slice_cgroup())
     return readings if kept is None else {**readings, "slice_cpu_used": kept}
 
@@ -1373,6 +1382,8 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others):
         candidates.append(_fits(cpu_free, job_cpus))
     if mem_free is not None:
         candidates.append(_fits(mem_free, job_mem_mb))
+    if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
+        candidates.append(_fits(own_cpu, job_cpus) - max(0, running - len(others)))
     if not candidates:
         return None
     said = [cost for cost in others if cost]
@@ -1450,7 +1461,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     log(f"done-when: {exc} · the heavy suite takes a derived turn")
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
-            readings = _room_readings() if pinned is None else None
+            readings = _room_readings(check_cpu_limit=pieces) if pinned is None else None
             with _place_costs():
                 total = max(1, _heavy_max_existing() + 1, len(slots))
                 while len(slots) < total:

@@ -573,6 +573,15 @@ def _slice_cpu_quota(cgroup):
         return None
 
 
+def _affinity_cpus():
+    """This process's CPU affinity count, or None where unavailable."""
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    return affinity if affinity > 0 else None
+
+
 def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
     """Tightest finite positive CPU limit on the runs cgroup path, or None.
 
@@ -607,6 +616,12 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
             or cpu_rel.parts[:len(slice_rel.parts)] != slice_rel.parts):
         return min((q for q in (_slice_cpu_quota(cpu_path), _slice_cpu_quota(slice_path))
                     if q is not None), default=None)
+    return _path_cpu_limit(root, cpu_rel.parts, cpus)
+
+
+def _path_cpu_limit(root, parts, cpus):
+    """Tightest finite positive `cpu.max` or smaller `cpuset.cpus.effective` along `parts`
+    under `root`, without following links inside `root`, bounded by `cpus`, or None."""
     dir_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
     try:
         dir_fd = os.open(root, dir_flags)
@@ -614,7 +629,7 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
         return None
     limits = []
     try:
-        for part in (None, *cpu_rel.parts):
+        for part in (None, *parts):
             if part is not None:
                 try:
                     next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
@@ -626,24 +641,33 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
             if cpu_max is not None:
                 limits.append(cpu_max)
             mask = _parse_cpuset_effective(_read_cgroup_file(dir_fd, "cpuset.cpus.effective"))
-            if mask is not None and mask < cpus:
+            if mask is not None and (cpus is None or mask < cpus):
                 limits.append(mask)
     finally:
         os.close(dir_fd)
-    return min(min(limits), cpus) if limits else None
+    return (min(min(limits), cpus) if cpus is not None else min(limits)) if limits else None
+
+
+def _check_cpu_limit(cgroup_file=None, cgroup_root=None, cpus=None):
+    """This process's tightest finite positive CPU ceiling in cores, or None: its affinity
+    count and any `cpu.max` or smaller `cpuset.cpus.effective` along its own unified cgroup
+    path."""
+    limits = [affinity] if (affinity := _affinity_cpus()) is not None else []
+    relative = process_cgroup(cgroup_file=cgroup_file)
+    if relative and relative.startswith("/") and "\0" not in relative:
+        parts = () if relative == "/" else tuple(relative[1:].split("/"))
+        if not any(part in ("", ".", "..") for part in parts):
+            path_limit = _path_cpu_limit(cgroup_path("", cgroup_root), parts, cpus)
+            if path_limit is not None:
+                limits.append(path_limit)
+    return (min(min(limits), cpus) if cpus is not None else min(limits)) if limits else None
 
 
 def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
     """This process's tightest finite positive CPU ceiling in cores, or None: its affinity
     mask count when available and every finite positive `cpu.max` cap from its unified
     cgroup up through the cgroup root."""
-    limits = []
-    try:
-        affinity = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError, TypeError, ValueError):
-        affinity = 0
-    if affinity > 0:
-        limits.append(affinity)
+    limits = [affinity] if (affinity := _affinity_cpus()) is not None else []
     relative = process_cgroup(cgroup_file=cgroup_file)
     if (relative and relative.startswith("/") and "\0" not in relative
             and {".", ".."}.isdisjoint(relative.split("/"))):
@@ -1072,7 +1096,8 @@ def _wsl_host_drive():
 
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
-                  cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False):
+                  cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
+                  check_cpu_limit=False):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -1081,7 +1106,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     read `slice_dir`, so sibling CPU is reclaimable.
     `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup;
     `all_limits` includes hard memory caps and enclosing groups;
-    `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling.
+    `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling;
+    `check_cpu_limit` includes this process's affinity and own unified cgroup CPU ceiling.
     """
     if source is not None:
         readings = source() if callable(source) else source
@@ -1180,6 +1206,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         readings["cpu_pressure"] = _cpu_pressure(paths, pressure_window)
     if caller_cpu_limit:
         readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
+    if check_cpu_limit:
+        readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
     return readings
 
 

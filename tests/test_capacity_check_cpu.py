@@ -1,0 +1,234 @@
+"""One check shares its process CPU affinity and own unified cgroup CPU ceiling across its new
+pieces, without shrinking the shared runs budget or affecting siblings or launch forecasts.
+Offline: temporary HOME/RUNS/STATE, AK_CGROUP_ROOT, fake /proc, mocked cpu_count/affinity."""
+
+from contextlib import ExitStack, contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import config, gate, host, orch, worker  # noqa: E402
+
+SUITE, COST = "echo $AK_SHARD", (0.5, 410)
+REAL_AFFINITY = getattr(os, "sched_getaffinity", None)
+
+
+class CheckCpuCeiling(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-check-cpu-", dir=REPO)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cgroups, self.proc, self.repo, self.run_dir = (
+            self.root / p for p in ("cgroups", "proc", "repo", "runs/r1"))
+        for directory in (self.proc, self.repo, self.run_dir):
+            directory.mkdir(parents=True)
+        (self.run_dir / "run.json").write_text(json.dumps({"repo": str(self.repo)}))
+        self.membership, uid = self.root / "cgroup", os.getuid()
+        self.worker_rel = (f"/user.slice/user-{uid}.slice/user@{uid}.service"
+                           "/agentkit.slice/agentkit-runs.slice/worker.scope")
+        self.membership.write_text(f"0::{self.worker_rel}\n")
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        env = {k: v for k, v in os.environ.items() if k not in (
+            "AK_HOST_READINGS", "AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_MAX_RUNS", worker.RUN_MARKER)}
+        env.update(HOME=str(self.root / "home"), AK_CGROUP_ROOT=str(self.cgroups),
+                   AK_CGROUP_FILE=str(self.membership), **{orch.SOCKET_ENV: orch.SOCKET})
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
+        for name in ("HOME", "RUNS", "STATE"):
+            path = self.root / name.lower()
+            path.mkdir(parents=True, exist_ok=True)
+            stack.enter_context(patch.object(config, name, path))
+        for target, attr, val in ((host, "PROC", self.proc), (host, "cpu_count", lambda: 8),
+                                  (os, "sched_getaffinity", lambda _p=0: {0, 1}),
+                                  (gate, "suite_cost", lambda *_: (self.root / "suite.json", *COST))):
+            stack.enter_context(patch.object(target, attr, val))
+        self.slice_dir, self.runs_dir = orch.slice_cgroup(), orch.run_slice_cgroup()
+        self.worker_dir, self.sibling_dir = self.runs_dir / "worker.scope", self.runs_dir / "sibling.scope"
+        for directory in (self.worker_dir, self.sibling_dir):
+            directory.mkdir(parents=True)
+        self.set_host()
+
+    def set_host(self, load=0.0, *, mem=True):
+        self.write(self.proc, "meminfo", "MemTotal: 67108864 kB\nMemAvailable: 67108864 kB\n" if mem else None)
+        self.write(self.proc, "loadavg", f"{load:.2f} 0.00 0.00 1/100 1\n" if load is not None else None)
+
+    def write(self, directory, name, text):
+        path = directory / name
+        path.unlink(missing_ok=True) if text is None else path.write_text(text)
+
+    def derived(self, readings=None, *, running=0, unit=True, others=()):
+        return gate.derived_heavy_limit(readings, running=running, job_cpus=COST[0],
+                                        job_mem_mb=COST[1], unit=unit, others=others)
+
+    @contextmanager
+    def hold(self, *, marked=True):
+        run_dir, ctx = (self.run_dir, None) if marked else (
+            None, {"repo": str(self.repo), "landing": True, "run_id": "lander"})
+        with patch.dict(os.environ, {worker.RUN_MARKER: str(self.run_dir)} if marked else {}):
+            if not marked:
+                os.environ.pop(worker.RUN_MARKER, None)
+            held = gate._acquire_gate_turn(run_dir, self.root / "gate.log", None,
+                                           SUITE, self.repo, context=ctx, wait=False)
+        self.assertIsNotNone(held)
+        try:
+            yield held
+        finally:
+            held.release()
+
+    @contextmanager
+    def others(self, count, cost=COST):
+        held, start = [], gate._heavy_max_existing() + 1
+        with gate._place_costs():
+            for idx in range(start, start + count):
+                fh = gate.gate_lock(self.repo, idx).open("a")
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                if cost is not None:
+                    gate._say_cost(fh, cost)
+                held.append(fh)
+        try:
+            yield
+        finally:
+            for fh in held:
+                fh.close()
+
+    def test_affinity_cgroup_path_changing_limits_and_run_marker(self):
+        # 8-core host with 2-CPU affinity takes 4 half-core turns (not 16), with and without marker.
+        for marked in (True, False):
+            with self.subTest(marked=marked), \
+                    patch.dict(os.environ, {worker.RUN_MARKER: str(self.run_dir)} if marked else {}):
+                if not marked:
+                    os.environ.pop(worker.RUN_MARKER, None)
+                self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.repo), self.derived()),
+                                 (4, True, 4))
+                with self.hold(marked=marked) as held:
+                    self.assertEqual((len(held.slots), held.more(held.slots, 0, COST)[0],
+                                      held.more(held.slots, 1, COST)[0]), (4, [], []))
+        # Narrower 1.5-core cgroup cap under 6 shared cores takes 3 (not 12) and updates live.
+        self.write(self.runs_dir, "cpu.max", "600000 100000\n")
+        self.write(self.worker_dir, "cpu.max", "150000 100000\n")
+        readings = gate._run_readings(check_cpu_limit=True)
+        self.assertEqual((readings["slice_cpu_quota"], readings["check_cpu_limit"],
+                          gate.places(*COST), self.derived()), (6.0, 1.5, 3, 3))
+        with self.hold(marked=False) as held:
+            self.assertEqual((len(held.slots), held.more(held.slots, 0, COST)[0]), (3, []))
+            self.write(self.worker_dir, "cpu.max", "200000 100000\n")
+            held.slots += (added := held.more(held.slots, 0, COST)[0])
+            self.assertEqual((len(added), held.more(held.slots, 0, COST)[0]), (1, []))
+            self.write(self.worker_dir, "cpu.max", "150000 100000\n")
+            self.assertEqual(held.more(held.slots, 0, COST)[0], [])
+        # Smaller cpuset.cpus.effective caps with full affinity; full-host mask does not cap.
+        self.write(self.worker_dir, "cpu.max", "max 100000\n")
+        with patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            for mask, expected in (("0,2\n", 4), ("0-7\n", 12)):
+                self.write(self.worker_dir, "cpuset.cpus.effective", mask)
+                self.assertEqual(self.derived(), expected)
+
+    def test_fits_whole_other_holders_unknown_costs_outside_minimum_and_yielding(self):
+        self.write(self.runs_dir, "cpu.max", "600000 100000\n")
+        # fits_whole includes the check ceiling: 8 others leave 4 pieces (fits 2-CPU check).
+        with self.others(8):
+            self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.repo)), (4, True))
+            with self.others(1):
+                self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.repo)), (3, False))
+                self.write(self.worker_dir, "cpu.max", "150000 100000\n")
+                self.assertTrue(gate.fits_whole(SUITE, self.repo))
+                with self.others(1):
+                    self.assertFalse(gate.fits_whole(SUITE, self.repo))
+        self.write(self.worker_dir, "cpu.max", None)
+        # Unknown-cost holders count against shared budget, not this check's independent ceiling.
+        with self.others(2, cost=None):
+            with self.hold() as held:
+                self.assertEqual((len(held.slots), held.more(held.slots, 0, COST)[0]), (4, []))
+            with self.others(8, cost=None), self.hold() as held:
+                self.assertEqual(len(held.slots), 2)
+        # Tighter shared quota, outside CPU consumption, minimum progress, and yielding all hold.
+        self.write(self.runs_dir, "cpu.max", "100000 100000\n")
+        self.assertEqual(gate.places(*COST), 2)
+        self.write(self.runs_dir, "cpu.max", "600000 100000\n")
+        with patch.object(host, "_cpu_rates", return_value={self.runs_dir: 0.0, self.slice_dir: 0.0, self.cgroups: 7.0}):
+            self.assertEqual(gate.places(*COST), 2)
+        self.write(self.worker_dir, "cpu.max", "25000 100000\n")
+        self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.repo), self.derived()), (0, False, 1))
+        with self.hold() as held:
+            self.assertEqual((len(held.slots), held.more(held.slots, 0, COST)[0]), (1, []))
+        self.write(self.worker_dir, "cpu.max", "150000 100000\n")
+        self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
+        self.write(self.sibling_dir, "cpu.weight", "40\n")
+        with patch.object(host, "_cpu_rates", side_effect=[
+                {self.runs_dir: 5.0, self.slice_dir: 5.0, self.cgroups: 5.0},
+                {self.runs_dir: 5.0, self.sibling_dir: 5.0}]):
+            self.assertEqual(gate.places(*COST), 3)
+
+    def test_sibling_launch_forecast_supplied_injected_and_other_readers_unchanged(self):
+        self.write(self.runs_dir, "cpu.max", "600000 100000\n")
+        self.write(self.worker_dir, "cpu.max", "150000 100000\n")
+        # Sibling worker with larger allowance is not penalized by this worker's 1.5-core cap.
+        with self.hold() as held:
+            self.assertEqual(len(held.slots), 3)
+            self.membership.write_text(f"0::{self.worker_rel.replace('worker.scope', 'sibling.scope')}\n")
+            with patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+                self.assertEqual(gate.places(*COST), 9)
+                with self.hold(marked=False) as sib:
+                    self.assertEqual(len(sib.slots), 9)
+        self.membership.write_text(f"0::{self.worker_rel}\n")
+        # Default readings, forecasts, supplied and injected readings never probe this check's mask.
+        with patch.object(os, "sched_getaffinity", side_effect=AssertionError("must not probe")), \
+                patch.object(host, "_check_cpu_limit", side_effect=AssertionError("must not probe")):
+            self.assertNotIn("check_cpu_limit", host.host_readings())
+            self.assertNotIn("check_cpu_limit", gate._run_readings())
+            self.assertEqual((self.derived(unit=False), gate.whole_checks_that_fit(),
+                              gate.claim_slot({"run_id": "new", "run_depth": 0}, 0, launch=True)),
+                             (12, int(6 / gate.HEAVY_CPUS), False))
+            self.assertIn(f"heavy suites: {int(6 / gate.HEAVY_CPUS)} at once", gate.host_status_line())
+            snap = {"cpus": 8, "load": 0, "free_mb": 32000}
+            capped = {**snap, "check_cpu_limit": 1.5}
+            self.assertEqual((self.derived(snap), self.derived(capped), self.derived(capped, unit=False),
+                              host.host_readings(source=snap, check_cpu_limit=True)), (16, 3, 16, snap))
+            for payload, expected in ((snap, 16), (capped, 3)):
+                with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(payload)}):
+                    self.assertEqual(gate.places(*COST), expected)
+        # Single-group and turn CPU readers stay unchanged (turn reader ignores cpuset.cpus.effective).
+        self.write(self.worker_dir, "cpu.max", "max 100000\n")
+        self.write(self.worker_dir, "cpuset.cpus.effective", "0\n")
+        with patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            self.assertEqual((host._slice_cpu_quota(self.runs_dir), host._caller_cpu_limit()), (6.0, 6.0))
+
+    def test_missing_invalid_symlink_and_real_affinity(self):
+        self.set_host(load=None, mem=False)
+        self.assertEqual(self.derived(), 4)
+        self.set_host(load=0.0, mem=True)
+        self.write(self.runs_dir, "cpu.max", "150000 100000\n")
+        self.write(self.root, "secret.max", "50000 100000\n")
+        (self.worker_dir / "cpu.max").symlink_to(self.root / "secret.max")
+        self.assertEqual(self.derived(), 3)
+        shutil.rmtree(self.worker_dir)
+        self.assertEqual(self.derived(), 3)
+        self.write(self.runs_dir, "cpu.max", None)
+        self.membership.write_text("0::/../escape\n")
+        self.assertEqual(self.derived(), 4)
+        with patch.object(os, "sched_getaffinity", side_effect=AttributeError):
+            self.assertEqual(self.derived(), 16)
+        for bad in (None, "2", True, False, 0, -1, float("nan"), float("inf"), float("-inf")):
+            self.assertEqual(self.derived({"cpus": 8, "load": 0, "free_mb": 32000, "check_cpu_limit": bad}), 16)
+        with patch.dict(os.environ, {"AK_HOST_READINGS": "{}"}):
+            self.assertEqual((self.derived(), gate.places(*COST), gate.fits_whole(SUITE, self.repo)), (1, 0, True))
+        self.membership.unlink(missing_ok=True)
+        if REAL_AFFINITY and hasattr(os, "sched_setaffinity") and len(orig := REAL_AFFINITY(0)) >= 2:
+            with patch.object(os, "sched_getaffinity", REAL_AFFINITY):
+                try:
+                    os.sched_setaffinity(0, set(sorted(orig)[:2]))
+                    self.assertEqual(self.derived(), 4)
+                finally:
+                    os.sched_setaffinity(0, orig)
+
+
+if __name__ == "__main__":
+    unittest.main()
