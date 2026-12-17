@@ -41,12 +41,17 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
             return next(line for line in shown if line.startswith("■ Anvil high"))
 
         partial = page()
+        self.assertIn("  building  1.0%*", partial)
         self.assertRegex(builder(partial), r"\s1\.0%\*$")
-        notes = [line for line in partial if line.startswith("* ")]
-        self.assertEqual(notes, ["* Usage leaves out tokens with no rate yet for Anvil."])
-        self.assertGreater(partial.index(notes[0]), partial.index(builder(partial)))
-        self.assertLess(partial.index(notes[0]), next(i for i, line in enumerate(partial)
-                                                      if line.startswith("REVIEWER")))
+        note = "* Usage leaves out tokens with no rate yet for Anvil."
+        notes = [(i, line) for i, line in enumerate(partial) if line.startswith("* ")]
+        self.assertEqual([line for _, line in notes], [note, note])
+        self.assertGreater(notes[0][0], partial.index("  building  1.0%*"))
+        self.assertLess(notes[0][0], next(i for i, line in enumerate(partial)
+                                          if line.startswith("ORCHESTRATOR")))
+        self.assertGreater(notes[1][0], partial.index(builder(partial)))
+        self.assertLess(notes[1][0], next(i for i, line in enumerate(partial)
+                                          if line.startswith("REVIEWER")))
 
         # Readings of the second login now fit its ten points.
         term.keys("Escape")

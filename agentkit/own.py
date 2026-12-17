@@ -398,8 +398,9 @@ def table(heading, heads, rows, room, widths, folded):
 def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
     (`money.month`'s) says: a line on the team now, or with `together` on the models marked
-    together in its stead (`UsageAmounts.spent` among its clauses), then a table a role of its
-    rows in `own`'s order under its role's COLUMNS, each in use marked as
+    together in its stead (`UsageAmounts.spent` for its total), then one indented line per role
+    that took usage (`UsageAmounts.roles`, no rows and absent from `places`), then a table a role
+    of its rows in `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
     several), named as every screen names it (`named`), and under the last table a muted note
     saying what the short headings count (for the visible marks where `together` or `marked`) and
@@ -425,6 +426,8 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     # a line too wide breaks between its clauses, each ending in `,` or `:`
     shown = menu.packed(re.split(r"(?<=[,:]) ", f"{lead}: {', '.join(said)}")
                         if tasks else [f"{lead} has no task yet"], " ", room)
+    if tasks >= FEW:
+        shown += amounts.roles(team, room)
     shown += amounts.note(room)
     marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
     places = {}
@@ -588,24 +591,86 @@ class UsageAmounts:
         return [indent + terminal.styled(line, "muted")
                 for line in terminal.wrap(text, room - len(indent))]
 
-    def priced(self, row, roles):
+    def priced(self, row, roles, keys=None):
         return [(points, self.paid["month"].get(provider, {}).get(plan))
                 for role in roles
-                for (provider, plan), points in used(row, role, self.keys).plans().items()]
+                for (provider, plan), points in used(
+                    row, role, self.keys if keys is None else keys).plans().items()]
 
     def spent(self, team):
-        """Money per merged task, or in all (`per_merged`), in total and by role, when every plan
-        drawn on has a price."""
+        """Total money per merged task, or in all (`per_merged`), when every plan drawn on has a
+        price; the sum of the roles' rounded cents so the line adds up from the role lines."""
         plans = self.priced(team, ROLES)
         if not plans or any(price is None for _, price in plans):
             return []
         divisor, words = per_merged(team)
-        each = {role: Fraction(round(100 * cost(plans, divisor)), 100)
-                for role in ROLES if (plans := self.priced(team, (role,)))}
-        total = self.marked(money(sum(each.values()), self.paid), team, ROLES)
-        parts = [f"{DOING[role]} {self.marked(money(value, self.paid), team, (role,))}"
-                 for role, value in each.items()]
-        return [f"{total} {words}: " + ", ".join(parts)]
+        cents = sum(Fraction(round(100 * cost(role_plans, divisor)), 100)
+                    for role in ROLES if (role_plans := self.priced(team, (role,))))
+        return [f"{self.marked(money(cents, self.paid), team, ROLES)} {words}"]
+
+    def _own_changes(self, team, role, divisor):
+        """What `role`'s `usage_own` took per `divisor`, money where priced else week share, or
+        empty when `usage_own` took no points."""
+        own_plans = self.priced(team, (role,), ("usage_own",))
+        if not own_plans:
+            return ""
+        said = (money(cost(own_plans, divisor), self.paid)
+                if all(price is not None for _, price in own_plans)
+                else f"{fixed(sum(points for points, _ in own_plans) / divisor, 1)}%")
+        if used(team, role, ("usage_own",)).unrated:
+            said += self.MARK
+        return f"{said} of it its own changes"
+
+    def roles(self, team, room):
+        """One indented line for each role of `team` that took usage: its name, a `BAR`-cell bar
+        of its share of the largest role's money where every plan `team` drew on has a price
+        (dropped first when `room` is short), its `took` amount, and where its `usage_own` took
+        points what that part came to (`muted`)."""
+        active = [role for role in ROLES
+                  if (one := used(team, role, self.keys)).plans() or one.unrated]
+        if not active:
+            return []
+        divisor = per_merged(team)[0]
+        plans = self.priced(team, ROLES)
+        costs = ({role: (cost(role_plans, divisor) if (role_plans := self.priced(team, (role,)))
+                         else Fraction(0)) for role in active}
+                 if plans and all(price is not None for _, price in plans) else {})
+        top = max(costs.values(), default=0)
+        rows = []
+        for role in active:
+            bar = ""
+            if top > 0:
+                full, rest = terminal.share_parts(costs[role] / top, BAR)
+                bar = full + terminal.styled(rest, "border")
+            rows.append((DOING[role], bar, self.took(team, (role,)),
+                         self._own_changes(team, role, divisor)))
+        label_w = max(terminal.cells(label) for label, *_ in rows)
+        amount_w = max(terminal.cells(amount) for _, _, amount, _ in rows)
+
+        def row_line(label, bar, amount, tail):
+            parts = [terminal.pad(label, label_w), *([bar] if bar else []),
+                     terminal.pad(amount, amount_w) if tail else amount,
+                     *([terminal.styled(tail, "muted")] if tail else [])]
+            return "  " + "  ".join(parts)
+
+        if top > 0:
+            barred = [row_line(label, bar, amount, tail) for label, bar, amount, tail in rows]
+            if all(terminal.cells(line) <= room for line in barred):
+                return barred
+        out = []
+        for label, _, amount, tail in rows:
+            line = row_line(label, "", amount, tail)
+            if terminal.cells(line) <= room:
+                out.append(line)
+                continue
+            head = f"  {terminal.pad(label, label_w)}  {amount}"
+            if terminal.cells(head) <= room:
+                out.append(head)
+            else:
+                out += indented(label, room) + indented(amount, room)
+            if tail:
+                out += indented(tail, room, "muted")
+        return out
 
     def took(self, row, roles, *, per=None):
         """Money and week share per merged task, or in all (`per_merged`), or per `per`; share
@@ -669,11 +734,12 @@ def named(cfg, row):
                        "effort": None if row["effort"] == "none" else row["effort"]})
 
 
-def indented(text, room):
+def indented(text, room, kind=None):
     """Wrap two cells in, giving up indentation before splitting a word that fits."""
     widest = max((size for size in map(terminal.cells, text.split()) if size <= room), default=0)
     lead = " " * min(2, room - widest)
-    return [lead + line for line in terminal.wrap(text, room - len(lead))]
+    return [lead + (terminal.styled(line, kind) if kind else line)
+            for line in terminal.wrap(text, room - len(lead))]
 
 
 def told(said, room):
