@@ -32,6 +32,7 @@ import fnmatch
 import hashlib
 import io
 import json
+import marshal
 import math
 import os
 import pwd
@@ -52,6 +53,7 @@ import uuid
 from collections import Counter, deque
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
@@ -4622,6 +4624,66 @@ def in_flight(name, repo, stands=None, sample=None):
     return sorted(rows)
 
 
+# With SIGCHLD ignored or a handler reaping children, Popen can report zero for a
+# failed Git. Only then give Git a parent that can wait for it. Nothing from the
+# request goes on Python's command line or through its environment decoding.
+_WAIT_FOR_GIT = """import marshal, signal, struct, subprocess, sys
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+argv, env, data, streams = marshal.loads(sys.stdin.buffer.read())
+try:
+    done = subprocess.run(argv, env=env, input=data, stderr=streams,
+                          stdin=subprocess.DEVNULL if data is None else None)
+except OSError as error:
+    status = 0, error.errno
+else:
+    status = done.returncode, 0
+sys.stderr.buffer.write(struct.pack("ii", *status))
+"""
+
+
+def _project_git(argv, env, deadline, data=None, streams=subprocess.PIPE):
+    """Read Git output by the worktree's deadline, cancelling the group on any failure."""
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, 0)
+        return left
+
+    remaining()
+    command = argv
+    supervised = signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL
+    if supervised:
+        command = [sys.executable, "-I", "-S", "-c", _WAIT_FOR_GIT]
+        raw_env = {os.fsencode(k): os.fsencode(v) for k, v in env.items()}
+        data = marshal.dumps((list(map(os.fsencode, argv)), raw_env, data, streams))
+        env = {k: env[k] for k in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+                                   "DYLD_FALLBACK_LIBRARY_PATH") if k in env}
+
+    # Only the leader ever signals its group. Close its pipe before waiting
+    # on either child, even if Git failed to exec or the read was interrupted.
+    with ExitStack() as children, subprocess.Popen(
+            ["/bin/sh", "-c", "read -r ok || kill -KILL 0"], process_group=0, env={},
+            stdin=subprocess.PIPE, bufsize=0, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL) as leader, leader.stdin:
+        proc = children.enter_context(subprocess.Popen(
+            command, env=env, process_group=leader.pid, stdout=streams,
+            stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+            stderr=subprocess.PIPE if supervised else streams))
+        output, report = proc.communicate(input=data, timeout=remaining())
+        remaining()
+        code = proc.returncode
+        if supervised and not code:
+            if len(report) != struct.calcsize("ii"):
+                raise subprocess.SubprocessError("missing Git status")
+            code, error = struct.unpack("ii", report)
+            if error:
+                raise OSError(error, os.strerror(error))
+        if code:
+            raise subprocess.CalledProcessError(code, argv)
+        leader.stdin.write(b"ok\n")
+        return output
+
+
 def changed_files(state, directory):
     """Tracked paths a run's worktree changes from its fork, committed or not; before it
     has a worktree, the pathspecs its saved task's `files:` allows."""
@@ -4630,14 +4692,8 @@ def changed_files(state, directory):
         git = ["git", "-C", tree]
         diff = ["diff", "--name-only", "-z", "--no-renames"]
         local_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
-        deadline = time.monotonic() + 10
+        run = partial(_project_git, deadline=time.monotonic() + 10)
         failed = set()
-
-        def run(argv, **kw):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(argv, 0)
-            return subprocess.run(argv, check=True, timeout=remaining, **kw)
 
         def probe(ref):
             if ref in failed:
@@ -4647,7 +4703,7 @@ def changed_files(state, directory):
                 # Leave the monitor, filters and .gitmodules to the ordinary worktree diff.
                 run([*git, "-c", "core.fsmonitor=false", *diff, "--cached",
                      "--no-ext-diff", "--ignore-submodules=all", ref, "--"],
-                    env=local_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    env=local_env, streams=subprocess.DEVNULL)
             except subprocess.CalledProcessError:
                 failed.add(ref)
                 return False
@@ -4669,8 +4725,8 @@ def changed_files(state, directory):
             specs = paths if literal else [f":(literal,prefix:{len(os.fsencode(p))}){p}"
                                            for p in paths]
             try:
-                done = run([*git, "-c", "core.fsmonitor=false", *worktree, "--name-only", "--text",
-                            "-G^", ref, "--", *specs], env=unlocked, capture_output=True)
+                out = run([*git, "-c", "core.fsmonitor=false", *worktree, "--name-only", "--text",
+                           "-G^", ref, "--", *specs], env=unlocked)
             except subprocess.CalledProcessError:
                 return set(paths)
             except OSError as error:
@@ -4678,12 +4734,11 @@ def changed_files(state, directory):
                     raise
                 half = len(paths) // 2
                 return edited(ref, paths[:half]) | edited(ref, paths[half:])
-            return set(os.fsdecode(done.stdout).split("\0"))
+            return set(os.fsdecode(out).split("\0"))
 
         def worktree_diff(ref):
-            done = run([*git, *worktree, "--raw", "--no-abbrev", ref, "--"], env=unlocked,
-                       capture_output=True)
-            fields = os.fsdecode(done.stdout).split("\0")
+            out = run([*git, *worktree, "--raw", "--no-abbrev", ref, "--"], env=unlocked)
+            fields = os.fsdecode(out).split("\0")
             raw = {path: meta[1:].split() for meta, path in zip(fields[::2], fields[1::2])}
             # A file (not a gitlink) only touched shows as modified, mode kept and content unhashed.
             touched = {path: old for path, (mode, new_mode, old, new, status) in raw.items()
@@ -4692,12 +4747,12 @@ def changed_files(state, directory):
             if not touched:
                 return list(raw)
             try:
-                done = run([*git, "rev-list", "--objects", "--no-object-names", "--no-walk",
-                            "--missing=allow-any", "--stdin"], env=local_env, capture_output=True,
-                           input="".join(f"{blob}\n" for blob in set(touched.values())).encode())
+                out = run([*git, "rev-list", "--objects", "--no-object-names", "--no-walk",
+                           "--missing=allow-any", "--stdin"], env=local_env,
+                          data="".join(f"{blob}\n" for blob in set(touched.values())).encode())
             except subprocess.CalledProcessError:
                 return list(raw)
-            local = set(done.stdout.decode().split())
+            local = set(out.decode().split())
             # Without the old content locally, or a comparison Git can make, the raw word stands.
             checked = [path for path, blob in touched.items() if blob in local]
             same = set(checked) - edited(ref, checked) if checked else set()
@@ -4705,17 +4760,17 @@ def changed_files(state, directory):
 
         def resolve_head():
             try:
-                done = run([*git, "-c", "core.fsmonitor=false", "rev-parse", "--verify",
-                            "--quiet", "HEAD^{commit}"], env=local_env, capture_output=True)
+                out = run([*git, "-c", "core.fsmonitor=false", "rev-parse", "--verify",
+                           "--quiet", "HEAD^{commit}"], env=local_env)
             except subprocess.CalledProcessError:
                 return None
-            return os.fsdecode(done.stdout).strip() or None
+            return os.fsdecode(out).strip() or None
 
         try:
             try:
-                done = run([*git, "-c", "core.fsmonitor=false", "merge-base", "--all",
-                            base, "HEAD"], env=local_env, capture_output=True)
-                bases = list(dict.fromkeys(os.fsdecode(done.stdout).split()))
+                out = run([*git, "-c", "core.fsmonitor=false", "merge-base", "--all",
+                           base, "HEAD"], env=local_env)
+                bases = list(dict.fromkeys(os.fsdecode(out).split()))
             except subprocess.CalledProcessError:
                 bases = []
             head = None

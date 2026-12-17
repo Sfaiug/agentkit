@@ -203,24 +203,25 @@ class ProjectPaths(unittest.TestCase):
 
         calls = []
 
-        def timeout_first(argv, **kw):
+        def timeout_first(proc, **kw):
+            argv = proc.args
             calls.append(argv)
             raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0))
 
-        with patch.object(orch.subprocess, "run", side_effect=timeout_first):
+        with patch.object(subprocess.Popen, "communicate", timeout_first):
             self.assertEqual(orch.changed_files(state, self.home.path), [])
         self.assertEqual(len(calls), 1)
 
         calls.clear()
-        real_run = subprocess.run
-        now = iter([0.0, 1.0, 11.0])
+        communicate = subprocess.Popen.communicate
+        now = iter([0.0, 1.0, 1.0, 11.0])
 
-        def record_run(argv, **kw):
-            calls.append((argv, kw.get("timeout")))
-            return real_run(argv, **kw)
+        def record_run(proc, **kw):
+            calls.append((proc.args, kw.get("timeout")))
+            return communicate(proc, **kw)
 
         with (patch.object(orch.time, "monotonic", side_effect=now),
-              patch.object(orch.subprocess, "run", side_effect=record_run)):
+              patch.object(subprocess.Popen, "communicate", record_run)):
             self.assertEqual(orch.changed_files(state, self.home.path), [])
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], 9.0)

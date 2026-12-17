@@ -64,10 +64,9 @@ class ProjectIndex(unittest.TestCase):
         self.home = self.enterContext(Home())
         self.enterContext(patch.dict(os.environ, self.home.env, clear=True))
 
-    def changed(self, tree, base, run=subprocess.run):
-        with patch.object(orch.subprocess, "run", run):
-            return sorted(orch.changed_files({"worktree": str(tree), "base_sha": base},
-                                             self.home.path))
+    def changed(self, tree, base):
+        return sorted(orch.changed_files({"worktree": str(tree), "base_sha": base},
+                                         self.home.path))
 
     def blobless(self, source):
         """A clone of source without its blobs, logging each fetch of one, its files settled."""
@@ -117,7 +116,7 @@ class ProjectIndex(unittest.TestCase):
                 self.assertEqual(self.changed(tree, base), CHANGED)
 
         with self.subTest("a small argument limit"):
-            batches, real = [], subprocess.run
+            batches, real = [], subprocess.Popen
 
             def limited(argv, **kw):
                 if "-G^" in argv:
@@ -126,7 +125,8 @@ class ProjectIndex(unittest.TestCase):
                         raise OSError(errno.E2BIG, os.strerror(errno.E2BIG))
                 return real(argv, **kw)
 
-            self.assertEqual(self.changed(tree, base, limited), CHANGED)
+            with patch.object(subprocess, "Popen", limited):
+                self.assertEqual(self.changed(tree, base), CHANGED)
             self.assertGreater(len(batches[0]), 3)
             self.assertEqual(sorted(spec.split(")", 1)[1] for batch in batches if len(batch) <= 3
                                     for spec in batch), sorted([*TOUCHED, *EDITED]))
