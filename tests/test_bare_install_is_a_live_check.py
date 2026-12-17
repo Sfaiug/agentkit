@@ -209,9 +209,10 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                 ("TERM", f"{after_status}; kill -TERM $$", before_2, "FAIL", -signal.SIGTERM, None),
                 ("the run is stopped during a check", "stalled", before_2, "PASS",
                  -signal.SIGTERM, None),
-                ("the run is stopped", "ok '2'", held, "PASS", -signal.SIGTERM, None),
+                ("the run is stopped at join", f"{sig_in_exit}; ok '2'", held, "PASS",
+                 -signal.SIGTERM, None),
                 ("the run is stopped at the launch", "", (), "PASS", -signal.SIGTERM, None,
-                 at_launch)):
+                 sig_in_exit + "\n" + at_launch)):
             with self.subTest(case), ExitStack() as stack:
                 up, release, never, waited = (self.pipe(stack) for _ in range(4))
                 if other == "stalled":
@@ -249,7 +250,7 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                                  [PROBE, INFO, f"bare-install {root} /acme/docker"])
                 self.assertEqual((root / "events").read_text().split(),
                                  ["begin", "installed", "settle"])
-                if sig_in_exit in other or after_status in other:
+                if first or sig_in_exit in other or after_status in other:
                     self.assertTrue((root / "events.sig").exists())
                 if failed is None:
                     self.assertEqual(re.findall(VERDICTS, after), [], after)

@@ -1435,9 +1435,20 @@ retrylaunch retry-review work dead    # reviewer never comes back -> fall back t
 # with them.  HOME is the sandbox's here: docker reads the config it answered with
 # (suite_shares.py).
 BARE_INSTALL_BLOCK=$SMOKE_BLOCK BARE_INSTALL_SIGNAL= SMOKE_RC=
+bare_install_cancel() {
+  # Keep the first signal. At launch we must save $! before we can enter EXIT.
+  : "${BARE_INSTALL_SIGNAL:=$1}"
+  [ -n "$BARE_INSTALL_PID" ] || return 0
+  trap '' HUP INT TERM
+  exit 1
+}
+bare_install_traps() {
+  local signal
+  for signal in HUP INT TERM; do trap "bare_install_cancel $signal" "$signal"; done
+}
 bare_install_join() {   # the PID stays set until `wait` returns, for the EXIT trap to wait on
-  local SMOKE_BLOCK=$BARE_INSTALL_BLOCK signal
-  for signal in HUP INT TERM; do trap "BARE_INSTALL_SIGNAL=$signal; exit 1" "$signal"; done
+  local SMOKE_BLOCK=$BARE_INSTALL_BLOCK
+  bare_install_traps
   if [ -n "$BARE_INSTALL_PID" ] && wait "$BARE_INSTALL_PID"; then
     ok "52 tests/bare-install.sh installed this commit in a bare Debian container, and ak started"
   else
@@ -1466,13 +1477,12 @@ bare_install_exit() {
 }
 trap 'bare_install_exit "$?"' EXIT
 set +m   # under job control `wait` returns when the install stops, not only when it ends
-# A signal that comes before the EXIT trap has a PID to wait for is held until it has.
-for signal in HUP INT TERM; do trap "BARE_INSTALL_SIGNAL=$signal" "$signal"; done
+bare_install_traps
 (cd "$REPO" && DOCKER_CONFIG=${DOCKER_CONFIG:-$SMOKE_CALLER_HOME/.docker} \
   bash tests/bare-install.sh) </dev/null >"$WORK/bare-install.log" 2>&1 &
 BARE_INSTALL_PID=$!
+[ -z "$BARE_INSTALL_SIGNAL" ] || bare_install_cancel "$BARE_INSTALL_SIGNAL"
 trap - HUP INT TERM
-[ -z "$BARE_INSTALL_SIGNAL" ] || exit 1
 # Shield even the transition to EXIT on explicit exit and errexit. Bash in
 # POSIX mode reserves the exit builtin.
 trap 'case "$BASH_COMMAND" in exit|exit\ *) trap "" HUP INT TERM ;; esac' DEBUG
