@@ -114,6 +114,37 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
         split_429 = usage._kept(split, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60)
         self.assertIn("budget: alpha 0.4 ahead; beta 1.6 slack", self.rendered(split_429, NOW + 60))
 
+        # A rate-limited or unavailable reply repeating cached meters is still a failed probe.
+        week = self.meter("weekly_all", 90)
+        first = self.ask([week], NOW)
+        at = NOW + 60
+        for error in ("unknown: HTTP 429", "unknown: HTTP 503 from api.acme.test",
+                      "unknown: fake.sh usage timed out after 30s"):
+            with self.subTest(error=error):
+                failed = self.ask([week], at, error=error)
+                self.assertEqual(failed["meters"], [])
+                row = self.roundtrip(usage._kept(first, failed, at))
+                self.assertEqual(usage.display_reading(row, at)["meters"], [])
+                self.assertEqual(row["fetched_at"], NOW)
+                self.assertEqual(row["probe_error"], error)
+                self.assertEqual(row["probe_failed_at"], at)
+                self.assertEqual(row["stale_since"], at)
+                self.assertEqual([m["used"] for m in row["meters"]], [90])
+                self.assertIsNone(usage.provider_budget(row, at)[1])
+        # Direct _kept / _keep_probed callers also ignore repeated meters on a refused reply.
+        raw_refused = {"meters": [usage._normalized(week, at)], "error": "unknown: HTTP 429",
+                       "probed_at": at, "probed_meters": {"weekly_all": at}, "pace": 10.0}
+        with patch.object(usage.history, "keep_readings") as kept_readings:
+            self.assertIs(usage._keep_probed("acme", None, first, raw_refused), raw_refused)
+            kept_readings.assert_not_called()
+        direct = self.roundtrip(usage._kept(first, raw_refused, at))
+        self.assertEqual(usage.display_reading(direct, at)["meters"], [])
+        self.assertEqual((direct["fetched_at"], direct["probed_meters"]), (NOW, first["probed_meters"]))
+        cold = self.roundtrip(usage._kept({}, raw_refused, at))
+        self.assertEqual((cold["meters"], cold["fetched_at"]), ([], None))
+        self.assertNotIn("probed_meters", cold)
+        self.assertEqual(usage.display_reading(cold, at)["meters"], [])
+
     def test_zero_percent_and_valid_meter_beside_malformed_sibling(self):
         rec = self.roundtrip(usage._kept({}, self.ask(
             [self.meter("weekly_all", 0), {"name": "broken", "used": "not-a-number"}], NOW), NOW))
