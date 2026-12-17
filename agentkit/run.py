@@ -1940,12 +1940,14 @@ def _valid_resume_receipt(state):
     """Whether handoff state and receipt fields read by error handling and reporting are valid."""
     ok = lambda ks, t: all((v := state.get(k)) is None or isinstance(v, t) for k in ks)
     if (((lp := state.get("launch_pending")) is not None and lp is not False)
-            or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts"), dict)
+            or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check", "done_when_failure"), dict)
             or not ok(("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "findings_file",
                        "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
             or any((v := state.get(k)) is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)) for k in ("followups", "followup_runs", "notes", "disputes"))
             or ((p := state.get("followup_plan")) is not None and not (isinstance(p, list) and all(isinstance(e, dict) and isinstance(e.get("outcome"), str) for e in p)))
             or ((r := state.get("landing_red_patches")) is not None and not isinstance(r, list))
+            or ((fc := state.get("final_check")) and not ((ln := fc.get("line")) is None or isinstance(ln, str)))
+            or ((dw := state.get("done_when_failure")) and any(rows is not None and (not isinstance(rows, list) or any(not isinstance(r, (list, tuple)) or len(r) != 2 for r in rows)) for rows in dw.values()))
             or any((v := state.get(k)) is not None and (type(v) is not int or v < 0) for k in ("rounds", "step_round"))):
         return False
     if "round_summaries" not in state:

@@ -11,13 +11,9 @@ from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
 from agentkit import box, config, gate, handback, history, host, job as jobs, orch, record, run, turns, waiter, worker
 
-BASE = 10000.0
+BASE, Replaced = 10000.0, type("Replaced", (BaseException,), {})
 TASK = "---\nrepo: none\nrounds: 1\n---\n# Acme fix\n\n## Done when\n```bash\ntest -f done\n```\n"
 GOOD_ROUND = {"round": 1, "verdict": "PASS", "done_when": True, "summary": "Added Acme"}
-
-
-class Replaced(BaseException):
-    pass
 
 
 class CapacityResumeOwner(Sandbox):
@@ -58,14 +54,14 @@ class CapacityResumeOwner(Sandbox):
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, {config.RUN_DIR_ENV: str(env_dir)}))
             [stack.enter_context(ctx) for ctx in patches]
-            with self.assertRaisesRegex(exc, pattern):
+            with self.assertRaisesRegex(exc, pattern) as raised:
                 run.cmd_resume(argv)
+            return raised.exception
 
     def run_failed(self, argv, target, unit, exc, pattern, *snippets, patches=()):
         self._invoke(argv, target, exc, pattern, [patch.object(host, "process_cgroup", return_value=f"/agentkit.slice/{unit}" if unit else None), *patches])
         after, result = record.read_state(target), (target / "result.md").read_text()
-        self.assertEqual((after["state"], after["slot_waiting"], after.get("scope"), [(s["run_id"], s.get("scope")) for s in self.stops]),
-                         ("error", False, unit, [(target.name, unit)]))
+        self.assertEqual((after["state"], after["slot_waiting"], after.get("scope"), [(s["run_id"], s.get("scope")) for s in self.stops]), ("error", False, unit, [(target.name, unit)]))
         self.assertTrue(all(text in result for text in snippets), result)
         return after, result
 
@@ -73,9 +69,10 @@ class CapacityResumeOwner(Sandbox):
         [spy.reset_mock() for spy in self.spies]
         receipt = directory / "run.json"
         expected = expect if expect is not None else (receipt.read_bytes() if receipt.exists() else None)
-        self._invoke(argv, env_dir, exc, pattern, ([patch.object(box, "check", side_effect=config.Error("box failed"))] if fail_box else []) + list(patches))
+        err = self._invoke(argv, env_dir, exc, pattern, ([patch.object(box, "check", side_effect=config.Error("box failed"))] if fail_box else []) + list(patches))
         self.assertEqual((self.stops, [s.call_count for s in self.spies], (directory / "result.md").exists(),
                           receipt.read_bytes() if receipt.exists() else None), ([], [0, 0, 0], False, expected))
+        return err
 
     def wait_and_promote(self, target, on_sleep):
         self.receipt("holder", state="running", queued_at=BASE - 30)
@@ -89,18 +86,16 @@ class CapacityResumeOwner(Sandbox):
                 patch.object(run, "_PICKUP_START", "rev1"), patch.object(run, "installed_head", return_value="rev1"), self.assertRaises(Replaced):
             run.cmd_resume([target.name])
         waiter_argv, slot_wait = captured[0]
-        self.assertEqual(waiter_argv[3], waiter.__file__)
         with patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: slot_wait}), patch.object(waiter.os, "execv", side_effect=cap(relaunch)), \
                 patch.multiple(waiter.time, sleep=lambda d: (now.__setitem__(0, now[0] + d), on_sleep(now[0])), time=lambda: now[0], monotonic=lambda: now[0]), \
                 patch.object(waiter, "head", return_value="rev1"), self.assertRaises(Replaced):
             waiter.main(waiter_argv[4:])
-        self.assertEqual(relaunch[0][0][2:4], ["run", "resume"])
+        self.assertEqual((waiter_argv[3], relaunch[0][0][2:4]), (waiter.__file__, ["run", "resume"]))
         return relaunch[0][0][4:]
 
     def test_promoted_waiter_superseded_owner_leaves_replacement_alone(self):
         target = self.receipt("target", queued_at=BASE - 10)
-        handoff = lambda now: (self.replace(target), (config.RUNS / ".slots.queue").write_text(json.dumps({"at": now, "queue": [target.name]})))
-        self.check_untouched(self.wait_and_promote(target, handoff), target, target, f"still running as pid {self.other_pid}")
+        self.check_untouched(self.wait_and_promote(target, lambda now: (self.replace(target), (config.RUNS / ".slots.queue").write_text(json.dumps({"at": now, "queue": [target.name]})))), target, target, f"still running as pid {self.other_pid}")
         cur = record.read_state(target)
         self.assertEqual((cur["state"], cur["pid"], cur["scope"], record.process_active(cur)), ("running", self.other_pid, "agentkit-run-target-2", True))
 
@@ -138,7 +133,8 @@ class CapacityResumeOwner(Sandbox):
                 (target / "task.md").write_bytes(b"\xff\xfe")
                 _, result = self.run_failed([target.name], target, unit, config.Error, "decode|utf-8", "Why this run stopped", "the full result could not be written")
                 self.assertIn(title or target.name, result.splitlines()[0])
-        self.run_failed([(ctrl := self.receipt("baseline-control", worktree=str(config.WORK / "gone"), round_summaries=[GOOD_ROUND])).name],
+        self.run_failed([(ctrl := self.receipt("baseline-control", worktree=str(config.WORK / "gone"), round_summaries=[GOOD_ROUND],
+                         final_check={"where": "round", "outcome": "failed", "line": "check failed"}, done_when_failure={"every": [["test -f done", "file missing"]]})).name],
                         ctrl, "agentkit-run-baseline-control.scope", config.Error, "worktree .* is gone", "Added Acme", "worktree")
 
     def test_stopped_terminal_changed_stamp_and_reused_pid_left_alone(self):
@@ -153,8 +149,7 @@ class CapacityResumeOwner(Sandbox):
         ):
             with self.subTest(case=name):
                 d, seen = self.receipt(f"case-{name}", **extra), iter([own_id])
-                p = [patch.object(host, "process_identity", side_effect=lambda _p, it=seen: next(it, None))] if mode == 1 else [patch.object(host, "process_identity", return_value=None)] if mode == 2 else ()
-                self.check_untouched([d.name], d, d, pattern, fail_box=fail_box, patches=p)
+                self.check_untouched([d.name], d, d, pattern, fail_box=fail_box, patches=[patch.object(host, "process_identity", side_effect=lambda _p, it=seen: next(it, None))] if mode == 1 else [patch.object(host, "process_identity", return_value=None)] if mode == 2 else ())
         raced, parse = self.receipt("case-raced"), run.taskfile.parse_task
         self._invoke([raced.name], raced, config.Error, "changed while choosing recovery", [patch.object(run.taskfile, "parse_task", side_effect=lambda p: (self.replace(raced), parse(p))[1])])
         self.assertEqual((self.stops, record.read_state(raced)["scope"]), ([], "agentkit-run-case-raced-2"))
@@ -178,9 +173,12 @@ class CapacityResumeOwner(Sandbox):
             ("bad-round-history", dict(write_task=False, round_summaries=[None]), "task.md", FileNotFoundError), ("pending-handoff", dict(write_task=False, launch_pending=True), "task.md", FileNotFoundError),
             ("null-history", dict(worktree=gone, round_summaries=None), "worktree .* is gone", config.Error), ("bad-summary", dict(worktree=gone, round_summaries=[{**GOOD_ROUND, "summary": []}]), "worktree .* is gone", config.Error),
             ("missing-check", dict(worktree=gone, round_summaries=[{k: v for k, v in GOOD_ROUND.items() if k != "done_when"}]), "worktree .* is gone", config.Error),
+            ("final-check-str", dict(worktree=gone, final_check="failed"), "worktree .* is gone", config.Error), ("done-when-row", dict(worktree=gone, done_when_failure={"every": [["test -f done"]]}), "worktree .* is gone", config.Error),
+            ("final-check-line", dict(worktree=gone, final_check={"where": "round", "outcome": "failed", "line": ["bad"]}), "worktree .* is gone", config.Error),
         ):
             with self.subTest(guard=name):
-                self.check_untouched([(d := self.receipt(name, scope="none", **kw)).name], d, d, pattern, exc=exc)
+                err = self.check_untouched([(d := self.receipt(name, scope="none", **kw)).name], d, d, pattern, exc=exc)
+                exc is FileNotFoundError and self.assertEqual(Path(err.filename), d / "task.md")
         corrupt_pol, other = self.receipt("bad-policy-after"), self.receipt("other-queued")
         bad_bytes = json.dumps({**record.read_state(corrupt_pol), "policy": 4}).encode()
         self.check_untouched([corrupt_pol.name], corrupt_pol, corrupt_pol, "box failed", expect=bad_bytes,
