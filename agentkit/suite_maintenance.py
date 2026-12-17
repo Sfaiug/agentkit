@@ -45,6 +45,18 @@ def earned(db, line, repository, command, tree, until, asked=()):
     from . import landing_history
 
     files = landing_history.spend(db, line, repository, command, 0, until)
+    return _price(files, line, repository, command, tree, asked)
+
+
+def offer(db, line, repository, command, tree, until, member, asked=()):
+    """The review earned at this line's latest clean close, for its last member only."""
+    from . import landing_history
+
+    files = landing_history.closed_spend(db, line, repository, command, until, member)
+    return _price(files, line, repository, command, tree, asked)
+
+
+def _price(files, line, repository, command, tree, asked):
     deadline = Fraction(max(delivery_latency.TARGETS))
     asked = set(asked)
     best = None
