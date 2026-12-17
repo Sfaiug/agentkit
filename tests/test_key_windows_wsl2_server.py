@@ -3,7 +3,7 @@ words as one Base64 word, which a python3 line with no space, double quote or ba
 5.1's Legacy quoting, which drops "" and strips embedded double quotes, passes both whole.  That line and the Linux
 installer's call run here always; install.ps1 and its shim under a `pwsh` on PATH, with a stand-in wsl.exe."""
 
-import base64, json, os, pty, re, shutil, subprocess, sys, tempfile, time, unittest
+import base64, json, os, pty, re, shlex, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,9 +18,9 @@ CURL = "#!/bin/sh\necho 'echo \"$@\"'\n"
 # Logs its words; runs python3 as ak, whose home is linux/; has ak and Debian on WSL 2; --status exits $STATUS_RC; the distros
 # running are $RUNNING's, and with none its list fails.
 WSL = """#!{python}
-import os, sys
+import os, shlex, sys
 w, env = sys.argv[1:], os.environ.get
-with open(env("FAKE") + "/log", "a") as log: log.write(" ".join(w) + "\\n")
+with open(env("FAKE") + "/log", "a") as log: log.write(shlex.join(w) + "\\n")
 if w[:6] == ["-d", "ak", "-u", "ak", "--exec", "python3"]: os.execve(sys.executable, ["python3", *w[6:]], {{**os.environ, "HOME": env("FAKE") + "/linux"}})
 if "--exec" in w: sys.stdin.buffer.read()
 if w == ["-l", "-v"]: sys.stdout.buffer.write("* Debian  Running  2\\r\\n  ak  Stopped  2\\r\\n".encode("utf-16-le"))
@@ -103,7 +103,7 @@ class WindowsWsl2Server(unittest.TestCase):
         self.assertEqual((ran.returncode, sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file()), (self.tmp / "my home").exists()),
                          (0, [".agentkit/ak.ps1", ".local/bin/ak.cmd", ".wslconfig"], False), ran.stderr)
         self.assertEqual(log, ["--status", "-l -v", "-d ak -u root --exec sh -e -s -- ak d", "--terminate ak", "-l --running -q",
-                               "keep ak", f"-d ak -u ak --exec bash -lc {INSTALL} _ https://agorsy.com/install"])
+                               "keep ak", f"-d ak -u ak --exec bash -lc {shlex.quote(INSTALL)} _ https://agorsy.com/install"])
         self.assertEqual(((home / ".wslconfig").read_text().splitlines()[:2], "`wsl --shutdown` applies" in ran.stdout),
                          (["[wsl2]", "memory=16GB"], True))
         self.assertEqual((home / ".local/bin/ak.cmd").read_bytes(),
