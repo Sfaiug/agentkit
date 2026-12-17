@@ -572,10 +572,17 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def _listing(wt, *args, check=False, env=None):
-    """A `-z` path listing: under `check`, any non-zero exit or stderr diagnostic fails so a
-    partial listing (such as an unreadable directory warning on exit 0) never passes as complete."""
-    code, out, err = tool_run(["git", "-C", str(wt), *args], env=env)
+def _untracked(wt, env=None, check=False):
+    """Untracked non-ignored paths (`-z`): under `check`, a non-zero exit or stderr diagnostic
+    fails so a partial listing (such as an unreadable directory warning on exit 0) never passes
+    as complete, while trace variables are silenced for this read only."""
+    args = ("ls-files", "--others", "--exclude-standard", "-z")
+    call_env = env
+    if check:
+        call_env = {**(env or {}),
+                    **{k: None for k in (*tool_env(), *(env or ())) if k.startswith("GIT_TRACE")},
+                    "GIT_TRACE2": "0", "GIT_TRACE2_PERF": "0", "GIT_TRACE2_EVENT": "0"}
+    code, out, err = tool_run(["git", "-C", str(wt), *args], env=call_env)
     halted = stopped(code, err)
     if halted or (check and (code != 0 or err.strip())):
         raise (Stopped if halted else config.Error)(
@@ -593,12 +600,10 @@ def dirty_paths(wt, env=None, check=False):
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    # `--` disambiguates `HEAD` from a path of that name; `core.safecrlf=false` keeps CRLF
-    # advisory warnings off stderr so a checked listing fails only on read errors.
-    tracked = _listing(wt, "-c", "core.safecrlf=false", "diff", "--no-renames", "--name-only",
-                       "-z", "HEAD", "--", check=check, env=env)
-    untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
-                         check=check, env=env)
+    # `--` disambiguates `HEAD` from a working-tree path of that name.
+    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
+                  check=check, env=env)
+    untracked = _untracked(wt, env=env, check=check)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
@@ -606,12 +611,12 @@ def head_branch(wt, *, short=False):
     """The checked-out branch (full ref, or short name when `short`), or `""` when detached.
 
     `symbolic-ref --quiet` exits 0 at a symbolic ref, 1 with no output when detached, and
-    another code or diagnostic when Git could not read HEAD: a failed read never reads as detached.
+    another code when Git could not read HEAD: a failed read never reads as detached.
     """
     args = ("symbolic-ref", "--quiet", *("--short",) * bool(short), "HEAD")
     code, out, err = tool_run(["git", "-C", str(wt), *args])
     halted = stopped(code, err)
-    if halted or code not in (0, 1) or err.strip() or (code == 0) != bool(out.strip()):
+    if halted or code not in (0, 1) or (code == 0) != bool(out.strip()):
         raise (Stopped if halted else config.Error)(
             f"git {' '.join(args)} failed in {wt}: {err.strip() or f'exit {code}'}")
     return out.strip() if code == 0 else ""

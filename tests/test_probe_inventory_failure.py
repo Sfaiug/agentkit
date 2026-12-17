@@ -1,5 +1,7 @@
 """Probes and reviewer sandboxes start only after a complete checkout inventory and branch read."""
 
+from contextlib import nullcontext
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -146,24 +148,30 @@ class ProbeInventoryFailure(unittest.TestCase):
         self.assert_preserved(head)
 
     def test_detached_checkout_and_path_named_head_succeed_across_entries(self):
-        for mode in ("detached", "path-head"):
+        for mode in ("detached", "path-head", "tag-head", "git-trace"):
             with self.subTest(mode=mode):
                 self.setUp()
+                if mode == "tag-head":
+                    run.git(self.wt, "commit", "-qm", "Branch tip", "--allow-empty")
+                    run.git(self.wt, "tag", "HEAD", self.base)
                 lp, head = self.prepare_work()
                 branch = "ak/fix-api"
                 if mode == "detached":
                     run.git(self.wt, "checkout", "--quiet", "--detach", head)
                     branch = ""
-                else:
+                elif mode == "path-head":
                     (self.wt / "HEAD").write_text("not a ref\n")
+                env_ctx = patch.dict(os.environ, {"GIT_TRACE": "1", "GIT_TRACE2": "1"}) if mode == "git-trace" else nullcontext()
 
-                self.assertEqual(prompts.proof_on(lp, "true", self.directory / "ok.log", self.base)["returncode"], 0)
-                with patch.object(handback, "start_followups", return_value=None):
-                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
-                out = self.directory / "round-1" / "reviewer"
-                out.mkdir(parents=True, exist_ok=True)
-                with gitcall.reviewer_changes(self.wt, out, self.logs.append):
-                    (self.wt / "reviewer.txt").write_text("edit\n")
+                with env_ctx:
+                    self.assertIn("work.txt", gitcall.dirty_paths(self.wt, check=True))
+                    self.assertEqual(prompts.proof_on(lp, "true", self.directory / "ok.log", self.base)["returncode"], 0)
+                    with patch.object(handback, "start_followups", return_value=None):
+                        self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
+                    out = self.directory / "round-1" / "reviewer"
+                    out.mkdir(parents=True, exist_ok=True)
+                    with gitcall.reviewer_changes(self.wt, out, self.logs.append):
+                        (self.wt / "reviewer.txt").write_text("edit\n")
                 self.assertFalse((self.wt / "reviewer.txt").exists())
                 if mode == "path-head":
                     self.assertEqual((self.wt / "HEAD").read_text(), "not a ref\n")
