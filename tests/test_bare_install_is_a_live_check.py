@@ -58,6 +58,7 @@ DOCKER = {"docker": "exit 0", "timeout": 'shift 3; exec "$@"'}     # docker answ
 # calls; the calls made; 52's verdict, as bare-install.sh exits, None where the run leaves it out
 HOSTS = (
     ("docker answers", DOCKER, False, [PROBE, INFO, INSTALL], "PASS"),
+    ("bash in POSIX mode", DOCKER, False, [PROBE, INFO, INSTALL], "PASS", {"POSIXLY_CORRECT": "1"}),
     ("the install fails", DOCKER, False, [PROBE, INFO, INSTALL], "FAIL"),
     ("no model calls", DOCKER, True, [PROBE, INFO, INSTALL], "PASS"),
     ("no docker", {"timeout": "exit 0"}, False, [], None),
@@ -161,10 +162,11 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         return stdout, stderr
 
     def test_a_live_run_holds_52_where_docker_answers(self):
-        for host, fakes, no_model_calls, calls, verdict in HOSTS:
+        for host, fakes, no_model_calls, calls, verdict, *settings in HOSTS:
             with self.subTest(host), ExitStack() as stack:
                 root, env = self.stand_in(stack, fakes, no_model_calls)
-                with self.start(root, {**env, "VERDICT": str(verdict)}) as (proc, out_p, err_p):
+                env.update(*settings, VERDICT=str(verdict))
+                with self.start(root, env) as (proc, out_p, err_p):
                     rc = proc.wait(timeout=60)
                     out, err = self.logs(out_p, err_p)
                 self.assertEqual(rc, int(verdict == "FAIL"), out + err)
@@ -191,8 +193,11 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         # the first command after the launch, before its PID is kept, finds the run stopped
         at_launch = """trap '[ "$!" = "$OTHER" ] || { trap - DEBUG; kill -TERM $$; }' DEBUG\n"""
         # Bash traces the first EXIT command in the enclosing eval, before it saves $?.
-        sig_in_exit = r"""PS4='+ $(if [[ $BASH_COMMAND == eval\ * && ! -e "$EVENTS.sig" ]]; then
+        trace = """PS4='+ $(if [[ %s && ! -e "$EVENTS.sig" ]]; then
             : >"$EVENTS.sig"; kill -HUP $$; kill -INT $$; kill -TERM $$; fi) '; set -x"""
+        sig_in_exit = trace % r"$BASH_COMMAND == eval\ *"
+        # A shell error or TERM can bypass both an explicit exit and errexit.
+        after_status = trace % "-n $SMOKE_RC"
         # None for the failed checks means an early exit, with another TERM during cleanup.
         for case, other, seen, verdict, code, failed, *first in (
                 ("both pass", "ok '2'", held, "PASS", 0, []),
@@ -200,6 +205,8 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                 ("the kernel kills the install", "ok '2'", held, "KILLED", 137, ["52"]),
                 ("a check exits early", f"set -e; {sig_in_exit}; exit 7", before_2, "FAIL", 7, None),
                 ("errexit", f"set -e; {sig_in_exit}; (exit 7)", before_2, "FAIL", 7, None),
+                ("nounset", f'{after_status}; : "$ACME_NOT_SET"', before_2, "FAIL", 1, None),
+                ("TERM", f"{after_status}; kill -TERM $$", before_2, "FAIL", -signal.SIGTERM, None),
                 ("the run is stopped during a check", "stalled", before_2, "PASS",
                  -signal.SIGTERM, None),
                 ("the run is stopped", "ok '2'", held, "PASS", -signal.SIGTERM, None),
@@ -242,7 +249,7 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                                  [PROBE, INFO, f"bare-install {root} /acme/docker"])
                 self.assertEqual((root / "events").read_text().split(),
                                  ["begin", "installed", "settle"])
-                if sig_in_exit in other:
+                if sig_in_exit in other or after_status in other:
                     self.assertTrue((root / "events.sig").exists())
                 if failed is None:
                     self.assertEqual(re.findall(VERDICTS, after), [], after)
