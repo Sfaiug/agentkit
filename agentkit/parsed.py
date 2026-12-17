@@ -7,13 +7,36 @@ give two writes in one tick the same times.  A directory is a file too, its list
 What comes back is every caller's: read it, never change it in place.
 """
 
+from dataclasses import dataclass
 import os
 import threading
 import time
 
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
-_KEPT = {}                 # (path, parse): (its stat, what parse made of it, confirmed by a read)
+_KEPT = {}                 # (path, parse): _Entry
 _LOCK = threading.Lock()
+
+
+@dataclass(eq=False, slots=True)
+class _Entry:
+    stamp: tuple
+    value: object
+    hint: bool = False
+    confirmations: int = 0
+
+
+def _match(found, stamp, before=None):
+    # A forgotten snapshot can still answer the lookup, but only a live hit needs protecting.
+    if found is not None and found.stamp == stamp:
+        found.confirmations += 1
+        return found
+    if before is not None and before.stamp == stamp:
+        return before
+
+
+def _snapshot(key):
+    entry = _KEPT.get(key)
+    return entry, entry.confirmations if entry is not None else 0
 
 
 def read(path, parse, *, from_text=None):
@@ -21,27 +44,34 @@ def read(path, parse, *, from_text=None):
     take the stamp from the file opened, even if the path changed between stat and open."""
     key = os.fspath(path), parse
     with _LOCK:
-        before = _KEPT.get(key)
+        before, confirmations = _snapshot(key)
     try:
         info = os.stat(path)
     except OSError:
         if before is not None:
             with _LOCK:
-                if _KEPT.get(key) is before:
-                    _KEPT.pop(key, None)
+                if _snapshot(key) == (before, confirmations):
+                    del _KEPT[key]
         raise
     stamp = _stamp(info)
     with _LOCK:
-        found = _KEPT.get(key)
-        if found is not None and found[0] == stamp:
-            if not found[2]:
-                # Replace the entry on confirmation so a delayed read holding the hint sees it moved.
-                _KEPT[key] = stamp, found[1], True
-            return found[1]
+        if match := _match(_KEPT.get(key), stamp, before):
+            return match.value
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
     if from_text is None:
         mature = time.time_ns() - info.st_ctime_ns >= FRESH
         value = parse(path)
+        with _LOCK:
+            found = _KEPT.get(key)
+            if found is not None and (not found.hint or found.confirmations):
+                if found.stamp == stamp:
+                    found.confirmations += 1
+                    return found.value
+                if found is not before or (found.hint and not confirmations):
+                    return value
+            if mature:
+                _KEPT[key] = _Entry(stamp, value)
+        return value
     else:
         # Stamp and age-check the opened descriptor across the read so a same-tick or in-place
         # rewrite cannot pair old or torn bytes with a matching stamp.
@@ -65,19 +95,34 @@ def read(path, parse, *, from_text=None):
         if _stamp(after) != stamp:
             return value
     with _LOCK:
-        found = _KEPT.get(key)
-        if found is not None and found[2]:
-            if found[0] == stamp:
-                return found[1]
-            if found is not before:
-                return value
-        if mature:
-            _KEPT[key] = stamp, value, True
+        found, hits = _snapshot(key)
+        if match := _match(found, stamp, before):
+            return match.value
+        if not hits or (found is before and hits == confirmations):
+            if mature and (found is None or found is before or found.hint):
+                _KEPT[key] = _Entry(stamp, value)
+            return value
+    if not mature:
+        return value
+    # Another reader confirmed a different stamp while we read; recheck which one the path names.
+    latest = _restat(path)
+    with _LOCK:
+        if match := _match(_KEPT.get(key), stamp):
+            return match.value
+        if latest == stamp and _snapshot(key) == (found, hits):
+            _KEPT[key] = _Entry(stamp, value)
     return value
 
 
 def _stamp(info):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def _restat(path):
+    try:
+        return _stamp(os.stat(path))
+    except OSError:
+        return None
 
 
 def current(path, parse):
@@ -86,10 +131,11 @@ def current(path, parse):
     key = os.fspath(path), parse
     with _LOCK:
         found = _KEPT.get(key)
-    try:
-        return found[1] if found is not None and found[0] == _stamp(os.stat(path)) else None
-    except OSError:
+    if found is None or (stamp := _restat(path)) is None:
         return None
+    with _LOCK:
+        match = _match(_KEPT.get(key), stamp, found)
+    return match.value if match is not None else None
 
 
 def kept(path, parse):
@@ -97,7 +143,7 @@ def kept(path, parse):
     key = os.fspath(path), parse
     with _LOCK:
         found = _KEPT.get(key)
-    return found[:2] if found is not None else None
+    return (found.stamp, found.value) if found is not None else None
 
 
 def written(path, parse, value):
@@ -106,7 +152,7 @@ def written(path, parse, value):
     key = os.fspath(path), parse
     with _LOCK:
         found = _KEPT.get(key)
-    return found[0][2] if found is not None and found[1] is value else None
+    return found.stamp[2] if found is not None and found.value is value else None
 
 
 def forget(path, parse):
@@ -119,6 +165,6 @@ def forget(path, parse):
 def keep(path, parse, stamp, value):
     """What another process's `kept` said of `parse(path)`, unless this one keeps its own: a
     file whose stat no longer reads `stamp` is parsed again."""
-    key, entry = (os.fspath(path), parse), (tuple(stamp), value, False)
+    key, entry = (os.fspath(path), parse), _Entry(tuple(stamp), value, hint=True)
     with _LOCK:
         _KEPT.setdefault(key, entry)
