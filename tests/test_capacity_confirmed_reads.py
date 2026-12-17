@@ -113,9 +113,8 @@ class ConfirmedReads(RecordReads):
         cache, hit, before = "warm", self.current, True
         value = self.prepare(cache)
         self.point_at(self.replacement)
-        info = self.replacement.stat()
         with patch.object(parsed, "FRESH", 10**9), \
-                patch.object(parsed.time, "time_ns", return_value=info.st_ctime_ns), \
+                patch.object(parsed.time, "time_ns", return_value=self.replacement.stat().st_ctime_ns), \
                 self.interrupt(Path, "open", confirm, before=True):
             result = self.read(stats=2)
         self.assertEqual(result, self.new)
@@ -208,6 +207,10 @@ class ConfirmedReads(RecordReads):
                 self.assertRaises(FileNotFoundError):
             read()
         self.check_cached(None)
+        self.prepare("import")
+        with self.on_stat(self.fail_after(self.shared)), self.assertRaises(FileNotFoundError):
+            read()
+        self.check_cached(self.old)
 
 
 if __name__ == "__main__":

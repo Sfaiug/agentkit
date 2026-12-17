@@ -28,6 +28,7 @@ class _Entry:
 def _match(found, stamp, before=None):
     # A forgotten snapshot can still answer the lookup, but only a live hit needs protecting.
     if found is not None and found.stamp == stamp:
+        found.hint = False
         found.confirmations += 1
         return found
     if before is not None and before.stamp == stamp:
@@ -45,12 +46,14 @@ def read(path, parse, *, from_text=None):
     key = os.fspath(path), parse
     with _LOCK:
         before, confirmations = _snapshot(key)
+        before_hint = before.hint if before is not None else False
     try:
         info = os.stat(path)
     except OSError:
         if before is not None:
             with _LOCK:
-                same = (_KEPT.get(key) is before if from_text is None
+                same = (_KEPT.get(key) is before and before.hint == before_hint
+                        if from_text is None
                         else _snapshot(key) == (before, confirmations))
                 if same:
                     del _KEPT[key]
@@ -59,20 +62,17 @@ def read(path, parse, *, from_text=None):
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
     if from_text is None:
         with _LOCK:
-            found = _KEPT.get(key)
-            if found is not None and found.stamp == stamp:
-                if found.hint:
-                    # Replace the entry on confirmation so a delayed read holding the hint sees it moved.
-                    _KEPT[key] = _Entry(stamp, found.value)
-                return found.value
+            if match := _match(_KEPT.get(key), stamp):
+                return match.value
         mature = time.time_ns() - info.st_ctime_ns >= FRESH
         value = parse(path)
         with _LOCK:
             found = _KEPT.get(key)
             if found is not None and not found.hint:
                 if found.stamp == stamp:
+                    found.confirmations += 1
                     return found.value
-                if found is not before:
+                if found is not before or before_hint:
                     return value
             if mature:
                 _KEPT[key] = _Entry(stamp, value)
