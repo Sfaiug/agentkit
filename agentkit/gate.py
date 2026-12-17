@@ -1459,12 +1459,12 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 # Older suites do not take _place_costs, so keep probes locked through admission.
                 probes = set()
                 def probe(fh):
-                    if fh not in probes:
-                        try:
-                            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            return False
-                        probes.add(fh)
+                    # A sibling can unlock the same handle between the probe and selection.
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return False
+                    probes.add(fh)
                     return True
 
                 try:

@@ -176,6 +176,26 @@ class HeavySuiteTurns(unittest.TestCase):
         with Path(original.name).open("a") as check, self.assertRaises(BlockingIOError):
             fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_a_turn_shed_after_the_probe_is_locked_again_when_taken(self):
+        directory = self.record("pieces", ACME)
+        with patch.object(gate, "_room_readings", return_value={}), \
+                patch.object(gate, "derived_heavy_limit", return_value=2) as limit, \
+                patch.object(host, "cpu_room", return_value=None):
+            hold = gate._acquire_gate_turn(directory, directory / "gate.log", None,
+                                           'echo "$AK_SHARD"', self.root, wait=False)
+            self.addCleanup(hold.release)
+            hold.take(lambda: False)
+            finishing = hold.idle[0]
+            # Delay the sibling's unlock until admission has probed the same handle.
+            with patch.object(fcntl, "flock"):
+                hold.shed()
+            def finish(*_args, **_kw):
+                fcntl.flock(finishing, fcntl.LOCK_UN)
+                return 2
+            limit.side_effect = finish
+            self.assertIs(hold.take(lambda: False), finishing)
+        self.assertEqual(len(gate._heavy_held()), 2)
+
     def test_red_pieces_going_again_whole_hold_a_turn_each_then_one(self):
         # three fit, so six pieces; two fail their first go, naming no test, and go again whole
         directory = self.record("reds", ACME)
