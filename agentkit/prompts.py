@@ -459,9 +459,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None):
     asked = time.time()
     run_record.stop_check(lp.run_dir)
     if not lp.scratch:
-        head = gitcall.git(lp.wt, "rev-parse", "HEAD")
-        branch = gitcall.git(lp.wt, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-        before = set(gitcall.dirty_paths(lp.wt))
+        head, branch, before = gitcall.checkout_state(lp.wt, short=True)
         paths = changed_test_paths(lp, tests_from) if tests_from else []
         gitcall.save_probe_checkout(lp, head, branch, before, f"proof on {revision}")
     try:

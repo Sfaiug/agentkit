@@ -988,23 +988,21 @@ def target_fails(lp, upstream, dw_log):
     cmd = failed[0][0]
     if cmd == (lp.state.get("repair") or {}).get("command"):
         return ""
+    run_record.stop_check(lp.run_dir)
     try:
         tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
-        head = gitcall.git(lp.wt, "rev-parse", "HEAD")
+        head, branch, before = gitcall.checkout_state(lp.wt, short=True)
     except gitcall.Stopped:
         raise
     except config.Error:
         return ""
-    if gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] != 0:
+    if gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] != 0:
         return ""
     missing = _branch_only_path(lp.wt, cmd, head, tip)
     if missing is not None:
         lp.log(f"--- merge: `{cmd}` names {missing}, which {upstream} lacks; "
                "no probe, the fixer runs")
         return ""
-    branch = gitcall.git(lp.wt, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-    run_record.stop_check(lp.run_dir)
-    before = set(gitcall.dirty_paths(lp.wt))
     probe_log = lp.run_dir / "target-probe.log"
     heavy_probe = cmd in (getattr(lp, "once", None) or [])
 

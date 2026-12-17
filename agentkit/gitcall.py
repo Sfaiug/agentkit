@@ -572,6 +572,23 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
+def _listing(wt, *args, check=False, env=None):
+    """A `-z` path listing: under `check`, a non-zero exit or stderr diagnostic fails so a
+    partial listing (such as an unreadable directory or failing filter on exit 0) never passes
+    as complete, while trace variables are silenced for this read only."""
+    call_env = env
+    if check:
+        call_env = {**(env or {}),
+                    **{k: None for k in (*tool_env(), *(env or ())) if k.startswith("GIT_TRACE")},
+                    "GIT_TRACE2": "0", "GIT_TRACE2_PERF": "0", "GIT_TRACE2_EVENT": "0"}
+    code, out, err = tool_run(["git", "-C", str(wt), *args], env=call_env)
+    halted = stopped(code, err)
+    if halted or (check and (code != 0 or err.strip())):
+        raise (Stopped if halted else config.Error)(
+            f"git {' '.join(args)} failed in {wt}: {err.strip() or f'exit {code}'}")
+    return trimmed(args, out)
+
+
 def dirty_paths(wt, env=None, check=False):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
@@ -582,14 +599,42 @@ def dirty_paths(wt, env=None, check=False):
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", check=check, env=env)
-    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z", check=check, env=env)
+    # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
+    # advisories so a checked tracked listing fails only on real read errors.
+    tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
+                       "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
+                       check=check, env=env)
+    untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
+                         check=check, env=env)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
+
+
+def head_branch(wt, *, short=False):
+    """The checked-out branch (full ref, or short name when `short`), or `""` when detached.
+
+    `symbolic-ref --quiet` exits 0 at a symbolic ref, 1 with no output when detached, and
+    another code when Git could not read HEAD: a failed read never reads as detached.
+    """
+    args = ("symbolic-ref", "--quiet", *("--short",) * bool(short), "HEAD")
+    code, out, err = tool_run(["git", "-C", str(wt), *args])
+    halted = stopped(code, err)
+    if halted or code not in (0, 1) or (code == 0) != bool(out.strip()):
+        raise (Stopped if halted else config.Error)(
+            f"git {' '.join(args)} failed in {wt}: {err.strip() or f'exit {code}'}")
+    return out.strip() if code == 0 else ""
+
+
+def checkout_state(wt, *, short=False):
+    """The checked commit, branch (`""` when detached) and dirty paths before any checkout edit."""
+    head = git(wt, "rev-parse", "--verify", "HEAD^{commit}")
+    branch = head_branch(wt, short=short)
+    before = set(dirty_paths(wt, check=True))
+    return head, branch, before
 
 
 def reset_checkout(wt, head, before, check=False):
     """Discard tracked changes and only paths created since the checkout was recorded."""
-    git(wt, "reset", "--quiet", "--hard", head, check=check)
+    git(wt, "reset", "--quiet", "--hard", head, "--", check=check)
     # `-ff` takes a nested Git repository (`<dir>/` in `dirty_paths`) a check or proof left
     # behind too, unless `before` holds a path inside `<dir>/`.
     new = sorted(p for p in set(dirty_paths(wt)) - set(before)
@@ -701,9 +746,7 @@ def reviewer_checkout(wt, out_dir, log):
 def reviewer_changes(wt, out_dir, log):
     """A review turn's changes survive only in its round's patch, including on a failed turn."""
     writable_review_dirs(wt, log)
-    head = git(wt, "rev-parse", "HEAD")
-    branch = git(wt, "symbolic-ref", "--quiet", "HEAD", check=False)
-    before = set(dirty_paths(wt))
+    head, branch, before = checkout_state(wt)
     staged = git(wt, "write-tree")
     # A private index records untracked files too, without staging artifacts for the next
     # executor. Its tree also puts back existing dirty paths a reviewer edited or committed.
@@ -1356,7 +1399,7 @@ def restore_probe_checkout(lp, head, branch, before, label):
         restored = (git(lp.wt, "rev-parse", "HEAD", check=False) == head
                     and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
                                            "HEAD", check=False) == branch)
-                    and git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
+                    and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
                     and not (set(dirty_paths(lp.wt)) - set(before)))
         if not restored:
             lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
