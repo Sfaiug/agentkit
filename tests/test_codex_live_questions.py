@@ -25,10 +25,15 @@ OPEN = ["• Queued follow-up inputs", "  Which shape?", "    1. Circle", "    2
         "  › 3. Other"]
 HINT = "  enter submit   ^] skip   shift+→ main prompt"
 PREV = HINT.replace("main prompt", "prev question")
+WITH_MESSAGE = [QUEUED[0], "  ↳ Check changelog", "\x1b[2m  2 of 2\x1b[0m", *OPEN[1:]]
 SECOND = {
     "last": [WORKING, "  2 of 2", *OPEN[1:], PREV],
-    "queued messages": [WORKING, QUEUED[0], "  ↳ Check changelog", "\x1b[2m  2 of 2\x1b[0m",
-                        *OPEN[1:], PREV, "  shift+← queued messages"],
+    "queued messages": [WORKING, *WITH_MESSAGE, PREV, "  shift+← queued messages"],
+    "26 columns": [*WITH_MESSAGE, "  enter submit   ^] skip", "  shift+→ prev question",
+                   "  shift+← queued…"],
+    "22 columns": ["  2 of 2", *OPEN[1:], "  enter submit", "  ^] skip", "  shift+→ prev…"],
+    "14 columns": ["  2 of 2", "  Shape?", "  › 1. Box", "  enter…", "  ^] skip",
+                   "  option…", "  shift+→…", "  shift+←…"],
     "scrollable": [WORKING, "  2 of 2", OPEN[1], "  › 1. Circle",
                    PREV.replace("skip", "skip   option 1/5")],
 }
@@ -339,6 +344,8 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (4, 4, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
             self.assertEqual((episode(PANES["open-last"]), counts()), ("needs you", (4, 4, False)))
+            narrow = [*OPEN[1:], "  enter submit", "  ^] skip", "  shift+→ main…", "  shift+← queued…"]
+            self.assertEqual((step(narrow), counts()), ("needs you", (4, 4, False)))
             self.assertEqual((step(PANES["open"]), counts()), ("needs you", (5, 5, True)))
             self.assertEqual(step(PANES["worked-on"]), "working")
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (6, 6, True)))

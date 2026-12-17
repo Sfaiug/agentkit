@@ -1168,13 +1168,14 @@ def _visible_queued(captured, evidence):
     from . import watch
     if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
         return int(match.group(1)) or None
-    if not evidence.startswith("enter submit"):
+    if not evidence.startswith("enter"):
         return None
     raws = [line.rstrip() for line in captured.splitlines() if watch.strip_sgr(line).strip()]
-    # The queued messages shortcut can wrap onto its own row after the last question.
-    tail = watch.strip_sgr(" ".join(raws[-2:])).rstrip()
-    tail = tail.removesuffix("shift+← queued messages").rstrip()
-    if tail.endswith("shift+→ main prompt"):
+    # A single question leads back to the main prompt and at most forward to queued
+    # messages. A shortcut alone with an ellipsis could lead to another question.
+    tail = watch.strip_sgr(" ".join(raws[-2:]))
+    back, _, forward = tail.rpartition("shift+→")[2].partition("shift+←")
+    if back.startswith(" main") and (not forward or forward.startswith(" queued")):
         return 1
     styled = "\x1b[" in captured
     dims = watch.dim_rows(raws) if styled else ()
