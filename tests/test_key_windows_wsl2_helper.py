@@ -170,6 +170,7 @@ class WindowsMachine(unittest.TestCase):
         debian = LIST + ["--set-default-version 2", "--install -d Debian --no-launch", "-l -v"] + provision_calls("Debian")
         # Windows PowerShell's process writer would start a piped script with this BOM; the caller keeps its encoding and input.
         bom = lambda call: f"[Console]::InputEncoding = [Text.Encoding]::UTF8; $a = [Console]::ReadLine(); try {{ {call} }} finally {{ [Console]::InputEncoding.GetPreamble().Length; $a; [Console]::ReadLine() }}"
+        install = bom("Invoke-Wsl '--install --no-distribution' 'x'")
         for code, distros, env, code_said, calls, stdin in (
                 ("Ensure-WslDistro", "", {"STATUS_RC": "1"}, (0, "reboot-needed"), ["--status", "--install --no-distribution"], None),
                 ("Ensure-WslDistro", "", {}, (0, "ready"), made, PROVISION.encode()),
@@ -187,7 +188,7 @@ class WindowsMachine(unittest.TestCase):
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": ""}, (1, "registered no ak"), create, None),
                 ("Ensure-WslDistro", "ak 2\n", {"TERMINATE_RC": "1"}, (1, "--terminate ak exited 1"), LIST + provision_calls(), None),
                 (bom("Ensure-WslDistro"), "ak 2\n", {}, (0, "3\nacme\nacme-dev\n"), LIST + provision_calls(), PROVISION.encode()),
-                (bom("Invoke-Wsl '--status' 'x'"), "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None),
+                (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None),
                 ("Install-AkInWsl", "", {}, (0, ""), [f"-d ak -u ak --exec bash -lc {shlex.quote(INSTALL)} _ https://agorsy.com/install"], b"acme\nacme-dev\n")):
             ran, log = self.ps(code, distros, **env)
             self.assertEqual((ran.returncode, code_said[1] in ran.stdout, log, stdin and (self.tmp / "stdin").read_bytes()),
