@@ -262,6 +262,46 @@ class Contract(Fixture):
                 state["thawed_at"] = 7000
         self.assertFalse(path.exists())
 
+    def test_a_malformed_policy_does_not_block_healthy_runs(self):
+        wt = self.root / "worktree"
+        wt.mkdir()
+        repo = str(self.root / "acme")
+        task = "# Fix api\n\n## Done when\n\n```bash\ntrue\n```\n"
+
+        def write(name, **fields):
+            folder = config.RUNS / name
+            folder.mkdir(exist_ok=True)
+            (folder / "task.md").write_text(task)
+            (folder / "run.json").write_text(json.dumps({
+                "run_id": name, "state": "pass", "title": name, "repo": repo,
+                "worktree": str(wt), "launched_session": "acme", "branch": f"ak/{name}",
+                "base": "main", "base_sha": "a" * 40, "rounds": 2, "finished_at": 9900,
+                **fields}))
+            return folder
+
+        quota = write("quota", state="exhausted", quota_dry=True, policy={"rounds": 3})
+        retry = write("retry", state="error", error_retry_at=9999, policy=None)
+        self.assertEqual(record.read_state(quota)["policy"], {"review_rounds": 3})
+        self.assertIsNone(record.read_state(retry)["policy"])
+        for n, bad in enumerate((42, 0, True, False, "rounds", "fast", "", ["rounds"], [])):
+            with self.subTest(policy=bad):
+                archived = write(f"archived-{n}", policy=bad)
+                for shared in (False, True):
+                    loaded = record.read_state(archived, shared=shared)
+                    self.assertEqual(loaded["policy"], bad)
+                    self.assertEqual(record.kept_policy(loaded), {})
+                with patch.object(record, "run_dirs", return_value=[quota, retry, archived]), \
+                        patch.object(watch, "parked_pick", return_value=("window refilled",)), \
+                        patch.object(watch.transitions, "tick_admission", return_value=True):
+                    self.assertEqual(record.branches(repo),
+                                     {"ak/quota", "ak/retry", f"ak/archived-{n}"})
+                    exhausted, errored = [], []
+                    watch.resume_exhausted({}, {}, [], dry_run=True, log=exhausted.append,
+                                           now=10000)
+                    watch.resume_errored(dry_run=True, log=errored.append, now=10000)
+                self.assertEqual(exhausted, ["would resume quota: window refilled"])
+                self.assertEqual(errored, ["would resume retry: error retry due"])
+
 
 class Tick(Fixture):
     """Each pass changes a record through `record`, onto the record as it stands under the lock.
