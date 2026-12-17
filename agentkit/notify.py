@@ -1297,6 +1297,8 @@ def _send_card(session, kind, card, answer, completion=None):
                 event["completion"] = completion
             if question_ids:
                 event["question_ids"] = question_ids
+            if "wait_origin" in answer:
+                event["wait_origin"] = answer["wait_origin"]
             _write_event(event)
         card["sent"] = True
         if kind == "done" and event.get("completion"):
@@ -1637,7 +1639,8 @@ def keep_back(name, text, question_id=None):
     watch.keep(name, text, question_id=question_id)
 
 
-def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, question_id=None):
+def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, question_id=None,
+           wait_origin=None):
     """Record the question, then evaluate the transition latch.
 
     A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
@@ -1661,8 +1664,8 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
             keep_back(name, text, question_id=question_id)
             return 0
         with session_lock(name) as name:
-            previous = _said(name, kind, text, event_id,
-                             question_ids={question_key(text): question_id})
+            _said(name, kind, text, event_id, question_ids={question_key(text): question_id},
+                  wait_origin=wait_origin)
             if event_id is None:
                 # the seat's newer word ends its `ak wait`; a question it kept back waits for
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
@@ -1699,7 +1702,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
 
 
 def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times=None,
-          question_ids=None, replaces=-math.inf, since=None):
+          question_ids=None, replaces=-math.inf, since=None, wait_origin=None):
     """Record what that session said, under its notice lock, which the caller holds; the
     notice it replaced, or None.  A watcher's repeated event re-records nothing, nor does its
     alert while the seat's own question stands unanswered.  A question -- `text` one, or the
@@ -1711,7 +1714,9 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     said before `replaces` leave it to the first of `text`, dated theirs or `since` (`again`)."""
     from . import watch
     previous = last(name, include_seen=True)
-    if event_id and previous and previous.get("source") == event_id:
+    # Two waits started at the same instant share an event id even on different targets.
+    if (event_id and previous and previous.get("source") == event_id
+            and (wait_origin is None or watch.same_wait(wait_origin, previous.get("wait_origin")))):
         return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
@@ -1719,6 +1724,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         # the seat's screen says what the alert would.  Taken in its place, the question was
         # lost once the alert was retracted, though nobody had answered it.
         return previous
+    if wait_origin is not None:
+        extra["wait_origin"] = wait_origin
     fresh = []     # when this notice asks the owner each question it asks for the first time
     if kind == "needs":
         standing = (questions(previous) if watch.owner_question(previous)
