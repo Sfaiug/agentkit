@@ -70,7 +70,8 @@ class BuildersCanRunHere(unittest.TestCase):
 
     def test_with_all_marked_programs_missing_n_keeps_the_marks(self):
         self.uninstall("claude", "codex")
-        _, under, menu = self.new_row()
+        row, under, menu = self.new_row()
+        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Spark 1\.3 Contributor xhigh  new$")
         self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
         menu.type("fix-api")
         menu.keys("Enter")
@@ -81,8 +82,8 @@ class BuildersCanRunHere(unittest.TestCase):
                             f"fix-api never started; the terminal shows:\n{menu.screen()}")
             time.sleep(0.05)
         record = json.loads(path.read_text())
-        self.assertEqual((record["workers"], record["reviewers"]),
-                         (["opus", "astra"], ["opus", "astra"]))
+        self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
+                         ("spark", ["opus", "astra"], ["opus", "astra"]))
 
     def test_with_every_program_installed_the_row_is_todays(self):
         row, under, _ = self.new_row()
