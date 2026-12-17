@@ -3731,12 +3731,13 @@ def runs_owe(mine, index, at):
 
 
 def work_live(name, records=None):
-    """The line saying that seat's work is done and live, else None: its plan is finished
-    (`plan.finished`), and no run of its own owes work (`runs_owe`) or is merged and not yet
-    live (`awaiting_live`).  Nothing a wait names can bring it more: its wait is over
+    """The line saying that seat's work is done, else None: its plan is finished
+    (`plan.finished`), and no run of its own owes work (`runs_owe`) or awaits its live check
+    (`awaiting_live`).  Nothing a wait names can bring it more: its wait is over
     (`wait_over`), a new one is refused (`wait_main`), and a gone seat is not reopened to hear
-    so (17 Oct).  Run records, the caller's where it read them, are read only once the plan is
-    finished."""
+    so (17 Oct).  A merge whose health window ran out, or whose project has no `health:`, holds
+    nothing, so the line calls live only what each merge's `live_at` confirms.  Run records,
+    the caller's where it read them, are read only once the plan is finished."""
     from . import menu as menu_mod    # the menu imports this module
     from . import plan as plan_mod
     if not plan_mod.finished(name):
@@ -3749,7 +3750,13 @@ def work_live(name, records=None):
     if runs_owe(mine, transitions.supersession_index(records), at) or any(
             awaiting_live(state, now=at) for _, state in mine):
         return None
-    return "your plan is done and its changes are live"
+    merged = [state for _, state in mine if state.get("merged")]
+    if not merged:
+        return "your plan is done"
+    if unconfirmed := sum(not state.get("live_at") for state in merged):
+        return (f"your plan is done; live status is unconfirmed for {unconfirmed} of its "
+                f"{len(merged)} merged changes")
+    return "your plan is done and its merged changes are live"
 
 
 def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found=None):
@@ -3869,7 +3876,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     record = {} if gone else seat_read(name)
     marks = {} if gone or seat_closed_by_owner(name) else record
     waiting = marks.get("usage_wait")
-    # One no limit cut off, its work done and live and nothing left to tell it, has nothing the
+    # One no limit cut off, its work done and nothing left to tell it, has nothing the
     # usage would continue, so it keeps its own word.  The owner, 2 Nov 2026: "Out of usage should
     # be when there is no more usage from the provider to continue."
     if (waiting and waiting.get("until") and not waiting.get("continue")
@@ -4286,7 +4293,7 @@ def wait_fact(wait):
 
 def wait_over(cfg, log):
     """The tick's wait pass: a seat whose `ak wait` names a pull request, run or job that is now
-    merged, closed or ended, or a date that has come, or whose own work is done and live
+    merged, closed or ended, or a date that has come, or whose own work is done
     (`work_live`), is told so, once, and the wait is over.
 
     The fact is asked once per tick here and nowhere else, and written on the wait as `over`
@@ -4418,7 +4425,7 @@ def wait_main(argv):
     or closes, no run is going on it, the run or job ends, or the date comes, and tells the
     seat so (`wait_over`).
     One already over is refused with its fact (`wait_fact`), and a run's ending that waits for
-    this seat with that ending's line, as is any from a seat whose work is done and live
+    this seat with that ending's line, as is any from a seat whose work is done
     (`work_live`): the tick would end it at once and wake the seat for nothing.  A pull
     request the seat's own going run reviews or lands is waited on as that run, whose
     hand-back then is the one line.

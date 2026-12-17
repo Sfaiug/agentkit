@@ -119,10 +119,10 @@ class WaitRecordsASeatsWait(unittest.TestCase):
         self.assert_refused("late", pr(5), "PR #5 is open with no ak run going on it")
         self.assert_refused("late", pr(9), pr(9), "Could not resolve to a PullRequest")
 
-    def test_a_seat_whose_plan_is_done_and_changes_live_is_refused(self):
+    def test_a_seat_whose_plan_is_done_with_nothing_merged_is_refused_claiming_no_delivery(self):
         self.assert_waits("done", RUN, "run", f"run {RUN}")
         self.home.write(".agentkit/state/plan-done.md", "- [x] Fix the api\n")
-        self.assert_refused("done", RUN, "your plan is done and its changes are live")
+        self.assert_refused("done", RUN, "ak wait: your plan is done; nothing is left to wait on")
 
 
 if __name__ == "__main__":
