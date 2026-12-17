@@ -616,7 +616,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     return state
 
 
-def mark_state(run_dir, name, error=None, log=None):
+def mark_state(run_dir, name, error=None, log=None, *, narrow_scope=False):
     """Record how a run died, so `ak run status` never shows a dead run as running.
 
     A concurrent stop wins over the mark: the record already says `stopped`, the
@@ -636,6 +636,8 @@ def mark_state(run_dir, name, error=None, log=None):
     state.pop("resume_from", None)
     if state.get("slot_waiting"):
         state["slot_waiting"] = False
+    if narrow_scope and name == "error" and scope_is_real(state.get("scope")):
+        state["scope"] = own_unit(state)
     if name != "waiting_login":
         # the harness a login parked it on, and the stamps that paced and released the
         # retry: none means anything to a run that is no longer parked on one
@@ -1921,6 +1923,65 @@ def cmd_merge(argv):
     return result
 
 
+_RESUME_ORIGINS = frozenset({*run_record.GOING, *run_record.ENDED, "interrupted"} - {"queued", "blocked", "stopped", "not_needed"})
+
+
+def _resume_child_dir(argv):
+    """This process's queued run directory when `argv` is its own detached resume, else None."""
+    if ("--bg" in argv or threading.current_thread() is not threading.main_thread()
+            or getattr(jobs._JOB_MUTE, "depth", 0) or (parsed := resume_args(argv)) is None
+            or jobs.receipt_path(config.JOBS / parsed[0]).exists()):
+        return None
+    run_dir, receipt = config.RUNS / parsed[0], config.RUNS / parsed[0] / "run.json"
+    return run_dir if (os.environ.get(config.RUN_DIR_ENV) == str(run_dir)
+                       and not run_dir.is_symlink() and run_dir.is_dir()
+                       and not receipt.is_symlink() and receipt.is_file()) else None
+
+
+def _own_scope(run_dir, scope):
+    """Whether `scope` is absent/no-op or names this run's own unit (and this attempt's if in one)."""
+    if scope is None or (isinstance(scope, str) and (scope in ("", "none") or scope.startswith("none ("))):
+        return True
+    if not isinstance(scope, str) or not scope_is_real(scope):
+        return False
+    pat, unit = rf"agentkit-run-{re.escape(run_dir.name)}(?:-\d+)?", Path(host.process_cgroup() or "").name
+    return (bool(re.fullmatch(rf"{pat}(?:\.(?:scope|service))?", scope))
+            and (not re.fullmatch(rf"{pat}\.(?:scope|service)", unit) or unit in _scope_units(scope)))
+
+
+def _owns_queued_resume(run_dir, state):
+    """Whether `state` still names this process's own queued resume launch for `run_dir`."""
+    if (not isinstance(state, dict) or state.get("run_id") != run_dir.name
+            or state.get("state") != "queued" or state.get("slot_waiting") is not True
+            or not isinstance(state.get("resume_from"), str) or state["resume_from"] not in _RESUME_ORIGINS
+            or type(state.get("pid")) is not int or state["pid"] != os.getpid()
+            or not _own_scope(run_dir, state.get("scope"))
+            or not ((policy := state.get("policy")) is None or isinstance(policy, dict))
+            or not ((queued_at := state.get("queued_at")) is None or run_record.finite_number(queued_at))
+            or not host.alive(os.getpid())):
+        return False
+    # Read process identity once: a second failing read must never fall back to PID liveness.
+    if not isinstance(current := host.process_identity(os.getpid()), dict):
+        return False
+    saved, started = state.get("process_identity"), state.get("started_at")
+    if saved is not None:
+        return ((started is None or run_record.finite_number(started))
+                and isinstance(saved, dict) and isinstance(saved.get("boot"), str) and bool(saved["boot"])
+                and type(saved.get("ticks")) is int and type(current.get("ticks")) is int
+                and saved["boot"] == current.get("boot") and saved["ticks"] == current["ticks"])
+    # Legacy launches lack process_identity: require finite birth time and this exact resume cmdline.
+    birth = current.get("started_at")
+    if not (run_record.finite_number(started) and run_record.finite_number(birth) and birth <= started + 1):
+        return False
+    try:
+        args = Path(f"/proc/{os.getpid()}/cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+    except OSError:
+        return False
+    return any(Path(arg).name == "ak" and args[i + 1:i + 3] == ["run", "resume"] and "--bg" not in args[i + 3:]
+               and (parsed := resume_args(args[i + 3:])) is not None and parsed[0] == run_dir.name
+               for i, arg in enumerate(args))
+
+
 def cmd_resume(argv):
     """Resume interrupted/exhausted work or obtain the review missing from a legacy PASS."""
     if depth_refused():
@@ -1934,21 +1995,15 @@ def cmd_resume(argv):
             raise
         # A queued child that cannot replay its saved task/workspace must release its
         # place, otherwise every later receipt would wait behind it forever.
-        child = os.environ.get(config.RUN_DIR_ENV)
-        if child:
-            directory = Path(child)
-            if not directory.is_dir():
-                raise
+        if (directory := _resume_child_dir(argv)) is not None:
             with run_record.recovery_lock(directory):
-                state = run_record.read_state(directory) or {}
-                if (state.get("state") == "queued" and state.get("slot_waiting") and
-                        state.get("pid") == os.getpid()):
-                    # the ending is announced from here on, and a hand-back naming a
-                    # result.md nothing wrote -- or the attempt before this one's -- is no
-                    # hand-back: the reason goes in the file before anything reads it
-                    state = mark_state(directory, "error", str(exc))
+                state = None if (directory / "run.json").is_symlink() else run_record.read_state(directory)
+                if _owns_queued_resume(directory, state):
+                    # Narrow any real scope on the single error transition so neither cleanup
+                    # nor a later reap expands a bare name or leaves the run queued on save failure.
+                    state = mark_state(directory, "error", str(exc), narrow_scope=True)
                     record_result(directory, state, logger(directory))
-                stop_run_tree(state)
+                    stop_run_tree(state)
         raise
 
 

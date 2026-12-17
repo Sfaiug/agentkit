@@ -42,7 +42,10 @@ def front_matter(path, text=None):
     A key may repeat, so `files:` keeps every line; a `#` starts a comment.
     Unknown keys, lines that are not `key: value` and missing closing lines are task errors.
     """
-    text = path.read_text() if text is None else text
+    try:
+        text = path.read_text() if text is None else text
+    except UnicodeDecodeError as exc:
+        raise config.Error(f"{path}: {exc}") from exc
     match = re.match(r"^---\n(.*?)\n---\n?(.*)$", text, re.S)
     if not match and text.startswith("---\n"):
         raise config.Error(f"{path}: front matter needs a closing --- line")
