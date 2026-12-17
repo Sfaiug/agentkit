@@ -55,12 +55,15 @@ class MoneyListsAPastPlan(unittest.TestCase):
                 db.execute("INSERT INTO meter_readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            ("openai", "default", "weekly", used, then + DAY, 7 * DAY,
                             then - ago, "probe", "pro", None))
+        self.enter_money("6 Astra")
+
+    def enter_money(self, first_model):
         self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait("› 6 Astra")
+        self.term.wait(f"› {first_model}")
         self.term.keys(*["j"] * 30, "k")
         self.term.wait(shows(r"› Money +€ euros"))
         self.term.keys("Enter")

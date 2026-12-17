@@ -96,9 +96,8 @@ def _printed(value):
 
 
 def by_plan(days, fits=None):
-    """`ak models --json`'s `week_meters`, {provider: {plan: {"points", "tokens", "rates"}}}:
-    `days`, `week_meters.days`'s, summed by plan, the points to six significant digits, and the
-    rates fitted from them (`rates.fitted`), kept exact until `dumped` rounds them."""
+    """`ak models --json`'s `week_meters`: `week_meters.days` summed by plan, the points to six
+    significant digits, the fitted rates and share counted kept exact until `dumped` rounds them."""
     fits, plans = rates.fitted(days) if fits is None else fits, {}
     for provider, plan, points, tokens in days:
         summed = plans.setdefault(provider, {}).setdefault(plan, [0, defaultdict(Counter)])
@@ -106,7 +105,8 @@ def by_plan(days, fits=None):
         for model, counts in tokens.items():
             summed[1][model].update(counts)
     return {provider: {plan: {"points": float(f"{float(points):.6g}"), "tokens": tokens,
-                              "rates": fits[provider, plan]}
+                              "rates": fits[provider, plan],
+                              "counted": rates.counted(points, tokens, fits[provider, plan])}
                        for plan, (points, tokens) in found.items()}
             for provider, found in plans.items()}
 
@@ -132,11 +132,12 @@ def dumped(value, at="\n"):
 
 
 def plans(cfg, until=None):
-    """[(provider, plan)] `counted`'s `money.month` names over the ledger's window ending at
-    `until` (now), without fitting rates or counting the runs."""
+    """{(provider, plan): share counted} over the ledger's window, in order of first use."""
     from . import ledger, week_meters
     until = time.time() if until is None else until
-    return week_meters.plans(cfg, until - ledger.WINDOW, until)
+    days = week_meters.days(cfg, until - ledger.WINDOW, until)
+    meters = by_plan(days)
+    return {(provider, plan): meters[provider][plan]["counted"] for provider, plan, _, _ in days}
 
 
 def counted(cfg, until=None, *, with_own=False):

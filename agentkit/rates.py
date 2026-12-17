@@ -55,6 +55,20 @@ class Usage:
         return {"points": plans, "unrated": self.unrated.total()}
 
 
+def points(tokens, by_kind):
+    """One model's tokens at its plan's fitted rates."""
+    return sum(count * by_kind[kind] for kind, count in tokens.items()) / MILLION
+
+
+def counted(rise, tokens, fit):
+    """The share of a plan's meter rise its tokens account for at the fitted rates."""
+    # Asked when to see the comparison, the owner, 17 Nov 2026: "When I look".
+    # Asked about one figure per plan, 16 Dec 2026: "Bring it back on Money".
+    if not rise or not fit:
+        return None
+    return sum(points(counts, fit[model]) for model, counts in tokens.items()) / rise
+
+
 def fitted(days):
     """{(provider, plan): {model: {"output": rate, "other": rate}}} in points per million.
     Fit non-negative rates by least squares over `week_meters.days`.  Where the columns are

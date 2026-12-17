@@ -41,23 +41,7 @@ def days(cfg, since, until, *, meters=None):
     unknown.  Read in one transaction of the history, so a row written meanwhile is in all
     reads or none.  A history that cannot answer, such as one whose readings keep no plan,
     gives no days."""
-    return _days(cfg, since, until, meters=meters)
-
-
-def plans(cfg, since, until):
-    """[(provider, plan)] `days` names over `[since, until]`, once each in its order: what
-    `ak models --json` reads for `money.month`, read-only (never migrating or waiting on a
-    history writer) and reading only token rows with no model (the only ones that can drop a
-    step), so a page opening on a home with months of runs stays fast."""
-    return list(dict.fromkeys((provider, plan) for provider, plan, _, _
-                              in _days(cfg, since, until, unnamed_only=True)))
-
-
-def _days(cfg, since, until, *, meters=None, unnamed_only=False):
     ours = _ours(cfg)
-    if not unnamed_only:
-        history._ensure_migrated()      # a meter_readings table from before plan and scope has neither
-    unnamed = " AND (typeof(model) != 'text' OR model = '')" if unnamed_only else ""
     try:
         with closing(history._connect(readonly=True)) as db:
             db.execute("BEGIN")     # one snapshot for the reads; in WAL no write waits
@@ -65,15 +49,14 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
             logins = _readings(db, active, since, until)
             if not logins:
                 return []
-            # seat_tokens creates `seat_usage` separately, and read-only `plans` skips creating an
-            # absent `turn_usage`: either table missing means no rows of its kind yet
+            # Either table missing means no rows of its kind yet.
             output = _optional(db, "seat_usage", "output")
             seats = (db.execute(f"SELECT account, event, model, at, tokens, {output} FROM seat_usage "
-                                f"WHERE at > ? AND at <= ?{unnamed}", (since, until)).fetchall()
+                                "WHERE at > ? AND at <= ?", (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('seat_usage')").fetchone()
                      else [])
             turns = (db.execute("SELECT account, turn, model, at, input, cache_write, cache_read, "
-                                f"output FROM turn_usage WHERE at > ? AND at <= ?{unnamed}",
+                                "output FROM turn_usage WHERE at > ? AND at <= ?",
                                 (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('turn_usage')").fetchone()
                      else [])
@@ -210,8 +193,8 @@ def _valued(logins, fitted, rows):
         entry = used[key]
         if by_kind is None:
             entry.unrated[model] += sum(tokens.values())
-        elif points := sum(count * by_kind[kind] for kind, count in tokens.items()):
-            entry.points[provider, plan, model] += points / rates.MILLION
+        elif points := rates.points(tokens, by_kind):
+            entry.points[provider, plan, model] += points
     return used
 
 

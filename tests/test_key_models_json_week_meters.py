@@ -116,8 +116,9 @@ class WeekMeters(unittest.TestCase):
 
 class ModelsJsonWeekMeters(WeekMeters):
     def week_meters(self, tables=TABLES):
-        """Each plan but its `rates`, which have their own key."""
-        return {provider: {plan: {key: value for key, value in found.items() if key != "rates"}
+        """Each plan but its rates and share counted, which have their own keys."""
+        return {provider: {plan: {key: value for key, value in found.items()
+                                  if key not in ("rates", "counted")}
                            for plan, found in plans.items()}
                 for provider, plans in super().week_meters(tables).items()}
 
