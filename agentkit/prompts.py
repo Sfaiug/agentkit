@@ -10,6 +10,7 @@ read here into the line that names its first failure.
 import difflib
 import io
 import json
+import os
 import re
 import subprocess
 import time
@@ -459,12 +460,12 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None):
     asked = time.time()
     run_record.stop_check(lp.run_dir)
     if not lp.scratch:
-        head, branch, before = gitcall.checkout_state(lp.wt, short=True)
+        head, branch, before = gitcall.checkout_state(lp.wt, short=True, decode=os.fsdecode)
         paths = changed_test_paths(lp, tests_from) if tests_from else []
         gitcall.save_probe_checkout(lp, head, branch, before, f"proof on {revision}")
     try:
         if not lp.scratch:
-            gitcall.reset_checkout(lp.wt, head, before)
+            gitcall.reset_checkout(lp.wt, head, before, decode=os.fsdecode)
             gitcall.git(lp.wt, "checkout", "--quiet", "--detach", revision)
             if paths:
                 # git refuses the whole restore for a path that matches nothing in the index nor
@@ -509,7 +510,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None):
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
         finally:
             if not lp.scratch:
-                gitcall.restore_probe_checkout(lp, head, branch, before, f"proof on {revision}")
+                gitcall.restore_probe_checkout(lp)
 
 
 def before_at_base(lp, row):

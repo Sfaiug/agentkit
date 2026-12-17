@@ -572,7 +572,7 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def _listing(wt, *args, check=False, env=None):
+def _listing(wt, *args, check=False, env=None, decode=None):
     """A `-z` path listing: under `check`, a non-zero exit or stderr diagnostic fails so a
     partial listing (such as an unreadable directory or failing filter on exit 0) never passes
     as complete, while trace variables are silenced for this read only."""
@@ -581,7 +581,7 @@ def _listing(wt, *args, check=False, env=None):
         call_env = {**(env or {}),
                     **{k: None for k in (*tool_env(), *(env or ())) if k.startswith("GIT_TRACE")},
                     "GIT_TRACE2": "0", "GIT_TRACE2_PERF": "0", "GIT_TRACE2_EVENT": "0"}
-    code, out, err = tool_run(["git", "-C", str(wt), *args], env=call_env)
+    code, out, err = tool_run(["git", "-C", str(wt), *args], env=call_env, decode=decode)
     halted = stopped(code, err)
     if halted or (check and (code != 0 or err.strip())):
         raise (Stopped if halted else config.Error)(
@@ -589,7 +589,7 @@ def _listing(wt, *args, check=False, env=None):
     return trimmed(args, out)
 
 
-def dirty_paths(wt, env=None, check=False):
+def dirty_paths(wt, env=None, check=False, *, decode=None):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
@@ -603,9 +603,9 @@ def dirty_paths(wt, env=None, check=False):
     # advisories so a checked tracked listing fails only on real read errors.
     tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                        "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
-                       check=check, env=env)
+                       check=check, env=env, decode=decode)
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
-                         check=check, env=env)
+                         check=check, env=env, decode=decode)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
@@ -624,20 +624,20 @@ def head_branch(wt, *, short=False):
     return out.strip() if code == 0 else ""
 
 
-def checkout_state(wt, *, short=False):
+def checkout_state(wt, *, short=False, decode=None):
     """The checked commit, branch (`""` when detached) and dirty paths before any checkout edit."""
     head = git(wt, "rev-parse", "--verify", "HEAD^{commit}")
     branch = head_branch(wt, short=short)
-    before = set(dirty_paths(wt, check=True))
+    before = set(dirty_paths(wt, check=True, decode=decode))
     return head, branch, before
 
 
-def reset_checkout(wt, head, before, check=False):
+def reset_checkout(wt, head, before, check=False, *, decode=None):
     """Discard tracked changes and only paths created since the checkout was recorded."""
     git(wt, "reset", "--quiet", "--hard", head, "--", check=check)
     # `-ff` takes a nested Git repository (`<dir>/` in `dirty_paths`) a check or proof left
     # behind too, unless `before` holds a path inside `<dir>/`.
-    new = sorted(p for p in set(dirty_paths(wt)) - set(before)
+    new = sorted(p for p in set(dirty_paths(wt, decode=decode)) - before
                  if not (p.endswith("/") and any(b.startswith(p) for b in before)))
     if new:
         git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=check)
@@ -1379,13 +1379,23 @@ def rules_bytes(repo, rev, env=None):
 
 def save_probe_checkout(lp, head, branch, before, label):
     """A hard exit skips finally: record recovery before Git can detach the checkout."""
-    lp.state["probe_checkout"] = {"head": head, "branch": branch,
-                                  "before": sorted(before), "label": label}
+    lp.state["probe_checkout"] = {"head": head, "branch": branch, "label": label,
+                                  "before_hex": sorted(os.fsencode(p).hex() for p in before)}
     lp.write()
 
 
-def restore_probe_checkout(lp, head, branch, before, label):
+def restore_probe_checkout(lp):
     """Discard probe edits; keep recovery pending until the original checkout is restored."""
+    probe = lp.state["probe_checkout"]
+    head, branch, label = probe["head"], probe["branch"], probe["label"]
+    if "before_hex" in probe:
+        before = {os.fsdecode(bytes.fromhex(value)) for value in probe["before_hex"]}
+    else:
+        # Older receipts folded newlines and replaced invalid UTF-8. Even an exact match
+        # could be new output while the probe revision ignores the original draft.
+        if any("\n" in p or "\ufffd" in p for p in probe["before"]):
+            raise config.Error(f"ambiguous saved paths for {label}; checkout recovery is still pending")
+        before = {os.fsdecode(p.encode("utf-8")) for p in probe["before"]}
     # The owner, 18 Nov 2026: this stays as it is.  Two states it cannot undo -- a repository a
     # proof makes of a directory that was there before, and a proof's file inside a kept
     # repository where the branch tracks one -- end the run in error, and that error goes to
@@ -1394,7 +1404,7 @@ def restore_probe_checkout(lp, head, branch, before, label):
     stopped = None
     restored = False
     try:
-        reset_checkout(lp.wt, "HEAD", before)
+        reset_checkout(lp.wt, "HEAD", before, decode=os.fsdecode)
     except Stopped as exc:
         stopped = exc
     try:
@@ -1405,7 +1415,7 @@ def restore_probe_checkout(lp, head, branch, before, label):
                     and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
                                            "HEAD", check=False) == branch)
                     and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
-                    and not (set(dirty_paths(lp.wt)) - set(before)))
+                    and not (set(dirty_paths(lp.wt, decode=os.fsdecode)) - before))
         if not restored:
             lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
                    "cleanly; checkout recovery is still pending")

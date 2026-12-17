@@ -65,9 +65,9 @@ class Loop:
         # it: what `save` measures its own changes by.  Never read back off the disk, where a
         # key another writer set since would read as one this loop removed.
         self.written = copy.deepcopy(state)
-        if probe := state.get("probe_checkout"):
+        if state.get("probe_checkout"):
             log("--- resuming: restoring the interrupted probe's checkout")
-            gitcall.restore_probe_checkout(self, **probe)
+            gitcall.restore_probe_checkout(self)
 
     # The task's `files:` scope closes what every worker is first told, however late the body or
     # the context is set: a fresh run writes its context only once the loop exists.
@@ -991,7 +991,7 @@ def target_fails(lp, upstream, dw_log):
     run_record.stop_check(lp.run_dir)
     try:
         tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
-        head, branch, before = gitcall.checkout_state(lp.wt, short=True)
+        head, branch, before = gitcall.checkout_state(lp.wt, short=True, decode=os.fsdecode)
     except gitcall.Stopped:
         raise
     except config.Error:
@@ -1007,8 +1007,7 @@ def target_fails(lp, upstream, dw_log):
     heavy_probe = cmd in (getattr(lp, "once", None) or [])
 
     def probe(sha, where):
-        label = f"`{cmd}` on {where}"
-        gitcall.save_probe_checkout(lp, head, branch, before, label)
+        gitcall.save_probe_checkout(lp, head, branch, before, f"`{cmd}` on {where}")
         try:
             rc, _ = gitcall.git_out(lp.wt, "checkout", "--quiet", "--detach", sha)
             if rc != 0:
@@ -1039,7 +1038,7 @@ def target_fails(lp, upstream, dw_log):
                 output = said.read().decode(errors="replace")
             return code, output, killed
         finally:
-            gitcall.restore_probe_checkout(lp, head, branch, before, label)
+            gitcall.restore_probe_checkout(lp)
 
     result = probe(tip, upstream)
     if result is None:

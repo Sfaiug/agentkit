@@ -197,25 +197,33 @@ class ProbeInventoryFailure(unittest.TestCase):
             self.assertEqual(gitcall.dirty_paths(self.wt), [])
 
     def test_ordinary_success_keeps_present_entry_read_count(self):
-        real, seen = gitcall.tool_run, []
+        real, seen, listings = gitcall.tool_run, [], []
 
         def record_git(cmd, *args, **kwargs):
             seen.append(git_subcommand(cmd))
+            if "-z" in cmd:
+                listings.append(kwargs.get("decode"))
+            else:
+                self.assertIsNone(kwargs.get("decode"))
             return real(cmd, *args, **kwargs)
 
         lp, _ = self.prepare_work()
         with patch.object(gitcall, "tool_run", record_git):
             prompts.proof_on(lp, "true", self.directory / "count.log", self.base)
         self.assertEqual(seen[:seen.index("reset")], ["rev-parse", "symbolic-ref", "diff", "ls-files"])
+        self.assertEqual(listings, [os.fsdecode] * 8)  # entry, both resets, verification
 
         seen.clear()
+        listings.clear()
         with patch.object(gitcall, "tool_run", record_git), \
                 patch.object(handback, "start_followups", return_value=None):
             self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
         self.assertEqual(seen[:seen.index("checkout")],
                          ["rev-parse", "rev-parse", "symbolic-ref", "diff", "ls-files", "diff"])
+        self.assertEqual(listings, [os.fsdecode] * 6)  # no reset on entry
 
         seen.clear()
+        listings.clear()
         out = self.directory / "round-1" / "reviewer"
         out.mkdir(parents=True, exist_ok=True)
         with patch.object(gitcall, "tool_run", record_git):
@@ -223,6 +231,7 @@ class ProbeInventoryFailure(unittest.TestCase):
                 entry = list(seen)
         self.assertEqual(entry[:entry.index("write-tree")],
                          ["rev-parse", "symbolic-ref", "diff", "ls-files"])
+        self.assertEqual(listings, [None, None])
 
 
 if __name__ == "__main__":
