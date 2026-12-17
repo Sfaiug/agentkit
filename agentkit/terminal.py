@@ -1815,15 +1815,16 @@ def key_spans(line, enter_identity=None):
     counted from 1: its text with one cell before and after, as it is lit (`lit`), the one after
     never past the layout's last column, where it would wrap onto the row under it.  The words
     for what the arrows do (MOVING) and the page's place between its arrows press nothing.
-    A clickable Enter can share its action's identity across draws (`under`)."""
+    A clickable Enter can share its action's identity across draws (`under`), every other item
+    then its key's, so a press on none is no click on one a draw moves under it."""
     text, spans = ANSI.sub("", line), []
     for item in re.finditer(r"\S+(?: \S+)*", text):
         key = key_parts(item.group())[0][0]
         if key in MOVING or key.isdigit():
             continue
         span = (cells(text[:item.start()]), min(cells(text[:item.end()]) + 1, layout_width()), key)
-        if enter_identity is not None and key in ("⏎", "enter"):
-            span = (*span, None, enter_identity)
+        if enter_identity is not None:
+            span = (*span, None, enter_identity if key in ("⏎", "enter") else key)
         spans.append(span)
     return spans
 

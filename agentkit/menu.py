@@ -5999,9 +5999,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
                                               clock=clock, moves=moves, wake=hub.fd,
+                                              # every draw, Enter shown or not: Esc keeps its own
                                               enter_identity=(("row", "add") if here[0] == "row"
-                                                              else (whose, on) if on in acts
-                                                              else None))
+                                                              else (whose, on)))
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
