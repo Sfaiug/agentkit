@@ -241,6 +241,24 @@ class RepositoryPathBytes(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual((scratch / "item").read_text(), "requested\n")
 
+        pool = self.root / "objects"
+        subprocess.run(["git", "-C", str(self.root), "clone", "-q", "--local", str(repo),
+                        str(pool)], env=env, check=True, capture_output=True)
+        (pool / "item").write_text("from-pool\n")
+        subprocess.run(["git", "-C", str(pool), "add", "item"], env=env, check=True)
+        subprocess.run(["git", "-C", str(pool), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "from-pool"],
+                       env=env, check=True)
+        reviewed = subprocess.run(["git", "-C", str(pool), "rev-parse", "HEAD"], env=env,
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        for key in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY"):
+            with patch.dict(os.environ, {key: str(pool / ".git" / "objects")}):
+                with ExitStack() as opened:
+                    scratch, why = land._scratch(repo, reviewed, opened)
+                    self.assertIsNotNone(scratch, why)
+                    self.assertEqual((scratch / "item").read_text(), "from-pool\n")
+                    self.assertTrue((repo / ".git" / "worktrees" / scratch.name).is_dir())
+
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
     def test_each_name_is_found_alike(self):
