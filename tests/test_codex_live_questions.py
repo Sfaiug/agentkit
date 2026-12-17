@@ -123,7 +123,7 @@ class CodexLiveQuestions(Sandbox):
         self.stack.enter_context(patch.object(
             watch, "seat_model", side_effect=lambda *_a, **_k: ("codex", "acme")))
 
-    def looked(self, name, pane=None):
+    def looked(self, name, pane=None, attached=False, **how):
         """The seat's word and reason after a fresh look at that pane, then the card pass."""
         self.now += notify.CARD_WAIT
         drawn = "\n".join(pane or PANES[name]) + "\n"
@@ -132,7 +132,7 @@ class CodexLiveQuestions(Sandbox):
                 patch.object(watch, "pane_text", return_value=drawn):
             answer = watch.announce_state({"name": SEAT, "attached": False}, cfg=self.cfg,
                                           look=True, auth_out={}, gh_out={}, token_out={})
-            notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
+            notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": attached}, **how)
         return answer["word"], answer["reason"]
 
     def test_only_the_controls_codex_draws_ask(self):
@@ -201,6 +201,62 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.looked("worked-on")[0], "working")
         self.assertEqual(delivery()["question_ids"], [second])
         self.assertEqual(len(self.posts), 2)
+
+    def test_new_queue_between_polls(self):
+        ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]
+        self.status = "delivered"
+        launch = self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+
+        def kept(*numbers):     # an answer read from history leaves no `answered_at`
+            watch.seat_write(SEAT, unasked=None)
+            for n in numbers:
+                watch.keep(SEAT, "Which shape?", question_id=ids[n])
+
+        def stop():             # its turn over, what it kept is the chat's notice
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                notify.ask_kept(SEAT)
+
+        def look(posts, name="counting", **how):
+            self.assertEqual(self.looked(name, **how)[0], "needs you")
+            self.assertEqual(len(self.posts), posts)
+
+        kept(0)
+        look(0), look(1), look(1)
+        launch.assert_called_once()     # to deliver it: while it stands, no pane is read
+
+        kept(1)
+        look(1)
+        self.now -= 1
+        look(1)                         # 59 seconds after the look that found it
+        look(2), look(2), look(2)
+        self.assertEqual(self.card_event()["question_ids"], [ids[1]])
+
+        kept(2)                         # held while the owner is there, and a minute after
+        look(2, attached=True), look(2, attached=True), look(2), look(3)
+
+        kept(3, 4)
+        look(3, "queued"), look(4, "queued")
+        kept(4)                         # partly answered, then joined by another: no news
+        look(4), look(4)
+        kept(4, 5)
+        look(4, "queued"), look(4, "queued")
+        kept(5)                         # nothing delivered is left
+        look(4, "queued"), look(4), look(5)     # once as many are drawn as kept
+
+        stop()                          # in the chat's notice too, its card still a queue's
+        kept(6)
+        look(6, wait=0)                 # an explicit command waits for no minute
+
+        notify.clear(SEAT)
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        kept(7), stop()
+        self.fact["event"] = "Stop"
+        look(6, "idle", pane=COMPOSER), look(7, "idle", pane=COMPOSER)
+        self.fact["event"] = "UserPromptSubmit"
+        kept(8)                         # that card came from the chat, not from a queue
+        look(7), look(7)
 
     def test_delivery_after_navigation(self):
         from test_codex_queue_navigation import PAGES       # it imports this file's sandbox
