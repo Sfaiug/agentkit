@@ -6646,10 +6646,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             return True
 
     if not waiting and not config.lists(cfg, provider, current):
-        # A login its provider lists no more is signed out (`config.lists`): its meters read
-        # empty, and what it said last is moot, so the seat leaves it as it leaves a spent
-        # one, for any login with room.
-        return between(lambda a: not spent(a))
+        # A removed login is signed out. If no move is safe, the next tick tries again
+        # without letting stall recovery type into the old pane.
+        between(lambda a: not spent(a))
+        return True
 
     failed = moved
     if failed is None and not orch.harness_plugin(harness).keeps_errors:
