@@ -1145,7 +1145,9 @@ class _GateHold:
         the cores, however many threads wait for one.  Room it waits for as for a turn, but as
         no waiter in the host's line: it holds one.  The next piece looks once this one has its
         turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
-        one left idle for room, leaves the suite's pieces at once `uneven`.
+        one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
+        without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
+        turn for the suite.
         """
         with self.lock:
             self.waiting += 1
@@ -1153,6 +1155,7 @@ class _GateHold:
             while not self.taking.acquire(timeout=GATE_POLL):
                 if stopped():
                     return None
+            slot = None
             try:
                 fits = None    # the last look's answer, read once: whether the host has room
                 while not stopped():
@@ -1160,7 +1163,9 @@ class _GateHold:
                         # the last running sibling may have ended during the look
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
                         if idle and (looked or not cost or len(self.idle) == len(self.slots)):
-                            return self.idle.pop() if claim() else None
+                            if claim():
+                                slot = self.idle.pop()
+                            return slot
                         if looked is False:
                             self.uneven = True
                             self.queue.close()
@@ -1189,7 +1194,11 @@ class _GateHold:
                             self.lock.wait(GATE_POLL)
                 return None
             finally:
-                self.taking.release()
+                try:
+                    if slot is None:
+                        self.shed()
+                finally:
+                    self.taking.release()
         finally:
             with self.lock:
                 self.waiting -= 1
