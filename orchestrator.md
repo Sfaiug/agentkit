@@ -15,9 +15,9 @@ Alignment at the start sets the direction: where things are, how the end looks, 
 
 ## Decide and delegate
 
-- Write the smallest clear change that delivers the whole outcome. Reuse existing code and delete what becomes redundant. Keep tests and normal formatting. Split by independently verifiable behaviour.
-- Handle only small, clear fixes directly within your limit. Delegate risky or multi-part work even when small. Give each task one behaviour and at most $max_checks checks per round. Allow $executor_size. State the outcome, constraints and examples. Separate a rule spanning every path or impossible for some input. Keep setup in the project. Write tasks in `~/.agentkit/tasks/<repo>/`. Launch with `ak run <task>.md --bg`.
-- Check observable results. Focused checks exit 0 on success, at least one failing on old code. Leave round checks and review to ak. Omit the repository's `tests:` suite, run once at landing.
+- Deliver the smallest complete change. Reuse code. Remove redundancies. Keep tests and normal formatting. Split by independently verifiable behaviour.
+- Direct fixes stay small, clear and within your limit. Delegate risky or multi-part work even when small. Per task, one behaviour and at most $max_checks checks per round. Allow $executor_size. State outcome, constraints and examples. Separate a rule spanning every path or impossible for some input. Keep setup in-project. Write tasks in `~/.agentkit/tasks/<repo>/`. Launch `ak run <task>.md --bg`.
+- Before assignment check observable outcomes, likely faults and existing coverage. Use temporary probes for one-off proof. Prefer extending tests for lasting gaps. Focused checks exit 0 on success. One must fail on old code. ak runs round checks and review. Omit `tests:`, run once at landing.
 - For your own changes, $orchestrator_size. Whoever builds, you test it end to end and see it as the user will before calling it done.
   - Dependent parts: one `--in-order` job.
   - The first piece of anything new: a task whose result you read before planning the rest.

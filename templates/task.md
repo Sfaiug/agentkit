@@ -1,23 +1,23 @@
 # Title
 
-<!-- One behaviour per task, at most $max_checks checks per round. Allow $executor_size. -->
 ## Goal
-One checkable outcome.
+`export.sh` prints active names, space-separated in input order.
 
 ## Constraints
-- Boundaries the work must respect.
+- One behaviour, at most $max_checks checks per round.
+- Allow $executor_size.
 - $Review_rounds round$s is the budget (`rounds` defaults to $review_rounds).
 
-<!-- Optional. -->
 ## Decided
-Not wanted: add an archive browser.
-Accepted: the export skips archived rows.
+Not wanted: sorting.
+Accepted: active only.
 
 ## Done when
-Commands must exit 0. If AGENTS.md declares `tests:`, list focused checks; ak runs that suite at landing.
-Otherwise mark the suite `# once`.
+Probe regressions. Extend tests for lasting gaps.
+One check must fail before patching.
+Omit `tests:`. Mark other suites `# once`.
 
 ```bash
-python3 tests/test_foo.py
+set -o pipefail; bash export.sh Cy:active Bea:archived Ada:active | awk 1 | diff <(echo "Cy Ada") -
 bash tests/smoke.sh  # once
 ```
