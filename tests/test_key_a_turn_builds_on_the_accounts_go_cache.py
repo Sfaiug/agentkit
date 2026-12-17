@@ -6,21 +6,17 @@ about 40 runs open on a Go tree, their turns' cold builds asked for more CPU tha
 and every project's changes waited hours (15 Nov 2026).  Black-box: the program `AK_BIN` names
 runs from outside through tests/fixtures/akbin.py, with a scripted harness from fakeadapter.py
 whose `sh` step reads a file the account's cache holds through `$GOCACHE` and writes one beside
-it, with `Home` on a fresh tmpfs directory so a container's overlay root filesystem never refuses
-the turn's cache overlay while leaving `/tmp` and any checkout untouched; the class skips where
-bubblewrap cannot box one.
+it, with `Home` on a tmpfs of its own (`rerun_on_tmpfs()`); the class skips where bubblewrap
+cannot box one.
 """
 
-import os
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import Home, boxable
+from fixtures.akbin import Home, boxable, rerun_on_tmpfs
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a turn here")
@@ -47,14 +43,5 @@ class ATurnBuildsOnTheAccountsGoCache(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    # A turn's warm Go cache overlays onto its out dir, which the kernel refuses on another
-    # overlay (as a container's root filesystem is): mount a tmpfs on a fresh directory alone,
-    # with no checkout bind over it, so neither /tmp nor a checkout-local TMPDIR breaks the box.
-    if "AK_GO_CACHE_TMPFS" not in os.environ and boxable():
-        with tempfile.TemporaryDirectory(prefix="ak-go-cache-") as tmp:
-            mount = str(Path(tmp).resolve())
-            sys.exit(subprocess.call([
-                "bwrap", "--dev-bind", "/", "/", "--tmpfs", mount, "--setenv", "TMPDIR", mount,
-                "--setenv", "AK_GO_CACHE_TMPFS", "1", "--", sys.executable,
-                os.path.abspath(sys.argv[0]), *sys.argv[1:]]))
+    rerun_on_tmpfs()
     unittest.main()

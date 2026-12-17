@@ -1,6 +1,7 @@
 """A check's box keeps Go's build cache in its home, and names the account's to a command that
 moves HOME; a turn's box shows the account's beneath writes of its own, kept in its run until
-the box ends (tests/test_key_a_turn_builds_on_the_accounts_go_cache.py)."""
+the box ends (tests/test_key_a_turn_builds_on_the_accounts_go_cache.py). Each test's home is on
+a tmpfs of its own (`rerun_on_tmpfs()`)."""
 
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
+from fixtures.akbin import rerun_on_tmpfs  # noqa: E402
 from fixtures.sandbox import account_home  # noqa: E402
 from agentkit import box  # noqa: E402
 
@@ -21,7 +23,7 @@ HELD = "account\n"
 
 class GoCache(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-box-go-cache-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix="ak-test-box-go-cache-")
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         (self.home / "out").mkdir()
@@ -93,7 +95,7 @@ class GoCache(unittest.TestCase):
                              str(out)])
         self.assertEqual(result.returncode, 0, result.stderr)
         held, own = result.stdout.splitlines()
-        # On disk in the turn's run, never in memory, and gone with the box.
+        # In the turn's run, never in the box's memory, and gone with the box.
         self.assertEqual((held + "\n", Path(own).is_relative_to(out)), (HELD, True))
         self.assertEqual((sorted(path.name for path in cache.iterdir()),
                           list(self.home.rglob("own"))), (["held"], []))
@@ -139,4 +141,6 @@ class GoCache(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # In the checkout, as the box shows it, never in a TMPDIR it may hide (/dev/shm).
+    rerun_on_tmpfs(REPO)
     unittest.main()
