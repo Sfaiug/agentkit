@@ -1,12 +1,12 @@
 """tools/windows-machine.ps1 readies a Windows PC's WSL2 Debian for ak's server: its scripts under sh and bash, /etc
 and /sbin in a path with a space, PATH only stand-ins; its PowerShell under a `pwsh` on PATH, with a UTF-16LE wsl.exe."""
 
-import os, re, resource, shutil, signal, subprocess, sys, tempfile, unittest
+import os, re, resource, shlex, shutil, signal, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/windows-machine.ps1"
 PROVISION = re.search(r"\$provision = @'\n(.*?)\n'@", SCRIPT.read_text(), re.S).group(1)
-INSTALL = re.search(r"--exec bash -ls -- \$InstallUrl\" '(.*)'", SCRIPT.read_text()).group(1)
+INSTALL = re.search(r"\$cmd = '(.*)'", SCRIPT.read_text()).group(1)
 PWSH = shutil.which("pwsh")
 AK = "ak:x:1000:1000::/home/ak:/bin/bash\n"
 # Each logs its words; accounts are files in passwd/; chmod first makes /etc's $RACE, a directory if it
@@ -26,10 +26,10 @@ esac
 """
 # Its distros are `distros`' "NAME VERSION" lines; with none, its list fails as a new host's does.
 WSL = """#!{python}
-import os, sys
+import os, shlex, sys
 from pathlib import Path
 words, fake, env = sys.argv[1:], Path(os.environ["FAKE"]), os.environ.get
-with open(fake / "log", "a") as log: log.write(" ".join(words) + "\\n")
+with open(fake / "log", "a") as log: log.write(shlex.join(words) + "\\n")
 rows = [["NAME", "VERSION"]] + [row.split() for row in (fake / "distros").read_text().splitlines()]
 if words == ["--status"]: sys.exit(int(env("STATUS_RC", "0")))
 if words == ["-l", "-v"] and len(rows) == 1 and not env("LIST_EMPTY"): sys.exit(print("none") or 255)
@@ -132,8 +132,8 @@ class WindowsMachine(unittest.TestCase):
             ran, log, after = self.provision(files, **env)   # a new account is undone whole
             self.assertEqual((ran.returncode != 0, after, "useradd" in log, "userdel -r ak" in log), (failed, {**files, **other}, made, made), (env, ran.stderr))
         self.assertIn("run userdel -r ak", self.provision(FAIL_CHMOD="sudoers.d", USERDEL_RC="1")[0].stderr)
-        bash, got = (shutil.which("bash"), "--noprofile", "-ls", "--", "https://acme.example/install"), "curl -fsSL https://acme.example/install\n"
-        self.assertEqual([(ran.returncode, log) for ran, log, _ in (self.provision(script=INSTALL, words=bash, **env) for env in ({}, {"CURL_RC": "22"}))],
+        bash, got = (shutil.which("bash"), "--noprofile", "-lc", INSTALL, "_", "https://acme.example/install"), "curl -fsSL https://acme.example/install\n"
+        self.assertEqual([(ran.returncode, log) for ran, log, _ in (self.provision(script="", words=bash, **env) for env in ({}, {"CURL_RC": "22"}))],
                          [(0, got + "installed\n"), (22, got)])
 
     def ps(self, code, distros="", fsize=-1, **env):
@@ -168,8 +168,9 @@ class WindowsMachine(unittest.TestCase):
         create = HELP + ["--help"] + CREATE
         made = create + provision_calls()
         debian = LIST + ["--set-default-version 2", "--install -d Debian --no-launch", "-l -v"] + provision_calls("Debian")
-        # Windows PowerShell's process writer would start Install-AkInWsl's script with this BOM; the caller keeps its encoding and input.
-        install = "[Console]::InputEncoding = [Text.Encoding]::UTF8; $a = [Console]::ReadLine(); try { Install-AkInWsl } finally { [Console]::InputEncoding.GetPreamble().Length; $a; [Console]::ReadLine() }"
+        # Windows PowerShell's process writer would start a piped script with this BOM; the caller keeps its encoding and input.
+        bom = lambda call: f"[Console]::InputEncoding = [Text.Encoding]::UTF8; $a = [Console]::ReadLine(); try {{ {call} }} finally {{ [Console]::InputEncoding.GetPreamble().Length; $a; [Console]::ReadLine() }}"
+        install = bom("Invoke-Wsl '--install --no-distribution' 'x'")
         for code, distros, env, code_said, calls, stdin in (
                 ("Ensure-WslDistro", "", {"STATUS_RC": "1"}, (0, "reboot-needed"), ["--status", "--install --no-distribution"], None),
                 ("Ensure-WslDistro", "", {}, (0, "ready"), made, PROVISION.encode()),
@@ -186,8 +187,9 @@ class WindowsMachine(unittest.TestCase):
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": "1"}, (1, "`wsl --set-version ak 2`"), create, None),
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": ""}, (1, "registered no ak"), create, None),
                 ("Ensure-WslDistro", "ak 2\n", {"TERMINATE_RC": "1"}, (1, "--terminate ak exited 1"), LIST + provision_calls(), None),
-                (install, "", {}, (0, "3\nacme\nacme-dev\n"), ["-d ak -u ak --exec bash -ls -- https://agorsy.com/install"], b'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'),
-                (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None)):
+                (bom("Ensure-WslDistro"), "ak 2\n", {}, (0, "3\nacme\nacme-dev\n"), LIST + provision_calls(), PROVISION.encode()),
+                (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None),
+                ("Install-AkInWsl", "", {}, (0, ""), [f"-d ak -u ak --exec bash -lc {shlex.quote(INSTALL)} _ https://agorsy.com/install"], b"acme\nacme-dev\n")):
             ran, log = self.ps(code, distros, **env)
             self.assertEqual((ran.returncode, code_said[1] in ran.stdout, log, stdin and (self.tmp / "stdin").read_bytes()),
                              (code_said[0], True, calls, stdin), ran.stdout)

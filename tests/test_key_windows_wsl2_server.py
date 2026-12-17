@@ -3,13 +3,13 @@ words as one Base64 word, which a python3 line with no space, double quote or ba
 5.1's Legacy quoting, which drops "" and strips embedded double quotes, passes both whole.  That line and the Linux
 installer's call run here always; install.ps1 and its shim under a `pwsh` on PATH, with a stand-in wsl.exe."""
 
-import base64, json, os, pty, re, shutil, subprocess, sys, tempfile, time, unittest
+import base64, json, os, pty, re, shlex, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "install.ps1"
 LINE = re.search(r'--exec python3 -c "([^"]*)" \$b64', SCRIPT.read_text()).group(1)
-INSTALL = re.search(r"--exec bash -ls -- \$InstallUrl\" '(.*)'", (ROOT / "tools/windows-machine.ps1").read_text()).group(1)
+INSTALL = re.search(r"\$cmd = '(.*)'", (ROOT / "tools/windows-machine.ps1").read_text()).group(1)
 PWSH = shutil.which("pwsh")
 WORDS = ([], [""], ["run", "", 'fix "menu"', ""])
 AK = "#!{python}\nimport json, sys\nprint(json.dumps(sys.argv[1:]), flush=True)\nsys.exit(7)\n"
@@ -18,9 +18,9 @@ CURL = "#!/bin/sh\necho 'echo \"$@\"'\n"
 # Logs its words; runs python3 as ak, whose home is linux/; has ak and Debian on WSL 2; --status exits $STATUS_RC; the distros
 # running are $RUNNING's, and with none its list fails.
 WSL = """#!{python}
-import os, sys
+import os, shlex, sys
 w, env = sys.argv[1:], os.environ.get
-with open(env("FAKE") + "/log", "a") as log: log.write(" ".join(w) + "\\n")
+with open(env("FAKE") + "/log", "a") as log: log.write(shlex.join(w) + "\\n")
 if w[:6] == ["-d", "ak", "-u", "ak", "--exec", "python3"]: os.execve(sys.executable, ["python3", *w[6:]], {{**os.environ, "HOME": env("FAKE") + "/linux"}})
 if "--exec" in w: sys.stdin.buffer.read()
 if w == ["-l", "-v"]: sys.stdout.buffer.write("* Debian  Running  2\\r\\n  ak  Stopped  2\\r\\n".encode("utf-16-le"))
@@ -53,7 +53,7 @@ class WindowsWsl2Server(unittest.TestCase):
             self.assertEqual((ran.returncode, json.loads(ran.stdout)), (7, words), ran.stderr)
 
     def test_wsl_runs_the_linux_installer_as_a_server(self):
-        ran = subprocess.run(["bash", "-s", "--", "https://acme.example/install"], input=INSTALL, capture_output=True, text=True, env=self.env())
+        ran = subprocess.run(["bash", "-c", INSTALL, "_", "https://acme.example/install"], capture_output=True, text=True, env=self.env())
         self.assertEqual((ran.returncode, ran.stdout), (0, "--server\n"), ran.stderr)
 
     def ps(self, code, cwd=None, **env):
@@ -103,7 +103,7 @@ class WindowsWsl2Server(unittest.TestCase):
         self.assertEqual((ran.returncode, sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file()), (self.tmp / "my home").exists()),
                          (0, [".agentkit/ak.ps1", ".local/bin/ak.cmd", ".wslconfig"], False), ran.stderr)
         self.assertEqual(log, ["--status", "-l -v", "-d ak -u root --exec sh -e -s -- ak d", "--terminate ak", "-l --running -q",
-                               "keep ak", "-d ak -u ak --exec bash -ls -- https://agorsy.com/install"])
+                               "keep ak", f"-d ak -u ak --exec bash -lc {shlex.quote(INSTALL)} _ https://agorsy.com/install"])
         self.assertEqual(((home / ".wslconfig").read_text().splitlines()[:2], "`wsl --shutdown` applies" in ran.stdout),
                          (["[wsl2]", "memory=16GB"], True))
         self.assertEqual((home / ".local/bin/ak.cmd").read_bytes(),
