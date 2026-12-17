@@ -69,7 +69,7 @@ def stop_fact(session, payload, at, held=False, sub=False):
     on a harness that is nudged instead (`watch.stop_enforced`) and on StopFailure.  Its kind is
     `held` for a stop sent back and `background` for one waiting on work in flight; beside it,
     `holds` lists the type of each task still in flight, shells and monitors too (`held_work`) --
-    empty when the payload listed none, so `carried` clears earlier work and omits the key on
+    empty when the payload listed none, so `merge` clears earlier work and omits the key on
     disk.  A parent StopFailure keeps its `failure_fields`; a successful Stop or sub-agent leaves
     `text` empty and adds no `error`.  A child StopFailure marks itself `child` (`True` when it
     carries no work, `"work"` when it lists tasks) so `config.record_hook_fact` tells blank child
@@ -95,15 +95,57 @@ def held_work(fact):
     return [str(task) for task in holds] if isinstance(holds, list) else []
 
 
-def carried(standing, fact):
-    """`fact`, holding the background work the fact `standing` names unless `fact` replaces it
-    (a Stop, or a fact carrying its own `holds` list, even empty): a prompt, a compaction or a
-    StopFailure with no job list ends none of it.  An empty `holds` is omitted on disk.  A new
-    harness's first fact finds none standing (`orch.resume` moves the last one aside)."""
-    if "holds" in fact or fact.get("event") == "Stop":
-        return {k: v for k, v in fact.items() if k != "holds" or v}
-    work = held_work(standing)
-    return {**fact, "holds": work} if work else fact
+def _holds_at(standing):
+    """Before holds_at, only a Stop or a parent failure waiting on background work proves
+    when the list was heard. Even a failure with holds could have inherited them."""
+    if "holds_at" in standing or standing.get("child") is not None:
+        return standing.get("holds_at")
+    event = standing.get("event")
+    if event == "Stop" or (event == "StopFailure" and standing.get("kind") == "background"):
+        return standing.get("at")
+
+
+def merge(standing, fact, keep):
+    """Keep the newest event and the newest parent list independently, or return None to
+    leave the record alone. Even an empty list keeps its time so late work cannot reappear."""
+    child = fact.get("child")
+    sc = standing.get("child")
+    if child is True and standing and sc is None:
+        return
+    # A blank child yields to the parent, but work it inherited still has its own time.
+    parent_over_blank = child is None and (sc is True or type(sc) in (int, float))
+    at = sc if parent_over_blank else standing.get("at")
+    late = type(at) in (int, float) and at > fact["at"]
+
+    event = fact.get("event")
+    listed = event in ("Stop", "StopFailure") and isinstance(fact.get("holds"), list)
+    holds_at = _holds_at(standing)
+    if late:
+        if child is not None or sc is not None or not listed:
+            return
+        if type(holds_at) in (int, float) and holds_at >= fact["at"]:
+            return
+    if keep({} if parent_over_blank else standing):
+        return
+
+    written = dict(standing if late else fact)
+    if listed or event == "Stop":
+        work = held_work(fact)
+        if child is None:
+            holds_at = fact["at"]
+    else:
+        work = held_work(standing)
+    if work:
+        written["holds"] = work
+    else:
+        written.pop("holds", None)
+    if holds_at is not None:
+        written["holds_at"] = holds_at
+    if child is True and "holds" not in fact and sc not in (None, True):
+        work_at = standing.get("at") if sc == "work" else sc
+        if type(work_at) in (int, float):
+            written["child"] = work_at
+    return written
 
 
 def state(harness, fact):

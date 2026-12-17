@@ -60,7 +60,9 @@ class NudgedStopHoldsBackgroundWork(unittest.TestCase):
         later = {"session": "acme", "event": "UserPromptSubmit", "kind": "",
                  "text": "go on with acme", "at": time.time() + 3600}
         self.home.write(".agentkit/state/hook-acme.json", later)
-        self.assertEqual(self.stop("seat-state.sh", SUBAGENT), later)
+        fact = self.stop("seat-state.sh", SUBAGENT)
+        self.assertLess(fact.pop("holds_at"), later["at"])
+        self.assertEqual(fact, dict(later, holds=["subagent"]))
 
     def test_a_claude_stop_is_written_by_the_stop_hook_alone(self):
         self.seat("opus")

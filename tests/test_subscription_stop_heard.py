@@ -132,7 +132,10 @@ class SubscriptionStopHeard(unittest.TestCase):
                     self.assertEqual((kept["event"], kept["kind"], kept["at"]),
                                      ("UserPromptSubmit", "", 2002.0))
                     self.assertGreaterEqual(self.state_json("heard", seat), 2002.0)
-                    self.assertEqual(self.cut_off(seat), ("turn", watch.MIDTURN_LINE))
+                    line = watch.MIDTURN_LINE
+                    if tasks:
+                        line += " " + watch.HELD_LINE.format("subagent")
+                    self.assertEqual(self.cut_off(seat), ("turn", line))
 
                     again = self.fire_stop(order, payload, seat,
                                            env={"PYTHONPATH": self.pypath, "CLOCK": "2003.0"})
@@ -143,10 +146,7 @@ class SubscriptionStopHeard(unittest.TestCase):
                                      ("Stop", kind, ["subagent"] if tasks else None))
                     self.assertGreater(ended["at"], kept["at"])
                     self.assertGreaterEqual(ended["at"], 2003.0)
-                    expected_cut = (
-                        ("turn", watch.MIDTURN_LINE) if owed else
-                        ("turn", f"{watch.MIDTURN_LINE} {watch.HELD_LINE.format('subagent')}")
-                        if tasks else (None, None))
+                    expected_cut = ("turn", line) if owed or tasks else (None, None)
                     self.assertEqual(self.cut_off(seat), expected_cut)
 
     def test_stop_publishes_only_after_decision_with_pre_decision_timestamp(self):
