@@ -2,7 +2,8 @@
 
 <!-- One behaviour per task, at most $max_checks checks per round. Allow $executor_size. -->
 ## Goal
-One checkable outcome.
+One checkable outcome. For example, the existing export.sh takes name:status
+arguments and should print only active names, space-separated and in input order.
 
 ## Constraints
 - Boundaries the work must respect.
@@ -14,10 +15,13 @@ Not wanted: add an archive browser.
 Accepted: the export skips archived rows.
 
 ## Done when
-Commands must exit 0. If AGENTS.md declares `tests:`, list focused checks; ak runs that suite at landing.
-Otherwise mark the suite `# once`.
+Start with what existing checks cover and which mistakes would still pass.
+Use a temporary probe for one-off evidence. Prefer extending existing tests
+when a lasting gap remains. A new test is welcome when needed.
+Focused checks exit 0 on success. At least one must fail on the old behaviour.
+Omit the suite declared by `tests:` in AGENTS.md. Otherwise mark it `# once`.
 
 ```bash
-python3 tests/test_foo.py
+out=$(bash export.sh Ada:active Bea:archived Cy:active) && test "$out" = "Ada Cy"
 bash tests/smoke.sh  # once
 ```
