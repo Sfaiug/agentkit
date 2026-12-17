@@ -20,7 +20,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from . import config, cores, gitcall, handback, helper, history, host, machines, orch, stuck
+from . import config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import suite_times, terminal, transitions, turns
 from . import update
 from . import waiter
@@ -86,10 +86,23 @@ def slot_order(state):
             state.get("run_id") or "")
 
 
-def _slot_seat(state):
-    seat = state.get("launched_session") or ""
-    # A run launched from no seat must not share a turn with a seat named after that run.
-    return (*slot_order(state)[:3], seat, "" if seat else state.get("run_id") or "")
+def _slot_sessions(waiting):
+    # A rename may flatten the next alias while we read the first. Check the endpoints
+    # afresh even if every launch name originally pointed to itself.
+    current = {name: name for state in waiting if (name := transitions.launched_name(state))}
+    for step in range(config.RENAME_HOPS + 1):
+        resolved = {}
+        with look.aside(), look.one_look():
+            for name in dict.fromkeys(current.values()):
+                try:
+                    resolved[name] = config.resolve_session(name)
+                except (config.Error, OSError):
+                    resolved[name] = None
+        updated = {old: resolved[name] or old for old, name in current.items()}
+        if step and updated == current:
+            break
+        current = updated
+    return current
 
 
 # Memory is what admission guards, and the CPU only once the runs building stand still for it
@@ -191,28 +204,31 @@ def slot_counts(state, *, remember=False):
             running += 1
         elif place == "waiting":
             waiting.append(other)
-    previous, batches = slot_queue()[5], {}
+    sessions = _slot_sessions(waiting)
+    # A pending run carries its batch's turns through a rename, within its priority only.
+    previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
+                for run_id in pending}
+    batches, counts, floor = {}, {}, {}
     for other in waiting:
-        batches.setdefault(_slot_seat(other), []).append(other.get("run_id") or "")
-    turns, floor = {}, {}
-    for seat, pending in batches.items():
-        count, before = previous.get(seat, (0, []))
-        if set(pending).intersection(before):
-            turns[seat] = (count, pending)
-            floor[seat[:3]] = max(count, floor.get(seat[:3], 0))
+        order = slot_order(other)
+        priority, run_id = order[:3], order[-1]
+        name = sessions.get(transitions.launched_name(other), "")
+        # A seatless run has its own turn even if a seat shares its run id.
+        seat = (*priority, name, "" if name else run_id)
+        batches.setdefault(seat, []).append(order[3:])
+        if (count := previous.get((priority, run_id))) is not None:
+            counts[seat] = max(count, counts.get(seat, 0))
+            floor[priority] = max(count, floor.get(priority, 0))
     # A new batch joins the back of its priority's round, level with the seat served most. From
     # 0, or level with the least, it went ahead of every seat still working down an older batch:
     # one whose backlog outlived the other seats' batches got no slot for four days while they
     # took about 300.
-    for seat, pending in batches.items():
-        turns.setdefault(seat, (floor.get(seat[:3], 0), pending))
-    seats, orders = {seat: turn[0] for seat, turn in turns.items()}, []
-    for other in sorted(waiting, key=slot_order):
-        order = slot_order(other)
-        seat = _slot_seat(other)
-        rank = seats.get(seat, 0)
-        seats[seat] = rank + 1
-        orders.append((*order[:3], rank, *order[3:]))
+    turns, orders = {}, []
+    for seat, batch in batches.items():
+        count = counts.get(seat, floor.get(seat[:3], 0))
+        turns[seat] = (count, [run_id for _, run_id in batch])
+        for rank, arrival in enumerate(sorted(batch), count):
+            orders.append((*seat[:3], rank, *arrival))
     queue = [order[-1] for order in sorted(orders)]
     ahead = queue.index(state.get("run_id") or "")
     if remember:
@@ -253,23 +269,23 @@ def _save_queue(running, queue, let_in=None, turns=None):
     waits, saved = first_in_line(now), slot_queue()
     took = saved[4]
     turns = saved[5] if turns is None else turns
-    # Only admissions consume turns, and only while that seat's batch still has waiters.
-    if let_in:
-        seat = _slot_seat(let_in)
-        count, pending = turns.get(seat, (0, []))
-        turns[seat] = (count + 1, pending)
     # A stall's wait is no pace: counted, each one let in would raise the next one's bar.
     if waits and let_in and let_in.get("run_id") == waits[0] and not let_in.get("slot_stall"):
         took = [*took, now - waits[1]][-20:]
     since = waits[1] if waits and queue[:1] == [waits[0]] else now
     remaining = set(queue)
-    turns = {seat: (count, [run_id for run_id in pending if run_id in remaining])
-             for seat, (count, pending) in turns.items()}
+    batches = []
+    for seat, (count, pending) in turns.items():
+        # Charge the batch we ranked even if the seat changed names before the grant.
+        if let_in and let_in.get("run_id") in pending:
+            count += 1
+        pending = [run_id for run_id in pending if run_id in remaining]
+        if pending:
+            batches.append([*seat, count, pending])
     temp = path.with_name(".slots.queue.tmp")
     temp.write_text(json.dumps({"at": now, "running": running, "queue": queue, "since": since,
                                 "took": took, "last_in": now if let_in else saved[6],
-                                "turns": [[*seat, count, pending]
-                                          for seat, (count, pending) in turns.items() if pending]}))
+                                "turns": batches}))
     temp.replace(path)
 
 
