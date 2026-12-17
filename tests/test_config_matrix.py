@@ -157,6 +157,10 @@ class Screen:
                           "LC_ALL": "C.UTF-8", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
                           "MATRIX_REPO": str(REPO), "MATRIX_SESSION": session or "",
                           "MATRIX_WORKERS": json.dumps(list(workers)), **(env or {})})
+        io_encoding = child_env.get("PYTHONIOENCODING", "").split(":")[0]
+        with mock.patch.dict(os.environ, child_env, clear=True), \
+                mock.patch.object(sys, "stdout", mock.Mock(encoding=io_encoding)):
+            self.header = "agentkit ·" if terminal.utf8() else "agentkit -"
         self.proc = subprocess.Popen([sys.executable, "-c", FADELESS + child], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=child_env,
                                      start_new_session=True)
@@ -223,7 +227,7 @@ class Screen:
                 lines.lit = next(((number, (terminal.ANSI.sub("", found[1]).split() or [""])[-1])
                                   for number, line in enumerate(raw)
                                   for found in [SELECTED.search(line)] if found), None)
-                if lines and lines[0].startswith(("agentkit ·", "agentkit -")):    # a narrow one sheds `config`
+                if lines and lines[0].startswith(self.header):    # a narrow one sheds `config`
                     return lines if where is None or where(lines) else None
             return None
         return self.until(ready, "the config screen")
