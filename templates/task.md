@@ -10,14 +10,14 @@
 
 ## Decided
 Not wanted: sorting.
-Accepted: skip archived rows.
+Accepted: active only.
 
 ## Done when
-Probe likely mistakes. Extend tests for lasting gaps.
+Probe regressions. Extend tests for lasting gaps.
 One check must fail before patching.
 Omit `tests:`. Mark other suites `# once`.
 
 ```bash
-set -o pipefail && bash export.sh Cy:active Bea:archived Ada:active | diff <(echo "Cy Ada") -
+set -o pipefail; bash export.sh Cy:active Bea:archived Ada:active | awk 1 | diff <(echo "Cy Ada") -
 bash tests/smoke.sh  # once
 ```

@@ -21,6 +21,8 @@ class TaskScope(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for output, passes in (
                 ('echo "${1%:*}" "${3%:*}"', True),
+                ('printf "%s %s" "${1%:*}" "${3%:*}"', True),
+                ('echo "${1%:*}" "${3%:*}"; echo "${2%:*}"', False),
                 ('echo "${1%:*}" "${2%:*}" "${3%:*}"', False),
                 ('echo "${1%:*}"', False),
                 ('echo "${3%:*}" "${1%:*}"', False),
