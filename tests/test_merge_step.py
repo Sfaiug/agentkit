@@ -173,6 +173,24 @@ class MergeStep(unittest.TestCase):
     def log_text(self, run_dir):
         return (run_dir / "log.txt").read_text()
 
+    def test_linked_merge_in_a_utf8_repo_under_the_c_locale(self):
+        _, owner, wt = make_repos(self.root)
+        conflict(owner, wt)
+        repo = wt.rename(self.root / os.fsdecode(b"acme-\xc3\xa9"))
+        run.git(repo, "fetch", "origin")
+        linked = self.root / "linked"
+        run.git(repo, "worktree", "add", "--detach", str(linked), "HEAD")
+        self.assertEqual(run.git_out(linked, "merge", "origin/main")[0], 1)
+        run.git(linked, "rev-parse", "--verify", "MERGE_HEAD")
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        subprocess.run([sys.executable, "-B", "-c", """
+import sys
+from agentkit import gitcall
+assert sys.getfilesystemencoding() == "ascii"
+assert gitcall.in_progress(sys.argv[1], "merge")
+assert not gitcall.in_progress(sys.argv[2], "merge")
+""", linked, repo], cwd=REPO, env=env, check=True)
+
     def test_a_conflict_round_does_not_consume_the_budget(self):
         # a run that passed at 2 of 2 -- the round budget is spent by the task's own
         # rounds -- meets a conflicted rebase at the merge: the conflict round runs

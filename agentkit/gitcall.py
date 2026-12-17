@@ -325,10 +325,8 @@ STOPS = {"rebase": ("rebase-merge", "rebase-apply"), "merge": ("MERGE_HEAD",),
 
 
 def in_progress(wt, *hows):
-    """Is a `git <how>` of `hows` still sitting in the worktree, unfinished? Its own git directory's
-    name is kept byte for byte: split into lines or trimmed, a newline or a trailing space in it
-    would hide the state."""
-    own = Path(git_bytes(wt, "rev-parse", "--absolute-git-dir").removesuffix("\n"))
+    """Is a `git <how>` of `hows` still sitting in the worktree, unfinished?"""
+    own = _git_dir(wt, "--absolute-git-dir")
     return any((own / name).exists() for how in hows for name in STOPS[how])
 
 
@@ -1226,7 +1224,7 @@ def add_worktree(repo, path, *args, mark=None):
         code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args)
         if code == 0:
             if mark:
-                (Path(git(path, "rev-parse", "--absolute-git-dir")) / mark).write_text(
+                (_git_dir(path, "--absolute-git-dir") / mark).write_text(
                     json.dumps(run_record.process_owner()))
             code, out = git_out(repo, "worktree", "unlock", str(path))
     return code, out
@@ -1416,6 +1414,10 @@ def git_bytes(repo, *args, env=None):
     """git's output with every byte kept (surrogateescape), names included: a carriage return or
     a byte that is not UTF-8 stays itself, and handed back to git names the same file.  `env`
     changes git's environment as in `tool_run`."""
+    return _git_stdout(repo, *args, env=env).decode("utf-8", "surrogateescape")
+
+
+def _git_stdout(repo, *args, env=None):
     try:
         proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
                               stdin=subprocess.DEVNULL, timeout=local_cap(),
@@ -1426,15 +1428,18 @@ def git_bytes(repo, *args, env=None):
     if proc.returncode:
         raise config.Error(f"git {' '.join(args[:2])} failed in {repo}: "
                            f"{proc.stderr.decode(errors='replace').strip()}")
-    return proc.stdout.decode("utf-8", "surrogateescape")
+    return proc.stdout
+
+
+def _git_dir(repo, *args, env=None):
+    # Only Git's final LF is framing. The path itself uses the filesystem encoding.
+    named = _git_stdout(repo, "rev-parse", *args, env=env)
+    return Path(os.fsdecode(named.removesuffix(b"\n")))
 
 
 def common_dir(repo, env=None):
-    """The absolute git directory the checkout at `repo` shares with its linked worktrees, its
-    bytes named as the filesystem names them: a text read turns a carriage return into a newline,
-    and UTF-8 is not every filesystem encoding."""
-    named = git_bytes(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
-    return Path(os.fsdecode(named.removesuffix("\n").encode("utf-8", "surrogateescape")))
+    """The absolute git directory the checkout at `repo` shares with its linked worktrees."""
+    return _git_dir(repo, "--path-format=absolute", "--git-common-dir", env=env)
 
 
 def patch_args(command, *args):
