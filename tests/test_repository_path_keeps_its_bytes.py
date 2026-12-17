@@ -46,6 +46,66 @@ class RepositoryPathBytes(unittest.TestCase):
                 self.assertEqual(gitcall.main_checkout(linked), repo)
                 self.assertEqual(gitcall.repository_id(linked), gitcall.repository_id(repo))
 
+    def test_reviewer_gets_a_private_checkout(self):
+        out = self.root / "round" / "reviewer"
+        for name in (*NAMES, b"acme\n"):
+            repo, linked = self.repository(name)
+            (repo / ".git/info/exclude").write_bytes(b"ignored\n")
+            for wt in (repo, linked):
+                with self.subTest(wt=wt):
+                    (wt / "item").write_bytes(b"staged\n")
+                    gitcall.git(wt, "add", "item")
+                    with gitcall.reviewer_checkout(wt, out, self.fail) as review:
+                        self.assertEqual(review, out.parent / "review-checkout")
+                        self.assertEqual(gitcall.git(review, "show", ":item"), "staged")
+                        self.assertEqual((review / ".git/info/exclude").read_bytes(), b"ignored\n")
+
+    def test_review_borrows_objects_through_the_source_checkout(self):
+        out = self.root / "round" / "reviewer"
+        for number, alternate in enumerate((None, b"../store\n", b'"../store"\n')):
+            with self.subTest(alternate=alternate):
+                repo, _ = self.repository(b'acme%d"\\\xff\n' % number)
+                objects = repo / ".git/objects"
+                store = objects.rename(repo / ".git/store")
+                if alternate is None:
+                    objects.symlink_to(store)
+                else:
+                    (objects / "info").mkdir(parents=True)
+                    (objects / "info/alternates").write_bytes(alternate)
+                with gitcall.reviewer_checkout(repo, out, self.fail) as review:
+                    self.assertNotEqual(review, repo)
+                    self.assertEqual(gitcall.git(review, "show", "-s", "--format=%s"), "initial")
+
+    def test_review_with_a_link_to_a_git_directory_outside_the_checkout(self):
+        repo, _ = self.repository(b"acme\n")
+        git_dir = (repo / ".git").rename(self.root / "store")
+        (repo / ".git").symlink_to(git_dir)
+        with gitcall.reviewer_checkout(repo, self.root / "reviewer", self.fail) as review:
+            self.assertNotEqual(review, repo)
+            self.assertEqual(gitcall.git(review, "show", "-s", "--format=%s"), "initial")
+
+    def test_review_keeps_the_index_at_gits_alternate_depth_limit(self):
+        pool, _ = self.repository(b"pool-\xff")
+        repo = pool
+        for level in range(6):
+            target = self.root / (f"acme-{level}" if level < 5 else "acme\n")
+            gitcall.git(repo, "clone", "-q", "--shared", str(repo), str(target))
+            repo = target
+
+        for borrowed in ("tree", "blob"):
+            with self.subTest(borrowed=borrowed):
+                (pool / "item").write_text(borrowed)
+                gitcall.git(pool, "add", "item")
+                if borrowed == "tree":
+                    gitcall.git(pool, "write-tree")
+                (repo / "item").write_text(borrowed)
+                gitcall.git(repo, "add", "item")
+                (repo / "item").write_text("unstaged")
+                with gitcall.reviewer_checkout(repo, self.root / "reviewer", self.fail) as review:
+                    self.assertNotEqual(review, repo)
+                    self.assertEqual(gitcall.git(review, "show", ":item"), borrowed)
+                    self.assertEqual((review / "item").read_text(), "unstaged")
+
     def test_a_run_s_checkout_is_made(self):
         for number, name in enumerate(NAMES):
             with self.subTest(name=name):

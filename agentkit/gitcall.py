@@ -622,8 +622,8 @@ def writable_review_dirs(path, log):
 def reviewer_checkout(wt, out_dir, log):
     """Keep the reviewer's files and refs apart from the suite running in the task checkout."""
     wt = Path(wt).resolve()
-    root = git(wt, "rev-parse", "--show-toplevel", check=False)
-    if not root or Path(root).resolve() != wt:
+    # Only the root is inside a worktree with no directories to climb.
+    if git(wt, "rev-parse", "--is-inside-work-tree", "--show-cdup", check=False) != "true":
         # Role-only callers can use a plain workspace inside some other repository.
         yield wt
         return
@@ -689,10 +689,9 @@ def reviewer_checkout(wt, out_dir, log):
             value = git(wt, "config", "--get", key, check=False)
             if value:
                 git(checkout, "config", key, value)
-        exclude = Path(git(wt, "rev-parse", "--git-path", "info/exclude"))
-        if not exclude.is_absolute():
-            exclude = wt / exclude
+        exclude = common_dir(wt) / "info/exclude"
         if exclude.is_file():
+            (checkout / ".git/info").mkdir(exist_ok=True)
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
         with reviewer_changes(checkout, out_dir, log):
             yield checkout
@@ -867,7 +866,23 @@ def clone_borrowing(source, target, *how):
     """A clone of the checkout `source` borrowing its objects, for one check. It says which repository
     it is, as nothing else about it does: under names of their own, 169 clones each sent one machine
     the whole history until its memory was full (2 Nov 2026), and measured their suites afresh."""
-    git(source, "clone", "--quiet", "--shared", *how, str(source), str(target))
+    objects = common_dir(source) / "objects"
+    args = (*how, str(source), str(target))
+    # --shared can write either path unquoted and adds a level of nesting.
+    if "\n" in str(source) or "\n" in str(objects) or (objects / "info/alternates").is_file():
+        with tempfile.TemporaryDirectory() as template:
+            alternate = Path(template) / "objects/info/alternates"
+            alternate.parent.mkdir(parents=True)
+            # List Git's resolved alternates first to keep them at their original depth.
+            counts = git_bytes(source, "count-objects", "-v").encode("utf-8", "surrogateescape")
+            borrowed = b"".join(line.removeprefix(b"alternate: ")
+                                for line in counts.splitlines(keepends=True)
+                                if line.startswith(b"alternate: "))
+            quoted = b"".join(b"\\%03o" % byte for byte in os.fsencode(objects))
+            alternate.write_bytes(borrowed + b'"' + quoted + b'"\n')
+            git(source, "clone", "--quiet", "--no-local", "--template", template, *args)
+    else:
+        git(source, "clone", "--quiet", "--shared", *args)
     key, suite = repository_ids(source)
     git(target, "config", "ak.repository", key)
     if suite != key:
