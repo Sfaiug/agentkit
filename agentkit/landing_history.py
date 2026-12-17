@@ -120,6 +120,8 @@ def _record_maintenance(db, payload, row, stack, head, started, finished, after,
             added = True
     if db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
                   (payload, *args)).rowcount:
+        # SQLITE_FULL while building the optional index can roll back the whole transaction.
+        db.commit()
         db.execute(_REPLAY_INDEX)
     elif added:
         db.rollback()
@@ -200,6 +202,19 @@ def _suite(line, repository, command, since, until):
         return hashlib.sha256(command.encode()).hexdigest()
 
 
+# Decode text only when needed. Unreadable older rows must leave newer evidence intact,
+# and spend must work with any text_factory. The known text gives SQLite's encoding.
+_EVIDENCE = (
+    "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
+    "CASE WHEN typeof(finished_at) IN ('integer', 'real') THEN finished_at END, "
+    "rowid, CAST('a' AS BLOB), "
+    "CASE typeof(after_check) WHEN 'integer' THEN after_check END, "
+    "CASE typeof(through_check) WHEN 'integer' THEN through_check END, "
+    "CASE typeof(tree_sha) WHEN 'text' THEN CAST(tree_sha AS BLOB) END, "
+    "CASE typeof(head_sha) WHEN 'text' THEN CAST(head_sha AS BLOB) END, "
+    "CASE typeof(maintenance) WHEN 'text' THEN CAST(maintenance AS BLOB) END")
+
+
 def spend(db, line, repository, command, since, until):
     """{path: (blob, [(decision rowid, tree_sha, seconds, total, pieces), ...])} of each file timed
     with one blob on at least two trees in a row by the latest passing full checks of `line` that
@@ -212,30 +227,15 @@ def spend(db, line, repository, command, since, until):
             return {}
         with closing(db.cursor()) as cursor:
             cursor.row_factory = None
-            # No text reaches the caller's text_factory: numbers come as numbers or NULL, and text
-            # as the bytes SQLite holds, in the encoding each row's BLOB of known text shows.
             rows = cursor.execute(
-                "SELECT CAST('a' AS BLOB), rowid, finished_at, "
-                "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
-                "CASE typeof(after_check) WHEN 'integer' THEN after_check END, "
-                "CASE typeof(through_check) WHEN 'integer' THEN through_check END, "
-                "CASE typeof(tree_sha) WHEN 'text' THEN CAST(tree_sha AS BLOB) END, "
-                "CASE typeof(head_sha) WHEN 'text' THEN CAST(head_sha AS BLOB) END, "
-                "CASE typeof(maintenance) WHEN 'text' THEN CAST(maintenance AS BLOB) END "
+                f"SELECT {_EVIDENCE} "
                 "FROM landing_decisions WHERE line=? AND decision='check' AND outcome='pass' "
                 "AND finished_at>=? AND finished_at<? ORDER BY finished_at DESC, rowid DESC LIMIT ?",
                 (line, since, until, batch_replay.LIMIT)).fetchall()
     # Also a bound too large for SQLite, no table, or no column for a report yet.
     except (OverflowError, UnicodeEncodeError, sqlite3.Error):
         return {}
-    return _streak(_stored(rows), repository, suite)
-
-
-def _stored(rows):
-    for probe, rowid, finished, started, after, through, tree, head, raw in rows:
-        encoding = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}[probe]
-        yield (rowid, started, finished, after, through, _text(tree, encoding), _text(head, encoding),
-               raw, encoding)
+    return _streak(rows, repository, suite)
 
 
 def closed_spend(db, line, repository, command, until, member):
@@ -244,9 +244,8 @@ def closed_spend(db, line, repository, command, until, member):
         if not (suite := _suite(line, repository, command, 0, until)):
             return {}
         with closing(db.execute(
-                "SELECT decision, outcome, members, batch_size, rowid, started_at, finished_at, "
-                "after_check, through_check, tree_sha, head_sha, "
-                "CASE typeof(maintenance) WHEN 'text' THEN CAST(maintenance AS BLOB) END "
+                "SELECT decision, outcome='pass', CAST(members AS BLOB), "
+                f"CASE typeof(batch_size) WHEN 'integer' THEN batch_size END, {_EVIDENCE} "
                 "FROM landing_decisions INDEXED BY ak_landing_batch_replay "
                 f"WHERE line=? AND {REPLAY} ORDER BY rowid DESC LIMIT ?",
                 (line, batch_replay.LIMIT))) as rows:
@@ -257,22 +256,24 @@ def closed_spend(db, line, repository, command, until, member):
 
 def _closed(rows, until, member):
     boundary = until
-    for i, (decision, outcome, members, size, rowid, started, finished, *evidence) in enumerate(rows):
+    for i, (decision, passed, members, size, started, finished, *evidence) in enumerate(rows):
         if i and decision == "hold":
             continue
-        if decision != "check" or outcome != "pass" or not batch_replay._in_order(finished, boundary):
+        if decision != "check" or not passed or not batch_replay._in_order(finished, boundary):
             break
         if not i:
-            batch = batch_replay._batch(members, size)
+            batch = batch_replay._batch(_text(members, "utf-8"), size)
             if finished == until or not batch or batch[-1] != member:
                 break
-        yield (rowid, started, finished, *evidence, "utf-8")
+        yield (started, finished, *evidence)
         boundary = started
 
 
 def _streak(rows, repository, suite):
     found, counted, roles = {}, 0, {}
-    for rowid, started, finished, after, through, tree, head, raw, encoding in rows:
+    for started, finished, rowid, probe, after, through, tree, head, raw in rows:
+        encoding = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}[probe]
+        tree, head = _text(tree, encoding), _text(head, encoding)
         report = _parse_maintenance(raw, encoding, repository, suite, tree, head)
         if not (report and batch_replay._in_order(0, started, finished)
                 and type(after) is int and type(through) is int and 0 <= after <= through - report[2]):

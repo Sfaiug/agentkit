@@ -53,6 +53,22 @@ class MaintenanceChoice(unittest.TestCase):
                         "VALUES ('main', 'check', 4)")
         self.assertEqual(self.choice(), (UNICODE, A, 2, Fraction(1), key()))
 
+    def test_a_full_database_keeps_the_report_even_when_the_index_does_not_fit(self):
+        files = {UNICODE: (A, 600.0)}
+        self.add(T1, files)
+        self.add(T2, None)
+        self.db.commit()
+        pages, = self.db.execute("PRAGMA page_count").fetchone()
+        self.db.execute(f"PRAGMA max_page_count={pages}")
+        stack = self.db.execute("SELECT line, run_id, tree_sha, members, batch_size "
+                                "FROM landing_decisions WHERE rowid=2").fetchone()
+        with self.assertRaises(sqlite3.Error) as error, self.db:
+            landing_history._record_maintenance(self.db, slow(files, total=800.0), 2, stack,
+                                                head(T2), 1, 2, 0, 3)
+        self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+        self.assertEqual(self.choice(T2), (UNICODE, A, 2, Fraction(1), key()))
+        self.assertIsNone(self.offer())
+
     def test_only_the_last_batch_member_can_use_the_latest_close(self):
         self.passes(T1, T2)
         self.assertEqual(self.offer(), (UNICODE, A, 2, Fraction(1), key()))
@@ -76,11 +92,12 @@ class MaintenanceChoice(unittest.TestCase):
             with self.subTest(change=change):
                 self.db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=3")
                 self.assertIsNone(self.offer())
-                self.db.rollback()
+            self.db.rollback()
 
     def test_only_clean_checks_after_a_disputed_check_count(self):
         self.passes(T1, T2, T3)
         for change in ("outcome='fail'", "finished_at=NULL", "finished_at=2.5", "started_at=3",
+                       "outcome='fail', tree_sha=CAST(x'ff' AS TEXT)", "started_at=CAST(x'ff' AS TEXT)",
                        "maintenance=NULL", "maintenance=CAST(maintenance AS BLOB)", "through_check=2",
                        f"head_sha='{head(T3)}'", f"tree_sha='{A}'"):
             with self.subTest(change=change):
@@ -88,11 +105,12 @@ class MaintenanceChoice(unittest.TestCase):
                 self.assertIsNone(self.offer(T3))
                 self.add(T4, {UNICODE: (A, 600.0)})
                 self.assertEqual(self.offer(T4), (UNICODE, A, 2, Fraction(1), key()))
-                self.db.rollback()
+            self.db.rollback()
 
     def test_holds_count_toward_the_limit_but_do_not_break_a_streak(self):
         self.passes(T1)
-        self.db.executemany("INSERT INTO landing_decisions (line, decision) VALUES ('main', 'hold')",
+        self.db.executemany("INSERT INTO landing_decisions (line, decision, members) "
+                            "VALUES ('main', 'hold', CAST(x'ff' AS TEXT))",
                             [()] * (batch_replay.LIMIT - 2))
         self.add(T2, {UNICODE: (A, 600.0)})
         self.assertEqual(self.offer(), (UNICODE, A, 2, Fraction(1), key()))
