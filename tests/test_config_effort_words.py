@@ -159,8 +159,8 @@ class ConfigEffortWords(Sandbox):
             f"orchestrator='fable', back_to='opus', reviewers=['fable'], role_choices={{'reviewer': "
             f"{{'fable': {EVERY!r}}}}})\nusage.collect =", 1)
         for cols, rows, workers, seq, downs in (
-                (40, 11, ["opus"], RIGHT, ()), (65, 10, ["opus"], RIGHT * 5, (1,)),
-                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2))):
+                (40, 11, ["opus"], RIGHT, ()), (40, 12, ["opus"], RIGHT * 5, (1,)),
+                (65, 10, ["opus"], RIGHT * 5, (1,)), (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2))):
             for count in downs or (0,):
                 screen = Screen(self, workers=workers, child=one_line, cols=cols, rows=rows)
                 screen.frame()

@@ -4271,8 +4271,8 @@ def _model_keyed(places, here, column):
     if here[0] != "model":
         return None
     mine = [line for line, (row, _) in places.items() if row == here]
-    at = 1 + column % 3 if len(mine) >= 4 else 0
-    return (at, len(mine) - 1) if len(mine) in (2, 5) else at
+    at = 1 + column % 3
+    return (at if len(mine) >= 4 else 0, len(mine) - 1) if len(mine) in (2, 5) else at
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
@@ -5139,21 +5139,20 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                          refused, page_room((), keys, over) - len(body))
         over, meters, body, places, moves = meters_led((over, meters), body, places,
                                                        note_lines(told), keys, moves)
-        keyed, on_page = _model_keyed(places, here, column), True
+        keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
         if on_model and isinstance(keyed, tuple):
             cell_line = [ln for ln, (row, _) in places.items() if row == here][keyed[0]]
-            fits = lambda k: (p := matrix_page(body, places, here, top, note_lines(told), k, over,
-                                               keyed=keyed))[0] <= cell_line < p[0] + p[1]
-            if not (on_page := fits(keys)) and fits(hide := make_keys(False)):
-                on_page = True
-            elif not on_page:
-                keys = hide
+            first, room = matrix_page(body, places, here, top, note_lines(told), keys, over,
+                                      keyed=keyed)
+            if not (on_page := first <= cell_line < first + room):
+                keys, room_keys = make_keys(False), keys
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3,
                                             timeout=STIR,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
                                             keyed=keyed,
+                                            room_keys=room_keys,
                                             wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
