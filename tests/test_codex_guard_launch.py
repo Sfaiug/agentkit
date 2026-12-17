@@ -45,12 +45,14 @@ class GuardLaunch(unittest.TestCase):
         self.addCleanup(self.remote.doCleanups)
 
     def pause_tui_before_session_start(self, gate):
-        # Hold the fake TUI before it opens WebSocket / SessionStart, recording its PID.
+        # Hold the fake TUI before it opens WebSocket / SessionStart, publishing its PID atomically.
         self.remote.fake("codex", f"""import os, sys, time
 from pathlib import Path
 if '--remote' in sys.argv[1:]:
     gate = Path({str(gate)!r})
-    gate.with_suffix('.waiting').write_text(str(os.getpid()))
+    part = gate.with_suffix('.pid')
+    part.write_text(str(os.getpid()))
+    part.replace(gate.with_suffix('.waiting'))
     while not gate.exists():
         time.sleep(.05)
 """ + test_codex_remote.FAKE)
@@ -149,6 +151,8 @@ if '--remote' in sys.argv[1:]:
             json.dumps({"socket": probe_path, "launch": None}),
             json.dumps({"socket": probe_path, "launch": 123}),
             json.dumps({"socket": probe_path, "launch": "not-hex"}),
+            '{"socket": %s, "launch": "%s", "launch": "%s"}' % (json.dumps(probe_path), other, launch),
+            '{"socket": %s, "launch": "%s", "launch": "%s"}' % (json.dumps(probe_path), launch, other),
             json.dumps({"socket": probe_path, "extra": 1}),
             json.dumps({"socket": "", "launch": launch}),
             json.dumps({"socket": "   ", "launch": launch}),
@@ -169,7 +173,10 @@ if '--remote' in sys.argv[1:]:
 
     def test_legacy_socket_only_file_still_works_for_holds_alone(self):
         (self.remote.root / "in-flight.json").write_text(json.dumps(IN_FLIGHT))
+        login_tmp = Path(os.environ["CODEX_HOME"]) / "connection.json.tmp"
+        login_tmp.write_text("acme login file\n")
         proc, home, _ = self.remote.start()
+        self.assertEqual(login_tmp.read_text(), "acme login file\n")
         record = config.session_records()["acme-seat"]
         conn_file = home / "connection.json"
         sock = json.loads(conn_file.read_text())["socket"]

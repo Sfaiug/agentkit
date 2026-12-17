@@ -1130,9 +1130,17 @@ def connection_socket(record, *, allow_untagged=False):
     if not (isinstance(remote, str) and remote and "/" not in remote and "\x00" not in remote
             and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{32}", expected)):
         return None
+    def unique(pairs):
+        seen = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError(f"duplicate key: {key}")
+            seen[key] = value
+        return seen
+
     try:
         with (remote_home(remote) / "connection.json").open() as fh:
-            data = json.load(fh)
+            data = json.load(fh, object_pairs_hook=unique)
     except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):

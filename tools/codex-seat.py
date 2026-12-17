@@ -293,9 +293,19 @@ def connected(cmd, home, alive, launch):
                     raise config.Error(f"Codex seat server did not start; see {home / 'server.log'}")
                 time.sleep(.05)
             # Written before the TUI starts a turn, whose Stop asks the server (`in_flight`).
-            part = home / "connection.json.tmp"
-            part.write_text(json.dumps({"socket": str(path), "launch": launch}))
-            part.replace(home / "connection.json")
+            with tempfile.NamedTemporaryFile("w", dir=home, prefix=".connection-",
+                                             delete=False) as fh:
+                part = Path(fh.name)
+                try:
+                    json.dump({"socket": str(path), "launch": launch}, fh)
+                except BaseException:
+                    part.unlink(missing_ok=True)
+                    raise
+            try:
+                part.replace(home / "connection.json")
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
             # --remote is global and must precede the resume subcommand. The server above
             # holds the seat's permissions; since 0.160 a remote resume whose TUI asks for
             # its own is refused.
@@ -341,7 +351,6 @@ def connected(cmd, home, alive, launch):
         stop(proc)
         runtime.cleanup()
         (home / "connection.json").unlink(missing_ok=True)
-        (home / "connection.json.tmp").unlink(missing_ok=True)
         (home / "agentkit-enrollments.json").write_text(json.dumps(enrollments(home)))
         if home.with_suffix(".forgotten").exists():
             try:
