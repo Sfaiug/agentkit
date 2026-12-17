@@ -73,12 +73,13 @@ class WaitEndsWhenPlanDone(Seats):
                                                  f"for 1 of its 1 merged changes; {OVER}"])
 
     def test_two_merges_confirmed_live_and_one_not_are_told_apart(self):
-        for minute in (0, 1):
+        for minute in (0, 2):
             self.receipt(f"20261024-080{minute}-acme-docs", SEAT, **MERGED, live_at=NOW - 30)
         self.assertEqual(self.ticked(),
                          [f"your plan is done and its merged changes are live; {OVER}"])
+        # between the confirmed two, so neither the first record nor the last decides alone
         watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 300})
-        self.receipt("20261024-0802-acme-docs", SEAT, **MERGED)
+        self.receipt("20261024-0801-acme-docs", SEAT, **MERGED)
         self.assertEqual(self.ticked(), ["your plan is done; live status is unconfirmed for 1 "
                                          f"of its 3 merged changes; {OVER}"])
 
