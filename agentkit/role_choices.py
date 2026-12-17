@@ -16,6 +16,10 @@ def reviewers(record):
     return record["reviewers"] if "reviewers" in record else record.get("workers")
 
 
+def implicit_reviewers(record):
+    return isinstance(record, dict) and "reviewers" not in record
+
+
 def _list(value):
     return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
 
