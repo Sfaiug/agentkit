@@ -191,7 +191,7 @@ class CheckLookup(Sandbox):
             self.assertEqual([r[2] for r in db.execute("PRAGMA index_info(checks_split_times)")],
                              ["finished_at", "started_at", "run_id"])
         self.assertEqual(history.test_audit("acme"), before)
-        for index in ("checks_split_runs", "checks_run_id", "checks_split_times"):
+        for index in ("sharded_runs", "checks_split_runs", "checks_run_id", "checks_split_times"):
             with closing(history._connect()) as db:
                 db.execute(f"DROP INDEX {index}")
             self.assertEqual(history.test_audit("acme"), before)
@@ -211,6 +211,25 @@ class CheckLookup(Sandbox):
         with closing(history._connect()):
             pass
         self.assertEqual(history.test_audit("acme"), ({}, 4, 10 / 86400))
+
+    def test_audit_tracks_shards_finished_or_moved_after_insertion(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            db.executemany(CHECK, [("fix-api", "landing", "a", f"AK_SHARD={k}/2 x", 0, 0, 1, None)
+                                   for k in (1, 2)])
+        self.assertEqual(history.test_audit("acme"), ({}, None, 0))
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE checks SET finished_at=21")
+        self.assertEqual(history.test_audit("acme"), ({}, 20, 20 / 86400))
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE checks SET run_id='moved'")
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('moved', 'other')")
+            self.assertEqual(db.execute("SELECT run_id FROM runs WHERE has_shards=1").fetchall(),
+                             [("moved",)])
+        self.assertEqual(history.test_audit("other"), ({}, 20, 20 / 86400))
+        with closing(history._connect()) as db, db:
+            db.execute("DELETE FROM checks")
+            self.assertIsNone(db.execute("SELECT 1 FROM runs WHERE has_shards=1").fetchone())
 
     def test_audit_reads_only_commands_of_contending_runs_even_with_stale_statistics(self):
         with closing(history._connect()) as db, db:
@@ -246,6 +265,7 @@ class CheckLookup(Sandbox):
         self.assertEqual(commands_read(range(100, 3000)), 4)
         with closing(history._connect()) as db, db:
             db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
+            splits(db, [("away", "other", 120, 0)])
         self.assertEqual(commands_read(()), 4)
 
     def test_audit_skips_runs_without_shards_in_empty_and_shared_history(self):
@@ -267,6 +287,7 @@ class CheckLookup(Sandbox):
         self.assertLess(measure(expected), 2 * small)
         with closing(history._connect()) as db, db:
             db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
+            db.execute("INSERT INTO test_reds (run_id, test, at) VALUES ('away', 'api', 0)")
         self.assertLess(measure(expected), 2 * small)
         with closing(history._connect()) as db, db:
             splits(db, [("away", "other", 60, 0)])
@@ -276,7 +297,7 @@ class CheckLookup(Sandbox):
         self.assertLess(measure(({}, None, 0)), 2 * empty)
 
     def test_audit_skips_other_projects_shards_even_between_a_partial_and_the_winner(self):
-        peers = [f"away-{n}" for n in range(100)]
+        peers = [f"away-{n}" for n in range(10000)]
         with closing(history._connect()) as db, db:
             old_history(db)
             splits(db, [("fix-api", "whole", 20, 0)])
@@ -285,16 +306,20 @@ class CheckLookup(Sandbox):
             db.execute(CHECK, ("partial", "landing", "a", "AK_SHARD=1/2 x", 0, 0, 90, 100))
             db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'away')",
                            ((run,) for run in peers))
+            # Interleaved IDs defeat skipping ranges of unrelated runs in either index.
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'acme')",
+                           ((run + "-local",) for run in peers))
 
-        def measure(count):
+        def measure(runs, count):
             with closing(history._connect()) as db, db:
                 db.executemany(CHECK, (
                     (run, "landing", f"{count}-{end}", f"AK_SHARD={k}/{count} x", 0, 0, 40, end)
-                    for run in peers for end in (60, 120) for k in range(1, count + 1)))
+                    for run in runs for end in (60, 120) for k in range(1, count + 1)))
             return steps(lambda: self.assertEqual(history.test_audit("acme"), ({}, 20, 90 / 86400)))
 
-        small = measure(4)
-        self.assertLess(measure(32), 2 * small)
+        small = measure(peers[:100], 4)
+        self.assertLess(measure(peers[:100], 32), 2 * small)
+        self.assertLess(measure(peers[100:], 4), 2 * small)
 
     def test_only_a_writer_upgrades_old_checks_and_keeps_their_rerun_history(self):
         commands = f"echo ready\n{SUITE}\necho done"
