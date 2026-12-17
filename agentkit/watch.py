@@ -9820,8 +9820,12 @@ def after_merge_window(st, now):
     return now - max(st["finished_at"], st.get("deployed_at") or 0) < AFTER_MERGE_WINDOW
 
 
+def same_merge(st, current):
+    return handback.same_attempt(st, current) and current.get("merge_sha") == st.get("merge_sha")
+
+
 def after_merge_deployed(run_dir, st, key, sha, now, probes):
-    """Stamp completion: slow probes must not spend the release's startup grace."""
+    """Stamp completion so slow probes leave the full startup grace. Return None if superseded."""
     probe = (key, sha, "deployed")
     if probe not in probes:
         started, epoch = probes.setdefault("clock", (time.time(), now))
@@ -9829,6 +9833,8 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
                                        checked=(run_dir, None, "deployed", sha))
         probes[(*probe, "at")] = epoch + (time.time() - started)
     with run_record.record(run_dir) as current:
+        if not same_merge(st, current):
+            return None
         current["deployed_passed"] = probes[probe][0]
         if current["deployed_passed"]:
             current.setdefault("deployed_at", probes.get((*probe, "at"), now))
@@ -9883,6 +9889,8 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             if deployed:
                 after_merge_deployed(run_dir, st, key, sha, now, probes)
             with run_record.record(run_dir) as current:
+                if not same_merge(st, current):
+                    return "unknown", None, None
                 if deployed:
                     current["health_failures"] = (min(REVERT_FAILURES, current.get("health_failures", 0) + 1)
                                                   if not passed and current["deployed_passed"] else 0)
@@ -9907,8 +9915,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 # The follower may have recorded a probe since this run was read: the record as it
                 # stands decides, and only while it is still this attempt's and merge's.
                 current = run_record.read_state(run_dir) or {}
-                if not (handback.same_attempt(st, current)
-                        and current.get("merge_sha") == st.get("merge_sha")):
+                if not same_merge(st, current):
                     return "unknown", None, None
                 st.clear()
                 st.update(current)
@@ -10185,7 +10192,12 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
         _, _, directory, st, sha, pr_url, verdict, _, _ = release
         if verdict == "unknown":
             return None
-        if sha and st.get("deployed") and after_merge_deployed(directory, st, key, sha, now, probes):
+        if not sha or not st.get("deployed"):
+            continue
+        deployed = after_merge_deployed(directory, st, key, sha, now, probes)
+        if deployed is None:
+            return None
+        if deployed:
             break
     else:
         return None
@@ -10300,8 +10312,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                     with run_record.record(directory) as current:
                         # Without this failure, its earlier live_at would end the episode as a pass;
                         # a probe recorded since it was read is a replacement nobody has heard.
-                        if (not current.get("live_at") and handback.same_attempt(seen, current)
-                                and current.get("merge_sha") == seen.get("merge_sha")
+                        if (not current.get("live_at") and same_merge(seen, current)
                                 and current.get("health") == seen.get("health")):
                             current.pop("health", None)
 
