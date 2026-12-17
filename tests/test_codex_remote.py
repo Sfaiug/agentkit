@@ -50,6 +50,7 @@ if 'kill-session' in sys.argv:
             'AK_RUN_DEPTH': '0', 'AK_MAX_RUNS': '0', 'AGENTKIT_RUN_DIR': '',
             'ACME_SEAT_MARKER': 'carried-to-server', 'PYTHONDONTWRITEBYTECODE': '1'}))
         for key in ('TMUX', 'TMUX_PANE', 'AGENTKIT_ACCOUNT', 'CODEX_SQLITE_HOME',
+                    config.REMOTE_CONTROL_ENV,
                     'AGENTKIT_CODEX_CAPTURE', 'AGENTKIT_CODEX_RECEIPT', 'FAKE_PAIRING'):
             self.stack.enter_context(patch.dict(os.environ))
             os.environ.pop(key, None)

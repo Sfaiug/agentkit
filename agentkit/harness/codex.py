@@ -948,19 +948,32 @@ def own(record, thread):
                  if proven(thread, path, receipt.get("cwd"), followed=True)), None)
 
 
+def _remaining(deadline, timeout=None):
+    """Cap a wait without extending an absolute monotonic deadline."""
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Codex app server deadline expired")
+    return left if timeout is None else min(left, timeout)
+
+
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
-    def __init__(self, path):
+    def __init__(self, path, deadline=None):
+        self.deadline = deadline
         self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(15)
         self.buffer = b""
         self.serial = 0
         try:
-            self.socket.connect(path)
+            timeout = self.socket.gettimeout()
+            self.socket.settimeout(15 if timeout is None else min(15, timeout))
+            self._exchange(self.socket.connect, path)
             key = base64.b64encode(os.urandom(16)).decode()
-            self.socket.sendall((f"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
-                                 f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                                 "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+            request = (f"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                       f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                       "Sec-WebSocket-Version: 13\r\n\r\n").encode()
+            self._exchange(self.socket.sendall, request)
             while b"\r\n\r\n" not in self.buffer:
                 self.more()
                 if len(self.buffer) > 65536:
@@ -977,18 +990,30 @@ class Client:
             self.close()
             raise
 
+    def _exchange(self, operation, value):
+        timeout = self.socket.gettimeout()
+        self.socket.settimeout(_remaining(self.deadline, timeout))
+        try:
+            result = operation(value)
+        finally:
+            self.socket.settimeout(timeout)
+        _remaining(self.deadline)
+        return result
+
     def more(self):
-        chunk = self.socket.recv(65536)
+        chunk = self._exchange(self.socket.recv, 65536)
         if not chunk:
             raise config.Error("Codex app server closed its socket")
         self.buffer += chunk
 
     def send(self, value, opcode=1):
+        _remaining(self.deadline)
         data = json.dumps(value).encode() if opcode == 1 else value
         size, mask = len(data), os.urandom(4)
         header = bytes([128 | opcode, 128 | size]) if size < 126 else (
             bytes([128 | opcode, 254]) + struct.pack("!H", size))
-        self.socket.sendall(header + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data)))
+        frame = header + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data))
+        self._exchange(self.socket.sendall, frame)
 
     def receive(self):
         """The next message.  Its bytes leave the buffer once it is whole, as a control frame's
@@ -1002,6 +1027,7 @@ class Client:
             at += size
             return self.buffer[at - size:at]
         while True:
+            _remaining(self.deadline)
             first, second = read(2)
             size = second & 127
             if size == 126:
@@ -1020,22 +1046,41 @@ class Client:
                 fragments.extend(data)
                 if first & 128:
                     self.buffer = self.buffer[at:]
-                    return json.loads(fragments)
+                    try:
+                        message = json.loads(fragments)
+                    except (ValueError, RecursionError) as exc:
+                        raise config.Error("Invalid Codex app server message") from exc
+                    _remaining(self.deadline)
+                    if not isinstance(message, dict):
+                        raise config.Error("Invalid Codex app server message")
+                    return message
             if not fragments:
                 self.buffer, at = self.buffer[at:], 0
 
     def call(self, method, params=None):
-        self.serial += 1
-        self.send({"id": self.serial, "method": method, "params": params})
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            self.socket.settimeout(max(.01, deadline - time.monotonic()))
-            message = self.receive()
-            if message.get("id") == self.serial:
-                if "error" in message:
-                    raise config.Error(message["error"]["message"])
-                return message["result"]
-        raise config.Error(f"Codex app server did not answer {method}")
+        previous = self.deadline
+        end = time.monotonic() + 15
+        self.deadline = end if previous is None else min(end, previous)
+        try:
+            self.serial += 1
+            self.send({"id": self.serial, "method": method, "params": params})
+            while True:
+                message = self.receive()
+                if (isinstance(message.get("method"), str)
+                        and "result" not in message and "error" not in message):
+                    continue
+                if "method" in message or type(message.get("id")) is not int:
+                    raise config.Error("Invalid Codex app server reply")
+                if message["id"] == self.serial:
+                    break
+            error = message.get("error")
+            if isinstance(error, dict) and isinstance(error.get("message"), str):
+                raise config.Error(error["message"])
+            if "error" in message or not isinstance(message.get("result"), dict):
+                raise config.Error("Invalid Codex app server reply")
+            return message["result"]
+        finally:
+            self.deadline = previous
 
     def close(self):
         self.socket.close()
