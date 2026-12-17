@@ -69,6 +69,9 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
         def gh(_cwd, *args, **_kw):
             self.assertTrue(found == "read" or lp.state.get("merged"))
             asked.append(args[args.index("-X") + 1] if "-X" in args else "read")
+            if "-X" in args:
+                self.assertEqual(args[args.index("-X") + 2], f"repos/{SLUG}/pulls/1" if asked[-1] == "PATCH" else
+                                 f"repos/{SLUG}/git/refs/heads/{deliver.quote(lp.state['branch'], safe='')}")
             return read if asked[-1] == "read" else (0, "")
 
         git_side = origin if isinstance(origin, BaseException) else lambda *_a, **_k: origin
@@ -137,7 +140,7 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
 
     def test_http_502_retry_with_conflicting_fork_and_consistent_control(self):
         opened = lambda src: answer({"repo": src}, state="open", merged=False, mergeable=True, merge_commit_sha=None)
-        read_call = ("api", f"repos/{SLUG}/pulls/1")
+        pull, ref = f"repos/{SLUG}/pulls/1", f"repos/{SLUG}/git/refs/heads/fix%2Fapi"
         for mode in ("direct", "reviewed"):
             for recheck, consistent in ((repo(), True), (repo("other/widgets"), False)):
                 with self.subTest(mode=mode, consistent=consistent):
@@ -153,10 +156,16 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                                                      else "" if a[:2] == ("rev-parse", "--verify") else DELIVERY)
 
                     def fake_gh(_cwd, *args, **_kw):
-                        actions.append(args[args.index("-X") + 1] if "-X" in args else args[:2])
+                        if "-X" in args:
+                            idx = args.index("-X")
+                            actions.append(args[idx + 1:idx + 3])
+                            if args[idx + 1] == "PATCH":
+                                self.assertIn(f"git revert {answer()['merge_commit_sha']}", args[idx + 4])
+                            return 0, ""
+                        actions.append(args[:3] if args[:2] == ("pr", "merge") else args[:2])
                         if args[:2] == ("pr", "merge"):
                             return (1, errors.pop(0)) if errors else (0, "")
-                        return (0, "") if "-X" in args else (0, json.dumps(reads.pop(0)))
+                        return 0, json.dumps(reads.pop(0))
 
                     with patch.multiple(deliver, join_line=lambda _lp, _u, fn: fn(), wait_checks=lambda *_a: True,
                                         require_review_pass=lambda *_a: None, merge_body=lambda *_a: [],
@@ -167,9 +176,9 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                             patch.object(watch, "merge_record", return_value={}):
                         self.assertTrue(deliver.merge_own_pr(lp, URL) if mode == "reviewed"
                                         else deliver.push(lp) and deliver.do_merge(lp, URL, "origin/main"))
-                    want = ([read_call] if mode == "reviewed" else []) + [
-                        ("pr", "merge"), read_call, ("pr", "merge"), read_call,
-                        *(["PATCH", "DELETE"] if consistent else [])]
+                    want = ([("api", pull)] if mode == "reviewed" else []) + [
+                        ("pr", "merge", URL), ("api", pull), ("pr", "merge", URL), ("api", pull),
+                        *([("PATCH", pull), ("DELETE", ref)] if consistent else [])]
                     self.assertEqual((lp.state["merged"], bool(lp.state.get("delivery_conflict")), actions, reads),
                                      (True, not consistent, want, []))
                     self.assertEqual(any("WARN left the description and head branch" in line for line in logged),

@@ -683,17 +683,15 @@ def delivery_source(state):
 
 def _origin(lp, *, strict=False):
     try:
-        wt = getattr(lp, "wt", None)
-        origin = gitcall.git(wt, "remote", "get-url", "origin") if wt else ""
+        origin = gitcall.git(lp.wt, "remote", "get-url", "origin") if getattr(lp, "wt", None) else ""
+        # A PR URL can corroborate an unpinned network origin, never a local path.
+        if origin.startswith("/"):
+            return None if lp.state.get("delivery_sha") or lp.state.get("pushed") else origin
+        return None if not origin or re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
     except (config.Error, OSError):
         if strict:
             raise
         return None
-    # A PR URL can corroborate an unpinned network origin, never a local path.
-    if not origin or (origin.startswith("/") and (lp.state.get("delivery_sha") or lp.state.get("pushed"))):
-        return None
-    return origin if origin.startswith("/") else (
-        None if re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin))
 
 
 def source_conflict(state, current):
