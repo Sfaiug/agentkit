@@ -144,6 +144,22 @@ class SubscriptionMeasuredWindows(Sandbox):
             self.assertEqual([(m["name"], m["used"])
                               for m in usage.display_reading(merged, NOW + 60)["meters"]],
                              [("session", 100)])
+        # A malformed duration on one cap does not collide with another model's None duration.
+        self.cfg["models"]["beta"]["meter"] = "beta_cap"
+        alpha_reset = NOW + 86400
+        cached_alpha = self.roundtrip(self.ask([
+            self.meter("weekly_scoped", 100, None, resets_at=alpha_reset),
+        ], NOW))
+        for bad_window in (str(WEEK), []):
+            merged = self.roundtrip(usage._kept(cached_alpha, self.ask([
+                session,
+                self.meter("beta_cap", 100, bad_window, resets_at=NOW + 7200),
+            ], NOW + 60), NOW + 60))
+            after = NOW + 601
+            with patch.object(usage.time, "time", return_value=after):
+                current = usage._without_past(merged, after, "the cache")
+                self.assertEqual(usage.back_at(self.cfg, "alpha", current, after), alpha_reset)
+                self.assertTrue(usage.model_exhausted(self.cfg, "alpha", {"acme": current})[0])
 
     def test_beside_session_age_cache_age_rollover_and_replacement(self):
         cached = self.roundtrip(self.ask([
