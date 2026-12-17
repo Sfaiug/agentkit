@@ -5,14 +5,23 @@ styled and plain, run through `test_codex_live_questions`'s sandbox and card pas
 """
 
 import unittest
+from unittest.mock import patch
 
 from test_codex_live_questions import BARE, COMPOSER, CodexLiveQuestions, PANES, SEAT, WORKING
+from agentkit import notify, orch, watch
+from agentkit.harness import codex
 
 BODY = ["• Queued follow-up inputs", "  2 of 3", "  Which shape?", "  › 1. Circle",
         "    2. Square", "    3. Other"]
 PREV_NEXT = "  enter submit   ^] skip   shift+→ prev question   shift+← next question"
 PREV_ONLY = "  enter submit   ^] skip   shift+→ prev question"
 NARROW_24 = ["  enter submit", "  ^] skip", "  shift+→ prev…", "  shift+← next…"]
+WRAPPED_24 = [
+    "\x1b[2m• \x1b[0mQueued follow-up", "\x1b[2m  \x1b[0minputs", "  \x1b[2m2 of 2",
+    "\x1b[0m  \x1b[38;5;75mWhich shape?", "  \x1b[1;7m› 1. Circle", "\x1b[0m    2. Square",
+    "    3. Other", "  \x1b[1menter\x1b[0m submit", "  \x1b[1m^]\x1b[0m skip",
+    "  \x1b[1mshift+→\x1b[0m prev…",
+]
 PAGES = (
     ("queued", PANES["queued"], "? 2 questions"),
     ("first", PANES["open"], "enter submit ^] skip shift+→ main prompt shift+← next question"),
@@ -62,6 +71,32 @@ class CodexQueueNavigation(CodexLiveQuestions):
         for name, pane in NOT_ASKING.items():
             self.assertEqual(self.looked(name, pane)[0], "working", name)
         self.assertEqual(self.posts, [])
+
+    def test_wrapped_queue_title(self):
+        for index, title in enumerate(("Which size?", "Which shape?")):
+            watch.keep(SEAT, title, question_id=codex.question_id("call_1", index))
+
+        def deliver(payload, _files, _message, receipt):
+            self.posts.append(payload["content"])
+            receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
+            return 0
+
+        with patch.object(notify, "post", side_effect=deliver), \
+                patch.object(orch, "launch_pane", return_value="%7"), \
+                patch.object(notify.time, "time", side_effect=lambda: self.now):
+            for _ in range(2):
+                self.assertEqual(self.looked("queued"), ("needs you", "? 2 questions"))
+            self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+            self.assertEqual(self.looked("worked-on")[0], "working")
+            for _ in range(2):
+                self.assertEqual(self.looked("wrapped-24", WRAPPED_24), ("needs you", "enter submit"))
+            self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+        self.assertEqual(notify._visible_queued(
+            "\n".join(["• Queued", "  follow-up", "  inputs", *WRAPPED_24[2:]]), "enter submit"), 2)
+        for bad in ([*WRAPPED_24[:2], "  \x1b[38;5;75m2 of 2", *WRAPPED_24[3:]],
+                    ["• Other heading", *WRAPPED_24[1:]],
+                    [*WRAPPED_24[:2], WRAPPED_24[3], WRAPPED_24[2], *WRAPPED_24[4:]]):
+            self.assertIsNone(notify._visible_queued("\n".join(bad), "enter submit"))
 
 
 def load_tests(loader, tests, pattern):

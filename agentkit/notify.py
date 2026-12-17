@@ -1139,6 +1139,7 @@ def _retire(card):
 
 
 QUEUED_RULE = "asking.queued"
+QUEUED_TITLE = "• Queued follow-up inputs"
 
 
 def notice_question_ids(notice):
@@ -1182,6 +1183,16 @@ def _visible_queued(captured, evidence):
     i = len(raws) - 1
     while i > 0 and watch.strip_sgr(raws[i - 1]).startswith("  "):
         i -= 1
+    # A narrow pane wraps the queue title onto 2-space continuation rows before progress.
+    if i > 0 and QUEUED_TITLE.startswith(head := watch.strip_sgr(raws[i - 1]).rstrip()):
+        rest, k = QUEUED_TITLE[len(head):].lstrip(" "), i
+        while rest and k < len(raws):
+            part = watch.strip_sgr(raws[k]).rstrip()
+            if not part.startswith("  ") or not rest.startswith(part[2:]):
+                break
+            rest, k = rest[len(part) - 2:].lstrip(" "), k + 1
+        if not rest:
+            i = k
     for j in range(i, len(raws)):
         plain = watch.strip_sgr(raws[j]).rstrip()
         if plain.startswith(("  └ ", "  ↳ ", "    ")):
