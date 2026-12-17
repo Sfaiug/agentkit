@@ -15,7 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, gitcall, hand_in, history, record as run_record, task as taskfile, turns, worker
+from . import (config, gitcall, hand_in, history, plan, record as run_record, task as taskfile,
+               transitions, turns, worker)
 
 
 DIFF_CAP = 300 * 1024
@@ -51,7 +52,7 @@ def plan_context(seat):
     on.  A line another run or job of the seat still serves is left out: it is the set a launch
     refuses to claim again (`run.claimed_plan_lines`), and that work lands on its own, so a
     finding for it would redo it inside this PR.  A review launched from no seat has no plan."""
-    from . import plan, run  # here, not at the top: run imports this module
+    from . import run  # here, not at the top: run imports this module
     taken = run.claimed_plan_lines(seat)
     open_lines = [line for line in (plan.open_lines(seat) if seat else [])
                   if plan.link(plan.LINE.match(line)) not in taken]
@@ -61,6 +62,24 @@ def plan_context(seat):
             "agreed to, each naming the project it is on:\n" + "\n".join(open_lines) + "\nAn "
             "outcome on this repository that this PR claims to deliver but misses is a finding "
             "whose proof is that line's check, run with `--run`.\n\n")
+
+
+def linked_outcome(state, task_body):
+    """The task's linked plan outcome as shared worker context, or '' when none applies.
+
+    Reads only the `plan_line` already held by the run for an ordinary repository task, without
+    its written timestamp, and omits a duplicate when the outcome already appears verbatim in
+    the saved task.
+    """
+    if state.get("scratch") or transitions.run_kind(state) != "task":
+        return ""
+    outcome = plan.link_outcome(state.get("plan_line"))
+    if not outcome or outcome in (task_body or ""):
+        return ""
+    return ("\n\n## Plan outcome (context)\n"
+            f"{outcome}\n\n"
+            "Context only: the larger goal this task serves. "
+            "The saved task above defines this change's scope and its requirement quotes.\n")
 
 
 def decided_section(path):

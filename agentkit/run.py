@@ -47,7 +47,7 @@ from .transitions import (change_budget, change_on, replacement_refusal,
     invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
     queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, runs_on, seat_lines, settled,
     stands_on_dependency)
-from .prompts import (done_when_block, fix_body, fixer_words, overridden_section,
+from .prompts import (done_when_block, fix_body, fixer_words, linked_outcome, overridden_section,
     placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
     answered, scope_is_real,
@@ -545,7 +545,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     target = state.get("target") or state.get("base")
     cmds = round_commands(cmds, wt, target, scratch=state.get("scratch"), landing=not state.get("no_merge"))
     every, once = taskfile.group_commands(cmds)
-    body += repo_rules(wt, state.get("base_sha"))
+    body += linked_outcome(state, body) + repo_rules(wt, state.get("base_sha"))
     run_record.save_state(run_dir, state)
     # a scratch workspace never moves, so the task says it; a branch's base is each turn's to say
     where = (f"Workspace: {wt}\nThere is no git repository here: nothing to commit, no branch "
@@ -1806,7 +1806,7 @@ def cmd_merge(argv):
     _, body, _ = taskfile.parse_task(run_dir / "task.md")
     cmds = with_suite(taskfile.done_when(body, run_dir / "task.md"), state["worktree"],
                       state.get("target") or state.get("base"))
-    body += repo_rules(state["worktree"], state.get("base_sha"))
+    body += linked_outcome(state, body) + repo_rules(state["worktree"], state.get("base_sha"))
     run_record.save_state(run_dir, state)  # the Loop measures its saves against the record it is handed
     lp = Loop(cfg, run_dir, state, {}, log, Path(state["worktree"]),
               body, cmds, body)
