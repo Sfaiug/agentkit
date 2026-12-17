@@ -5,14 +5,24 @@ alternates). With no inherited configuration, refs or remotes, Git has no promis
 to ask for a missing object.
 """
 
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import re
+import select, signal, struct, time
 import subprocess
 import tempfile
 
 from . import gitcall, retention
+
+_HEX = re.compile(r"[0-9a-f]+")
+_IDX_V2 = b"\xfftOc\x00\x00\x00\x02"
+
+
+def _oid(value, width=None):
+    return (isinstance(value, str) and (len(value) in (40, 64) if width is None else len(value) == width)
+            and _HEX.fullmatch(value) is not None and bool(value.strip("0")))
 
 
 def _valid_head(head):
@@ -56,6 +66,8 @@ def reader(checkout, algorithm):
             return subprocess.run(["git", *args], cwd=repo, env=env, input=input,
                                   capture_output=True, timeout=gitcall.local_cap())
 
+        git._context = (repo, env)
+
         def matches_format():
             # Read the format as data, without loading the checkout's settings or includes.
             result = git("config", "--file", str(common / "config"), "--no-includes",
@@ -63,3 +75,134 @@ def reader(checkout, algorithm):
             return not result.returncode and result.stdout.strip() == algorithm.encode()
 
         yield git, matches_format
+
+
+def _idx_oids(path, expected, width):
+    # Pack index v2 stores sorted raw OIDs right after the 8-byte header and 256-entry fanout.
+    size = width // 2
+    with path.open("rb") as stream:
+        header = stream.read(1032)
+        if len(header) != 1032 or header[:8] != _IDX_V2 or struct.unpack(">I", header[-4:])[0] != len(expected):
+            return False
+        table = stream.read(len(expected) * size)
+    return (len(table) == len(expected) * size
+            and {table[i:i + size].hex() for i in range(0, len(table), size)} == expected)
+
+
+def _walk(repo, env, tip, targets, width):
+    remaining, child, emitted, unseen = set(targets), {}, set(), set()
+    deadline = time.monotonic() + gitcall.local_cap()
+    args = ("git", "-c", "core.commitGraph=false", "rev-list", "--parents", tip, "--")
+    # Stream lines so recent ancestors stop rev-list before buffering all history,
+    # keeping stderr in scratch so it can never fill a pipe and block stdout.
+    with tempfile.TemporaryFile(dir=repo) as errfile:
+        proc = subprocess.Popen(args, cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=errfile)
+        eof = terminated = killed = False
+        poll = select.poll()
+        poll.register(proc.stdout, select.POLLIN)
+        try:
+            pending = b""
+            while remaining:
+                wait = deadline - time.monotonic()
+                if wait <= 0 or not poll.poll(wait * 1000):
+                    return None
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    eof = not pending
+                    break
+                *parts, pending = (pending + chunk).split(b"\n")
+                for raw in parts:
+                    tokens = raw.decode("ascii").split(" ")
+                    if not tokens or not all(_oid(t, width) for t in tokens):
+                        return None
+                    commit, *parents = tokens
+                    if commit in emitted or (commit != tip if not emitted else commit not in child):
+                        return None
+                    emitted.add(commit)
+                    unseen.discard(commit)
+                    for p in parents:
+                        if p not in emitted:
+                            unseen.add(p)
+                            child.setdefault(p, commit)
+                    remaining.discard(commit)
+                    if not remaining:
+                        break
+        finally:
+            if eof:
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                eof = proc.poll() is not None
+            if proc.poll() is None:
+                terminated = True
+                proc.terminate()
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=gitcall.TOOL_GRACE)
+                if proc.poll() is None:
+                    killed = True
+                    proc.kill()
+                    proc.wait()
+            proc.stdout.close()
+        if errfile.seek(0, os.SEEK_END) or not emitted or (not eof and remaining):
+            return None
+        ok = (proc.returncode == 0 and not unseen if eof else
+              proc.returncode == 0 or (terminated and proc.returncode == -signal.SIGTERM)
+              or (killed and proc.returncode == -signal.SIGKILL))
+        return (found, child) if ok and (found := set(targets) - remaining) else None
+
+
+def proven(git, tip, claims):
+    """Claimed merge IDs backed by intact local Git objects and a real parent chain to tip."""
+    ctx = getattr(git, "_context", None)
+    if ctx is None or not _oid(tip) or not isinstance(claims, Mapping):
+        return set()
+    repo, env = ctx
+    width, valid = len(tip), {}
+    for merge, cited in claims.items():
+        if _oid(merge, width) and not isinstance(cited, (str, bytes, bytearray)) and isinstance(cited, Iterable):
+            deps = tuple(cited)
+            if all(_oid(oid, width) for oid in deps):
+                valid[merge] = deps
+    if not valid:
+        return set()
+    try:
+        if not (walked := _walk(repo, env, tip, valid, width)):
+            return set()
+        found, child = walked
+        witness = {tip}
+        for merge in found:
+            node = merge
+            while node not in witness:
+                witness.add(node)
+                node = child[node]
+        needed = witness.union(*(valid[merge] for merge in found))
+        with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as tmp:
+            pack_dir = Path(tmp)
+            (pack_dir / "pack").mkdir()
+            prefix = f"{pack_dir.name}/pack/proof"
+            pack = git("pack-objects", "--window=0", "--threads=1", "--no-reuse-delta", prefix,
+                       input="".join(f"{oid}\n" for oid in sorted(needed)).encode("ascii"))
+            digest = pack.stdout[:-1].decode("ascii") if pack.stdout.endswith(b"\n") else ""
+            if pack.returncode or pack.stderr or not _oid(digest, width):
+                return set()
+            stem = f"{prefix}-{digest}"
+            verify = git("index-pack", "--threads=1", "--verify", "--fsck-objects", f"{stem}.pack")
+            if verify.returncode or verify.stdout or verify.stderr or not _idx_oids(repo / f"{stem}.idx", needed, width):
+                return set()
+            # Re-read witness parents solely from the verified pack (no alternates).
+            recheck = subprocess.run(
+                ["git", "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
+                cwd=repo, env={**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)},
+                input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"),
+                capture_output=True, timeout=gitcall.local_cap())
+            if recheck.returncode or recheck.stderr or not recheck.stdout.endswith(b"\n"):
+                return set()
+            parents = {}
+            for raw in recheck.stdout[:-1].split(b"\n"):
+                tokens = raw.decode("ascii").split(" ")
+                if not tokens or not all(_oid(t, width) for t in tokens) or tokens[0] in parents:
+                    return set()
+                parents[tokens[0]] = set(tokens[1:])
+            return found if parents.keys() == witness and all(n in parents[child[n]] for n in witness if n != tip) else set()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return set()
