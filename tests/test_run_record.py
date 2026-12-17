@@ -283,7 +283,15 @@ class Contract(Fixture):
         retry = write("retry", state="error", error_retry_at=9999, policy=None)
         self.assertEqual(record.read_state(quota)["policy"], {"review_rounds": 3})
         self.assertIsNone(record.read_state(retry)["policy"])
-        for n, bad in enumerate((42, 0, True, False, "rounds", "fast", "", ["rounds"], [])):
+        for n, empty in enumerate((None, False, 0, "", [], {})):
+            with self.subTest(empty_policy=empty):
+                kept = write(f"empty-{n}", policy=empty)
+                loaded = record.read_state(kept)
+                self.assertEqual(loaded["policy"], empty)
+                self.assertEqual(record.kept_policy(loaded), {})
+                with patch.object(record, "run_dirs", return_value=[kept]):
+                    self.assertEqual(record.branches(repo), {f"ak/empty-{n}"})
+        for n, bad in enumerate((42, True, "rounds", "fast", ["rounds"], ["x"])):
             with self.subTest(policy=bad):
                 archived = write(f"archived-{n}", policy=bad)
                 self.assertIsNone(record.read_state(archived))
