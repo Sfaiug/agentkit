@@ -6,9 +6,9 @@ by the issues their first review found, by total review rounds and by extra roun
 Own changes count by size.  Each counts in every view it has a value for.  A task is a run of
 kind `task` that ended with a verdict (`record.JUDGED`) and every later run of its change,
 however it ended or while it runs (a relaunch from its kept branch carries the change on,
-`runs.change`), one task of the team of its first run, counted where that run ended; the runs of
-its kind before that one, which ended with none (they errored or were stopped), add their hours
-and usage to what it took, and nothing else.  A change none of whose runs of the kind got one is
+`runs.change`), one task of the team of its first run, counted where that run ended.  Earlier
+attempts of the same kind that errored or were stopped add their hours, usage, reviews, issues,
+disputes and issues taken back.  A change none of whose runs of the kind got a verdict is
 a task of them all that did not merge once each has ended and one recorded work, counted where
 the last ended.  An own change is the same of kind `seat PR`.  A run of another kind (a
 follow-up, a repair) is neither, an own change is no task, and a task written again under a new
@@ -53,10 +53,10 @@ def _whole(value, low=0):
 
 
 def _judged(runs, kind, since, until):
-    """(`runs` from its first judged run of `kind`, when that run ended in [since, until], and
-    those with every run of `kind` before it, whose hours and usage they took too); with none
-    judged, every run of `kind` as both, when each has ended, the last in [since, until], and one
-    recorded work; else empty."""
+    """Return (task, spent).  If the first judged run of `kind` ended in [since, until],
+    task starts there and spent prepends all earlier runs of `kind`.  With none judged,
+    both contain every run of `kind` if all ended, the last in [since, until], and at least
+    one recorded work.  Otherwise both are empty."""
     start = next((at for at, row in enumerate(runs) if row.get("kind") == kind
                   and row["final_state"] in record.JUDGED), None)
     if start is not None:
@@ -266,13 +266,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     Each crew holds just the names and efforts.  Each team and crew counts its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest positive round) passed in
-    round 1 (`first_pass`), live tasks with a positive `landing_breaks` on any run (`broke`),
-    the `reviews` rows with a round above zero over every run of them
-    (`reviews`), their non-negative `blocking` summed (`issues`), the `findings` rows of those
-    runs whose `outcome` is a text (`disputed`) and of them those `conceded` or `dropped`
-    (`taken_back`), the hours every run of them spent, the runs before their first included,
-    exact (`HOURS`), and the `usage` (`week_meters.run_usage`'s) those runs took by role, summed
-    exactly, however each ended or while it runs, and its tasks' shares of their orchestrators'
+    round 1 (`first_pass`) and live tasks with a positive `landing_breaks` on any run (`broke`).
+    Across all runs, including attempts before the first verdict, it counts reviews with a
+    positive round (`reviews`), their non-negative `blocking` summed (`issues`), `findings` rows
+    with a text `outcome` (`disputed`) and of those the ones `conceded` or `dropped` (`taken_back`).
+    It sums hours (`HOURS`) and `usage` by role (`week_meters.run_usage`) exactly over those same
+    runs, including runs still in progress, and adds each task's share of its orchestrator's
     usage (`_orchestrated`).
     Each team and crew also holds the same of its tasks live (`usage_live`) and its own `VIEWS`
     over its tasks alone: per `SIZE`
@@ -281,7 +280,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     per number of `blocking` issues its first run's first review found, fewest first,
     the tasks whose first review holds a non-negative whole `blocking`, with `first_run` and no
     `lines_live`; per number of rounds a task went through,
-    the highest round among the reviews `reviews` counts of each run of it summed, fewest first,
+    the sum of each run's highest round starting with the task's first run, fewest first,
     including zero, and by the most rounds any run went past its recorded limit
     (`_rounds`) for tasks given extra rounds. At the top level the views are `summed` over
     every team; per `OWN_SIZE` lines, smallest first, the same of the own changes (`changes`,
@@ -326,7 +325,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         if not task:
             continue
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if history.numbered_review(row)]
-                  for run in task]
+                  for run in spent]
         first = task[0].copy()
         review = first_reviews.get(first["run_id"], {})
         if review:
@@ -360,7 +359,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = review.get("blocking")
-        went, extra = _rounds(task, by_run)
+        went, extra = _rounds(task, by_run[-len(task):])
         share = _share(wrote, first, "orchestrator")
         for team in both:
             team["first_run"] += first_merged
@@ -369,7 +368,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             team["reviews"] += sum(map(len, by_run))
             team["issues"] += sum(row["blocking"] for rows in by_run for row in rows
                                   if _whole(row.get("blocking")))
-            for row in task:
+            for row in spent:
                 disputed, taken_back = disputes.get(row["run_id"], (0, 0))
                 team["disputed"] += disputed
                 team["taken_back"] += taken_back
