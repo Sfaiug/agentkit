@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import batch_replay, history, landing_history
+from agentkit import batch_replay, delivery_latency, history, landing_history, suite_maintenance
 
 REPO, CMD = "abc123ffe456", "python3 tests/landing.py"
 SUITE = hashlib.sha256(CMD.encode()).hexdigest()
@@ -93,6 +93,9 @@ class SlowEvidence(Sandbox):
         for text in (str, bytes, bytearray, memoryview):
             self.assertEqual(self.read(path=history.path(), text=text),
                              {UNICODE: (A, [(2, T2, 41.5, 120.5, 3), (1, T1, 40.25, 110.0, 3)])})
+        # No hold has yet had a chance to create the replay index.
+        with closing(history._connect(readonly=True)) as db, patch.object(delivery_latency, "TARGETS", (20,)):
+            self.assertIsNotNone(suite_maintenance.offer(db, "main", REPO, CMD, T2, 201, "fix-api"))
 
     def test_only_an_unbroken_streak_of_the_latest_blob_counts_each_tree_once(self):
         r1 = self.add(T1, slow({"keep.py": (A, 30.0), "gone.py": (B, 40.0), "improved.py": (C, 25.0),

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from test_delivery_slow_evidence import A, B, CMD, COLUMN, REPO, T1, T2, T3, T4, UNICODE, head, slow
-from agentkit import delivery_latency, landing_history, suite_maintenance
+from agentkit import batch_replay, delivery_latency, landing_history, suite_maintenance
 
 
 def key(path=UNICODE, blob=A):
@@ -28,12 +28,89 @@ class MaintenanceChoice(unittest.TestCase):
         self.at += 1
         self.db.execute(
             "INSERT INTO landing_decisions (line, tree_sha, head_sha, decision, outcome, started_at, "
-            "finished_at, after_check, through_check, maintenance) "
-            "VALUES ('main', ?, ?, 'check', 'pass', ?, ?, 0, ?, ?)",
+            "finished_at, after_check, through_check, maintenance, run_id, members, batch_size) "
+            "VALUES ('main', ?, ?, 'check', 'pass', ?, ?, 0, ?, ?, 'leader', "
+            "'[\"base\", \"leader\", \"work\"]', 2)",
             (tree, head(tree), self.at - 1, self.at, pieces, report))
 
     def choice(self, tree=T3, until=100, asked=()):
         return suite_maintenance.earned(self.db, "main", REPO, CMD, tree, until, asked)
+
+    def passes(self, *trees):
+        self.db.execute(landing_history._REPLAY_INDEX)
+        for tree in trees:
+            self.add(tree, {UNICODE: (A, 600.0)})
+        self.db.commit()
+
+    def offer(self, tree=T2, until=100, member="work", asked=()):
+        return suite_maintenance.offer(self.db, "main", REPO, CMD, tree, until, member, asked)
+
+    def test_earned_still_looks_back_across_failures_and_unfinished_checks(self):
+        for tree in (T1, T2, T3):
+            self.add(tree, {UNICODE: (A, 600.0)})
+        self.db.execute("UPDATE landing_decisions SET outcome='fail' WHERE rowid=2")
+        self.db.execute("INSERT INTO landing_decisions (line, decision, started_at) "
+                        "VALUES ('main', 'check', 4)")
+        self.assertEqual(self.choice(), (UNICODE, A, 2, Fraction(1), key()))
+
+    def test_only_the_last_batch_member_can_use_the_latest_close(self):
+        self.passes(T1, T2)
+        self.assertEqual(self.offer(), (UNICODE, A, 2, Fraction(1), key()))
+        for member in ("base", "leader", "other", "Work"):
+            self.assertIsNone(self.offer(member=member))
+        self.assertIsNone(self.offer(T1))
+        self.assertIsNone(self.offer(asked=[key()]))
+        for repository, command in ((REPO.upper(), CMD), (REPO, CMD + " ")):
+            self.assertIsNone(suite_maintenance.offer(
+                self.db, "main", repository, command, T2, 100, "work"))
+        self.db.execute("UPDATE landing_decisions SET members='[\"work\", \"work\"]' WHERE rowid=2")
+        self.assertIsNone(self.offer())
+
+    def test_a_new_decision_supersedes_even_the_same_tree(self):
+        self.passes(T1, T2, T2)
+        self.assertEqual(self.offer(), (UNICODE, A, 2, Fraction(1), key()))
+        self.assertIsNone(self.offer(until=3))
+        self.assertIsNone(self.offer(until=2.5))
+        for change in ("decision='hold'", "finished_at=NULL", "outcome=NULL", "outcome='fail'",
+                       "maintenance=NULL", "batch_size=0", "members='[\"next\"]', batch_size=1"):
+            with self.subTest(change=change):
+                self.db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=3")
+                self.assertIsNone(self.offer())
+                self.db.rollback()
+
+    def test_only_clean_checks_after_a_disputed_check_count(self):
+        self.passes(T1, T2, T3)
+        for change in ("outcome='fail'", "finished_at=NULL", "finished_at=2.5", "started_at=3",
+                       "maintenance=NULL", "maintenance=CAST(maintenance AS BLOB)", "through_check=2",
+                       f"head_sha='{head(T3)}'", f"tree_sha='{A}'"):
+            with self.subTest(change=change):
+                self.db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=2")
+                self.assertIsNone(self.offer(T3))
+                self.add(T4, {UNICODE: (A, 600.0)})
+                self.assertEqual(self.offer(T4), (UNICODE, A, 2, Fraction(1), key()))
+                self.db.rollback()
+
+    def test_holds_count_toward_the_limit_but_do_not_break_a_streak(self):
+        self.passes(T1)
+        self.db.executemany("INSERT INTO landing_decisions (line, decision) VALUES ('main', 'hold')",
+                            [()] * (batch_replay.LIMIT - 2))
+        self.add(T2, {UNICODE: (A, 600.0)})
+        self.assertEqual(self.offer(), (UNICODE, A, 2, Fraction(1), key()))
+        self.add(T2, {UNICODE: (A, 600.0)})
+        self.assertIsNone(self.offer())
+
+    def test_the_index_is_required_and_unrelated_decisions_cost_no_scan(self):
+        self.passes(T1, T2)
+        self.db.execute("ANALYZE")
+        self.db.executemany("INSERT INTO landing_decisions (line, decision) VALUES (?, ?)",
+                            [("other", "check"), ("main", "probe"), ("main", "narrow")] * 10000)
+        self.db.execute("PRAGMA query_only=ON")
+        self.db.set_progress_handler(lambda: 1, 500)
+        self.assertEqual(self.offer(), (UNICODE, A, 2, Fraction(1), key()))
+        self.db.set_progress_handler(None, 0)
+        self.db.execute("PRAGMA query_only=OFF")
+        self.db.execute("DROP INDEX ak_landing_batch_replay")
+        self.assertIsNone(self.offer())
 
     def test_deadline_requires_every_miss_and_a_full_budget_after_the_largest(self):
         for tree, at, below, met in ((T1, 450.0, 450.0, 900.0), (T2, 450.0, 449.0, 300.0),

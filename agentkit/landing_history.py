@@ -19,6 +19,8 @@ from types import SimpleNamespace
 from . import batch_replay, history, suite_maintenance, suite_times
 
 REPLAY = "decision IN ('hold','check')"
+_REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
+                 f"ON landing_decisions(line) WHERE {REPLAY}")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS landing_decisions (
@@ -67,8 +69,7 @@ def past_edits(repo, paths, since, before):
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
-    db.execute("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
-               f"ON landing_decisions(line) WHERE {REPLAY}")
+    db.execute(_REPLAY_INDEX)
     # Statistics from when there was only one line can favor scanning every line.
     line, *_, ready = stack
     bounds = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
@@ -117,8 +118,10 @@ def _record_maintenance(db, payload, row, stack, head, started, finished, after,
                 return
             db.execute("ALTER TABLE landing_decisions ADD COLUMN maintenance TEXT")
             added = True
-    if not db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
-                      (payload, *args)).rowcount and added:
+    if db.execute(f"UPDATE landing_decisions SET maintenance=? {where} AND maintenance IS NULL",
+                  (payload, *args)).rowcount:
+        db.execute(_REPLAY_INDEX)
+    elif added:
         db.rollback()
 
 
@@ -190,6 +193,13 @@ def _parse_maintenance(raw, encoding, repository, suite, tree_sha, head_sha):
         return None
 
 
+def _suite(line, repository, command, since, until):
+    if (all(type(name) is str and name.strip() and "\0" not in name for name in (line, command))
+            and type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
+            and batch_replay._in_order(since, until)):
+        return hashlib.sha256(command.encode()).hexdigest()
+
+
 def spend(db, line, repository, command, since, until):
     """{path: (blob, [(decision rowid, tree_sha, seconds, total, pieces), ...])} of each file timed
     with one blob on at least two trees in a row by the latest passing full checks of `line` that
@@ -198,11 +208,8 @@ def spend(db, line, repository, command, since, until):
     `command` in `repository`, or whose Git objects contradict a newer one's. A file it returns
     is worth a look; that is no proof a test can be skipped or retired."""
     try:
-        if not (all(type(name) is str and name.strip() and "\0" not in name for name in (line, command))
-                and type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
-                and batch_replay._in_order(since, until)):
+        if not (suite := _suite(line, repository, command, since, until)):
             return {}
-        suite = hashlib.sha256(command.encode()).hexdigest()
         with closing(db.cursor()) as cursor:
             cursor.row_factory = None
             # No text reaches the caller's text_factory: numbers come as numbers or NULL, and text
@@ -221,11 +228,52 @@ def spend(db, line, repository, command, since, until):
     # Also a bound too large for SQLite, no table, or no column for a report yet.
     except (OverflowError, UnicodeEncodeError, sqlite3.Error):
         return {}
-    found, counted, roles = {}, 0, {}
-    for probe, rowid, finished, started, after, through, *stored in rows:
+    return _streak(_stored(rows), repository, suite)
+
+
+def _stored(rows):
+    for probe, rowid, finished, started, after, through, tree, head, raw in rows:
         encoding = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}[probe]
-        tree, head = (_text(raw, encoding) for raw in stored[:2])
-        report = _parse_maintenance(stored[2], encoding, repository, suite, tree, head)
+        yield (rowid, started, finished, after, through, _text(tree, encoding), _text(head, encoding),
+               raw, encoding)
+
+
+def closed_spend(db, line, repository, command, until, member):
+    """Only consecutive clean checks back from the newest decision on the line."""
+    try:
+        if not (suite := _suite(line, repository, command, 0, until)):
+            return {}
+        with closing(db.execute(
+                "SELECT decision, outcome, members, batch_size, rowid, started_at, finished_at, "
+                "after_check, through_check, tree_sha, head_sha, "
+                "CASE typeof(maintenance) WHEN 'text' THEN CAST(maintenance AS BLOB) END "
+                "FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+                f"WHERE line=? AND {REPLAY} ORDER BY rowid DESC LIMIT ?",
+                (line, batch_replay.LIMIT))) as rows:
+            return _streak(_closed(rows, until, member), repository, suite)
+    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
+        return {}
+
+
+def _closed(rows, until, member):
+    boundary = until
+    for i, (decision, outcome, members, size, rowid, started, finished, *evidence) in enumerate(rows):
+        if i and decision == "hold":
+            continue
+        if decision != "check" or outcome != "pass" or not batch_replay._in_order(finished, boundary):
+            break
+        if not i:
+            batch = batch_replay._batch(members, size)
+            if finished == until or not batch or batch[-1] != member:
+                break
+        yield (rowid, started, finished, *evidence, "utf-8")
+        boundary = started
+
+
+def _streak(rows, repository, suite):
+    found, counted, roles = {}, 0, {}
+    for rowid, started, finished, after, through, tree, head, raw, encoding in rows:
+        report = _parse_maintenance(raw, encoding, repository, suite, tree, head)
         if not (report and batch_replay._in_order(0, started, finished)
                 and type(after) is int and type(through) is int and 0 <= after <= through - report[2]):
             break
