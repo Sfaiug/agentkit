@@ -84,6 +84,9 @@ class MarkedCells(ConfigBodyHelpers):
                                                 **({"astra": ["xhigh"]} if in_pool else {})}}}
                 for width, utf8, page, rows, cells, marks in self.shapes(rec, "fix-api", providers):
                     on, _, _, _, fallback, _ = menu.ROLE_MARKS[not utf8]
+                    if not utf8:
+                        for line in rows["astra"] + rows["fable"]:
+                            self.assertTrue(line.isascii(), line)
                     self.assertEqual((marks["opus", 0], marks["fable", 0], marks["astra", 0], cells["fable", 3],
                                       cells["astra", 3].split()), (on, fallback, on, "high + xhigh",
                                                                    self.single("astra", "xhigh", width, utf8)))
@@ -118,10 +121,16 @@ class MarkedCells(ConfigBodyHelpers):
         self.assertTrue(any("worker token expires" in ln for ln in shown)
                         and "▒" in fable and "high + xhigh" in fable and "in use" in fable, shown)
         col, wrapped = fable.index("high + xhigh") + 1, screen.through(DOWN)
-        self.assertTrue(wrapped.lit is None and any("in pool" in ln for ln in wrapped), wrapped)
+        self.assertIsNone(wrapped.lit)
+        self.assertTrue(any("in pool" in ln and "in use" in ln for ln in wrapped), wrapped)
         screen.through(SPACE + UP + f"\x1b[<0;{col};{row_num}M\x1b[<0;{col};{row_num}m".encode())
         screen.leave()
         self.assertEqual(screen.record()["efforts"]["fable"]["effort"], "max")
+        screen = Screen(self, workers=["opus"], child=child, cols=70, rows=11)
+        together = screen.frame()
+        screen.leave()
+        self.assertTrue(any("in pool" in ln for ln in together), together)
+        self.assertEqual(" ".join(together).count("in use"), 1, together)
 
 
 if __name__ == "__main__":

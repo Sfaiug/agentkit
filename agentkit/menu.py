@@ -4322,6 +4322,7 @@ def _model_notes(selected, name, pool, running, continued, spent):
 
 def _place_notes(line, last, notes, room, folded):
     """Fit whole notes, returning the offset of in use for pages showing only part of the row."""
+    sep = terminal.separator()
     used = notes[:1] == ["in use"]
     # On a fold only in use follows the role across pages. Leave pool details below it.
     limit = 1 if folded and used else len(notes)
@@ -4329,7 +4330,7 @@ def _place_notes(line, last, notes, room, folded):
         head = notes[:count]
         if used:
             head.reverse()     # end with in use when both fit, keep it first when they split
-        if after := _model_status(line, last, terminal.styled(" · ".join(head), "dim"), room):
+        if after := _model_status(line, last, terminal.styled(sep.join(head), "dim"), room):
             line = after
             break
     else:
@@ -4337,8 +4338,8 @@ def _place_notes(line, last, notes, room, folded):
     beneath = []
     for note in notes[count:]:
         if (beneath and beneath[-1] != "in use"
-                and terminal.cells(beneath[-1] + " · " + note) <= room - 4):
-            beneath[-1] += " · " + note
+                and terminal.cells(beneath[-1] + sep + note) <= room - 4):
+            beneath[-1] += sep + note
         else:
             beneath.extend(terminal.wrap(note, room - 4))
     offset = (0 if count else 1) if used else None
@@ -5199,13 +5200,12 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                                    room=drawn_room, in_use=in_use)
 
         def keep_in_use(lines, visible):
-            # Try earlier visible lines only if the status itself is off the page.
-            for index, (row, cells, part) in reversed(visible.items()):
+            if any(row in in_use and part == in_use[row][0] for row, _, part in visible.values()):
+                return
+            for index, (row, cells, _) in reversed(visible.items()):
                 if row not in in_use:
                     continue
-                status_line, status = in_use[row]
-                if part >= status_line:
-                    return
+                _, status = in_use[row]
                 last = max((end for _, end, _ in cells), default=0)
                 if after := _model_status(lines[index], last, status, drawn_room):
                     lines[index] = after

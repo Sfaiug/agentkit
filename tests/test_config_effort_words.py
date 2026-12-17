@@ -50,7 +50,8 @@ class ConfigBodyHelpers(Sandbox):
             self.assertEqual(len(heads), len(orch.ROLE_HEADS) if folded else 0, drawn)
             self.assertTrue(all(head[0] != "…" and role.startswith(head.rstrip("…"))
                                 for role, head in zip(orch.ROLE_HEADS, heads)), drawn)
-            self.assertTrue(all(not places[ln][1] for ln in mine[4 if folded else 1:]), drawn)
+            for i in range(4 if folded else 1, len(mine)):
+                self.assertTrue(not places[mine[i]][1] and drawn[i].startswith("    "), drawn)
         return (lines, places), rows, cells
 
     def shapes(self, record, scope=None, providers=None):
@@ -65,15 +66,8 @@ class ConfigBodyHelpers(Sandbox):
 
     def has_note(self, page, name, word="in use"):
         lines, places = page
-        mine = [line for line, (row, _) in places.items() if row == ("model", name)]
-        folded = len(mine) > 1 and not places[mine[0]][1]
-        words = [w for i in (range(4) if folded else (0,))
-                 for w in terminal.plain(lines[mine[i]], True).rsplit("  ", 1)[-1].split(" · ")]
-        for line in mine[4 if folded else 1:]:
-            text = terminal.plain(lines[line], True)
-            self.assertTrue(not places[line][1] and text.startswith("    "), text)
-            words.extend(text[4:].split(" · "))
-        return word in words
+        return any(word in re.split(" · |, ", terminal.plain(lines[line], True).rsplit("  ", 1)[-1])
+                   for line, (row, _) in places.items() if row == ("model", name))
 
     def single(self, name, word, width, utf8):
         levels = menu.effort_levels(self.cfg["models"][name], self.cfg)

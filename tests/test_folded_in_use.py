@@ -48,6 +48,7 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
                     self.check_page(screen.through(RIGHT * 2), (2, "■"), line)
                     away = screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
                     self.check_page(away, None, line)
+                self.check_page(screen.through(DOWN), None, "in pool in use")
                 screen.leave()
 
     def test_left_keeps_the_status_on_the_following_role(self):
