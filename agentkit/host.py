@@ -62,7 +62,7 @@ def proc_stat(pid, proc_root=PROC):
     hidden, or not proof of anything -- is the caller's to say.
     """
     try:
-        fields = _stat_fields(Path(proc_root) / str(pid))
+        fields = _stat_fields(proc_root, str(pid))
         return ProcStat(fields[0], int(fields[1]), int(fields[19]), int(fields[3]))
     except (OSError, ValueError, IndexError):
         return None
@@ -111,9 +111,10 @@ def environ_span(pid):
         return None
 
 
-def _stat_fields(process):
+def _stat_fields(process, *parts):
     """The fields of a process's stat after its name, counted after the last `)` (`proc_stat`)."""
-    return (process / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+    with open(os.path.join(process, *parts, "stat"), errors="replace") as stream:
+        return stream.read().rsplit(")", 1)[1].split()
 
 
 def parents():
@@ -926,7 +927,7 @@ def _ready(cgroup):
             continue
         for thread in threads:
             # /proc/<id>/task holds the threads of that id's group, so <id>'s own entry is there
-            stat = proc_stat(thread, PROC / thread / "task")
+            stat = proc_stat(thread, os.path.join(PROC, thread, "task"))
             ready += stat is not None and stat.state == "R"
     return ready
 
