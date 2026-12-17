@@ -212,14 +212,16 @@ class DeliveryRecoveryReads(Sandbox):
         self.receipt("z-smoke", title="Fix widget", state="pass", merged=True,
                      repo=str(config.TMP / "smoke-1" / "acme"), finished_at=self.now - 10,
                      **{"from": "ak/dial"})
+        self.receipt("bad-repo", repo={"path": "acme"}, merged=True,
+                     finished_at=self.now - 10, **{"from": "ak/dial"})
         self.mature(exh, err, config.RUNS / "z-smoke")
         self.assertTrue(any("would resume z-exh:" in line
                             for line in self.run_pass("exhausted", dry_run=True)[1]))
         self.assertEqual(self.run_pass("errored", dry_run=True)[1],
                          ["would resume z-err: error retry due"])
         merged_a = self.receipt("z-merged-a", title="Fix widget", state="pass", merged=True,
-                                finished_at=self.now - 30)
-        merged_b = self.receipt("z-merged-b", title="Fix dial (continued)", state="pass",
+                                finished_at=self.now - 30, **{"from": ["ak/dial"]})
+        merged_b = self.receipt("z-merged-b", title=["Fix dial (continued)"], state="pass",
                                 merged=True, finished_at=self.now - 20, **{"from": "ak/dial"})
         self.fresh(merged_b)
         _, logs_exh, opened_exh, _ = self.run_pass("exhausted", dry_run=True)
