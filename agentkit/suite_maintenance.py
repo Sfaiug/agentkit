@@ -21,7 +21,7 @@ def observation(cwd, tree, clean_timings):
         files = expensive(cwd, tree, report)
         if files is None:
             return None
-        repository = gitcall.repository_ids(cwd)[1]
+        repository = gitcall.repository_ids(cwd, strict=True)[1]
         if not repository:
             return None
         _, _, total, pieces = report

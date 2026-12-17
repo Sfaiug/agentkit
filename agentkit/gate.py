@@ -2197,7 +2197,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), chosen=(), blamed=False, clean_timings=None, **kwargs):
+              known=(), chosen=(), blamed=False, clean_timings=None, inventory_seconds=None,
+              **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3032,8 +3033,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if sample is not None:
                             clean_timings[command] = sample
                 finally:
+                    elapsed = time.monotonic() - began
                     if on_wait is not None:
-                        on_wait(time.monotonic() - began)
+                        on_wait(elapsed)
+                    if inventory_seconds is not None:
+                        inventory_seconds.append(elapsed)
             return next((code for code, *_ in started.values() if code), 0), text, any(
                 killed for _, _, killed, _, _ in started.values())
 
@@ -3078,7 +3082,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
-                  clean_timings=None):
+                  clean_timings=None, inventory_seconds=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -3157,6 +3161,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     a part not there by that rule.
     `clean_timings`, a dict cleared on every use, gets after the whole list passes each
     unique, clean local full-landing split's `suite_times.inventory` tuple by command.
+    `inventory_seconds` gets the time spent collecting each sample even if the list fails,
+    so the lander can exclude it from the cost of retrying the check.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -3255,7 +3261,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
-                        known=known, blamed=blamed, clean_timings=sample_clean)
+                        known=known, blamed=blamed, clean_timings=sample_clean,
+                        inventory_seconds=inventory_seconds)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - time.monotonic())

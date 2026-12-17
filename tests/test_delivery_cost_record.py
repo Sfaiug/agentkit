@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import time
 import unittest
 from unittest.mock import patch
 
-from test_delivery_landing_observations import LandingHistoryFixture, ONCE, PIECES, land, record, run
+from test_delivery_landing_observations import LandingHistoryFixture, NAMING, ONCE, PIECES
 from fixtures.akline import rules
-from agentkit import gitcall, suite_maintenance, suite_times
+from fixtures.clock import Clock
+from agentkit import gate, gitcall, land, record, run, suite_maintenance, suite_times, worker
 
 PROJECT = "abcd1234abcd"
 TARGET = """if [ "$AK_SHARD" = 1/2 ]; then echo 'PASS  base.txt (180.0s)'; fi"""
@@ -71,12 +73,47 @@ class CostRecord(LandingHistoryFixture, unittest.TestCase):
         self.assertIn("land", self.wait(member))
         self.assert_report(command, [])
 
-    def test_only_a_full_pass_with_a_successful_lookup_in_a_check_clone(self):
-        member = self.member("first")
+    def clone(self, **files):
+        member = self.member("first", **files)
         state = record.read_state(member)
         scratch = self.root / "check"
         gitcall.clone_borrowing(self.repo, scratch, "--branch", state["branch"])
-        tree = state["review"]["tree_sha"]
+        return member, state, scratch, state["review"]["tree_sha"]
+
+    def test_inventory_time_does_not_change_which_named_retries_fit(self):
+        stack = self.clone(**{"AGENTS.md": rules(NAMING), "test_api.sh": "exit 1\n"})
+        clock = Clock(time.sleep)
+        for seconds, fits in ((4, True), (40, False)):
+            suite_times._path(PROJECT).write_text(json.dumps({"test_api.sh": seconds}))
+            with (self.subTest(seconds=seconds), patch.object(gate, "time", clock),
+                  patch.object(land, "time", clock),
+                  patch.object(worker, "boxed", wraps=worker.boxed) as piece,
+                  patch.object(suite_times, "inventory", wraps=suite_times.inventory) as read):
+                # Five seconds of checks, fifty more to read the first suite's timings.
+                clock.monotonic = lambda: 100 + piece.call_count + 50 * read.call_count
+                answer = land._check_tree(*stack, [TARGET, NAMING], lambda _: None, TARGET)
+                read.assert_called_once()
+                self.assertEqual(answer["fix"]["tests"], ["test_api.sh"])
+                self.assertEqual(bool(answer["parts"]), fits)
+
+    def test_an_unreadable_suite_key_cannot_charge_the_helper_repository(self):
+        stack = self.clone()
+        tool_run = gitcall.tool_run
+
+        def timeout(cmd, **kw):
+            if green.called and cmd[-1] == "ak.suiteRepository":
+                return None, "", "git config timed out"
+            return tool_run(cmd, **kw)
+
+        with (patch.object(gate, "checked_green", wraps=gate.checked_green) as green,
+              patch.object(gitcall, "tool_run", side_effect=timeout)):
+            self.assertEqual(land._check_tree(*stack, [TARGET], lambda _: None, TARGET),
+                             {"land": stack[3]})
+        self.assertEqual(self.rows("SELECT c.repository_id, c.exit" + PIECES), [(PROJECT, 0)] * 2)
+        self.assert_no_maintenance()
+
+    def test_only_a_full_pass_with_a_successful_lookup_in_a_check_clone(self):
+        member, state, scratch, tree = self.clone()
 
         def check(over=()):
             return land._check_tree(member, state, scratch, tree, [TARGET], lambda _: None,
