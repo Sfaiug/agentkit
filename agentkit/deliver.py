@@ -69,7 +69,7 @@ def push(lp):
     if seen and seen not in (lp.state.get("delivery_sha"), *ours):
         return roundloop.note(lp, f"origin already has {branch} at {seen[:12]} and this run did not push "
                         "it; the branch was taken by another run", failed=True)
-    if not ours and not lp.state.get("delivery_sha"):
+    if "delivery_origin" not in lp.state:
         lp.state["delivery_origin"] = _origin(lp)
     ours.append(head)
     lp.write()
@@ -686,25 +686,25 @@ def _origin(lp):
         origin = gitcall.git(lp.wt, "remote", "get-url", "origin")
         # A PR URL can corroborate an unpinned network origin, never a local path.
         if origin.startswith("/"):
-            return None if lp.state.get("delivery_sha") else origin
+            return None if lp.state.get("delivery_sha") or lp.state.get("pushed") else origin
         return None if re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
     except (config.Error, OSError):
         return None
 
 
-def source_conflict(state, current, legacy_origin=None):
+def source_conflict(state, current):
     target = (state.get("target") or state["base"]).removeprefix("origin/")
     return (state.get("delivery_sha") and not state.get("delivery_conflict")
-            and not _matches_source(state.get("pr"), state.get("delivery_origin", legacy_origin), target,
+            and not _matches_source(state.get("pr"), state.get("delivery_origin"), target,
                                     delivery_source(state), current, revert=True))
 
 
 def observe_delivery(lp):
-    legacy = "delivery_origin" not in lp.state and not lp.state.get("review_pr")
-    origin = _origin(lp) if legacy else None
+    if "delivery_origin" not in lp.state and not lp.state.get("review_pr"):
+        lp.state["delivery_origin"] = _origin(lp)
 
     def observe(current):
-        if source_conflict(lp.state, current, origin):
+        if source_conflict(lp.state, current):
             lp.state["delivery_conflict"] = True
             lp.write()
     return observe

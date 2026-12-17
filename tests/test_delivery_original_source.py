@@ -13,6 +13,7 @@ from test_delivery_merge_facts import BRANCH, SHA, URL, answer, repo
 
 OLD = "a" * 40
 FORK = repo("fork/widgets")
+MIRROR = repo(clone_url="/mirror/acme/widgets.git")
 
 
 def opened(source, sha=SHA, *, ref=BRANCH, base=None):
@@ -31,19 +32,17 @@ class OriginalSource(unittest.TestCase):
         self.enterContext(patch.object(roundloop, "integrate", return_value=True))
         self.enterContext(patch.object(watch, "merge_record", return_value={}))
 
-    def start(self, reviewed=True, head=SHA, **fields):
+    def start(self, reviewed=True, head=SHA, origin=repo()["clone_url"], **fields):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state = dict(state="running", base="main", pr=URL, rounds=1, round_summaries=[], branch=BRANCH,
                      executor="opus", reviewer="astra", merge_method="squash", review={"head_sha": SHA}, **fields)
-        self.events, self.errors = [], []
-        self.origin = repo()["clone_url"]
+        self.events, self.errors, self.origin = [], [], origin
         if reviewed:
             state.update(review_pr=URL, branch="review/1", head_sha=head)
         record.save_state(self.root, state)
 
     def loop(self):
-        state = record.read_state(self.root)
-        return roundloop.Loop({}, self.root, state, {}, lambda msg: None, self.root, "", [], "")
+        return roundloop.Loop({}, self.root, record.read_state(self.root), {}, lambda msg: None, self.root, "", [], "")
 
     def source(self):
         state = record.read_state(self.root)
@@ -107,7 +106,6 @@ class OriginalSource(unittest.TestCase):
 
     def test_interrupted_before_push_and_races_after_merge_request(self):
         local = repo("fork/widgets", clone_url="/one/fork/widgets.git")
-        mirror = repo(clone_url="/mirror/acme/widgets.git")
         for original, retry, same in (
                 (FORK, opened(repo("other/widgets")), False),
                 (local, opened(repo("fork/widgets", clone_url="/One/fork/widgets.git")), False),
@@ -117,7 +115,7 @@ class OriginalSource(unittest.TestCase):
                 (FORK, opened(repo("Fork/Widgets")), True),
                 (repo(), opened(repo("other/widgets"), base=repo("other/widgets")), False),
                 (repo(), opened(FORK), False),
-                (repo(), opened(mirror, base=mirror), False),
+                (repo(), opened(MIRROR, base=MIRROR), False),
                 (repo(), opened(repo(), ref="Fix/api"), False),
                 (repo(), opened(repo("Acme/Widgets")), True)):
             for sha in (OLD, SHA):
@@ -135,7 +133,7 @@ class OriginalSource(unittest.TestCase):
                     source = {"ref": BRANCH, "repo": original} if mode == "reviewed" else BRANCH
                     final = answer({"repo": original})
                     if mode != "reviewed":
-                        if retry["base"]["repo"] == mirror:
+                        if retry["base"]["repo"] == MIRROR:
                             self.origin = "/original/acme/widgets.git"
                             final["head"]["repo"] = final["base"]["repo"] = repo(clone_url=self.origin)
                         if mode == "direct":
@@ -164,11 +162,13 @@ class OriginalSource(unittest.TestCase):
         self.merged([("push", None), ("merge", None)])
 
     def test_legacy_pin_and_unavailable_origin(self):
-        for legacy in (False, True):
-            self.start(delivery_sha=SHA if legacy else None)
-            if not legacy:
-                self.origin = None
-            self.reads = [opened(FORK), answer({"repo": FORK})]
+        for reviewed, sha, origin in ((True, SHA, repo()["clone_url"]), (True, None, None),
+                                      (False, SHA, None), (False, SHA, MIRROR["clone_url"])):
+            self.start(reviewed, delivery_sha=sha, origin=origin)
+            if not reviewed:
+                self.assertTrue(deliver.push(self.loop()))
+            self.reads = ([opened(FORK), answer({"repo": FORK})] if reviewed
+                          else [answer({"repo": MIRROR}, {"repo": MIRROR})])
             self.merged([("merge", None)])
 
 
