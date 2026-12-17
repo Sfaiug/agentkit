@@ -1,0 +1,162 @@
+"""The board times a change live no earlier than its first passing live probe completed, where an
+older follower stamped ak's receipt (`live_at`) as the probe began: `delivery_latency.measure`
+takes the later of the receipt and the first completed passing `health` check of that very run
+and merge (in either case) from the run's finish through `now`, and leaves a receipt without that
+proof, or from before the merge, unfinished.  A run keeping neither its merge nor a probe, and a
+history keeping no probes or no merges, read receipts as before; stale statistics never make a
+short window read every check.
+
+Offline: a sandbox HOME with its own history database, git answering nothing.
+"""
+
+from contextlib import ExitStack, closing
+import math
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import test_delivery_latency as latency
+from agentkit import config, history, scoreboard
+from agentkit.delivery_latency import measure
+
+NOW = 1_800_000_000
+HEAD, MERGE, REPAIR, ZERO = "a" * 40, "c" * 40, "d" * 64, "0" * 40
+GARBLED = "CAST(X'FF' AS TEXT)"     # text Python cannot decode
+# A check after its approval: (started, finished, exit, tree, kind), a pass of the merge unless named.
+CHECK = (None, None, 0, MERGE, "health")
+# Each change approved an hour after the one before and merged a second after its approval:
+# (run, its receipt, merge, its checks, seconds from approval to live, None for unfinished).
+CASES = (
+    ("early", 55, MERGE, [(57, 61)], 61),                   # misses the minute its receipt met
+    ("boundary", 290, MERGE, [(291, 300)], 300),            # exactly five minutes
+    ("stamped-late", 30, MERGE, [(20, 25)], 30),            # a receipt after its probe stays
+    ("capitals", 10, MERGE.upper(), [(11, 20)], 20),        # the same commit, spelled otherwise
+    ("receipt-first", 0, MERGE, [(11, 12)], None),          # a receipt from before its merge
+    ("duplicate", 10, MERGE, [(5, 8, 1), (11, 20), (30, 40)], 20),
+    ("no-success", 10, MERGE, [(11, 12, 1), (13, 40, None)], None),
+    ("in-flight", 10, MERGE, [(11, None)], None),
+    ("future", 10, MERGE, [(11, 10 ** 6)], None),           # completes after now
+    ("pre-merge", 10, MERGE, [(-5, 12)], None),
+    ("wrong-kind", 10, MERGE, [(11, 12, 0, MERGE, "landing")], None),
+    ("wrong-sha", 10, MERGE, [(11, 12, 0, REPAIR)], None),
+    ("zero-sha", 10, ZERO, [(11, 12, 0, ZERO)], None),
+    ("unordered", 10, MERGE, [(20, 15), (11, "soon"), (11, math.inf), (-math.inf, 12)], None),
+    ("unmarked", None, MERGE, [(11, 12)], None),            # a probe alone is no receipt
+    ("legacy", 42, None, [], 42),                           # keeping neither merge nor probe
+    ("unmerged", 42, None, [(43, 44)], None),               # a probe, but no merge it proves
+    ("batch", 3, MERGE, [(4, 9)], 9),
+    ("batch-2", 3, MERGE, [], None),        # landed with batch, sharing its merge and command
+)
+
+
+def approved(n):
+    return NOW - 3600 * (len(CASES) - n)
+
+
+class Proof(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-delivery-proof-", dir=REPO)
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, {"HOME": str(root), "NO_COLOR": "1"}))
+        for target, name, value in ((config, "HOME", root / ".agentkit"), (config, "RUNS", root / ".agentkit/runs"),
+                                    (config, "REPO", root / "toolkit"), (scoreboard, "_git", lambda *a, **kw: None),
+                                    (scoreboard.time, "time", lambda: NOW),
+                                    (config, "load", lambda *a, **kw: {"models": {}, "providers": {}})):
+            stack.enter_context(patch.object(target, name, value))
+
+    def delivered(self, run_id, at, receipt, merge, checks, *, change=None, state="pass"):
+        """A run approved at `at`, merged as `merge` a second later, with its receipt and checks
+        in seconds after `at`."""
+        history.start_run(run_id, repo="acme", started_at=at - 10, change=change)
+        history.update_run(run_id, final_state=state, finished_at=at + 1, merge_sha=merge,
+                           live_at=None if receipt is None else at + receipt)
+        history.record_review(run_id, "review", harness="claude", model=None, blocking=0, followup=0,
+                              note=0, round=1, verdict="PASS", approved_at=at, reviewed_head_sha=HEAD)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            for started, finished, exit, tree, kind in (check + CHECK[len(check):] for check in checks):
+                db.execute("INSERT INTO checks (run_id, kind, command, tree, exit, started_at, finished_at) "
+                           "VALUES (?, ?, 'curl -f https://acme.example/health', ?, ?, ?, ?)",
+                           (run_id, kind, tree, exit, *(at + t if type(t) in (int, float) else t
+                                                       for t in (started, finished))))
+
+    def current(self):
+        return scoreboard.compute(NOW)["delivery"][0]
+
+    def test_each_change_is_live_at_its_receipt_or_its_proof_completed_whichever_is_later(self):
+        for n, (run_id, receipt, merge, checks, _) in enumerate(CASES):
+            self.delivered(run_id, approved(n), receipt, merge, checks)
+        self.assertEqual(self.current(), {
+            "latencies": [9, 20, 20, 30, 42, 61, 300],
+            "unfinished": sorted(NOW - approved(n) for n, (*_, took) in enumerate(CASES) if took is None),
+            "completed": {"count": 7, "median": 30, "p90": 300, "p95": 300, "max": 300},
+            "deadlines": {60: {"mature": 19, "live": 5}, 300: {"mature": 19, "live": 7}}})
+        # malformed rows of no run, or of one keeping its merge, prove nothing and spoil nothing
+        before = self.current()
+        with closing(sqlite3.connect(history.path())) as db, db:
+            for run_id in ("'early'", "'gone'", GARBLED):
+                db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                           f"VALUES ({run_id}, 'health', {', '.join([GARBLED] * 4)})")
+        self.assertEqual(self.current(), before)
+
+    def test_a_repair_is_live_by_its_own_merges_proof_never_its_failed_attempts(self):
+        at = NOW - 3600
+        self.delivered("fix-api", at, 5, MERGE, [(6, 7)], state="fail")      # proved live, then failed
+        self.delivered("fix-api-2", at + 100, 50, REPAIR, [(55, 70, 0, REPAIR)], change="fix-api")
+        self.assertEqual(self.current()["latencies"], [170])
+
+    def test_a_run_finished_before_it_started_proves_nothing(self):
+        self.delivered("fix-api", NOW - 3600, 10, MERGE, [(11, 12)])
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE runs SET finished_at = started_at - 1")
+        self.assertEqual(self.current()["unfinished"], [3600])
+
+    def test_a_short_window_seeks_its_runs_checks_whatever_the_statistics_say(self):
+        self.delivered("fix-api", NOW - 3600, 10, MERGE, [(11, 12)])
+        self.delivered("legacy", NOW - 3600, 10, None, [])
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("ANALYZE")       # while checks holds one row
+
+        def steps():
+            ticks = []
+            with closing(sqlite3.connect(history.path())) as db:
+                db.set_progress_handler(lambda: ticks.append(1), 100)
+                self.assertEqual(measure(db, NOW - 7200, math.inf, NOW)["latencies"], [10, 12])
+            return len(ticks)
+
+        small = steps()
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executemany("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                           "VALUES (?, 'health', ?, 0, 1, 2)", ((f"old-{n}", MERGE) for n in range(10000)))
+        self.assertLess(steps(), 4 * (small + 1))
+
+    def test_an_older_history_reads_receipts_as_before(self):
+        # an early receipt and its proof, in a history keeping no probes, one keeping no merges,
+        # and one keeping both
+        for absent, probes, took in (((), False, 55), (("merge_sha",), True, 55), ((), True, 61)):
+            with self.subTest(absent=absent, probes=probes):
+                db = latency.snapshot(*absent)
+                latency.run(db, "fix-api", 990, live=1055)
+                latency.approve(db, "fix-api", 1000)
+                db.execute("UPDATE runs SET finished_at = 1001")
+                if not absent:
+                    db.execute("UPDATE runs SET merge_sha = ?", (MERGE,))
+                if probes:
+                    db.execute(history.CHECKS_SCHEMA)
+                    db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                               "VALUES ('fix-api', 'health', ?, 0, 1057, 1061)", (MERGE,))
+                found = measure(db, latency.SINCE, latency.UNTIL, latency.NOW)
+                self.assertEqual((found["latencies"], found["deadlines"][60]),
+                                 ([took], {"mature": 1, "live": int(took <= 60)}))
+
+
+if __name__ == "__main__":
+    unittest.main()
