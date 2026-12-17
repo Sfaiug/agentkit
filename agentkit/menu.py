@@ -4249,12 +4249,20 @@ def _review_barred(cfg, name):
         return True
 
 
-def config_columns(cfg, selected, name):
+def seat_runs(selected, scope):
+    """Defaults select a model. Only a named or moved seat runs it."""
+    back = selected.get("back_to") if selected else None
+    if selected and (scope not in (None, NEW_SEATS) or isinstance(back, str) and back):
+        return selected["orchestrator"]
+
+
+def config_columns(cfg, selected, name, scope=None):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
     of `selected` and, where it is marked, that role's effort beside it; with no marks, the
     three efforts.  A role it continues with shows its effort as a marked one does."""
     # 9 Dec 2026: barred reviewers show dim — and are skipped unless already marked in a legacy record.
-    texts = orch.role_texts(selected, name, ROLE_MARKS[0]) if selected else "●●●"
+    texts = (orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg),
+                             seat_runs(selected, scope)) if selected else "●●●")
     barred = bool(selected and texts[2] not in "■▒" and _review_barred(cfg, name))
     return tuple(number for number in CONFIG_ORDER
                  if (selected and number < 3 and not (number == 2 and barred))
@@ -4266,13 +4274,18 @@ def _effort_room(selected, room=None):
     return (terminal.layout_width() if room is None else room) - 8 - (3 if selected else 0)
 
 
+def _model_folded(places, mine):
+    return len(mine) >= 4 and not places[mine[0]][1]
+
+
 def _model_keyed(places, here, column):
     """Line index(es) within `here` in `places` that `matrix_page` keeps visible for `column`."""
     if here[0] != "model":
         return None
     mine = [line for line, (row, _) in places.items() if row == here]
-    at = 1 + column % 3
-    return (at if len(mine) >= 4 else 0, len(mine) - 1) if len(mine) in (2, 5) else at
+    folded = _model_folded(places, mine)
+    at = 1 + column % 3 if folded else 0
+    return (at, len(mine) - 1) if len(mine) > (4 if folded else 1) else at
 
 
 def _model_status(line, last, status, room):
@@ -4280,6 +4293,56 @@ def _model_status(line, last, status, room):
     shown = line.rstrip()
     after = shown + " " * max(2, last + 2 - terminal.cells(shown)) + status
     return after if terminal.cells(after) <= room else None
+
+
+def _model_notes(selected, name, pool, running, continued, spent):
+    """What the mark alone leaves unsaid about this orchestrator."""
+    current, back = selected["orchestrator"], selected.get("back_to")
+    fallbacks = (selected.get("continue_with") or {}).get("orchestrator", ())
+    alone = len(pool) == 1 and name in pool
+    notes = []
+    if name == current:
+        if not alone or isinstance(back, str) and back and back != name:
+            notes.append("in use" if running else "selected")
+    elif name == back:
+        if spent:
+            notes.append("out of usage")
+            if when := back_at(spent.get("resets_at")):
+                notes.append(f"back {when}")
+        if not alone:
+            notes.append("return")
+            if name in pool:
+                notes.append("in pool")
+    if continued and name in pool:
+        notes.append("in pool")
+    elif name in fallbacks and (not continued or name == running):
+        notes.append("fallback")
+    return notes
+
+
+def _place_notes(line, last, notes, room, folded):
+    """Fit whole notes, returning the offset of in use for pages showing only part of the row."""
+    used = notes[:1] == ["in use"]
+    # On a fold only in use follows the role across pages. Leave pool details below it.
+    limit = 1 if folded and used else len(notes)
+    for count in range(limit, 0, -1):
+        head = notes[:count]
+        if used:
+            head.reverse()     # end with in use when both fit, keep it first when they split
+        if after := _model_status(line, last, terminal.styled(" · ".join(head), "dim"), room):
+            line = after
+            break
+    else:
+        count = 0
+    beneath = []
+    for note in notes[count:]:
+        if (beneath and beneath[-1] != "in use"
+                and terminal.cells(beneath[-1] + " · " + note) <= room - 4):
+            beneath[-1] += " · " + note
+        else:
+            beneath.extend(terminal.wrap(note, room - 4))
+    offset = (0 if count else 1) if used else None
+    return line, [("    " + terminal.styled(part, "dim"), []) for part in beneath], offset
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
@@ -4314,7 +4377,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
     if shows is None:
-        shows = {name: config_columns(cfg, selected, name) for name in names}
+        shows = {name: config_columns(cfg, selected, name, scope) for name in names}
+    running = seat_runs(selected, scope)
     chosen = [role_choices.marked(cfg, selected, role) if selected else {}
               for role in config.ROLE_EFFORTS]
     cfg = config.at_efforts(cfg, selected)
@@ -4390,7 +4454,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
             row = ("model", name)
-            texts = orch.role_texts(selected, name, marks) if selected else ()
+            texts = orch.role_texts(selected, name, marks, names, running) if selected else ()
             spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
@@ -4400,6 +4464,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 gap = 0 if selected and number >= 3 else 2      # a role's effort beside its mark
                 if folded and gap:                              # a role starts its own line
                     parts.append((line, cells))
+                    last = 0
                     head = terminal.pad(orch.ROLE_HEADS[number % 3], head_width)
                     line, cells, first = "    " + terminal.styled(head, "dim"), [], 5 + head_width
                 line, first = line + " " * gap, first + gap
@@ -4435,25 +4500,13 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 first if leads[name, number] and not spent
                                                 else None)))
                 first += width[number]
-            # a moved seat's marks stay true (orch.role_texts), its words say what runs: the model
-            # it runs `in use`, its main why not in a seat row's own words (`last_column`), two
-            # cells past the row's last cell as each column sits past the one before, or below
-            # as a non-celled line of the row when the row is too wide
-            said, beneath = "", []
-            running = texts and texts[0] == marks[4] and name == selected["orchestrator"]
-            if running:
-                said = "in use"
-            elif texts and spent and name == selected.get("back_to") != selected["orchestrator"]:
-                when = back_at(spent.get("resets_at"))
-                said = "out of usage" + (f" · back {when}" if when else "")
-            if said:
-                status = terminal.styled(said, "dim")
-                if after := _model_status(line, last, status, room):
-                    line = after
-                elif 4 + terminal.cells(status) <= room:
-                    beneath = [("    " + status, [])]
-                if running and in_use is not None and (after or beneath):
-                    in_use[row] = (len(parts) + len(beneath),
+            beneath = []
+            if texts and (notes := _model_notes(selected, name, chosen[0], running,
+                                               texts[0] == marks[4], spent)):
+                line, beneath, offset = _place_notes(line, last, notes, room, folded)
+                if in_use is not None and offset is not None:
+                    status = terminal.styled("in use", "dim")
+                    in_use[row] = (len(parts) + offset,
                                    terminal.bright(status) if at == row else status)
             for number, (part, cells) in enumerate([*parts, (line, cells), *beneath]):
                 places[len(lines)] = (row, cells)
@@ -4588,11 +4641,10 @@ def efforts_now(cfg, name):
                           lambda harness: config.catalog_now(harness, cfg))
 
 
-def effort_hold(cfg, selected, name, column):
-    """The effort keys `c` shows on `name`'s row of `selected` (config_columns) but effort
-    `column`'s: those a step on that one leaves where they stand (config_effort's `hold`)."""
-    return [list(config.ROLE_EFFORTS.values())[number - 3] for number in
-            config_columns(cfg, selected, name) if number >= 3 and number != column]
+def effort_hold(columns, column):
+    """The other visible efforts a step on `column` leaves where they stand."""
+    keys = list(config.ROLE_EFFORTS.values())
+    return [keys[number - 3] for number in columns if number >= 3 and number != column]
 
 
 def held_over(cfg, record, held):
@@ -5120,7 +5172,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                   *(("row", row) for row in under)]
         rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
         here = here if here in rows else models[0]    # the highlight is the row itself
-        shows = {name: config_columns(cfg, selected, name) for name in names}
+        shows = {name: config_columns(cfg, selected, name, scope) for name in names}
         columns = shows[here[1]] if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort or review here: step left
             mark = column - 3 if column >= 3 else column
@@ -5147,12 +5199,12 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                                    room=drawn_room, in_use=in_use)
 
         def keep_in_use(lines, visible):
-            # The status is on the model's last line. Try earlier visible lines only if needed.
+            # Try earlier visible lines only if the status itself is off the page.
             for index, (row, cells, part) in reversed(visible.items()):
                 if row not in in_use:
                     continue
                 status_line, status = in_use[row]
-                if part == status_line:
+                if part >= status_line:
                     return
                 last = max((end for _, end, _ in cells), default=0)
                 if after := _model_status(lines[index], last, status, drawn_room):
@@ -5266,7 +5318,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 words = role_choices.marked(cfg, as_drawn, role).get(here[1]) if as_drawn else None
                 entry = config.at_efforts(cfg, as_drawn)["models"][here[1]]
                 before = entry.get(key, entry.get("effort", "?"))
-                hold, levels = effort_hold(cfg, selected, here[1], column), effort_levels(entry, cfg)
+                hold, levels = effort_hold(shows[here[1]], column), effort_levels(entry, cfg)
                 text, bar = effort_row.cell(levels, words,
                                             before if isinstance(before, str) else "?",
                                             _effort_room(as_drawn, drawn_room))
@@ -5287,7 +5339,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             if here[0] == "model" and (act in ("left", "right") or (
                     on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
                 if mine := [line for line, (row, _) in places.items() if row == here]:
-                    top = min(top, mine[1 + column % 3 if len(mine) >= 4 else 0])
+                    top = min(top, mine[1 + column % 3 if _model_folded(places, mine) else 0])
         except Changed:     # the page it was made on closed; the next pass reads the file
             note = CHANGED
         except config.Error as exc:     # a page reading config.toml mid-edit closed, and why
@@ -7597,7 +7649,7 @@ def continue_mark(cfg, session, selected, model, column, providers):
     def change(record, now):
         if not cell_acts(now, record, record, model, column, "w"):
             return record, None
-        mark = orch.role_texts(record, model, ROLE_MARKS[0])[column]
+        mark = orch.role_texts(record, model, ROLE_MARKS[0], config.offered(now))[column]
         if column == 2 and mark != "▒":
             try:
                 if staffing.barred_reviewer(now, model):

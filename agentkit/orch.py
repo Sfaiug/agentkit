@@ -57,7 +57,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
+from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
 from .popup_swap import tmux_literal, tmux_word
@@ -5172,28 +5172,29 @@ def role_refusal(cfg, selected, providers):
         return "marked models cannot run here"
 
 
-def role_texts(selected, name, marks):
+def role_texts(selected, name, marks, offered, runs=None):
     """The orch, exec and review marks of one model's row, of `marks`: pick-one on and off, any
     on and off, then continue with.  With no executor marked every exec
     mark is open, the orchestrator's too: drawn filled it would read as the orchestrator marked
     to launch tasks to itself (the owner, 25 Nov 2026).
-    A model a role's `continue_with` list names and its marks do not reads continue with, what
-    that role moves to once its marks are out of usage (watch._continue_with); one both name
-    reads main, decided here so no save has to keep the two apart.  The owner (1 Dec 2026): "be
-    an option to say, hey I want the following main models, but if out of usage, then continue
-    with the following model/s", "visually understandable": every cell always shows which.
-    A seat a tick moved off its main (`back_to`, watch.continue_with) reads that main marked and
-    the model it runs continued with: the owner, 11 Dec 2026, "Marks stay true", the marks what
+    Main builders and reviewers keep their marks even when also named in `continue_with`.
+    The orchestrator pool reads on, except for non-primary fallbacks which keep `▒` for `w`.
+    A moved seat keeps its `back_to` marked even outside the pool and shows `runs` outside
+    the pool as continued with. The owner, 11 Dec 2026, "Marks stay true", the marks what
     the owner chose, the words what runs now (menu.config_body)."""
     table = selected.get("continue_with") or {}
-    runs, main = selected["orchestrator"], selected.get("back_to")
-    main = main if isinstance(main, str) else runs      # unset, or naming no model
+    main, builds, reviews = (role_choices.names(selected, role, offered)
+                             for role in config.ROLE_EFFORTS)
+    back = selected.get("back_to")
+    back = back if isinstance(back, str) and back else None
+    primary = back or selected.get("orchestrator")
+    orch_mark = (marks[0] if name == back or (name == primary and name in main) else
+                 marks[4] if name in table.get("orchestrator", ()) else
+                 marks[0] if name in main else marks[4] if name == runs else marks[1])
 
-    def text(role, group, on, off, now=()):
-        return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
-    return (text("orchestrator", [main], *marks[:2], [runs]),
-            text("workers", selected["workers"], *marks[2:4]),
-            text("reviewers", selected.get("reviewers", selected["workers"]), *marks[2:4]))
+    def text(role, group, on, off):
+        return on if name in group else marks[4] if name in table.get(role, ()) else off
+    return (orch_mark, text("workers", builds, *marks[2:4]), text("reviewers", reviews, *marks[2:4]))
 
 
 def role_groups(cfg, selected, providers, **groups):

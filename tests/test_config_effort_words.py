@@ -16,47 +16,64 @@ SHAPES = [(width, utf8) for width in (120, 40) for utf8 in (True, False)]
 EVERY = ["low", "medium", "high", "xhigh", "max"]
 
 
-class ConfigEffortWords(Sandbox):
-    def draw(self, selected, width, utf8, scope=None):
+def with_token_notice(**record):
+    return CHILD.replace("usage.collect =", f"""
+from agentkit import watch
+watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 18 days)"
+config.update_session(session, **{record!r})
+usage.collect =""", 1)
+
+
+class ConfigBodyHelpers(Sandbox):
+    def draw(self, selected, width, utf8, scope=None, providers=None, moves=None):
         with patch.object(terminal, "layout_width", return_value=width), \
                 patch.object(terminal, "utf8", return_value=utf8), \
                 patch.object(role_choices, "marked", wraps=role_choices.marked) as marked:
             lines, places = menu.config_body(self.cfg, ("model", "opus"), 0, selected,
-                                             scope=scope, rows=())
+                                             providers=providers, moves=moves, scope=scope, rows=())
         self.assertEqual(marked.call_count, len(ROLES) if selected else 0)
         self.assertTrue(all(terminal.cells(line) <= width for line in lines), lines)
-        rows, cells = {}, {}
+        rows, cells, row_lines = {}, {}, {}
         for line, ((_, name), spans) in places.items():
             drawn = terminal.plain(lines[line], True)
             rows.setdefault(name, []).append(drawn)
+            row_lines.setdefault(name, []).append(line)
             for first, last, number in spans:
                 cells[name, number] = drawn[first - 1:last].strip()
         self.assertEqual(len({drawn[0][2:].split("  ")[0] for drawn in rows.values()}),
                          len({config.model_name(self.cfg, name) for name in rows}))
-        for drawn in rows.values():
+        for name, drawn in rows.items():
             self.assertNotEqual(drawn[0][2], "…", drawn)
-            heads = [part.split()[0] for part in (drawn[1:-1] if len(drawn) in (2, 5) else drawn[1:])]
-            self.assertIn(len(heads), (0, len(orch.ROLE_HEADS)), drawn)
+            mine = row_lines[name]
+            folded = len(mine) > 1 and not places[mine[0]][1]
+            heads = [part.split()[0] for part in (drawn[1:4] if folded else ())]
+            self.assertEqual(len(heads), len(orch.ROLE_HEADS) if folded else 0, drawn)
             self.assertTrue(all(head[0] != "…" and role.startswith(head.rstrip("…"))
                                 for role, head in zip(orch.ROLE_HEADS, heads)), drawn)
+            self.assertTrue(all(not places[ln][1] for ln in mine[4 if folded else 1:]), drawn)
         return (lines, places), rows, cells
 
-    def shapes(self, record, scope=None):
+    def shapes(self, record, scope=None, providers=None):
         drawn = []
         for width, utf8 in SHAPES:
             before = copy.deepcopy(record)
-            page, *rest = self.draw(record, width, utf8, scope)
-            self.assertEqual((self.draw(record, width, utf8, scope)[0], record), (page, before), (width, utf8))
+            page, *rest = self.draw(record, width, utf8, scope, providers)
+            self.assertEqual((self.draw(record, width, utf8, scope, providers)[0], record),
+                             (page, before), (width, utf8))
             drawn.append((width, utf8, page, *rest))
         return drawn
 
     def has_note(self, page, name, word="in use"):
         lines, places = page
         mine = [line for line, (row, _) in places.items() if row == ("model", name)]
-        last = terminal.plain(lines[mine[-1]], True)
-        if len(mine) in (2, 5):
-            return not places[mine[-1]][1] and last.startswith("    ") and word in last[4:].split(" · ")
-        return word in last.rsplit("  ", 1)[-1].split(" · ")
+        folded = len(mine) > 1 and not places[mine[0]][1]
+        words = [w for i in (range(4) if folded else (0,))
+                 for w in terminal.plain(lines[mine[i]], True).rsplit("  ", 1)[-1].split(" · ")]
+        for line in mine[4 if folded else 1:]:
+            text = terminal.plain(lines[line], True)
+            self.assertTrue(not places[line][1] and text.startswith("    "), text)
+            words.extend(text[4:].split(" · "))
+        return word in words
 
     def single(self, name, word, width, utf8):
         levels = menu.effort_levels(self.cfg["models"][name], self.cfg)
@@ -64,6 +81,9 @@ class ConfigEffortWords(Sandbox):
             bar = terminal.plain("".join(terminal.effort_cells(
                 len(levels), levels.index(word) + 1 if word in levels else 0)), True)
         return [bar, word] if width > 40 else [word]
+
+
+class ConfigEffortWords(ConfigBodyHelpers):
 
     def test_one_model_takes_two_efforts_in_every_role_at_once(self):
         record = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
@@ -153,23 +173,24 @@ class ConfigEffortWords(Sandbox):
         self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
 
     def test_wrapped_status_paging_hides_offscreen_edits_and_bar_click_survives_resize(self):
-        one_line = CHILD.replace(
-            "usage.collect =", "from agentkit import watch\nwatch.token_standing = lambda: "
-            "'claude worker token expires 2027-01-03 (in 18 days)'\nconfig.update_session(session, "
-            f"orchestrator='fable', back_to='opus', reviewers=['fable'], role_choices={{'reviewer': "
-            f"{{'fable': {EVERY!r}}}}})\nusage.collect =", 1)
-        for cols, rows, workers, seq, downs in (
-                (40, 11, ["opus"], RIGHT, ()), (40, 12, ["opus"], RIGHT * 5, (1,)),
-                (65, 10, ["opus"], RIGHT * 5, (1,)), (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2))):
+        wide = {"orchestrator": {"opus": ["xhigh"], "fable": EVERY}, "executor": {"fable": EVERY}}
+        for cols, rows, workers, seq, downs, extra in (
+                (40, 11, ["opus"], RIGHT, (), {}), (40, 12, ["opus"], RIGHT * 5, (1,), {}),
+                (65, 10, ["opus"], RIGHT * 5, (1,), {}),
+                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2), {}),
+                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2), wide)):
+            child = with_token_notice(orchestrator="fable", back_to="opus", reviewers=["fable"],
+                                      role_choices={"reviewer": {"fable": EVERY}, **extra})
             for count in downs or (0,):
-                screen = Screen(self, workers=workers, child=one_line, cols=cols, rows=rows)
+                screen = Screen(self, workers=workers, child=child, cols=cols, rows=rows)
                 screen.frame()
                 shown = screen.through(seq)
                 if not downs:
                     self.assertTrue(any("Fab" in line and "xhigh" in line for line in shown), shown)
                     screen.leave()
                     continue
-                self.assertTrue(cols != 48 or shown.lit[1] == "xhigh")
+                if cols == 48:
+                    self.assertEqual(shown.lit[1], "max" if extra else "xhigh")
                 frame = screen.through(DOWN * count)
                 self.assertTrue(frame.lit is None and "step" not in frame[-1])
                 self.assertTrue(count != downs[-1] or any("in use" in line for line in frame), frame)
