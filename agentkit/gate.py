@@ -11,11 +11,12 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from contextlib import ExitStack, contextmanager, nullcontext
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -3090,6 +3091,34 @@ def _running_commands(pid):
     return running
 
 
+def _git_realpath(entry):
+    """Resolve `entry` component-by-component as Git's `strbuf_realpath` does for ceilings."""
+    resolved, parts, hops = Path(os.sep), deque(p for p in entry.split(os.sep) if p), 0
+    while parts:
+        part = parts.popleft()
+        if part == ".":
+            continue
+        if part == "..":
+            resolved = resolved.parent
+            continue
+        candidate = resolved / part
+        try:
+            mode = os.lstat(candidate).st_mode
+            if not stat.S_ISLNK(mode):
+                resolved = candidate
+                continue
+            hops += 1
+            if hops > 32:
+                return None
+            target = os.readlink(candidate)
+        except OSError:
+            return None
+        if os.path.isabs(target):
+            resolved = Path(os.sep)
+        parts.extendleft(reversed([p for p in target.split(os.sep) if p]))
+    return str(resolved)
+
+
 def _git_ceilings():
     """Ceiling directories from `GIT_CEILING_DIRECTORIES`, matching Git's strict/raw rules."""
     ceilings, canonicalize = set(), True
@@ -3099,13 +3128,8 @@ def _git_ceilings():
             continue
         if not os.path.isabs(entry):
             continue
-        if canonicalize:
-            try:
-                path = str(Path(entry).resolve(strict=True))
-            except (OSError, RuntimeError):
-                continue
-        else:
-            path = entry[:-1] if entry.endswith(os.sep) else entry
+        path = (_git_realpath(entry) if canonicalize else
+                entry[:-1] if entry.endswith(os.sep) else entry)
         if path and path != os.sep:
             ceilings.add(path)
     return ceilings

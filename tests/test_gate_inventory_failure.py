@@ -66,9 +66,9 @@ class GateInventoryFailure(unittest.TestCase):
                  "pid": os.getpid(), "finished_at": time.time(), "started_at": time.time() - 60,
                  "merged": False, "handed_back": True, "artifacts": ["earlier.out"]}
         record.save_state(directory, state)
-        (wt / "keep.txt").write_text("tracked draft\n")
-        (wt / "work.txt").write_text("untracked draft\n")
-        (wt / "earlier.out").write_text("prior artifact\n")
+        for path, text in (("keep.txt", "tracked draft\n"), ("work.txt", "untracked draft\n"),
+                           ("earlier.out", "prior artifact\n")):
+            (wt / path).write_text(text)
         return directory, wt, state
 
     def fail_on(self, stage, read_number, result=None):
@@ -96,40 +96,34 @@ class GateInventoryFailure(unittest.TestCase):
         self.assertFalse(saved & set(excluded), saved)
 
     def test_failed_inventory_reads_preserve_artifacts_and_allow_branch_save(self):
+        cmd = "printf gen > build.out && mkdir -p out && printf nested > out/nested.txt"
         for read_number in (1, 2):
             for stage in FAILURES:
                 with self.subTest(read=read_number, stage=stage):
                     directory, wt, state = self.checkout(f"fail-{read_number}-{stage}")
-                    artifacts = {"earlier.out"}
-                    log_path = directory / "donewhen.log"
-                    cmd = "printf gen > build.out && mkdir -p out && printf nested > out/nested.txt"
+                    artifacts, log_path = {"earlier.out"}, directory / "donewhen.log"
                     injected, _ = self.fail_on(stage, read_number)
                     with injected, self.assertRaises(config.Error) as raised:
                         gate.run_done_when([cmd], wt, log_path, artifacts)
                     self.assertNotIsInstance(raised.exception, gitcall.Stopped)
                     self.assertEqual(artifacts, {"earlier.out"})
+                    self.assertEqual((wt / "build.out").exists(), read_number == 2)
                     if read_number == 1:
-                        self.assertFalse((wt / "build.out").exists())
                         self.assertFalse(log_path.exists())
-                    else:
-                        self.assertTrue((wt / "build.out").exists())
                     state["artifacts"] = sorted(artifacts)
                     self.assert_preserved_drafts(wt, state, excluded={"earlier.out"})
 
     def test_one_shot_inventory_failure_recovers_cleanly_on_retry(self):
+        retry_cmd = "printf retry > retry.out && mkdir -p nested && printf ok > nested/out.txt"
         for read_number, stage in ((1, "tracked-exit"), (1, "untracked-warn"),
                                    (2, "tracked-warn"), (2, "untracked-exit")):
             with self.subTest(read=read_number, stage=stage):
                 directory, wt, state = self.checkout(f"retry-{read_number}-{stage}")
-                artifacts = {"earlier.out"}
-                log_path = directory / "donewhen.log"
-                injected, _ = self.fail_on(stage, read_number)
-                with injected, self.assertRaises(config.Error):
+                artifacts, log_path = {"earlier.out"}, directory / "donewhen.log"
+                with self.fail_on(stage, read_number)[0], self.assertRaises(config.Error):
                     gate.run_done_when(["printf first > first.out"], wt, log_path, artifacts)
                 self.assertEqual(artifacts, {"earlier.out"})
-
-                cmd = "printf retry > retry.out && mkdir -p nested && printf ok > nested/out.txt"
-                ok, text = gate.run_done_when([cmd], wt, log_path, artifacts)
+                ok, text = gate.run_done_when([retry_cmd], wt, log_path, artifacts)
                 self.assertTrue(ok, text)
                 self.assertEqual(artifacts, {"earlier.out", "retry.out", "nested/out.txt"})
                 state["artifacts"] = sorted(artifacts)
@@ -141,23 +135,17 @@ class GateInventoryFailure(unittest.TestCase):
             with self.subTest(read=read_number):
                 directory, wt, _ = self.checkout(f"timeout-{read_number}")
                 artifacts = {"earlier.out"}
-                log_path = directory / "donewhen.log"
                 injected, seen = self.fail_on("untracked-exit", read_number, result=timeout)
                 with injected, self.assertRaises(gitcall.Stopped):
-                    gate.run_done_when(["printf ran >> runs.log"], wt, log_path, artifacts)
+                    gate.run_done_when(["printf ran >> runs.log"], wt, directory / "donewhen.log", artifacts)
                 self.assertEqual(artifacts, {"earlier.out"})
-                if read_number == 1:
-                    self.assertFalse((wt / "runs.log").exists())
-                    self.assertEqual([c for c in seen if c != "config"], ["diff", "ls-files"])
-                else:
-                    self.assertEqual((wt / "runs.log").read_text(), "ran")
-                    self.assertEqual([c for c in seen if c != "config"],
-                                     ["diff", "ls-files", "diff", "ls-files"])
+                self.assertEqual([c for c in seen if c != "config"], ["diff", "ls-files"] * read_number)
+                self.assertEqual((wt / "runs.log").read_text() if (wt / "runs.log").exists() else "",
+                                 "" if read_number == 1 else "ran")
 
     def test_normal_checkout_keeps_nested_artifacts_and_two_inventory_reads(self):
         directory, wt, state = self.checkout("normal")
-        artifacts = {"earlier.out"}
-        real, seen = gitcall.tool_run, []
+        artifacts, real, seen = {"earlier.out"}, gitcall.tool_run, []
 
         def record_git(cmd, *args, **kwargs):
             seen.append(git_subcommand(cmd))
@@ -168,51 +156,45 @@ class GateInventoryFailure(unittest.TestCase):
         with patch.object(gitcall, "tool_run", record_git):
             ok, text = gate.run_done_when([cmd], wt, directory / "donewhen.log", artifacts)
         self.assertTrue(ok, text)
-        self.assertEqual([c for c in seen if c != "config"],
-                         ["diff", "ls-files", "diff", "ls-files"])
+        self.assertEqual([c for c in seen if c != "config"], ["diff", "ls-files"] * 2)
         self.assertEqual(artifacts, {"earlier.out", "build.out", "dir/sub/result.txt", "nested/"})
         state["artifacts"] = sorted(artifacts)
         self.assert_preserved_drafts(wt, state, excluded=artifacts)
 
     def test_plain_and_ceiling_isolated_workspaces_skip_both_reads(self):
-        plain = self.root / "plain"
-        plain.mkdir()
-        scratch = self.repo / "scratch"
-        isolated, isolated_sym = scratch / "ws", scratch / "ws-sym"
-        isolated.mkdir(parents=True)
-        isolated_sym.mkdir(parents=True)
+        scratch, launcher, link = self.repo / "scratch", self.repo / "bin" / "check", self.repo / "check-link"
+        launcher.parent.mkdir()
+        launcher.write_text("#!/bin/sh\n")
+        link.symlink_to(launcher)
         sym_ceiling = self.root / "sym-scratch"
         sym_ceiling.symlink_to(scratch)
         cases = (
-            ("plain", plain, {}),
-            ("ceiling", isolated, {"GIT_CEILING_DIRECTORIES": str(scratch)}),
-            ("sym-ceiling", isolated_sym, {"GIT_CEILING_DIRECTORIES": str(sym_ceiling)}),
+            ("plain", self.root / "plain", {}),
+            ("ceiling", scratch / "ws", {"GIT_CEILING_DIRECTORIES": str(scratch)}),
+            ("sym-ceiling", scratch / "ws-sym", {"GIT_CEILING_DIRECTORIES": str(sym_ceiling)}),
+            ("file-dotdot", scratch / "ws-file", {"GIT_CEILING_DIRECTORIES": f"{launcher}/../../scratch"}),
+            ("link-dotdot", scratch / "ws-link", {"GIT_CEILING_DIRECTORIES": f"{link}/../../scratch"}),
         )
         for label, cwd, extra_env in cases:
+            cwd.mkdir(parents=True)
             with self.subTest(label=label):
                 artifacts = {"earlier.out"}
                 with patch.dict(os.environ, extra_env), \
                         patch.object(gitcall, "dirty_paths", side_effect=AssertionError("unexpected")):
                     ok, text = gate.run_done_when(
-                        ["git init -q && printf hello > out.txt"],
-                        cwd, self.root / f"{label}.log", artifacts)
+                        ["git init -q && printf hello > out.txt"], cwd, self.root / f"{label}.log", artifacts)
                 self.assertTrue(ok, text)
                 self.assertEqual(artifacts, {"earlier.out"})
                 self.assertTrue((cwd / ".git").is_dir())
                 self.assertEqual((cwd / "out.txt").read_text(), "hello")
 
     def test_broken_git_marker_and_explicit_git_dir_still_require_inventory(self):
-        broken_file = self.root / "broken-file"
-        broken_file.mkdir()
+        broken_file, broken_link, plain = self.root / "broken-file", self.root / "broken-link", self.root / "plain-env"
+        sub, ws = broken_file / "sub", broken_file / "sub" / "ws"
+        for directory in (ws, broken_link, plain):
+            directory.mkdir(parents=True)
         (broken_file / ".git").write_text("gitdir: /nonexistent/repo\n")
-        broken_link = self.root / "broken-link"
-        broken_link.mkdir()
         (broken_link / ".git").symlink_to(self.root / "missing-target")
-        sub = broken_file / "sub"
-        ws = sub / "ws"
-        ws.mkdir(parents=True)
-        plain = self.root / "plain-env"
-        plain.mkdir()
         cases = (
             ("broken-file", broken_file, {}),
             ("broken-link", broken_link, {}),
@@ -226,8 +208,7 @@ class GateInventoryFailure(unittest.TestCase):
         )
         for label, cwd, extra_env in cases:
             with self.subTest(label=label):
-                artifacts = {"earlier.out"}
-                log_path = self.root / f"{label}.log"
+                artifacts, log_path = {"earlier.out"}, self.root / f"{label}.log"
                 with patch.dict(os.environ, extra_env), self.assertRaises(config.Error):
                     gate.run_done_when(["printf ran > ran.txt"], cwd, log_path, artifacts)
                 self.assertEqual(artifacts, {"earlier.out"})
