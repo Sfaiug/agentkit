@@ -297,6 +297,32 @@ class NewSessionScreen(unittest.TestCase):
         screen.saw("<created new opus astra astra>")
         screen.leave()
 
+    def test_the_row_warns_while_its_orchestrator_is_used_up_and_enter_still_starts_it(self):
+        warning = "Opus 5.5 is used up; this session starts on it anyway"
+        screen = Screen(self, providers=SPENT)
+        screen.menu()
+        screen.send(b"n")
+        self.assertIn(warning, "\n".join(screen.born()))
+        screen.send(TAB)
+        screen.picker()
+        screen.send(DOWN * 2 + SPACE)              # Astra, with usage left, orchestrates
+        screen.picker(lambda lines: full("astra") in highlighted(lines)
+                      and marks(highlighted(lines)).startswith("●"))
+        mark = len(screen.text())
+        screen.send(ESC)
+        self.assertNotIn("used up", "\n".join(screen.born(after=mark)))
+        screen.send(TAB)
+        screen.picker()
+        screen.send(DOWN + SPACE)
+        screen.picker(lambda lines: full("opus") in highlighted(lines)
+                      and marks(highlighted(lines)).startswith("●"))
+        mark = len(screen.text())
+        screen.send(ESC)
+        self.assertIn(warning, "\n".join(screen.born(after=mark)))
+        screen.start()
+        screen.saw("<created new opus")
+        screen.leave()
+
     def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):
         screen = Screen(self, providers=EVERYTHING_SPENT)
         screen.menu()

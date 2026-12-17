@@ -2266,10 +2266,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                 for seat in project["seats"]], width)
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
-    # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
+    # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
+    # orchestrator is used up (`born_spent`): amber, its
     # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
     newrow = next((info["born"] for info in infos if "born" in info), None)
-    warned = newrow and (born_refusal(newrow) or newrow.get("said"))
+    warned = newrow and (born_refusal(newrow) or newrow.get("said") or newrow.get("spent"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
         warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
@@ -2825,7 +2826,17 @@ def born(found):
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
-            "default": default, "reason": reason}
+            "default": default, "reason": reason, "spent": born_spent(cfg, selected, providers)}
+
+
+def born_spent(cfg, selected, providers):
+    """What the born row says under it while its orchestrator is used up, as `orch.choose` judges
+    it, else "".  A warning, never a refusal: Enter starts the seat on it all the same."""
+    # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
+    # it is used up, with a warning".
+    model = selected["orchestrator"]
+    return (f"{config.model_name(cfg, model)} is used up; this session starts on it anyway"
+            if usage.model_spent(cfg, model, providers)[0] else "")
 
 
 def born_groups(groups, born):
@@ -2904,8 +2915,10 @@ def born_models(born, keyboard):
     """Tab on the born row: its models and efforts on `c`'s screen (config_matrix), changed on
     the row alone; true where Enter there starts the seat, false where Esc brings them to the
     row."""
-    return config_matrix(born["cfg"], keyboard, update.agentkit_version(),
-                         selected=born["selected"], providers=born["providers"], born=True)
+    starts = config_matrix(born["cfg"], keyboard, update.agentkit_version(),
+                           selected=born["selected"], providers=born["providers"], born=True)
+    born["spent"] = born_spent(born["cfg"], born["selected"], born["providers"])
+    return starts
 
 
 def start_born(born, dry_run, keyboard):
