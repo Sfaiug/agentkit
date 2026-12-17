@@ -125,6 +125,7 @@ UNREAD_TICKS = 3
 # What `ak wait` waits on (`wait_fact`): a pull request, run or job, or, for someone outside ak
 # (a store reviewing a listing), a date the seat names (owner, 17 Nov 2026)
 WAIT_KINDS = ("pr", "run", "job", "until")
+WAIT_ORIGIN_KEYS = ("on", "at")
 # an `ak wait until` DATE, in the host's time
 DATES = ("%Y-%m-%d", "%Y-%m-%d %H:%M")
 
@@ -2788,15 +2789,11 @@ def _mark_stood(name, found, sent):
         seat_write(name, stood=[key, began])
 
 
-def wait_origin(wait):
-    return {"on": wait.get("on"), "at": wait.get("at")}
-
-
 def same_wait(wait, other):
     """Whether those are one wait: the target and the moment `ak wait` named it, so a seat's
     newer `ak wait` is a new wait, on the same target too."""
-    return (isinstance(wait, dict) and isinstance(other, dict)
-            and wait_origin(wait) == wait_origin(other))
+    return isinstance(wait, dict) and isinstance(other, dict) and all(
+        wait.get(key) == other.get(key) for key in WAIT_ORIGIN_KEYS)
 
 
 def wait_mark(name, wait, **marks):
@@ -4447,7 +4444,7 @@ def wait_over(cfg, log):
                                f"is over: {wait['over']}. agentkit tried to reopen the seat and "
                                f"could not: {why}. Press its number in the menu.", session=name,
                                event_id=f"wait:{name}:{wait.get('at')}",
-                               wait_origin=wait_origin(wait)) != 0:
+                               wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
         if type_at_prompt(session, line, log, cfg=cfg, typed=wait.get("typed"),

@@ -88,6 +88,15 @@ class WaitAlertOrigin(Wait):
                 self.assertEqual(notice.get("wait_origin"), {"on": on, "at": at})
                 self.assertEqual(self.queued[-1].get("wait_origin"), {"on": on, "at": at})
 
+    def test_saved_wait_with_nan_timestamp_is_never_matched_or_told(self):
+        wait = {"on": THEIRS, "at": float("nan"), "kind": "run", "over": "the run ended"}
+        watch.seat_write(SEAT, wait=wait)
+        with patch.object(watch, "revive", return_value="tmux exited") as reopen:
+            self.tick()
+        reopen.assert_not_called()
+        self.assertNotIn("told", watch.seat_read(SEAT)["wait"])
+        self.assertEqual(list(notify.outbox().glob("*.json")), [])
+
     def test_login_outranks_the_wait(self):
         with patch.object(watch, "load_state", return_value={"gh_out": {"at": NOW}}):
             notice = self.fail_reopen()
