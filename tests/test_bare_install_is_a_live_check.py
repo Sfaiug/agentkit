@@ -109,13 +109,14 @@ class BareInstallIsALiveCheck(unittest.TestCase):
             (tools / fake).chmod(0o755)
         for name in ("calls", "events", "smoke-failed"):
             (root / name).touch()
-        # BARE_INSTALL_* in the environment must never be inherited by smoke.sh
+        # BARE_INSTALL_* and SMOKE_RC in the environment must never be inherited by smoke.sh
         return root, {"HOME": str(root), "PATH": str(tools), "CALLS": str(root / "calls"),
                       "EVENTS": str(root / "events"), "AK_LIVE_FAILED": str(root / "failed"),
                       "AK_SMOKE_FAILED": str(root / "smoke-failed"),
                       "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
                       "AK_LIVE_NO_MODEL_CALLS": str(int(no_model_calls)),
-                      "BARE_INSTALL_PID": "999999", "BARE_INSTALL_BLOCK": "tests/smoke.sh#52"}
+                      "BARE_INSTALL_PID": "999999", "BARE_INSTALL_BLOCK": "tests/smoke.sh#52",
+                      "BARE_INSTALL_SIGNAL": "TERM", "SMOKE_RC": "99"}
 
     @contextmanager
     def start(self, root, env, pass_fds=()):
@@ -146,10 +147,11 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                 anchor.stdin.close()
             anchor.wait()
 
-    @staticmethod
-    def snapshot(path):
+    def snapshot(self, path):
         with path.open("rb") as fh:
-            return fh.read(LOG_LIMIT).decode(errors="replace")
+            data = fh.read(LOG_LIMIT + 1)
+        self.assertLessEqual(len(data), LOG_LIMIT, f"{path.name} exceeded {LOG_LIMIT} bytes")
+        return data.decode(errors="replace")
 
     @staticmethod
     def pipe(stack):
@@ -162,7 +164,9 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         ready = select.select([fd], [], [], 10)[0]
         if ready and os.read(fd, 64):
             return
-        self.fail(f"the run never reached wait:\n{self.snapshot(out_path)}{self.snapshot(err_path)}")
+        with out_path.open("rb") as out_fh, err_path.open("rb") as err_fh:
+            seen = (out_fh.read(4096) + err_fh.read(4096)).decode(errors="replace")
+        self.fail(f"the run never reached wait:\n{seen}")
 
     def test_a_live_run_holds_52_where_docker_answers(self):
         for host, fakes, no_model_calls, calls, verdict in HOSTS:
@@ -191,43 +195,50 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         # test lets it, once the run waits for it.  However the run ends, it waits for the install,
         # not for a job of another check (even one retaining stderr), and only then settles.
         held = suite.LIVE_CHECKS - {"52"}
+        live_order = [name for name, _ in BLOCKS if name in held]
+        before_2 = live_order[:live_order.index("2")]
         # the first command after the launch, before its PID is kept, finds the run stopped
         at_launch = """trap '[ "$!" = "$OTHER" ] || { trap - DEBUG; kill -TERM $$; }' DEBUG\n"""
-        # a case: check 2's fixture, the install's verdict, the run's exit and the checks it fails,
-        # None where the run ends before its result and is sent SIGTERM as it waits; what comes
-        # before check 52
-        for case, other, verdict, code, failed, *first in (
-                ("both pass", "ok '2'", "PASS", 0, []),
-                ("both fail", "no '2 acme'", "FAIL", 1, ["2", "52"]),
-                ("the kernel kills the install", "ok '2'", "KILLED", 137, ["52"]),
-                ("a check exits early", "set -e; exit 7", "FAIL", 7, None),
-                ("the run is stopped", "ok '2'", "PASS", -signal.SIGTERM, None),
-                ("the run is stopped at the launch", "", "PASS", -signal.SIGTERM, None, at_launch)):
+        # deliver HUP right after EXIT captures SMOKE_RC, before the trap reaches `wait`
+        hup_in_exit = ('PS4=\'+ $(if [ -n "$SMOKE_RC" ] && [ ! -e "$EVENTS.hup" ]; then '
+                       ': >"$EVENTS.hup"; kill -HUP $$; fi) \'; set -x')
+        # a case: check 2's fixture, checks expected before wait, the install's verdict, the run's
+        # exit and the checks it fails (None where the run ends before its result and is sent
+        # SIGTERM while waiting); what comes before check 52
+        for case, other, seen, verdict, code, failed, *first in (
+                ("both pass", "ok '2'", held, "PASS", 0, []),
+                ("both fail", "no '2 acme'", held, "FAIL", 1, ["2", "52"]),
+                ("the kernel kills the install", "ok '2'", held, "KILLED", 137, ["52"]),
+                ("a check exits early", f"set -e; {hup_in_exit}; exit 7", before_2, "FAIL", 7, None),
+                ("the run is stopped", "ok '2'", held, "PASS", -signal.SIGTERM, None),
+                ("the run is stopped at the launch", "", (), "PASS", -signal.SIGTERM, None,
+                 at_launch)):
             with self.subTest(case), ExitStack() as stack:
                 up, release, never = self.pipe(stack), self.pipe(stack), self.pipe(stack)
-                waited_r, waited_w = os.pipe()
-                stack.callback(os.close, waited_r)
-                root, env = self.stand_in(stack, DOCKER, False, f"read -r _ <&{up[0]}; {other}",
-                    "".join((
-                        f'wait() {{ echo "acme waits"; echo >&{waited_w}; builtin wait "$@"; }}\n',
-                        # another check's job retains stderr (and stdout) until group cleanup
-                        f"read -r _ <&{never[0]} {waited_w}>&- & OTHER=$!\n", *first)))
-                env.update(UP=str(up[1]), RELEASE=str(release[0]), DOCKER_CONFIG="/acme/docker")
-                try:
+                with ExitStack() as launch:
+                    waited_r, waited_w = os.pipe()
+                    stack.callback(os.close, waited_r)
+                    launch.callback(os.close, waited_w)
+                    root, env = self.stand_in(stack, DOCKER, False, f"read -r _ <&{up[0]}; {other}",
+                        "".join((
+                            f'wait() {{ echo "acme waits"; echo >&{waited_w}; builtin wait "$@"; }}\n',
+                            # another check's job retains stderr (and stdout) until group cleanup
+                            f"read -r _ <&{never[0]} {waited_w}>&- & OTHER=$!\n", *first)))
+                    env.update(UP=str(up[1]), RELEASE=str(release[0]), DOCKER_CONFIG="/acme/docker")
                     proc, out_p, err_p = stack.enter_context(self.start(
                         root, env, pass_fds=(*up, release[0], never[0], waited_w)))
-                finally:
-                    os.close(waited_w)
                 self.wait_once(waited_r, out_p, err_p)
                 self.assertRaises(subprocess.TimeoutExpired, proc.wait, 0.5)
                 held_out, held_err = self.snapshot(out_p), self.snapshot(err_p)
                 if failed is None:      # by now inside the wait, which the signal would cut short
                     proc.terminate()
                     self.assertRaises(subprocess.TimeoutExpired, proc.wait, 0.5)
-                # nothing yet but other checks' verdicts: no result, no stderr verdicts, no settle
+                # nothing yet but the expected checks' verdicts: no 52, no stderr verdicts, no settle
                 self.assertEqual([line for line in held_out.splitlines()
                                   if not re.match(VERDICTS, line)], ["acme waits"])
                 self.assertTrue(held_out.endswith("acme waits\n"), held_out)
+                want_held = sorted((("FAIL" if n in (failed or ()) else "PASS"), n) for n in seen)
+                self.assertEqual(sorted(re.findall(VERDICTS, held_out)), want_held, held_out)
                 self.assertEqual(re.findall(VERDICTS, held_err), [], held_err)
                 self.assertFalse((root / "failed").exists(), held_out)
                 self.assertEqual((root / "events").read_text().split(), ["begin"])
@@ -242,15 +253,14 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                                  [PROBE, INFO, f"bare-install {root} /acme/docker"])
                 self.assertEqual((root / "events").read_text().split(),
                                  ["begin", "installed", "settle"])
+                if hup_in_exit in other:
+                    self.assertTrue((root / "events.hup").exists())
                 if failed is None:
                     self.assertEqual(re.findall(VERDICTS, after), [], after)
                     self.assertFalse((root / "failed").exists(), after)
                     continue
                 # 52's verdict is the next line and the only remaining verdict, counted beside 2's
-                verdicts = {n: "FAIL" if n in failed else "PASS" for n in held | {"52"}}
-                verdict_52 = verdicts.pop("52")
-                self.assertEqual(sorted(re.findall(VERDICTS, held_out)),
-                                 sorted((v, n) for n, v in verdicts.items()))
+                verdict_52 = "FAIL" if "52" in failed else "PASS"
                 self.assertTrue(after.startswith(f"{verdict_52}  52 "), after)
                 self.assertEqual(re.findall(VERDICTS, after), [(verdict_52, "52")], after)
                 passed = len(held) + 1 - len(failed)
