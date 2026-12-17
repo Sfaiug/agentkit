@@ -25,6 +25,7 @@ in a popup over whatever is running.
 """
 
 import atexit
+import contextvars
 import difflib
 import errno
 import fcntl
@@ -165,6 +166,7 @@ _OOM_POLICY_LOCK = threading.Lock()   # ... however many of a job's threads laun
 _SLICE = {}                # ... and what its slice says about itself, for the same reason
 _LITERAL = {}              # ... and the `systemd-run` a seat's scope runs, and with what
 _PROCESSES = {}            # the last reading of the process table, when, and whether it is held
+_KEEP_OPENED_ERROR = contextvars.ContextVar("_KEEP_OPENED_ERROR", default=False)
 
 
 def refuse_start(cfg, model, providers, prompting=True):
@@ -2723,16 +2725,46 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         raise config.Error(f"{name}: recorded directory is unavailable: {ran_in}")
     cwd = ran_in if ran_in.is_dir() else seat_cwd()
     held = config.at_efforts(cfg, record)      # at the seat's own efforts
+    guarded = _removed_login_move(cfg, record, selection, session, provider, harness,
+                                  account, recorded, still)
+
+    def opened_on(login):
+        with for_seat(name):
+            return bool(opened(harness, ran_in, recorded, login))
+
+    had = False
+    if guarded:
+        try:
+            had = any((opened_on(guarded[0]), opened_on(guarded[1])))
+        except Exception as exc:
+            raise Kept(f"{name}: could not check {harness} conversation history: {exc}") from exc
     with scratch(dry_run):
         if recorded:
-            cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
-                                                seat=name, account=account, line=line)
+            token = _KEEP_OPENED_ERROR.set(bool(guarded))
+            try:
+                cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
+                                                    seat=name, account=account, line=line)
+            finally:
+                _KEEP_OPENED_ERROR.reset(token)
+            if guarded and had and not resumed:
+                raise Kept(f"{name}: {harness} conversation {recorded} disappeared during preparation; kept")
             if resumed:
                 cmd = login_move(cmd, harness, record, account, line)
             conversation = recorded
         else:
             cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
             line = resumed = None
+    if guarded:
+        caller_still = still
+
+        def still(pane):
+            if not caller_still(pane):
+                return False
+            try:
+                return (opened_on(guarded[1]) if resumed
+                        else not (opened_on(guarded[0]) or opened_on(guarded[1])))
+            except Exception:
+                return False
     where = "in the same window" if session else f"in {cwd}"
     log(f"orch: resuming {name} on {orchestrator} {where}"
         + (f" (conversation {recorded})" if recorded
@@ -2845,6 +2877,23 @@ def seat_conversation(record, harness=None):
     return plugin.conversation(record, record.get("cwd"))
 
 
+def _removed_login_move(cfg, record, selection, session, provider, harness, account, recorded, still):
+    """`(source, target)` when `resume` automatically moves a live pane with an owned conversation
+    off a removed login to another login on the same provider and harness, else None.  An absent
+    `accounts` list means only the usual login exists here."""
+    if not (still and session and not session.get("exited") and recorded):
+        return None
+    source, target = record.get("account") or config.DEFAULT_ACCOUNT, account or config.DEFAULT_ACCOUNT
+    listed = config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]
+    if source == target or source in listed:
+        return None
+    try:
+        prior = config.model(cfg, selection["orchestrator"])
+    except config.Error:
+        return None
+    return (source, target) if (prior["provider"], prior["harness"]) == (provider, harness) else None
+
+
 def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=None):
     """(command, line, resumed): the TUI command for a seat coming back on the conversation it
     owns, the line it opens on, `line`, and whether it resumes that conversation.
@@ -2857,7 +2906,13 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
     launch_cwd = cwd if Path(cwd).is_dir() else seat_cwd()
     with for_seat(seat):
         rulebook = write_rulebook(seat or "")
-        if not opened(harness, cwd, conversation, account):
+        try:
+            present = opened(harness, cwd, conversation, account)
+        except Exception as exc:
+            if _KEEP_OPENED_ERROR.get():
+                raise Kept(f"{seat or model}: could not check {harness} conversation history: {exc}") from exc
+            raise
+        if not present:
             fresh = command(cfg, model, conversation, fresh=True, account=account,
                             rulebook=rulebook, cwd=launch_cwd)
             if fresh:
