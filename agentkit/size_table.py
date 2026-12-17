@@ -4,7 +4,8 @@ rows), the owner's asks of 24 Nov 2026: under `executor_lines` tasks by size (`l
 issues their first review found (`issues`), under `review_rounds` and `extra_rounds` tasks by the
 review rounds and extra rounds they went through.  Each gives its rows, hour columns and marks
 to `_drawn`, which writes each number once; the rescoping table also the share merged in its
-first run, as that limit decides whether a run goes on.  `usage` across all three roles gives
+first run, as that limit decides whether a run goes on, and the rounds tables the share merged by
+each round.  `usage` across all three roles gives
 the amount and share of one login's week on its plan, the share alone where a plan has no
 price, `-` with no points.  Rows use fixed columns where they fit, with the same `merged` bar as
 `your runs` where that fits too.  Otherwise every row folds with its numbers named.
@@ -53,7 +54,8 @@ def issues(first_issues, limit, width, paid):
              "at or over" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
     return _drawn(f"{PER_TASK}, by first-review issues", "issues",
-                  "tasks", HOUR_COLUMNS, rows, width, paid, (("in first run", "first_run"),))
+                  "tasks", HOUR_COLUMNS, rows, width, paid,
+                  (("in first run", own.share("first_run", "tasks")),))
 
 
 def rounds(went, limit, width, paid):
@@ -67,11 +69,16 @@ def extra_rounds(went, limit, width, paid):
 
 
 def _by_rounds(what, went, limit, width, paid):
-    rows = [(str(row["rounds"]), row, row["live"],
-             "over" if limit is not None and row["rounds"] > limit else "")
-            for row in sorted(went, key=lambda row: row["rounds"])]
-    return _drawn(f"{PER_TASK}, by {what}", "rounds",
-                  "tasks", HOUR_COLUMNS, rows, width, paid)
+    # Asked on 16 Dec 2026 which of the 24 Nov 2026 screen's two missing numbers the rounds tables
+    # should get, the owner: 'Add "merged by then"'.
+    total = sum(row["tasks"] for row in went)
+    merged, rows = 0, []
+    for row in sorted(went, key=lambda row: row["rounds"]):
+        merged += row["live"]
+        rows.append((str(row["rounds"]), {**row, "merged_by_then": merged, "all_tasks": total},
+                     row["live"], "over" if limit is not None and row["rounds"] > limit else ""))
+    return _drawn(f"{PER_TASK}, by {what}", "rounds", "tasks", HOUR_COLUMNS, rows, width, paid,
+                  (("merged by then", own.share("merged_by_then", "all_tasks")),))
 
 
 def _drawn(heading, name, counted, hours, rows, width, paid, shares=()):
@@ -79,9 +86,9 @@ def _drawn(heading, name, counted, hours, rows, width, paid, shares=()):
     `width` cells: `heading`, ending `· none yet` with no row, then a row of each under its
     `name`, its `counted` (`tasks`, `changes`), its numbers for every `per` (`_shown`), as fixed
     columns with two-space gutters, `merged`'s bar after it, then each of `shares`, `(column,
-    part)` pairs, as `part`'s whole percent of `counted`, where every row fits with the
-    bar, else without it, else each folded: its label, count and mark, then, indented, each
-    number it shows after its column's name."""
+    share)` pairs (`own.share`), where every row fits with the bar, else without it, else each
+    folded: its label, count and mark, then, indented, each number it shows after its column's
+    name."""
     tail = "last 30 days" if rows else "none yet"
     head = ["", *(f"  {part}" for part in terminal.wrap(f"{heading} · {tail}", width - 2))]
     if not rows:
@@ -124,7 +131,7 @@ def _shown(entry, counted, shares, hours, amounts):
         mark = f"{mark}  in all".lstrip()
     shown = {own.MERGED: own.likely("live", counted)(row, amounts),
              "": own.range_bar(row["live"], count),
-             **{col: own.share(part, counted)(row, amounts) for col, part in shares}}
+             **{col: share(row, amounts) for col, share in shares}}
     for part, col in hours.items():
         hour = row["hours"][part]
         if hour is None or hour < 0:

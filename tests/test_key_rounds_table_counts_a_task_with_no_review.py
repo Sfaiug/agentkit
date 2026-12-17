@@ -21,9 +21,9 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
         config.write_text(config.read_text().replace("[defaults]\n",
                                                      "[defaults]\nreviewers = []\n"))
         table = [TABLE[0],
-                 "0          20  50% 30–70  ───━━•━━───     2.0 h      0.0 h      0.5 h    2.0 h  $0.55 · 1.2%",
-                 "1" + TABLE[2][1:]]
-        shown = opened(self, home, "Review rounds").wait(drawn(table, HEADING))
+                 "0          20  50% 30–70  ───━━•━━───             25%     2.0 h      0.0 h      0.5 h    2.0 h  $0.55 · 1.2%",
+                 "1" + TABLE[2][1:].replace("31%", "50%")]
+        shown = opened(self, home, "Review rounds", size=(120, 40)).wait(drawn(table, HEADING))
         note = "tasks: built by Bolt max or Crux medium, reviewed by any model, whoever planned"
         self.assertIn(f"  {note}", [line.rstrip() for line in shown.splitlines()])
 
@@ -33,12 +33,12 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
         reviewed = [run(f"fix-menu-{n}", 3, **({} if n < 10 else FAILED)) for n in range(20)]
         reviews = [(row["run_id"], 1, "medium") for row in reviewed]
         table = [
-            "rounds  tasks     merged               building  reviewing  own tests  waiting          usage",
-            "0          20    0% 0–16  •━━────────    20.0 h      0.0 h      5.0 h   20.0 h  $5.54 · 12.0%  in all",
-            "1          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h              -",
+            "rounds  tasks     merged               merged by then  building  reviewing  own tests  waiting          usage",
+            "0          20    0% 0–16  •━━────────              0%    20.0 h      0.0 h      5.0 h   20.0 h  $5.54 · 12.0%  in all",
+            "1          20  50% 30–70  ───━━•━━───             25%     2.0 h      1.0 h      0.5 h    2.0 h              -",
         ]
         home = paid_home(self, {"review_rounds": 3}, reviewed + failed, reviews, "fix-docs-0")
-        term = opened(self, home, "Review rounds", size=(110, 40))
+        term = opened(self, home, "Review rounds", size=(120, 40))
         shown = term.wait(drawn(table, HEADING))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
         term.keys(*["Left"] * 3)
@@ -46,7 +46,7 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
                           and drawn(table, HEADING)(screen))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
         home = paid_home(self, {"review_rounds": 0}, reviewed + failed, reviews, "fix-docs-0")
-        shown = opened(self, home, "Review rounds", size=(110, 40)).wait(drawn(table, HEADING))
+        shown = opened(self, home, "Review rounds", size=(120, 40)).wait(drawn(table, HEADING))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
 
 

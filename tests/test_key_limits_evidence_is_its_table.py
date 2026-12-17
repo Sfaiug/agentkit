@@ -44,9 +44,9 @@ LIMITS = {
         "The review rounds a change has before it goes back to its orchestrator to split or "
         "re-scope.", "Time and usage per merged task, by review rounds",
         "Off: no reviewer, so a change lands when its checks pass.",
-        ["rounds  tasks       merged               building  reviewing  own tests  waiting  usage",
-         "1           2     50% 9–91  ─━━━━•━━━━─     2.0 h      1.0 h      0.5 h    2.0 h      -",
-         "4           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
+        ["rounds  tasks       merged  merged by then  building  reviewing  own tests  waiting  usage",
+         "1           2     50% 9–91             33%     2.0 h      1.0 h      0.5 h    2.0 h      -",
+         "4           1  100% 21–100             67%     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
     "executor_lines": (
         "Max lines per executor task", 300, "The most added lines a first review reads.",
         "Time and usage per 100 lines in merged tasks",
@@ -66,8 +66,8 @@ LIMITS = {
         "The further review rounds a change has while its last review left one or two blocking "
         "findings.", "Time and usage per merged task, by extra review rounds",
         "Off: a change has no further round, however few findings are left.",
-        ["rounds  tasks       merged               building  reviewing  own tests  waiting  usage",
-         "3           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
+        ["rounds  tasks       merged  merged by then  building  reviewing  own tests  waiting  usage",
+         "3           1  100% 21–100            100%     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
     "rescope_findings": (
         "Rescoping threshold", 6,
         "Before the first recorded task PASS, count distinct blocking proofs. At or above the "

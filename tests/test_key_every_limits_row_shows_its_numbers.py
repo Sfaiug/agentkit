@@ -22,8 +22,9 @@ class EveryLimitsRowShowsItsNumbers(unittest.TestCase):
     def test_a_row_of_14_tasks_shows_its_numbers_beside_a_row_of_20(self):
         # 2's 14 tasks each build 1 h, 2.0 h for each of the 7 merged
         open_at(self, 3, rows=[(1, 20, 16), (2, 14, 7)]).wait(drawn(
-            [*TABLE[:2], "2          14  50% 27–73  ───━━•━━───     2.0 h      1.0 h      0.5 h"
-                         "    2.0 h             -"], HEADING))
+            [TABLE[0], TABLE[1].replace("19%", "47%"),
+             "2          14  50% 27–73  ───━━•━━───             68%     2.0 h      1.0 h      0.5 h"
+             "    2.0 h             -"], HEADING))
 
 
 if __name__ == "__main__":

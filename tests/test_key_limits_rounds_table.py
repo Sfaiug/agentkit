@@ -38,19 +38,19 @@ HEADING = (f"{TITLE} · last 30 days",)
 # 1 h waiting, a review in each of its rounds
 ROWS = [(1, 20, 16), (2, 20, 10), (3, 20, 0), (4, 20, 5), (5, 5, 0)]
 # 1's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["rounds  tasks     merged               building  reviewing  own tests  waiting         usage",
-         "1          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
-         "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
-         "3          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
-         "4          20  25% 11–47  ─━•━━━─────     4.0 h      2.0 h      1.0 h    4.0 h             -",
-         "5           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
+TABLE = ["rounds  tasks     merged               merged by then  building  reviewing  own tests  waiting         usage",
+         "1          20  80% 58–92  ──────━━•━─             19%     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
+         "2          20  50% 30–70  ───━━•━━───             31%     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "3          20    0% 0–16  •━━────────             31%    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
+         "4          20  25% 11–47  ─━•━━━─────             36%     4.0 h      2.0 h      1.0 h    4.0 h             -",
+         "5           5    0% 0–43  •━━━━──────             36%     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
 
 
 def over(table, *rows):
     return marked(table, "over", *rows)
 
 
-def open_at(case, limit, rows=ROWS, size=(100, 40)):
+def open_at(case, limit, rows=ROWS, size=(120, 40)):
     """A Home of its own with a task per `rows`, round 1's first building 12 points of ChatGPT
     Pro, and `review_rounds = limit`, opened on that row."""
     names = [(rounds, f"fix-api-{rounds}-{n}", n < live)
@@ -67,14 +67,14 @@ def open_at(case, limit, rows=ROWS, size=(100, 40)):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class RoundsTable(unittest.TestCase):
-    def test_at_100_cells_each_number_of_rounds_shows_its_numbers_without_bars(self):
+    def test_at_120_cells_each_number_of_rounds_shows_its_numbers_without_bars(self):
         open_at(self, 3).wait(drawn(over(unbarred(TABLE), 4, 5), HEADING))
 
     def test_left_moves_over_onto_the_row_it_now_passes_and_off_keeps_in_all(self):
-        term = open_at(self, 3, size=(110, 40))
-        term.wait(drawn(over(TABLE, 4, 5), HEADING))
-        for arrows, table in ((["Left"], over(TABLE, 3, 4, 5)),
-                              (["Right"], over(TABLE, 4, 5)),
+        term = open_at(self, 3, size=(120, 40))
+        term.wait(drawn(over(unbarred(TABLE), 4, 5), HEADING))
+        for arrows, table in ((["Left"], over(unbarred(TABLE), 3, 4, 5)),
+                              (["Right"], over(unbarred(TABLE), 4, 5)),
                               (["Left"] * 3, TABLE)):
             term.keys(*arrows)
             term.wait(drawn(table, HEADING))
@@ -87,25 +87,30 @@ class RoundsTable(unittest.TestCase):
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 3, size=(40, 50))
         shown = term.wait(drawn(["1  20 tasks",
-                                 "  merged 80% 58–92  building 1.2 h",
-                                 "  reviewing 0.6 h  own tests 0.3 h",
-                                 "  waiting 1.2 h  usage $0.35 · 0.8%",
+                                 "  merged 80% 58–92  merged by then 19%",
+                                 "  building 1.2 h  reviewing 0.6 h",
+                                 "  own tests 0.3 h  waiting 1.2 h",
+                                 "  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  merged 50% 30–70  building 2.0 h",
-                                 "  reviewing 1.0 h  own tests 0.5 h",
-                                 "  waiting 2.0 h  usage -",
+                                 "  merged 50% 30–70  merged by then 31%",
+                                 "  building 2.0 h  reviewing 1.0 h",
+                                 "  own tests 0.5 h  waiting 2.0 h",
+                                 "  usage -",
                                  "3  20 tasks  in all",
-                                 "  merged 0% 0–16  building 20.0 h",
-                                 "  reviewing 10.0 h  own tests 5.0 h",
-                                 "  waiting 20.0 h  usage -",
+                                 "  merged 0% 0–16  merged by then 31%",
+                                 "  building 20.0 h  reviewing 10.0 h",
+                                 "  own tests 5.0 h  waiting 20.0 h",
+                                 "  usage -",
                                  "4  20 tasks  over",
-                                 "  merged 25% 11–47  building 4.0 h",
-                                 "  reviewing 2.0 h  own tests 1.0 h",
-                                 "  waiting 4.0 h  usage -",
+                                 "  merged 25% 11–47  merged by then 36%",
+                                 "  building 4.0 h  reviewing 2.0 h",
+                                 "  own tests 1.0 h  waiting 4.0 h",
+                                 "  usage -",
                                  "5  5 tasks  over  in all",
-                                 "  merged 0% 0–43  building 5.0 h",
-                                 "  reviewing 2.5 h  own tests 1.2 h",
-                                 "  waiting 5.0 h  usage -"],
+                                 "  merged 0% 0–43  merged by then 36%",
+                                 "  building 5.0 h  reviewing 2.5 h",
+                                 "  own tests 1.2 h  waiting 5.0 h",
+                                 "  usage -"],
                                 ["Time and usage per merged task, by",
                                  "review rounds · last 30 days"]))
         self.assertNotIn("rounds  tasks", shown)
@@ -131,9 +136,9 @@ class ARunThatMergedInItsFourthRound(unittest.TestCase):
 
     def test_its_task_shows_over_the_rounds_held(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
-        opened(self, self.home, "Review rounds").wait(
-            lambda screen: re.search(r"rounds tasks merged building reviewing own tests waiting usage "
-                                     r"4 1 100% 21–100 ──━━━━━━━━• (\S+ h ){4}- over",
+        opened(self, self.home, "Review rounds", size=(120, 40)).wait(
+            lambda screen: re.search(r"rounds tasks merged merged by then building reviewing own tests waiting usage "
+                                     r"4 1 100% 21–100 ──━━━━━━━━• 100% (\S+ h ){4}- over",
                                      " ".join(screen.split())))
 
 

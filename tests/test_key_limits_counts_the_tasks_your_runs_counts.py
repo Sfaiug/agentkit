@@ -47,16 +47,16 @@ class LimitsCountsTheTasksYourRunsCounts(unittest.TestCase):
     def test_marked_reviewer_excludes_tasks_that_ran_with_no_reviewer(self):
         self.check(
             ["crux"],
-            ["rounds  tasks       merged               building  reviewing  own tests  waiting  usage",
-             "1          20  100% 84–100  ────────━━•     1.0 h      0.5 h      0.2 h    1.0 h      -"],
+            ["rounds  tasks       merged  merged by then  building  reviewing  own tests  waiting  usage",
+             "1          20  100% 84–100            100%     1.0 h      0.5 h      0.2 h    1.0 h      -"],
             "tasks: built by Bolt max, reviewed by Crux medium, whoever planned", 20)
 
     def test_no_marked_reviewer_counts_tasks_that_ran_with_no_reviewer_on_both_pages(self):
         self.check(
             [],
-            ["rounds  tasks       merged               building  reviewing  own tests  waiting  usage",
-             "0           5  100% 57–100  ──────━━━━•     1.0 h      0.0 h      0.2 h    1.0 h      -",
-             "1          20  100% 84–100  ────────━━•     1.0 h      0.5 h      0.2 h    1.0 h      -"],
+            ["rounds  tasks       merged  merged by then  building  reviewing  own tests  waiting  usage",
+             "0           5  100% 57–100             20%     1.0 h      0.0 h      0.2 h    1.0 h      -",
+             "1          20  100% 84–100            100%     1.0 h      0.5 h      0.2 h    1.0 h      -"],
             "tasks: built by Bolt max, reviewed by any model, whoever planned", 25)
 
 
