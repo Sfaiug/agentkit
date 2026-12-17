@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from itertools import product
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, lifecycle, watch
@@ -12,10 +13,10 @@ PROMPT = {"session": SEAT, "event": "UserPromptSubmit", "kind": "", "text": "", 
 EVENTS = ("Stop", "StopFailure")
 
 
-def stop(event, at, *tasks):
+def stop(event, at, *tasks, child=False):
     return lifecycle.stop_fact(SEAT, {"hook_event_name": event, "background_tasks": list(tasks),
                                       "error": "billing_error", "last_assistant_message": "Denied"},
-                               at)
+                               at, sub=child)
 
 
 class ParentInventory(Sandbox):
@@ -34,7 +35,7 @@ class ParentInventory(Sandbox):
             self.assertEqual(fact.get(key), visible.get(key), key)
         self.assertEqual(fact.get("holds"), work or None)
         self.assertEqual(lifecycle.held_work(fact), work)
-        if visible == PROMPT:
+        if visible["event"] == "UserPromptSubmit":
             line = watch.MIDTURN_LINE
             if work:
                 line += " " + watch.HELD_LINE.format(", ".join(work))
@@ -66,6 +67,34 @@ class ParentInventory(Sandbox):
                     self.record(stop("Stop", 2000, MONITOR), stop(event, 2002, *tasks),
                                 PROMPT, stop("Stop", 2001, SUBAGENT))
                     self.check(PROMPT, expected)
+
+    def test_a_prompt_carries_the_time_of_child_work_past_older_parent_lists(self):
+        initial = stop("Stop", 2000, MONITOR)
+        working = stop("StopFailure", 2002, SUBAGENT, child=True)
+        bare = lifecycle.stop_fact(SEAT, {"hook_event_name": "StopFailure"}, 2002.5, sub=True)
+        for before, after, event, tasks in product(
+                ([], [initial]), ([], [bare]), EVENTS, ([], [SHELL])):
+            with self.subTest(before=before, after=after, event=event, tasks=tasks):
+                self.path.unlink(missing_ok=True)
+                self.record(*before, working, *after, PROMPT, stop(event, 2001, *tasks))
+                self.check(PROMPT, ["subagent"])
+                self.record(stop(event, 2002.25, MONITOR))
+                self.check(PROMPT, ["monitor"])
+
+    def test_a_blank_child_yields_the_event_without_rolling_back_a_parent_clear(self):
+        prompt = dict(PROMPT, at=2006)
+        for clear, event, tasks in product(EVENTS, EVENTS, ([], [SHELL])):
+            with self.subTest(clear=clear, event=event, tasks=tasks):
+                self.path.unlink(missing_ok=True)
+                blank = stop("StopFailure", 2005, child=True)
+                self.record(stop(clear, 2002), PROMPT,
+                            stop("StopFailure", 2004, SUBAGENT, child=True), blank)
+                self.check(blank, [])
+                earlier = stop(event, 2000, *tasks)
+                self.record(earlier)
+                self.check(earlier, [])
+                self.record(prompt, stop(event, 2001, SHELL))
+                self.check(prompt, [])
 
     def test_legacy_stop_and_unambiguous_background_list_date_the_work(self):
         for old, expected in ((stop("Stop", 2002, MONITOR), ["monitor"]),

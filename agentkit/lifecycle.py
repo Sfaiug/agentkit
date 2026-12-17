@@ -105,6 +105,17 @@ def _holds_at(standing):
         return standing.get("at")
 
 
+def _child_work_at(standing):
+    """A bare child carries the work time in its marker. A parent carrying that same
+    work must drop the marker and still distinguish its time from the last parent list."""
+    child = standing.get("child")
+    if child == "work":
+        return standing.get("at")
+    if type(child) in (int, float):
+        return child
+    return standing.get("child_work_at")
+
+
 def merge(standing, fact, keep):
     """Keep the newest event and the newest parent list independently, or return None to
     leave the record alone. Even an empty list keeps its time so late work cannot reappear."""
@@ -119,32 +130,37 @@ def merge(standing, fact, keep):
 
     event = fact.get("event")
     listed = event in ("Stop", "StopFailure") and isinstance(fact.get("holds"), list)
+    if late and (child is not None or sc is not None or not listed):
+        return
+
+    # Even a parent taking the place of a blank child can have an older list.
     holds_at = _holds_at(standing)
-    if late:
-        if child is not None or sc is not None or not listed:
+    child_at = _child_work_at(standing)
+    replace_work = listed or event == "Stop"
+    if child is None and any(type(t) in (int, float) and t >= fact["at"]
+                             for t in (holds_at, child_at)):
+        if late:
             return
-        if type(holds_at) in (int, float) and holds_at >= fact["at"]:
-            return
+        replace_work = False
     if keep({} if parent_over_blank else standing):
         return
 
     written = dict(standing if late else fact)
-    if listed or event == "Stop":
+    if replace_work:
         work = held_work(fact)
+        written.pop("child_work_at", None)
         if child is None:
             holds_at = fact["at"]
     else:
         work = held_work(standing)
+        if type(child_at) in (int, float):
+            written["child" if child is True else "child_work_at"] = child_at
     if work:
         written["holds"] = work
     else:
         written.pop("holds", None)
     if holds_at is not None:
         written["holds_at"] = holds_at
-    if child is True and "holds" not in fact and sc not in (None, True):
-        work_at = standing.get("at") if sc == "work" else sc
-        if type(work_at) in (int, float):
-            written["child"] = work_at
     return written
 
 
