@@ -2632,10 +2632,18 @@ def _hidden_question(name, harness, found):
         hooked, event, text, when = hook_state(harness, fact)
     except config.Error:
         return None
-    if (hooked == "asking" and event == found.get("hooked_event")
-            and event in marked_events(harness, "current") and (set(seen) & set(_question_ids(fact)))):
-        return " ".join(str(text or "").split()), when
-    return None
+    confirmed = set(seen) & set(_question_ids(fact))
+    if not (confirmed and hooked == "asking" and event == found.get("hooked_event")
+            and event in marked_events(harness, "current")):
+        return None
+    forms = fact.get("forms")
+    if isinstance(forms, list):
+        match = next((form for form in forms if isinstance(form, dict) and form.get("id") in confirmed), None)
+        if match is None:
+            return None
+        at = _stamp(match.get("at"))
+        return " ".join(str(match.get("text") or "").split()), (when if at is None else at)
+    return (" ".join(str(text or "").split()), when) if _question_ids(fact)[0] in confirmed else None
 
 
 def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
@@ -2667,12 +2675,10 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     if hooked == "asking" and event in marked_events(harness, "current") and not answerable:
         hidden = screen(harness)["card_hidden"]
         rows = "\n".join(_plain_lines(pane_tail(pane)))
-        ids = _question_ids(fact)
-        was_hidden = (previous.get("hooked_event") == event and previous.get("hooked") == "working"
-                      and (previous.get("hooked_at") == when
-                           or bool(set(ids) & set(_question_ids(previous.get("hidden_questions"))))))
+        was_hidden = (previous.get("hooked_event") == event and previous.get("hooked_at") == when
+                      and previous.get("hooked") == "working")
         if (not rows and was_hidden) or (seen != "working" and hidden and hidden.search(rows)):
-            hooked, spoken, hidden_questions = "working", "its question is open in another view", ids
+            hooked, spoken, hidden_questions = "working", "its question is open in another view", _question_ids(fact)
         else:
             seen = None
     elif hooked == "asking" and seen not in (None, "asking") and authority.get("working") == "hooks":
