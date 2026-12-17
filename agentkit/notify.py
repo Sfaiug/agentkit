@@ -1171,15 +1171,21 @@ def notice_question_ids(notice):
     )) if isinstance(ids, dict) else []
 
 
+def _pending_question_ids(session):
+    """Native ids of the questions the seat's record keeps, in the order asked."""
+    from . import watch
+    return list(dict.fromkeys(
+        qid for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
+        if isinstance(qid := q.get("id"), str) and qid))
+
+
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
     prev = card.get("delivered_question_ids")
     seen = [q for q in (*(prev if isinstance(prev, list) else ()), *_retire(card)) if isinstance(q, str) and q]
     if seen:
-        from . import watch
-        open_ids = {q for x in watch.questions_kept(watch.seat_read(session).get("unasked"))
-                    if isinstance(q := x.get("id"), str) and q} | set(notice_question_ids(last(session)))
+        open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
     return carried
@@ -1246,10 +1252,7 @@ def _confirmed_question_ids(session, answer):
             or not seat_harness or not isinstance(decided_seat, dict)):
         return [], []
     from . import orch, watch
-    pending = lambda: list(dict.fromkeys(
-        qid for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
-        if isinstance(qid := q.get("id"), str) and qid))
-    before = pending()
+    before = _pending_question_ids(session)
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not (captured or "").strip():
@@ -1258,13 +1261,29 @@ def _confirmed_question_ids(session, answer):
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
         return [], []
-    if (state, rule) != ("asking", QUEUED_RULE) or pending() != before:
+    if (state, rule) != ("asking", QUEUED_RULE) or _pending_question_ids(session) != before:
         return [], []
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], []
     # A smaller queue could be any subset, so only prior delivery of all ids covers it.
     return (before if visible == len(before) else []), before
+
+
+def _queue_replaced(session, card, answer):
+    """Does a queue on screen now share no question with the one `card` was delivered for?
+
+    The delivery says it came from a queue by its rule: a Stop notice may hold the same ids.
+    The pane is read only where the kept ids leave none of the delivered ones.
+    """
+    event = _read_event(_card_key(card["episode"])) or {}
+    if (not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
+            or event["status"] != "delivered"):
+        return False
+    delivered = set(event["question_ids"])
+    ids = (_confirmed_question_ids(session, answer)[0]
+           if delivered.isdisjoint(_pending_question_ids(session)) else [])
+    return bool(ids) and delivered.isdisjoint(ids)
 
 
 def _send_card(session, kind, card, answer, completion=None):
@@ -1297,6 +1316,8 @@ def _send_card(session, kind, card, answer, completion=None):
                 event["completion"] = completion
             if question_ids:
                 event["question_ids"] = question_ids
+                if "question_rule" in answer:       # confirmed on screen, not in the chat
+                    event["question_rule"] = answer["question_rule"]
             if "wait_origin" in answer:
                 event["wait_origin"] = answer["wait_origin"]
             _write_event(event)
@@ -1430,7 +1451,13 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
         _card_write(session, card)
         return 0
     if card.get("sent"):
-        return 0
+        if not _queue_replaced(session, card, answer):
+            return 0
+        # The old queue was answered and another drawn between two looks: an episode of its
+        # own from this look on, held below as any other is.
+        card = {"word": "needs you", "since": now, "began": now,
+                "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+        _card_write(session, card)
     # His keys hold back a card that is not out yet, and a client in the seat holds back a
     # question's for as long as he is there: a seat works on with its question standing, so a
     # glance at it must not answer it.  The minute counts from his last key, though he left
