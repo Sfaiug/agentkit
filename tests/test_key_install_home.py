@@ -153,5 +153,42 @@ class Roles(unittest.TestCase):
                 self.assertIn(args[0], done.err)
 
 
+class ReadOnlyRc(unittest.TestCase):
+    def test_a_read_only_rc_fails_the_install_without_reporting_it_written(self):
+        rc_name = ".zshrc" if sys.platform == "darwin" else ".bashrc"
+        cases = (
+            ("path", "# acme managed dotfile\n", "PATH line prepended to "),
+            ("aliases", "# agentkit PATH (managed by acme)\n",
+             "yolo: alias orch and MUSE_NO_AUTO_UPDATE=1 written to "),
+        )
+        for label, content, claim in cases:
+            with self.subTest(step=label):
+                with Home() as home:
+                    installer.prepare(home)
+                    rc = home.write(rc_name, content)
+                    rc.chmod(0o444)
+                    self.assertFalse(os.access(rc, os.W_OK))
+                    done = installer.run(home, "--client", "acme-box")
+                    self.assertNotEqual(done.code, 0, done.out + done.err)
+                    self.assertNotIn(f"{claim}{rc}", done.out)
+                    self.assertEqual(rc.read_text(), content)
+                    self.assertEqual(list((home.root / "tmp").iterdir()), [])
+
+    def test_an_already_current_read_only_rc_still_succeeds(self):
+        rc_name = ".zshrc" if sys.platform == "darwin" else ".bashrc"
+        with Home() as home:
+            installer.prepare(home)
+            first = installer.run(home, "--client", "acme-box")
+            self.assertEqual(first.code, 0, first.out + first.err)
+            rc = home.path / rc_name
+            before = rc.read_text()
+            rc.chmod(0o444)
+            second = installer.run(home, "--client", "acme-box")
+            self.assertEqual(second.code, 0, second.out + second.err)
+            self.assertIn(f"yolo: {rc} aliases already current", second.out)
+            self.assertEqual(rc.read_text(), before)
+            self.assertEqual(list((home.root / "tmp").iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
