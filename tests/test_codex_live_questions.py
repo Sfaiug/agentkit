@@ -104,13 +104,13 @@ class CodexLiveQuestions(Sandbox):
     def setUp(self):
         super().setUp()
         config.save_session(self.cfg, SEAT, "astra", ["astra"], {"cwd": str(self.root)})
-        self.posts, self.now = [], 10000
+        self.posts, self.now, self.status = [], 10000, "disabled"
         self.fact = {"session": SEAT, "event": "UserPromptSubmit", "kind": "", "text": "",
                      "at": self.now}
 
         def post(payload, files, message, receipt):
             self.posts.append(payload["content"])
-            receipt.update(status="disabled", message_id=str(len(self.posts)), webhook="sink")
+            receipt.update(status=self.status, message_id=str(len(self.posts)), webhook="sink")
             return 0
         self.stack.enter_context(patch.dict(os.environ, {
             "AGENTKIT_SESSION": SEAT, "AGENTKIT_DISCORD_WEBHOOK": "off", "AK_NOTIFY_SINK": "off",
@@ -178,6 +178,24 @@ class CodexLiveQuestions(Sandbox):
                     self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
                 self.looked("worked-on")
                 self.posts.clear()
+
+    def test_delivery_after_navigation(self):
+        from test_codex_queue_navigation import PAGES       # it imports this file's sandbox
+        ids = [codex.question_id("call_1", n) for n in range(3)]
+        for n, qid in enumerate(ids):
+            watch.keep(SEAT, f"Which shape {n}?", question_id=qid)
+        self.status = "delivered"
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        three = [WORKING, QUEUED[0], "  ? 3 questions", QUEUED[2], *COMPOSER]
+        self.assertEqual([self.looked("three", three)[0] for _ in "ab"], ["needs you"] * 2)
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], ids)
+        pages = {name: pane for name, pane, _ in PAGES}
+        for name in ("second-105", "last-105", "second-56", "second-30", "last-30", "second-24",
+                     "last-24", "first-24"):
+            self.assertEqual([self.looked(name, pages[name])[0] for _ in "ab"] + [
+                self.looked("worked-on")[0]], ["needs you"] * 2 + ["working"], name)
+        self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
 
     def test_whole_raw_rows_binds_prompt_rules_too(self):
         for rule_id, state, prompt in (("prompt.draft", "draft", "› Write tests"),
