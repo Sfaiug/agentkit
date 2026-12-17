@@ -193,11 +193,18 @@ class PathMatches(evidence.SelectionEvidence):
             self.assertEqual(self.choose(times, head=head1), (evidence.LINE, ["whole_edit.py"]))
         self.assertEqual((self.round_dir / f"selection-{head1}.json").read_text(encoding="utf-8"),
                          first_text)
-        # A new head_sha gets path_matches cleanly.
+        # A new head_sha gets path_matches cleanly; no-match receipt preserves signed -0.0.
         self.assertEqual(self.choose(times, head=head2), (evidence.LINE, ["whole_edit.py"]))
         self.assertEqual(self.receipt(head2)["path_matches"], [
             {"name": "tests/invoice.py", "estimated_seconds": 6.0},
         ])
+        head3 = "c" * 40
+        self.assertEqual(self.choose({"whole_edit.py": -0.0}, head=head3),
+                         (evidence.LINE, ["whole_edit.py"]))
+        signed = self.receipt(head3)
+        self.assertNotIn("path_matches", signed)
+        self.assertEqual((repr(signed["budget_seconds"]), repr(signed["tests"][0]["estimated_seconds"])),
+                         ("-0.0", "-0.0"))
 
 
 def load_tests(_loader, _tests, _pattern):

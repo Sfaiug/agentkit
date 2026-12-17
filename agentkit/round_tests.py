@@ -66,9 +66,7 @@ def _finite(value, non_negative=False):
         number = float(value)
     except (OverflowError, ValueError):
         return None
-    if not math.isfinite(number) or (non_negative and number < 0):
-        return None
-    return 0.0 if non_negative and number == 0 else number
+    return number if math.isfinite(number) and (not non_negative or number >= 0) else None
 
 
 def _path_matches(times, edited_paths, excluded):
