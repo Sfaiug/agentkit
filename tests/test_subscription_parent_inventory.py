@@ -81,6 +81,22 @@ class ParentInventory(Sandbox):
                 self.record(stop(event, 2002.25, MONITOR))
                 self.check(PROMPT, ["monitor"])
 
+    def test_a_parent_clear_still_blocks_older_lists_after_newer_child_work_ends(self):
+        working = stop("StopFailure", 2003, SUBAGENT, child=True)
+        carried = dict(PROMPT, at=2004)
+        prompt = dict(PROMPT, at=2007)
+        for newer, older in product(EVENTS, repeat=2):
+            clear = stop(newer, 2002)
+            for order in ((clear, working), (working, clear), (working, carried, clear)):
+                with self.subTest(newer=newer, older=older, order=order):
+                    self.path.unlink(missing_ok=True)
+                    self.record(stop("Stop", 2000, MONITOR), *order)
+                    self.check(carried if carried in order else working, ["subagent"])
+                    self.record(stop("StopFailure", 2005, SUBAGENT, child=True),
+                                stop("StopFailure", 2006, child=True), prompt,
+                                stop(older, 2001, SHELL))
+                    self.check(prompt, [])
+
     def test_a_blank_child_yields_the_event_without_rolling_back_a_parent_clear(self):
         prompt = dict(PROMPT, at=2006)
         for clear, event, tasks in product(EVENTS, EVENTS, ([], [SHELL])):

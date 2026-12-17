@@ -116,6 +116,10 @@ def _child_work_at(standing):
     return standing.get("child_work_at")
 
 
+def _newer(at, previous):
+    return type(previous) not in (int, float) or at > previous
+
+
 def merge(standing, fact, keep):
     """Keep the newest event and the newest parent list independently, or return None to
     leave the record alone. Even an empty list keeps its time so late work cannot reappear."""
@@ -130,27 +134,27 @@ def merge(standing, fact, keep):
 
     event = fact.get("event")
     listed = event in ("Stop", "StopFailure") and isinstance(fact.get("holds"), list)
-    if late and (child is not None or sc is not None or not listed):
-        return
-
-    # Even a parent taking the place of a blank child can have an older list.
     holds_at = _holds_at(standing)
-    child_at = _child_work_at(standing)
-    replace_work = listed or event == "Stop"
-    if child is None and any(type(t) in (int, float) and t >= fact["at"]
-                             for t in (holds_at, child_at)):
-        if late:
-            return
-        replace_work = False
-    if keep({} if parent_over_blank else standing):
+    parent_list = child is None and (listed or event == "Stop" and not late)
+    newer_list = parent_list and _newer(fact["at"], holds_at)
+    if (late and not newer_list) or keep({} if parent_over_blank else standing):
         return
 
     written = dict(standing if late else fact)
+    # Newer child work can outlive a parent list. Once it ends, the list's time must
+    # still prevent an older parent report from bringing back work.
+    if newer_list:
+        holds_at = fact["at"]
+    if holds_at is not None:
+        written["holds_at"] = holds_at
+
+    child_at = _child_work_at(standing)
+    replace_work = listed if child is not None else newer_list and _newer(holds_at, child_at)
     if replace_work:
         work = held_work(fact)
         written.pop("child_work_at", None)
-        if child is None:
-            holds_at = fact["at"]
+    elif late:
+        return written
     else:
         work = held_work(standing)
         if type(child_at) in (int, float):
@@ -159,8 +163,6 @@ def merge(standing, fact, keep):
         written["holds"] = work
     else:
         written.pop("holds", None)
-    if holds_at is not None:
-        written["holds_at"] = holds_at
     return written
 
 
