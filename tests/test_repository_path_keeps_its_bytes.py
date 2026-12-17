@@ -46,6 +46,20 @@ class RepositoryPathBytes(unittest.TestCase):
                 self.assertEqual(gitcall.main_checkout(linked), repo)
                 self.assertEqual(gitcall.repository_id(linked), gitcall.repository_id(repo))
 
+    def test_reviewer_gets_a_private_checkout(self):
+        out = self.root / "round" / "reviewer"
+        for name in (*NAMES, b"acme\n"):
+            repo, linked = self.repository(name)
+            (repo / ".git/info/exclude").write_bytes(b"ignored\n")
+            for wt in (repo, linked):
+                with self.subTest(wt=wt):
+                    (wt / "item").write_bytes(b"staged\n")
+                    gitcall.git(wt, "add", "item")
+                    with gitcall.reviewer_checkout(wt, out, self.fail) as review:
+                        self.assertEqual(review, out.parent / "review-checkout")
+                        self.assertEqual(gitcall.git(review, "show", ":item"), "staged")
+                        self.assertEqual((review / ".git/info/exclude").read_bytes(), b"ignored\n")
+
     def test_a_run_s_checkout_is_made(self):
         for number, name in enumerate(NAMES):
             with self.subTest(name=name):
