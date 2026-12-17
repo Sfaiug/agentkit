@@ -190,8 +190,12 @@ class DeliveryCleanSample(unittest.TestCase):
         _, good = _fake_boxed({"1/2": b"PASS  a (1.0s)\n", "2/2": b"PASS  b (2.0s)\n"})
         with bad:
             self.assert_no_sample([SUITE])
-        with good, patch.object(suite_times, "inventory", side_effect=OSError("disk")):
-            self.assert_no_sample([SUITE])
+        for error in (OSError("disk"), RuntimeError("unavailable")):
+            with good, patch.object(suite_times, "inventory", side_effect=error):
+                self.assert_no_sample([SUITE])
+        with (good, patch.object(suite_times, "inventory", side_effect=record.StopRequested),
+              self.assertRaises(record.StopRequested)):
+            self.landing([SUITE], clean_timings={})
         real_inv, samples = suite_times.inventory, {"stale": "old"}
 
         def stop_during_read(paths):

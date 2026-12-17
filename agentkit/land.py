@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (config, gitcall, landing_history, look, prompts, record, suite_times, transitions,
-               turns, update, versions)
+from . import (config, gitcall, landing_history, look, prompts, record, suite_maintenance,
+               suite_times, transitions, turns, update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -1100,7 +1100,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
-           attempt=None):
+           attempt=None, clean_timings=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests where those cost less together than the commands took); with
@@ -1123,7 +1123,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     sharded = None if shard else next((cmd for cmd in cmds if gate.names_shard(cmd)), None)
     marks = attempt.marks if attempt else []
     pieces, confirmed = {}, {}
-    timings, lengths = {}, {}
+    timings, lengths, inventory_seconds = {}, {}, []
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
@@ -1137,8 +1137,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             silence=60 * state.get("silence_minutes", record.SILENCE_MINUTES), heavy=True,
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
-            timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing")
-        took = time.monotonic() - started
+            timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
+            clean_timings=clean_timings, inventory_seconds=inventory_seconds)
+        took = time.monotonic() - started - sum(inventory_seconds)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
             ok = False
@@ -1412,14 +1413,20 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
     identity = gitcall.commit_identity(scratch)
-    with landing_history.check(directory, state, identity, "check", batch) as attempt:
+    clean_timings = None if over else {}
+    with landing_history.check(directory, state, identity, "check", batch,
+                               collect=clean_timings is not None) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
-                               exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt)
+                               exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
+                               clean_timings=clean_timings)
         if red.get("short"):
             log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
                 "alone: nobody is blamed; the next pass checks it again")
             attempt.outcome = "short"
             return {}
+        if ok and clean_timings:
+            attempt.maintenance = suite_maintenance.observation(
+                scratch, identity["tree_sha"], clean_timings)
         if ok or "over" in red:
             attempt.outcome = "pass" if ok else "over"
             return {"land": tree, **red}
