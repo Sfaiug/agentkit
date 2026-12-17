@@ -2617,6 +2617,27 @@ def _rule_key(harness, rule):
     }], sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _question_ids(raw):
+    ids = raw.get("question_ids") if isinstance(raw, dict) else raw
+    return list(dict.fromkeys(qid for qid in ids if isinstance(qid, str) and qid)) if isinstance(ids, list) else []
+
+
+def _hidden_question(name, harness, found):
+    """(text, since) for a listed question `classify` saw in another view, while `seat_fact` confirms it."""
+    seen = _question_ids(found.get("hidden_questions"))
+    if not seen or found.get("hooked") != "working":
+        return None
+    try:
+        fact = seat_fact(name, harness)
+        hooked, event, text, when = hook_state(harness, fact)
+    except config.Error:
+        return None
+    if (hooked == "asking" and event == found.get("hooked_event")
+            and event in marked_events(harness, "current") and (set(seen) & set(_question_ids(fact)))):
+        return " ".join(str(text or "").split()), when
+    return None
+
+
 def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     """What that live seat is doing, since when, and what decided it.  A pure function.
 
@@ -2641,14 +2662,17 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     matched, line = screen_rule(harness, pane)
     seen, rule = (matched["state"], matched["id"]) if matched else (None, "")
     answerable = bool(matched and matched["answer"])
+    hidden_questions = []
     # A current card is still open. Only positive evidence of another view hides it.
     if hooked == "asking" and event in marked_events(harness, "current") and not answerable:
         hidden = screen(harness)["card_hidden"]
         rows = "\n".join(_plain_lines(pane_tail(pane)))
-        was_hidden = (previous.get("hooked_event") == event and previous.get("hooked_at") == when
-                      and previous.get("hooked") == "working")
+        ids = _question_ids(fact)
+        was_hidden = (previous.get("hooked_event") == event and previous.get("hooked") == "working"
+                      and (previous.get("hooked_at") == when
+                           or bool(set(ids) & set(_question_ids(previous.get("hidden_questions"))))))
         if (not rows and was_hidden) or (seen != "working" and hidden and hidden.search(rows)):
-            hooked, spoken = "working", "its question is open in another view"
+            hooked, spoken, hidden_questions = "working", "its question is open in another view", ids
         else:
             seen = None
     elif hooked == "asking" and seen not in (None, "asking") and authority.get("working") == "hooks":
@@ -2656,7 +2680,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     # Esc ends a turn with no Stop, a question's turn too: the dialog goes with it.
     stopped = hooked in ("working", "asking") and interrupted is not None and interrupted >= when
     if stopped:
-        hooked, spoken = "at_prompt", "the owner interrupted its turn"
+        hooked, spoken, hidden_questions = "at_prompt", "the owner interrupted its turn", []
     # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), whatever the
     # seat's hook fact still says; its wait (`TICK_HUNG`) begins when that rule is first read,
     # never from an earlier question or the seat's opening.  The owner, 19 Nov 2026: "seems like
@@ -2692,7 +2716,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
             began = now
     return {"state": state, "since": began, "began": began,   # None where nothing knows when
             "authority": source, "rule": why, "rule_key": rule_key, "evidence": evidence,
-            "answerable": answerable,
+            "answerable": answerable, "hidden_questions": hidden_questions,
             # what the hook alone said, kept even where a rule positively overrode it:
             # `session_state` reads it for the one thing the manifest reserves to hooks,
             # and which event said it, so a Stop on background work is not a turn in flight
@@ -2905,7 +2929,8 @@ def word_from(found):
     redraws with its timer."""
     said = (found.get("evidence") if found.get("state") in ("asking", "draft")
             else found.get("stall") or found.get("login")) or ""
-    return [found.get("state"), found.get("rule"), said]
+    hidden = _question_ids(found.get("hidden_questions"))
+    return [found.get("state"), found.get("rule"), said, *([hidden] if hidden else ())]
 
 
 def _turn_in_flight(harness, found):
@@ -3914,6 +3939,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                   if card and found.get("authority") == "screen" else {})
         return {"word": "needs you", "reason": asked or "waiting for you",
                 "since": found.get("began"), "question": True, **source}
+    if harness and not gone and (hidden := _hidden_question(name, harness, found)):
+        return {"word": "needs you", "reason": hidden[0] or "waiting for you",
+                "since": hidden[1], "question": True}
     # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
     if (not gone and harness and not waiting and _composer_open(harness, found)
             and questions.unseen(name, harness, found)):

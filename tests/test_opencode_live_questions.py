@@ -115,13 +115,13 @@ class OpencodeLiveQuestions(Sandbox):
                     conn.execute("INSERT INTO session_part VALUES (?, ?, ?, 'tool', 'call_acme', ?, ?, ?)",
                                  (mid, sid, ordinal, at_ms, at_ms, json.dumps(part)))
 
-    def look(self, pane, *, attached=False, advance=1.0):
+    def look(self, pane, *, attached=False, advance=1.0, looked=False):
         self.now += advance
         seat = {"name": SEAT, "attached": attached}
         with patch.object(watch.time, "time", return_value=self.now), \
                 patch.object(watch, "pane_text", return_value=pane), \
                 patch.object(orch, "listing", return_value=[seat]):
-            return watch.announce_state(seat, cfg=self.cfg, look=True, auth_out={}, gh_out={}, token_out={})
+            return watch.announce_state(seat, cfg=self.cfg, look=True, looked=looked, auth_out={}, gh_out={}, token_out={})
 
     def card_pass(self, *, attached=False, advance=notify.CARD_WAIT):
         self.now += advance
@@ -185,6 +185,52 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual(receipt.read_text(), SESSION)
             self.assertEqual(self.look(CLIPPED)["word"], "needs you")
         self.assertEqual(self.look(QUOTED_DRAFT + CLIPPED)["word"], "needs you")
+
+    def test_answerable_across_tabs(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
+        set_forms = lambda *xs: forms.write_text(json.dumps({SESSION: [{"id": i, "text": t, "at": a} for i, t, a in xs]}))
+        seat = {"name": SEAT, "attached": False}
+        state = lambda: watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg, auth_out={}, gh_out={}, token_out={})
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        self.write_db(OPEN)
+        set_forms(("frm_1", "Which color?", 10_000.5))
+        first = self.look(CLIPPED, attached=True)
+        self.assertEqual((first["word"], first["reason"]), ("needs you", "Which color?"))
+        self.assertEqual(self.card_pass(attached=True, advance=notify.CARD_WAIT + 5), [])
+        self.assertEqual(self.card_pass(attached=False, advance=1), [])
+        self.assertEqual(self.card_pass(attached=False, advance=notify.CARD_WAIT), [CARD])
+        for pane in (finished, "", CLIPPED):
+            got = self.look(pane, looked=pane == finished)
+            self.assertEqual((got["word"], got["reason"], got["since"]), ("needs you", "Which color?", first["since"]))
+            if pane == finished:
+                with patch.object(watch.time, "time", return_value=self.now):
+                    self.assertEqual((watch.seat_read(SEAT)["state"], watch.at_prompt(seat, cfg=self.cfg, pane=finished),
+                                      watch.asking(SEAT, "opencode", finished), watch.unseen(SEAT, "opencode", finished)),
+                                     ("at_prompt", False, False, False))
+            self.assertEqual(self.card_pass(), [CARD])
+        set_forms()
+        self.assertEqual((self.look(WORKING)["word"], self.card_pass()), ("working", [CARD]))
+        # Closure while viewing the other composer ends the extra needs you at once.
+        set_forms(("frm_2", "Which size?", self.now + 0.5))
+        self.assertEqual((self.look(CLIPPED)["word"], self.look(finished, looked=True)["reason"]), ("needs you", "Which size?"))
+        set_forms()
+        self.assertEqual((watch.unseen(SEAT, "opencode", finished), state()["word"],
+                          self.card_pass(), self.look(finished)["word"]), (True, "working", [CARD], "working"))
+        # One of two observed forms closing keeps the alert on the remaining observed form.
+        edge = ("frm_4", "Which edge?", self.now + 0.5)
+        set_forms(("frm_3", "Which shape?", self.now + 0.2), edge)
+        self.assertEqual((self.look(CLIPPED)["reason"], self.look(finished, looked=True)["reason"]), ("Which shape?", "Which shape?"))
+        set_forms(edge)
+        self.assertEqual((watch.unseen(SEAT, "opencode", finished), self.card_pass()), (True, [CARD, CARD]))
+        self.assertEqual(notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))["text"], "Which edge?")
+        got = self.look(finished)
+        self.assertEqual((got["word"], got["reason"]), ("needs you", "Which edge?"))
+        set_forms(("frm_5", "Which brand?", self.now + 0.5))
+        self.assertEqual(state()["word"], "working")
+        set_forms()
+        self.assertEqual(self.look(finished)["word"], "working")
 
     def test_only_the_recorded_conversation_can_end_the_question(self):
         (self.root / ".agentkit").mkdir()
