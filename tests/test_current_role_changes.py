@@ -16,19 +16,10 @@ FORBIDDEN = ((config, "catalog"), (config, "catalog_held"), (config, "load"),
              (config, "session_records"), (usage, "collect"), (usage, "held"))
 
 
-def apply_changes(session, change):
-    """Apply `SessionChanges` to a copy of `session` to verify idempotency and preservation."""
+def apply_orchestrator(session, change):
+    """Apply only the orchestrator part of `SessionChanges` to a copy of `session`."""
     updated = copy.deepcopy(session)
     choices = copy.deepcopy(updated.get(FIELD) or {})
-    updates = [(role, key, change.roles[role]) for role, key in
-               (("executor", "workers"), ("reviewer", "reviewers")) if role in change.roles]
-    if "reviewer" not in change.roles and change.preserve_reviewers is not None:
-        updates.append(("reviewer", "reviewers", change.preserve_reviewers))
-    for role, key, marked in updates:
-        updated[key] = list(marked)
-        choices.pop(role, None)
-        if marked:
-            choices[role] = copy.deepcopy(marked)
     if "orchestrator" in change.roles:
         pool = copy.deepcopy(change.roles["orchestrator"])
         choices["orchestrator"] = pool
@@ -79,7 +70,7 @@ class CurrentRoleChanges(Sandbox):
         self.assertEqual((rich.roles, rich.switch_orchestrator, rich.preserve_reviewers),
                          ({"executor": {"opus": ["xhigh", "high"], "astra": ["xhigh"],
                                         "spark": ["xhigh"], "neon": ["high"]}}, False, None))
-        updated = {n: apply_changes(rec, results[n]) for n, rec in sessions.items()}
+        updated = {n: results[n].with_workers(self.cfg, rec) for n, rec in sessions.items()}
         self.assertEqual(sum(bool(self.diff(rec, self.original, draft, ("executor",)))
                              for rec in updated.values()), 0)
         applied = updated["acme-04"]
@@ -94,7 +85,7 @@ class CurrentRoleChanges(Sandbox):
         exec_only = self.diff(legacy, self.original, add_neon, ("executor",))
         self.assertEqual((list(exec_only.roles), exec_only.preserve_reviewers),
                          (["executor"], {"opus": ["low"], "astra": ["xhigh"]}))
-        applied_legacy = apply_changes(legacy, exec_only)
+        applied_legacy = exec_only.with_workers(self.cfg, legacy)
         self.assertEqual(role_choices.marked(self.cfg, applied_legacy, "reviewer"),
                          {"opus": ["low"], "astra": ["xhigh"]})
         self.assertFalse(self.diff(applied_legacy, self.original, add_neon, ("executor",)))
@@ -103,7 +94,7 @@ class CurrentRoleChanges(Sandbox):
         empty_rev = self.seat("acme-empty", reviewers=[])
         res_empty = self.diff(empty_rev, self.original, add_neon, ("executor",))
         self.assertEqual((list(res_empty.roles), res_empty.preserve_reviewers), (["executor"], None))
-        self.assertEqual(apply_changes(empty_rev, res_empty)["reviewers"], [])
+        self.assertEqual(res_empty.with_workers(self.cfg, empty_rev)["reviewers"], [])
         self.assertFalse(self.diff(empty_rev, self.original, {**self.original, "reviewers": []}, ("reviewer",)))
 
         # Explicit untick removes only that (model, effort) pair, keeping extra effort and builder.
@@ -112,7 +103,7 @@ class CurrentRoleChanges(Sandbox):
         untick_opus = {**self.original, "workers": ["astra"]}
         unticked = self.diff(custom, self.original, untick_opus, ("executor",))
         self.assertEqual(unticked.roles, {"executor": {"opus": ["high"], "astra": ["xhigh"], "spark": ["xhigh"]}})
-        self.assertFalse(self.diff(apply_changes(custom, unticked), self.original, untick_opus, ("executor",)))
+        self.assertFalse(self.diff(unticked.with_workers(self.cfg, custom), self.original, untick_opus, ("executor",)))
 
         # Reviewer-only edit is independent of executor and orchestrator, keeping session effort.
         rev_draft = {**self.original, "workers": ["opus", "astra", "neon"], "reviewers": ["opus", "fable"]}
@@ -144,7 +135,7 @@ class CurrentRoleChanges(Sandbox):
                                 (["astra", "neon"], {"opus": [""], "astra": ["xhigh"], "neon": ["high"]})):
                 res = self.diff(blank, orig_a, {**orig_a, key: added}, (role,))
                 # In-memory drafts keep legacy blank scalars; stored session reads refuse blank role_choices.
-                applied = config.own_efforts(self.cfg["models"], "acme-blank", apply_changes(blank, res))
+                applied = config.own_efforts(self.cfg["models"], "acme-blank", res.with_workers(self.cfg, blank))
                 self.assertEqual((res.roles, role_choices.marked(self.cfg, applied, role)), ({role: want}, want))
                 self.assertFalse(self.diff(applied, orig_a, {**orig_a, key: added}, (role,)))
             sp = self.seat("acme-sp", reviewers=["opus", "astra"])
@@ -153,7 +144,7 @@ class CurrentRoleChanges(Sandbox):
                                       *((nonblank, {**d_opus, "efforts": {"opus": {"effort": "xhigh", eff_key: e}}},
                                          {"astra": ["xhigh"], "opus": ["xhigh", e]}) for e in ("", " "))):
                 res = self.diff(seat, orig_a, draft, (role,))
-                applied = config.own_efforts(self.cfg["models"], "acme-sp", apply_changes(seat, res))
+                applied = config.own_efforts(self.cfg["models"], "acme-sp", res.with_workers(self.cfg, seat))
                 self.assertEqual((res.roles, role_choices.marked(self.cfg, applied, role)), ({role: want}, want))
                 self.assertFalse(self.diff(applied, orig_a, draft, (role,)))
 
@@ -164,7 +155,7 @@ class CurrentRoleChanges(Sandbox):
         moved = self.diff(fable_seat, orig, to_astra, ("orchestrator", "executor", "reviewer"))
         self.assertEqual((moved.roles, moved.switch_orchestrator, moved.preserve_reviewers),
                          ({"orchestrator": {"astra": ["xhigh"]}}, True, None))
-        self.assertFalse(self.diff(apply_changes(fable_seat, moved),
+        self.assertFalse(self.diff(apply_orchestrator(moved.with_workers(self.cfg, fable_seat), moved),
                                    orig, to_astra, ("orchestrator", "executor", "reviewer")))
 
         # Adding another effort to the orchestrator pool keeps the already-running pair running.
@@ -173,7 +164,8 @@ class CurrentRoleChanges(Sandbox):
         expanded = self.diff(opus_seat, self.original, pool_draft, ("orchestrator",))
         self.assertEqual((expanded.roles, expanded.switch_orchestrator),
                          ({"orchestrator": {"opus": ["high", "xhigh"]}}, False))
-        self.assertFalse(self.diff(apply_changes(opus_seat, expanded), self.original,
+        self.assertFalse(self.diff(apply_orchestrator(expanded.with_workers(self.cfg, opus_seat), expanded),
+                                   self.original,
                                    {**self.original, FIELD: {"orchestrator": {"opus": ["xhigh", "high"]}}},
                                    ("orchestrator",)))
 

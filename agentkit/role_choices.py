@@ -80,23 +80,28 @@ def names(record, role, offered=None):
     return _list(reviewers(record))
 
 
+def scalar_effort(cfg, record, role, name):
+    """The single effort `marked` falls back to for `name` in `role` without a `role_choices` entry."""
+    held = record.get("efforts") if isinstance(record, dict) else None
+    effort = _effort(held.get(name) if isinstance(held, dict) else None, role)
+    if effort is None:
+        models = cfg.get("models") if isinstance(cfg, dict) else None
+        effort = _effort(models.get(name) if isinstance(models, dict) else None, role)
+    return effort
+
+
 def marked(cfg, record, role):
     """Model name to marked efforts, for [defaults] or a seat, before any eligibility check."""
     choices = _choices(record, role)
     offered = set(config.offered(cfg))
-    held = record.get("efforts") if isinstance(record, dict) else None
     out = {}
     for name in names(record, role, offered):
         if name not in offered or name in out:
             continue
         if name in choices:
             out[name] = list(choices[name])
-        else:
-            effort = _effort(held.get(name) if isinstance(held, dict) else None, role)
-            if effort is None:
-                effort = _effort(cfg["models"][name], role)
-            if effort is not None:
-                out[name] = [effort]
+        elif (effort := scalar_effort(cfg, record, role, name)) is not None:
+            out[name] = [effort]
     return out
 
 
