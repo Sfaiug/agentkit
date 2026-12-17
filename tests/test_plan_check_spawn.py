@@ -38,6 +38,25 @@ def children():
 
 
 class PlanCheckSpawn(unittest.TestCase):
+    def test_ctrl_c_inside_sigterm_does_not_resume_the_wait(self):
+        previous = signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        resumed = False
+
+        def wait(timeout=None):
+            nonlocal resumed
+            if timeout is not None:
+                signal.raise_signal(signal.SIGTERM)
+                resumed = True
+
+        with patch.object(subprocess, "Popen") as popen, patch.object(os, "killpg") as kill:
+            proc = popen.return_value
+            proc.wait.side_effect = wait
+            with self.assertRaises(KeyboardInterrupt):
+                plan.fails(Path.home(), "sleep 60", {})
+            self.assertFalse(resumed)
+            kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+
     def test_interrupted_check(self):
         subreaper()  # Adopt the group if the probe itself times out.
         existing = children()

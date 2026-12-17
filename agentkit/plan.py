@@ -433,8 +433,8 @@ def fails(tree, cmd, env):
                 pass
             proc.wait()
 
-    # Only the first cancellation may interrupt a wait. Once cleanup starts,
-    # even submitting it to the worker must finish before cancellation escapes.
+    # Even a cancellation raised inside another handler must break the wait.
+    # Defer it only during cleanup, including submission to the worker.
     handlers = {}
     interrupted = None
     cleaning = False
@@ -444,10 +444,9 @@ def fails(tree, cmd, env):
         try:
             handlers[signum](signum, frame)
         except (KeyboardInterrupt, SystemExit) as exc:
-            if interrupted is None:
-                interrupted = exc
-                if not cleaning:
-                    raise
+            interrupted = interrupted or exc
+            if not cleaning:
+                raise
 
     try:
         for sig in (signal.SIGINT, signal.SIGTERM):
