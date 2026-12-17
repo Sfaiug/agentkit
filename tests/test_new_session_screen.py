@@ -281,7 +281,7 @@ class NewSessionScreen(unittest.TestCase):
         screen.saw("<created new opus spark opus,astra>")
         screen.leave()
 
-    def test_a_spent_model_reads_dim_and_is_not_preselected(self):
+    def test_a_spent_model_reads_dim_and_keeps_only_its_default_orchestrator_mark(self):
         screen = Screen(self, providers=SPENT)
         screen.menu()
         mark = len(screen.text())
@@ -289,12 +289,12 @@ class NewSessionScreen(unittest.TestCase):
         lines = screen.picker()
         opus = [row for row in lines if full("opus") in row]
         self.assertEqual(len(opus), 1)
-        self.assertEqual(marks(opus[0]), "○□□")
+        self.assertEqual(marks(opus[0]), "●□□")
         self.assertRegex(screen.text()[mark:], r"\x1b\[[0-9;]*m" + re.escape(full("opus")))
-        self.assertEqual(marks(next(line for line in lines if full("astra") in line)), "●■■")
-        # Astra reviewing itself could start, so the row's Enter creates a self-review.
+        self.assertEqual(marks(next(line for line in lines if full("astra") in line)), "○■■")
+        # Opus stays orchestrating while fresh marked Astra builds and reviews.
         screen.start()
-        screen.saw("<created new astra astra astra>")
+        screen.saw("<created new opus astra astra>")
         screen.leave()
 
     def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):
@@ -356,7 +356,8 @@ class NewSessionScreen(unittest.TestCase):
         screen.models()
         lines = screen.picker()
         self.assertTrue(lines[0].startswith("agentkit · new session"), lines)
-        self.assertEqual(marks(next(line for line in lines if full("astra") in line)), "●■■")
+        self.assertEqual(marks(next(line for line in lines if full("opus") in line)), "●□□")
+        self.assertEqual(marks(next(line for line in lines if full("astra") in line)), "○■■")
         screen.send(DOWN * 2 + RIGHT * 4 + DOWN + SPACE)
         screen.start()
         text = screen.saw("would attach new")
@@ -366,7 +367,7 @@ class NewSessionScreen(unittest.TestCase):
         calls = screen.tmux_calls.read_text().splitlines()
         self.assertTrue(calls)                      # the real listing asked, and only listed
         self.assertEqual([call for call in calls if "list-sessions" not in call.split()], [])
-        self.assertIn("would start new: astra, workers astra", screen.text())
+        self.assertIn("would start new: opus, workers astra", screen.text())
         self.assertNotIn("Traceback", screen.text())
 
 

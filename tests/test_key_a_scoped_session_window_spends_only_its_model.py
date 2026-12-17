@@ -1,16 +1,18 @@
 """A full 5h window its provider names for one model spends that model alone.
 
 Anthropic's usage endpoint says whose limit is whose, and `adapters/claude.sh usage` keeps that
-name as the meter's `scope`.  A session window scoped to Fable that reads 100% used passes the
-Fable seat over to Opus, which still has its shared week, and one scoped to Opus leaves Fable
-its seat though Fable names its own weekly `meter`; a full session window naming no scope stops
-every model of the login, so the seat goes to the default anyway with a WARN.
+name as the meter's `scope`.  A session window scoped to Fable that reads 100% used warns on
+the Fable seat while leaving Opus in `pick_order`, and one scoped to Opus leaves Fable its seat
+with no WARN though Fable names its own weekly `meter`; a full session window naming no scope
+stops every model of the login, so the seat goes to the default with a WARN and `pick_order` is
+empty.
 
 Black-box: the program `AK_BIN` names opens a seat by `ak orch cr-seat --dry-run` from outside
 through tests/fixtures/akbin.py, its Claude adapter over a fake `curl` answering the endpoint.
 This test fails against `/bin/false`.
 """
 
+import json
 from pathlib import Path
 import sys
 import time
@@ -47,23 +49,28 @@ def seat_said(case, scope, meter=None):
     made.fake("security", "#!/bin/sh\nexit 1\n")     # no Keychain login on any host
     done = made.ak("orch", "cr-seat", "--dry-run")
     case.assertEqual(done.code, 0, done.out + done.err)
-    return next(line for line in done.out.splitlines() if line.startswith("orch: "))
+    picked = next(line for line in done.out.splitlines() if line.startswith("orch: "))
+    used = made.ak("usage", "--json")
+    case.assertEqual(used.code, 0, used.out + used.err)
+    return picked, json.loads(used.out)["pick_order"]
 
 
 class ScopedSessionWindow(unittest.TestCase):
-    def test_a_full_window_scoped_to_fable_hands_the_seat_to_opus(self):
-        said = seat_said(self, FABLE_ONLY)
-        self.assertTrue(said.startswith(f"orch: {OPUS} ("), said)
-        self.assertNotIn("WARN", said)
+    def test_a_full_window_scoped_to_fable_warns_on_fable_and_leaves_opus_in_pick_order(self):
+        said, order = seat_said(self, FABLE_ONLY)
+        self.assertTrue(said.startswith(f"orch: {FABLE} (WARN "), said)
+        self.assertEqual(order, [OPUS])
 
     def test_a_full_window_scoped_to_opus_leaves_fable_naming_its_meter_the_seat(self):
-        said = seat_said(self, OPUS_ONLY, meter="weekly_scoped")
+        said, order = seat_said(self, OPUS_ONLY, meter="weekly_scoped")
         self.assertTrue(said.startswith(f"orch: {FABLE} ("), said)
         self.assertNotIn("WARN", said)
+        self.assertEqual(order, [FABLE])
 
     def test_a_full_window_naming_no_scope_stops_both(self):
-        said = seat_said(self, None)
+        said, order = seat_said(self, None)
         self.assertTrue(said.startswith(f"orch: {FABLE} (WARN "), said)
+        self.assertEqual(order, [])
 
 
 if __name__ == "__main__":

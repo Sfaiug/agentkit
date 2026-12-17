@@ -36,29 +36,26 @@ class Picker(NewSession):
                          config.offered(self.cfg))
         self.assertIn("opus", config.load_session(self.cfg, "new")["workers"])
 
-    def test_orchestrator_reason_suffixes_keep_skips_and_warn(self):
+    def test_orchestrator_reason_suffix_shows_warn_only_when_default_is_spent(self):
         providers = {}
-        def skipped(cfg, name, _providers):
+        def spent_default(cfg, name, _providers):
             return (name != "astra", "session 100.0% used >= 100" if name != "astra"
                     else "weekly 10.0% used < 100")
-        with patch.object(usage, "model_spent", side_effect=skipped):
+        with patch.object(usage, "model_spent", side_effect=spent_default):
             default, reason = orch.choose(self.cfg, providers)
-        with self.answers([""]), redirect_stdout(io.StringIO()) as out, \
-                patch.object(usage, "model_spent", side_effect=skipped):
-            self.assertEqual(orch.prompt_orchestrator(self.cfg, default, providers, reason), "astra")
-        # both skips follow the bracket, however the prompt wraps
+        with self.answers([""]), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(orch.prompt_orchestrator(self.cfg, default, providers, reason), "opus")
         shown = " ".join(out.getvalue().split())
-        self.assertIn("(skipped opus: session 100.0% used >= 100; "
-                      "skipped fable: session 100.0% used >= 100)", shown)
+        self.assertIn("(WARN opus: session 100.0% used >= 100; launching opus anyway)", shown)
+        self.assertNotIn("fable", shown.split("Orchestrator")[1])
 
-        spent = lambda cfg, name, _providers: (True, "session 100.0% used >= 100")
-        with patch.object(usage, "model_spent", side_effect=spent):
+        fresh = lambda cfg, name, _providers: (False, "weekly 10.0% used < 100")
+        with patch.object(usage, "model_spent", side_effect=fresh):
             default, reason = orch.choose(self.cfg, providers)
-        with self.answers([""]), redirect_stdout(io.StringIO()) as out, \
-                patch.object(usage, "model_spent", side_effect=spent):
-            self.assertEqual(orch.prompt_orchestrator(self.cfg, default, providers, reason), default)
-        self.assertIn("WARN", out.getvalue())
-        self.assertIn(f"launching {default} anyway", out.getvalue())
+        with self.answers([""]), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(orch.prompt_orchestrator(self.cfg, default, providers, reason), "opus")
+        self.assertIn("Orchestrator [opus]:", out.getvalue())
+        self.assertNotIn("WARN", out.getvalue())
 
     def test_worker_names_are_case_insensitive(self):
         self.assertEqual(self.new(["", "", "OPUS, FABLE"]), "new")

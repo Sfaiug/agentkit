@@ -69,6 +69,8 @@ class BuildersCanRunHere(unittest.TestCase):
                          ("opus", ["opus"], ["opus"]))
 
     def test_with_all_marked_programs_missing_n_keeps_the_marks(self):
+        akconfig.write(self.home, ["opus", "astra", "spark"], orchestrator="spark",
+                       workers=["opus", "astra"])
         self.uninstall("claude", "codex")
         row, under, menu = self.new_row()
         self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Spark 1\.3 Contributor xhigh  new$")

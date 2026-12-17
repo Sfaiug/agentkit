@@ -381,8 +381,8 @@ class WeeklyBalance(unittest.TestCase):
                     self.assertEqual(usage.model_exhausted(self.cfg, name, providers)[0], spent)
                     self.assertEqual(usage.model_spent(self.cfg, name, providers)[0], spent)
                     self.assertEqual(name in usage.pick_order(self.cfg, providers, [name]), not spent)
-                self.assertEqual(orch.choose(self.cfg, providers)[0],
-                                 "fable" if not fable_spent else "opus" if not opus_spent else "astra")
+                model, why = orch.choose(self.cfg, providers)
+                self.assertEqual((model, why.startswith("WARN")), ("fable", fable_spent))
                 if all_used >= 100:
                     rendered = usage.render(self.cfg, providers, [])
                     self.assertIn("weekly_all 0% left", rendered)
@@ -393,11 +393,13 @@ class WeeklyBalance(unittest.TestCase):
         providers["anthropic"]["meters"].append(self.meter("session", 99, usage.SESSION_SECS))
         usage._gate_flags(providers, self.now, self.cfg)
         self.assertEqual(usage.model_pace(self.cfg, "opus", providers)[0], 49)
-        self.assertEqual(orch.choose(self.cfg, providers)[0], "fable")
+        model, why = orch.choose(self.cfg, providers)
+        self.assertEqual((model, why.startswith("WARN")), ("fable", False))
         providers["anthropic"]["meters"][-1]["used"] = 100
         usage._gate_flags(providers, self.now, self.cfg)
         self.assertTrue(usage.model_exhausted(self.cfg, "opus", providers)[0])
-        self.assertEqual(orch.choose(self.cfg, providers)[0], "astra")
+        model, why = orch.choose(self.cfg, providers)
+        self.assertEqual((model, why.startswith("WARN")), ("fable", True))
 
     def test_real_pace_controls_payg_overflow(self):
         self.cfg["providers"]["meta"]["mode"] = "payg"

@@ -209,18 +209,13 @@ class Picks(unittest.TestCase):
         with patch.object(config, "active_session", return_value=None):
             self.assertEqual(usage.pick_order(self.cfg, providers, ["opus"], quiet=True), ["opus"])
 
-    def test_a_seat_takes_a_model_on_credits_only_after_every_window(self):
-        providers = self.read(62469.67)
-        model, why = orch.choose(self.cfg, providers)
-        self.assertNotEqual(model, "astra")
-        # the default passed over says why, as a spent one does
-        self.assertIn("skipped astra: weekly 100% used, 62,469 credits left", why)
-        self.assertEqual(orch.spent_note(self.cfg, "astra", providers), "")
-        providers = self.read(62469.67, anthropic=100, meta=100)
-        model, why = orch.choose(self.cfg, providers)
-        self.assertEqual(model, "astra")
-        self.assertNotIn("WARN", why)
-        self.assertIn("62,469 credits left", why)
+    def test_a_default_orchestrator_on_credits_stays_with_its_credits_reason(self):
+        for providers in (self.read(62469.67), self.read(62469.67, anthropic=100, meta=100)):
+            model, why = orch.choose(self.cfg, providers)
+            self.assertEqual(model, "astra")
+            self.assertNotIn("WARN", why)
+            self.assertIn("62,469 credits left", why)
+        self.assertEqual(orch.spent_note(self.cfg, "astra", self.read(62469.67)), "")
 
     def test_a_refused_probe_keeps_the_credits_beside_the_meters_it_keeps(self):
         cached = {"meters": [self.meter(100)], "credits": 62469.67, "probed_at": self.now}

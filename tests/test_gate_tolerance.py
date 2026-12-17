@@ -536,18 +536,18 @@ class GateTolerance(unittest.TestCase):
         self.assertIn("PASS  6b ak orch", result.stdout)
         self.assertNotIn("SKIP", result.stdout)
 
-    def test_pick_past_spent_meters_skips_when_metas_meter_is_down(self):
-        # Claude's and OpenAI's meters spent, the pick stands on meta's: on 12 Nov 2026 its
-        # probe answered 503 there, and check 6 failed main expecting grok for ak's spark.
+    def test_spent_meters_still_pick_default_when_metas_meter_is_down(self):
+        # Claude's and OpenAI's meters spent, the pick still keeps the default opus and never
+        # depends on meta's meter even when meta's probe answers 503.
         self.adapter("claude", meters("anthropic", 100))
         self.adapter("codex", meters("openai", 100))
         self.adapter("muse", refused("meta", "unknown: responses probe returned HTTP 503"))
         self.usage_json()
         result = self.shell(CHECK_6, U=str(self.root / "usage.json"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("SKIP  6: provider meter unavailable (", result.stdout)
-        self.assertIn("HTTP 503", result.stdout)
+        self.assertIn("PASS  6 ak orch --dry-run", result.stdout)
         self.assertIn("PASS  6b ak orch", result.stdout)
+        self.assertNotIn("SKIP", result.stdout)
         self.assertNotIn("FAIL", result.stdout)
 
     def test_held_check_1_picks_once_the_hold_lifts(self):

@@ -1219,7 +1219,7 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
     def test_new_seat_and_staffing_capacity_agree_with_their_selected_login(self):
         from agentkit import staffing
         os.environ[config.SESSION_ENV] = NAME
-        # Signed-out spare with a spent Fable cap must not make orch.choose pick opus over astra.
+        # Signed-out spare with a spent Fable cap must not hide default's spent/credits state from orch.choose.
         self.cached(lambda p: p["anthropic"]["accounts"]["second"]["meters"].append(
             dict(p["anthropic"]["accounts"]["second"]["meters"][0],
                  name="weekly_scoped", scope="Fable", used=100)))
@@ -1229,9 +1229,13 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
             kw.get("account") != "second", "fixture login")
         for credits in (0, 12):
             self.cached(lambda p: p["anthropic"]["accounts"]["default"].update(credits=credits))
+            model, why = orch.choose(self.cfg, usage.collect(self.cfg))
+            self.assertEqual((model, why.startswith("WARN")), ("opus", credits == 0))
+            if credits:
+                self.assertIn("12 credits left", why)
             with patch.object(orch, "fresh_command", return_value=(["true"], None)) as launch:
                 orch.create(self.cfg, "next-seat", self.root, prompting=False, dry_run=True)
-            self.assertEqual(launch.call_args.args[1], "astra")
+            self.assertEqual(launch.call_args.args[1], "opus")
         # Staffing capacity reads model_budget off the worker's selected login.
         available = [("opus", "anthropic")]
         for spare_ok, used, want_login, want_models in (
