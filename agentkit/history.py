@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS checks (
 CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
                     ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"),
                     ("box_cpu_seconds", "REAL"))
+_SHARD_TIMES = "command GLOB 'AK_SHARD=*' AND finished_at>=started_at"
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
 TEST_REDS_SCHEMA = """
@@ -388,6 +389,8 @@ def _connect(*, readonly=False):
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
+    connection.execute("CREATE INDEX IF NOT EXISTS checks_split_times "
+                       f"ON checks(finished_at DESC, started_at, run_id) WHERE {_SHARD_TIMES}")
     # SQLite drops a column from 3.35 on: an older one keeps them, which nothing reads or writes
     if sqlite3.sqlite_version_info >= (3, 35):
         for name in set(DROPPED) & {row[1] for row in connection.execute("PRAGMA table_info(runs)")}:
@@ -800,6 +803,60 @@ def test_reds(checked, confirmed, flaky, known=()):
          for test, flake in dict.fromkeys(tests)]))
 
 
+_TIMED_SHARDS = (f"{_SHARD_TIMES} "
+                 "AND typeof(started_at) IN ('integer','real') AND abs(started_at)<9e999 "
+                 "AND typeof(finished_at) IN ('integer','real') AND abs(finished_at)<9e999")
+
+
+def _whole_split(db, source, value):
+    """Rank complete splits by last finish, then earliest eligible rowid."""
+    splits = {}
+    # Reject ineligible rows before SQLite hands Python any of their text.
+    for rowid, run, tree, command, started, finished in db.execute(
+            f"SELECT rowid, run_id, tree, command, started_at, finished_at FROM {source} "
+            "AND kind='landing' AND rerun=0 AND CASE WHEN typeof(exit) IN ('integer','real') "
+            f"THEN ran_to_end(exit) END AND {_TIMED_SHARDS} ORDER BY rowid", (value,)):
+        share, _, suite = command.partition(" ")
+        key = run, tree, suite, share.partition("/")[2]
+        splits.setdefault(key, (rowid, []))[1].append((started, finished))
+    # A first run holds each share of AK_SHARD=k/N once, so N pieces are all N.
+    return max(((max(end for _, end in ran), -first, ran)
+                for (*_, count), (first, ran) in splits.items()
+                if count == str(len(ran)) != "1"), default=None)
+
+
+def _audit_checks(db, repo, moments):
+    from . import gate
+    indexed = {"checks_split_times", "checks_run_id"} <= _indexes(db)
+    times = "checks INDEXED BY checks_split_times" if indexed else "checks"
+    project = f"{times} WHERE run_id IN (SELECT run_id FROM runs WHERE repo=?)"
+    shards = f"FROM {project} AND {_TIMED_SHARDS}"
+    first, last = db.execute(f"SELECT MIN(started_at), MAX(finished_at) {shards}", (repo,)).fetchone()
+    if first is None:
+        return None
+    moments.extend((first, last))
+
+    db.create_function("ran_to_end", 1, gate.ran_to_end)
+    if not indexed:
+        # Before the first writer upgrades history, group the project in one pass.
+        best = _whole_split(db, project, repo)
+    else:
+        best, seen = None, set()
+        for run, finished in db.execute(
+                f"SELECT run_id, finished_at {shards} ORDER BY finished_at DESC", (repo,)):
+            # A partial can finish after the best whole split in its run. Other runs
+            # can still win until even their latest check finishes strictly earlier.
+            if best and finished < best[0]:
+                break
+            if run in seen:
+                continue
+            seen.add(run)
+            candidate = _whole_split(db, "checks INDEXED BY checks_run_id WHERE run_id=?", run)
+            if candidate and (not best or candidate > best):
+                best = candidate
+    return median(end - start for start, end in best[2]) if best else None
+
+
 def test_audit(repo, since=0):
     """Per-file outcomes, the median seconds of a piece of the latest landing check that ran the
     suite whole, and the span in days of retained repo rows; `landings` is the set of runs whose
@@ -807,8 +864,7 @@ def test_audit(repo, since=0):
     pieces run to its end as first run on one tree (`gate.ran_to_end`): a piece run again and a
     narrowing's tests take seconds, and the pieces of every row retained, mostly a week older
     and cut finer, read a fifth of what a landing's took (17 Nov 2026)."""
-    from . import gate
-    reds, checks, moments = {}, {}, []
+    reds, budget, moments = {}, None, []
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.row_factory = sqlite3.Row
@@ -833,35 +889,23 @@ def test_audit(repo, since=0):
                         (repo, since)):
                     reds[test]["landings"].add(run_id)
             if "checks" in tables:
-                # On equal finish times max() takes the split whose first check came first.
-                for run, tree, command, first, code, started, finished in connection.execute(
-                        "SELECT c.run_id, c.tree, c.command, c.kind='landing' AND c.rerun=0, "
-                        "c.exit, c.started_at, c.finished_at "
-                        "FROM checks c JOIN runs r USING (run_id) WHERE r.repo=? "
-                        "AND command GLOB 'AK_SHARD=*' "
-                        "AND typeof(c.started_at) IN ('integer','real') AND abs(c.started_at)<9e999 "
-                        "AND typeof(c.finished_at) IN ('integer','real') AND abs(c.finished_at)<9e999 "
-                        "AND c.finished_at>=c.started_at ORDER BY c.rowid", (repo,)):
-                    moments += started, finished
-                    if first and gate.ran_to_end(code):
-                        share, _, suite = command.partition(" ")
-                        checks.setdefault((run, tree, suite, share.partition("/")[2]), []).append(
-                            (started, finished))
+                budget = _audit_checks(connection, repo, moments)
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         pass
-    # A first run holds each share of `AK_SHARD=k/N` once (`rerun`): N of them are all N
-    pieces = max((ran for (*_, count), ran in checks.items() if count == str(len(ran)) != "1"),
-                 key=lambda ran: max(finished for _, finished in ran), default=[])
     moments += [at for row in reds.values() for at in (row["first"], row["last"])
                 if at is not None]
     days = (max(moments) - min(moments)) / 86400 if moments else 0
-    return reds, median(end - start for start, end in pieces) if pieces else None, days
+    return reds, budget, days
+
+
+def _indexes(db):
+    return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
 
 
 def _check_tables(db):
     # Old statistics can favor scanning either table. A reader can also precede
     # the first write that installs the indexes.
-    indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    indexes = _indexes(db)
 
     def indexed(table, name):
         return f"{table} INDEXED BY {name}" if name in indexes else table
