@@ -1949,6 +1949,32 @@ def _own_scope(run_dir, scope):
             and (not re.fullmatch(rf"{pat}\.(?:scope|service)", unit) or unit in _scope_units(scope)))
 
 
+def _valid_resume_receipt(state):
+    """Whether handoff state and optional receipt fields read by error handling are well-formed."""
+    if (((lp := state.get("launch_pending")) is not None and lp is not False)
+            or any(not ((v := state.get(k)) is None or isinstance(v, dict))
+                   for k in ("policy", "review", "waiting_on", "review_pending", "launch_opts"))
+            or any(not ((v := state.get(k)) is None or isinstance(v, str))
+                   for k in ("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "launched_session"))
+            or any(not ((v := state.get(k)) is None or (isinstance(v, list) and all(isinstance(x, str) for x in v)))
+                   for k in ("followups", "followup_runs", "notes", "disputes"))):
+        return False
+    if (plan := state.get("followup_plan")) is not None and (
+            not isinstance(plan, list) or any(not isinstance(e, dict) or not isinstance(e.get("outcome"), str) for e in plan)):
+        return False
+    if (reds := state.get("landing_red_patches")) is not None and not isinstance(reds, list):
+        return False
+    if any((v := state.get(k)) is not None and (type(v) is not int or v < 0) for k in ("rounds", "step_round")):
+        return False
+    if (summaries := state.get("round_summaries")) is not None:
+        return isinstance(summaries, list) and all(
+            isinstance(e, dict) and ((f := e.get("files")) is None or (
+                isinstance(f, dict) and all(isinstance(k, str) and type(v) is int for k, v in f.items())
+                and (not f or "round" in e)))
+            for e in summaries)
+    return True
+
+
 def _owns_queued_resume(run_dir, state):
     """Whether `state` still names this process's own queued resume launch for `run_dir`."""
     if (not isinstance(state, dict) or state.get("run_id") != run_dir.name
@@ -1956,7 +1982,7 @@ def _owns_queued_resume(run_dir, state):
             or not isinstance(state.get("resume_from"), str) or state["resume_from"] not in _RESUME_ORIGINS
             or type(state.get("pid")) is not int or state["pid"] != os.getpid()
             or not _own_scope(run_dir, state.get("scope"))
-            or not ((policy := state.get("policy")) is None or isinstance(policy, dict))
+            or not _valid_resume_receipt(state)
             or not ((queued_at := state.get("queued_at")) is None or run_record.finite_number(queued_at))
             or not host.alive(os.getpid())):
         return False

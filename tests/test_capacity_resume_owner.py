@@ -178,11 +178,24 @@ class CapacityResumeOwner(Sandbox):
             ("bad-started", {**seed, "process_identity": None, "started_at": "yesterday"}), ("no-resume-from", {k: v for k, v in seed.items() if k != "resume_from"}),
             ("unknown-origin", {**seed, "resume_from": "worktree"}), ("bad-scope", {**seed, "scope": ["s"]}),
             ("other-scope", {**seed, "scope": "agentkit-run-bravo"}), ("wrong-run-id", {**seed, "run_id": "other"}),
+            ("bad-followups", {**seed, "followups": [None]}), ("bad-round-files", {**seed, "round_summaries": [{"files": "x"}]}),
+            ("bad-worktree", {**seed, "worktree": 123}), ("bad-waiting-on", {**seed, "waiting_on": "line"}),
         ):
             with self.subTest(malformed=name):
                 (d := config.RUNS / f"bad-{name}").mkdir()
                 (d / "run.json").write_text(payload if isinstance(payload, str) else json.dumps(payload if name == "wrong-run-id" else {**payload, "run_id": d.name}))
                 self.check_untouched([d.name], d, d, ".", fail_box=True)
+        for name, extra in (("bad-round-history", {"round_summaries": [None]}), ("pending-handoff", {"launch_pending": True})):
+            with self.subTest(missing_task=name):
+                d = self.receipt(name, write_task=False, scope="none", **extra)
+                before = (d / "run.json").read_bytes()
+                self.stops.clear()
+                [spy.reset_mock() for spy in self.spies]
+                with patch.dict(os.environ, {config.RUN_DIR_ENV: str(d)}), self.assertRaises(FileNotFoundError) as raised:
+                    run.cmd_resume([d.name])
+                self.assertEqual((Path(raised.exception.filename), self.stops, [s.call_count for s in self.spies],
+                                  (d / "result.md").exists(), (d / "run.json").read_bytes()),
+                                 (d / "task.md", [], [0, 0, 0], False, before))
         corrupt_pol, other = self.receipt("bad-policy-after"), self.receipt("other-queued")
         bad_bytes = json.dumps({**record.read_state(corrupt_pol), "policy": 4}).encode()
         self.check_untouched([corrupt_pol.name], corrupt_pol, corrupt_pol, "box failed", expect=bad_bytes,
