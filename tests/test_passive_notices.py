@@ -89,7 +89,9 @@ class PassiveNotices(Sandbox):
                 payload = {"background_tasks": []} if script == "orchestrator-stop.sh" else {}
                 before = self.hook("Stop", script=script,
                                    last_assistant_message="Which schema should acme use?", **payload)
-                self.assertEqual(set(json.loads(before)), {"session", "event", "kind", "text", "at"})
+                fact = json.loads(before)
+                self.assertEqual(fact.pop("holds_at"), fact["at"])
+                self.assertEqual(set(fact), {"session", "event", "kind", "text", "at"})
                 self.unchanged(before, ("needs you", True))
         self.hook("UserPromptSubmit", prompt="Build the parser.")
         before = self.hook("Notification", notification_type="idle_prompt")

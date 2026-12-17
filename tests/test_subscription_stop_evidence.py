@@ -197,6 +197,7 @@ class SubscriptionStopEvidence(unittest.TestCase):
         self.assertEqual((fact["event"], fact["text"], fact["at"]),
                          ("UserPromptSubmit", "", 2001.0))
         self.assertNotIn("error", fact)
+        self.assertEqual(lifecycle.held_work(fact), ["monitor"])
 
     def test_failure_fields_helper_is_reusable_without_task_list(self):
         self.assertEqual(
