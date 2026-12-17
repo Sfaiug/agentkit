@@ -44,14 +44,14 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         self.assertIn("  building  1.0%*", partial)
         self.assertRegex(builder(partial), r"\s1\.0%\*$")
         note = "* Usage leaves out tokens with no rate yet for Anvil."
-        at = [i for i, line in enumerate(partial) if line == note]
-        self.assertEqual(len(at), 2, partial)
-        self.assertGreater(at[0], partial.index("  building  1.0%*"))
-        self.assertLess(at[0], next(i for i, line in enumerate(partial)
-                                    if line.startswith("ORCHESTRATOR")))
-        self.assertGreater(at[1], partial.index(builder(partial)))
-        self.assertLess(at[1], next(i for i, line in enumerate(partial)
-                                    if line.startswith("REVIEWER")))
+        notes = [(i, line) for i, line in enumerate(partial) if line.startswith("* ")]
+        self.assertEqual([line for _, line in notes], [note, note])
+        self.assertGreater(notes[0][0], partial.index("  building  1.0%*"))
+        self.assertLess(notes[0][0], next(i for i, line in enumerate(partial)
+                                          if line.startswith("ORCHESTRATOR")))
+        self.assertGreater(notes[1][0], partial.index(builder(partial)))
+        self.assertLess(notes[1][0], next(i for i, line in enumerate(partial)
+                                          if line.startswith("REVIEWER")))
 
         # Readings of the second login now fit its ten points.
         term.keys("Escape")

@@ -77,6 +77,22 @@ class ASeatsTasksCarryItsOwnChanges(WeekMeters):
         self.assertNotEqual(found["own_sizes"][0]["usage"]["reviewer"], EMPTY["reviewer"])
         self.nothing_carried(found)
 
+    def test_priced_own_changes_show_money_even_when_task_usage_has_an_unpriced_plan(self):
+        self.read(50, 0)
+        self.turn(45, (100_000, 0, 0, 0), run_id="pr-docs", role="reviewer")
+        self.read(40, 20)
+        self.read(50, 0, plan="Other", account="second")
+        self.turn(45, (100_000, 0, 0, 0), run_id="fix-0", role="reviewer", account="second")
+        self.read(40, 10, plan="Other", account="second")
+        with (self.home.path / ".agentkit/config.toml").open("a") as config:
+            config.write("\n[money.paid.USD.acme]\nMax = 260\n")
+        history(self.home, [*(run(f"fix-{n}", 2, **TASK) for n in range(20)),
+                            own("pr-docs", 10)], [])
+        self.answer(TABLES)
+        shown = self.home.ak("models", env={**ENV, "COLUMNS": "120"})
+        self.assertEqual(shown.code, 0, shown.err)
+        self.assertIn("  reviewing  1.5%  $0.60 of it its own changes", shown.out.splitlines())
+
 
 if __name__ == "__main__":
     unittest.main()

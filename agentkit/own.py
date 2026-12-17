@@ -614,9 +614,8 @@ class UsageAmounts:
         own_plans = self.priced(team, (role,), ("usage_own",))
         if not own_plans:
             return ""
-        role_plans = self.priced(team, (role,))
         said = (money(cost(own_plans, divisor), self.paid)
-                if all(price is not None for _, price in (*role_plans, *own_plans))
+                if all(price is not None for _, price in own_plans)
                 else f"{fixed(sum(points for points, _ in own_plans) / divisor, 1)}%")
         if used(team, role, ("usage_own",)).unrated:
             said += self.MARK
