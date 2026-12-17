@@ -4602,7 +4602,7 @@ def in_flight(name, repo, stands=None, sample=None):
     however many seats and runs there are.
     A list as `sample` takes, from the same pass over the runs, the review rounds
     (`round_summaries`) of the newest `history.SUMMARY_TASKS` ended tasks whose launch saved the
-    checkout's own path: failures in, stopped runs out, as `history.size_summary` counts.
+    checkout as their `project`: failures in, stopped runs out, as `history.size_summary` counts.
     """
     from . import menu, watch  # here, not at the top: menu imports this module
     stands = listed() if stands is None else stands
@@ -4612,23 +4612,24 @@ def in_flight(name, repo, stands=None, sample=None):
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
-    rows, ended, here = [], [], str(target.resolve())
+    rows, ended = [], []
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory) or {}
-        if menu.smoke_run(state):
-            continue
         if not transitions.going(state):
             rounds = state.get("round_summaries")
-            # the path its launch saved, never what that path is now: a worktree since reused
-            # for another project keeps its earlier runs under the project they ran for
-            if (state.get("repo") == here and isinstance(rounds, list)
+            # saved values alone, never what a path the record names is now: the project its
+            # launch settled, so a worktree since reused for another project keeps its runs
+            # where they ran, and the suites' stamp `transitions.history_start` leaves unrecorded
+            if (state.get("project") == str(target) and not state.get("notify_sink")
+                    and isinstance(rounds, list)
                     and state.get("state") in run_record.ENDED and state["state"] != "stopped"
                     and run_record.finite_number(state.get("finished_at"))
                     and transitions.run_kind(state) == "task"):
                 ended.append((state["finished_at"], len(rounds)))
             continue
         seat = transitions.launched_session(state)
-        if seat != name and checkout_of(state.get("repo"), stands) == target:
+        if (seat != name and not menu.smoke_run(state)
+                and checkout_of(state.get("repo"), stands) == target):
             files = changed_files(state, directory)
             if seat:
                 seats.setdefault(seat, ([], set()))[1].update(files)

@@ -1,10 +1,10 @@
 """`ak orch project` ends with the median review rounds of the checkout's last finished tasks.
 
-They are the newest `history.SUMMARY_TASKS` ended tasks, failed ones too, whose run recorded the
-checkout's own path as its project: a worktree since reused for acme keeps bramble's rounds out
-of acme's, and stopped, unknown, suites', unfinished and other kinds of run, and runs recording
-no project, finish or rounds, count for nothing.  Run records alone answer, so a history writer
-holding the database changes nothing; an empty sample prints no line.
+They are the newest `history.SUMMARY_TASKS` ended tasks, failed ones too, whose launch saved the
+checkout, linked or not, as their project: a worktree since reused for acme keeps bramble's
+rounds out of acme's, and stopped, unknown, suites', unfinished and other kinds of run, and runs
+recording no project, finish or rounds, count for nothing.  Run records alone answer, so a
+history writer holding the database changes nothing; an empty sample prints no line.
 Offline: InFlightByRepo's invented checkouts and seats, with saved run records.
 """
 
@@ -23,8 +23,8 @@ from agentkit import record as run_record
 # each would be acme's newest task, of 99 rounds, but for what it differs in
 LEFT_OUT = {"stopped": {"state": "stopped"}, "unknown": {"state": "unknown"},
             "unfinished": {"state": "exhausted"}, "repair": {"repair": True},
-            "no-project": {"repo": None}, "no-finish": {"finished_at": None},
-            "no-rounds": {"round_summaries": None}}
+            "suite": {"notify_sink": "dry-run"}, "no-project": {"project": None},
+            "no-finish": {"finished_at": None}, "no-rounds": {"round_summaries": None}}
 
 
 class ProjectSample(InFlightByRepo):
@@ -32,24 +32,27 @@ class ProjectSample(InFlightByRepo):
         directory = config.RUNS / name
         directory.mkdir(parents=True)
         run_record.save_state(directory, {
-            "run_id": name, "repo": str(self.acme.resolve()), "state": "pass", "finished_at": finished,
-            "round_summaries": [{"summary": "done"}] * rounds, **fields})
+            "run_id": name, "repo": str(self.acme), "project": str(self.acme), "state": "pass",
+            "finished_at": finished, "round_summaries": [{"summary": "done"}] * rounds, **fields})
 
     def project(self, checkout):
         with patch.dict(os.environ, {"COLUMNS": "80"}), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(orch.main(["project", checkout]), 0)
         return out.getvalue().splitlines()
 
-    def test_the_newest_finished_tasks_recorded_on_the_checkout(self):
+    def test_the_newest_finished_tasks_launched_for_the_checkout(self):
+        self.acme.rename(self.root / "acme-checkout")
+        self.acme.symlink_to(self.root / "acme-checkout")
         spare, git_dirs = config.CODE / "spare", orch.git_dirs
         (spare / ".git").mkdir(parents=True)
         self.stack.enter_context(patch.object(orch, "git_dirs", lambda path: (
-            (self.acme / ".git").resolve(), True) if Path(path).resolve() == spare.resolve() else git_dirs(path)))
+            (self.acme / ".git").resolve(), True) if Path(path) == spare else git_dirs(path)))
         self.assertEqual(orch.checkout_of(spare), self.acme)    # bramble's worktree, now acme's
-        self.ended("bramble", 1000, 99, repo=str(spare))
-        self.ended("suite", 1000, 99, task=str(config.TMP / "smoke-1" / "task.md"))
+        self.ended("bramble", 1000, 5, repo=str(spare), project=str(self.bramble))
         for name, fields in LEFT_OUT.items():
             self.ended(name, 1000, 99, **fields)
+        self.assertEqual(self.project("acme"),
+                         ["filed fix-api under acme", "nothing else in flight on acme"])
         self.ended("oldest", 0, 99)
         for n in range(1, history.SUMMARY_TASKS + 1):
             self.ended(f"r{n}", n, 1 if n % 2 else 3, state=("pass", "fail", "error")[n % 3])
@@ -62,8 +65,9 @@ class ProjectSample(InFlightByRepo):
                     "  design", "    changing: app.py",
                     "review rounds on acme: a median 2 over the last 20 finished tasks, grouped by",
                     "the project path each run recorded"])
-        self.assertEqual(self.project("bramble"),
-                         ["filed fix-api under bramble", "nothing else in flight on bramble"])
+        self.assertEqual(self.project("bramble")[2:], [
+            "review rounds on bramble: a median 5 over the last 1 finished task, grouped by",
+            "the project path each run recorded"])
 
 
 def load_tests(loader, tests, pattern):
