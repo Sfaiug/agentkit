@@ -1377,6 +1377,15 @@ def rules_bytes(repo, rev, env=None):
     return read.stdout
 
 
+# Big5, for example, decodes A1 FE and A2 41 alike. Where the filesystem codec can
+# lose a spelling, keep every non-ASCII byte as a surrogate all the way back to Git.
+if sys.getfilesystemencoding() in ("utf-8", "ascii"):
+    probe_decode = os.fsdecode
+else:
+    def probe_decode(raw):
+        return raw.decode("ascii", "surrogateescape")
+
+
 def save_probe_checkout(lp, head, branch, before, label):
     """A hard exit skips finally: record recovery before Git can detach the checkout."""
     lp.state["probe_checkout"] = {"head": head, "branch": branch, "label": label,
@@ -1389,13 +1398,13 @@ def restore_probe_checkout(lp):
     probe = lp.state["probe_checkout"]
     head, branch, label = probe["head"], probe["branch"], probe["label"]
     if "before_hex" in probe:
-        before = {os.fsdecode(bytes.fromhex(value)) for value in probe["before_hex"]}
+        before = {probe_decode(bytes.fromhex(value)) for value in probe["before_hex"]}
     else:
         # Older receipts folded newlines and replaced invalid UTF-8. Even an exact match
         # could be new output while the probe revision ignores the original draft.
         if any("\n" in p or "\ufffd" in p for p in probe["before"]):
             raise config.Error(f"ambiguous saved paths for {label}; checkout recovery is still pending")
-        before = {os.fsdecode(p.encode("utf-8")) for p in probe["before"]}
+        before = {probe_decode(p.encode("utf-8")) for p in probe["before"]}
     # The owner, 18 Nov 2026: this stays as it is.  Two states it cannot undo -- a repository a
     # proof makes of a directory that was there before, and a proof's file inside a kept
     # repository where the branch tracks one -- end the run in error, and that error goes to
@@ -1404,7 +1413,7 @@ def restore_probe_checkout(lp):
     stopped = None
     restored = False
     try:
-        reset_checkout(lp.wt, "HEAD", before, decode=os.fsdecode)
+        reset_checkout(lp.wt, "HEAD", before, decode=probe_decode)
     except Stopped as exc:
         stopped = exc
     try:
@@ -1415,7 +1424,7 @@ def restore_probe_checkout(lp):
                     and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
                                            "HEAD", check=False) == branch)
                     and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
-                    and not (set(dirty_paths(lp.wt, decode=os.fsdecode)) - before))
+                    and not (set(dirty_paths(lp.wt, decode=probe_decode)) - before))
         if not restored:
             lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
                    "cleanly; checkout recovery is still pending")

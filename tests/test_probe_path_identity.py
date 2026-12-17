@@ -20,6 +20,8 @@ PAIRS = {
     b"byte\xe9": b"byte" + REPLACEMENT,
     b"text" + REPLACEMENT: b"text\xe9",
     b"caf\xc3\xa9[1]": b"caf\xe9[1]",
+    b"draft-\xa1\xfe.txt": b"draft-\xa2A.txt",
+    b"other-\xa2A.txt": b"other-\xa1\xfe.txt",
     **HIDDEN,
 }
 
@@ -30,7 +32,8 @@ def probe(root, kind, crash=False):
 
     def produce(*_args, **_kwargs):
         for name in PAIRS.values():
-            (lp.wt / os.fsdecode(name)).write_bytes(b"output")
+            with open(os.path.join(os.fsencode(lp.wt), name), "wb") as output:
+                output.write(b"output")
         if crash:
             os._exit(73)
         saved.update(record.read_state(lp.run_dir)["probe_checkout"])
@@ -56,20 +59,23 @@ class ProbePathIdentity(unittest.TestCase):
         gitcall.git(self.wt, "checkout", "-q", "ak/fix-api")
 
     def path(self, name):
-        return self.wt / os.fsdecode(name)
+        return self.wt / name.decode("ascii", "surrogateescape")
 
     def restored(self):
         self.assertEqual(gitcall.git(self.wt, "rev-parse", "HEAD"), self.head)
         self.assertEqual(gitcall.head_branch(self.wt, short=True), "ak/fix-api")
         self.assertNotIn("probe_checkout", record.read_state(self.directory))
 
-    def check_probe(self, kind, restart=False):
+    def check_probe(self, kind, restart=False, **locale):
         for name in PAIRS:
             self.path(name).write_bytes(b"draft")
+            # TemporaryDirectory's own listing can lose the original spelling in Big5.
+            self.addCleanup(self.path(name).unlink, missing_ok=True)
         if restart:
             # Write the receipt in the other filesystem encoding.
             utf8 = "1" if sys.getfilesystemencoding() == "ascii" else "0"
-            env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": utf8, "PYTHONCOERCECLOCALE": "0"}
+            env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": utf8, "PYTHONCOERCECLOCALE": "0",
+                   **locale}
             result = subprocess.run([sys.executable, __file__, "--crash", str(self.root), kind],
                                     env=env, timeout=30)
             self.assertEqual(result.returncode, 73)
@@ -98,6 +104,15 @@ class ProbePathIdentity(unittest.TestCase):
 
     def test_interrupted_target(self):
         self.check_probe("target", restart=True)
+
+    def test_big5_restart(self):
+        # Both A1 FE and A2 41 decode to U+FF0F in Big5.
+        subprocess.run(["localedef", "-i", "zh_TW", "-f", "BIG5", self.root / "zh_TW.BIG5"],
+                       check=True, timeout=30)
+        for kind in ("proof", "target"):
+            with self.subTest(kind=kind):
+                self.check_probe(kind, restart=True, LC_ALL="zh_TW.BIG5", LOCPATH=str(self.root),
+                                 PYTHONUTF8="0")
 
     def test_new_repository_beside_a_draft_directory(self):
         draft = self.path(b"dir\r/draft")
@@ -155,6 +170,8 @@ class ProbePathIdentity(unittest.TestCase):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--crash"]:
+        if os.environ["LC_ALL"] == "zh_TW.BIG5":
+            assert sys.getfilesystemencoding() == "big5"
         with resume.sandbox(Path(sys.argv[2])):
             probe(Path(sys.argv[2]), sys.argv[3], crash=True)
     else:
