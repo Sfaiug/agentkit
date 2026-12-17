@@ -4284,8 +4284,10 @@ def _model_keyed(places, here, column):
         return None
     mine = [line for line, (row, _) in places.items() if row == here]
     folded = _model_folded(places, mine)
-    at = 1 + column % 3 if folded else 0
-    return (at, len(mine) - 1) if len(mine) > (4 if folded else 1) else at
+    at = 1 + column % 3
+    if len(mine) > (4 if folded else 1):
+        return (at if folded else 0, len(mine) - 1)
+    return at
 
 
 def _model_status(line, last, status, room):
