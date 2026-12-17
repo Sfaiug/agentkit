@@ -1680,10 +1680,12 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             def cover(index, checks, tested, at=None, code=None, failed=()):
                 covered = covered_stacks(index)
                 delivery = None
-                # Only a fresh passing whole batch with distinct member trees and no later shared
-                # key records its exact tested stack order for release decisions.
-                if (at is None and not failed and not stacks[index][5]
-                        and suite and suite in checks and len(covered) > 1):
+                # Only a fresh passing whole batch with a declared suite, distinct member trees
+                # and no later shared key records its exact tested stack order for release decisions.
+                if (at is None and not failed and not stacks[index][5] and len(covered) > 1
+                        and (suite and suite in checks or any(
+                            (declared := gitcall.declared_at(scratch, tree, "tests"))
+                            and declared in checks for _, _, scratch, tree, *_ in covered))):
                     batch_members = [stack[0].name for stack in covered]
                     batch_trees = [stack[3] for stack in covered]
                     keys = {stack[3:] for stack in covered}

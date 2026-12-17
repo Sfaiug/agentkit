@@ -596,6 +596,27 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                             for m in suiteless))
         self.assert_cleaned()
 
+        # Later member introduces the first declared suite on a suiteless target
+        self.doCleanups()
+        self.setUp()
+        self.advance(**{"AGENTS.md": "# Project rules\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        added_suite = "test -f first.txt && test -f last.txt"
+        introduced = [
+            self.member("first", once="true", **{"first.txt": "first\n"}),
+            self.member("suite", joined=2, once="true",
+                        **{"AGENTS.md": f"---\ntests: {added_suite}\n---\n"}),
+            self.member("last", joined=3, once="true", **{"last.txt": "last\n"}),
+        ]
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        trees = [self.wait(m)["land"] for m in introduced]
+        self.assertEqual(len(self.checks), 1)
+        self.assertEqual(self.checks[0][0], ["true", added_suite])
+        self.assertEqual([land.passed(self.turn, t).get("delivery") for t in trees],
+                         [None, None, {"members": [m.name for m in introduced], "trees": trees}])
+        self.assert_cleaned()
+
         # Failed whole stack (red head blamed; remaining member lands alone)
         self.doCleanups()
         self.setUp()
