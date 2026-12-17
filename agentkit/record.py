@@ -67,9 +67,12 @@ def finite_number(value):
         return False
 
 
+MERGE_SHA = ("merge_sha", "merge_commit", "merge_commit_sha")    # today's name, then older runs'
+
+
 def merge_sha(state):
     """The recorded merge commit, including the names older runs used."""
-    sha = text(state, "merge_sha", "merge_commit", "merge_commit_sha")
+    sha = text(state, *MERGE_SHA)
     return sha.strip() if sha else None
 
 

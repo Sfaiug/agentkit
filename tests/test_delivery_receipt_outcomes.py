@@ -1,4 +1,5 @@
-"""A done keeps all its attempts, including those that cannot prove a delivery."""
+"""A done keeps all its attempts, including those that cannot prove a delivery, and a run's own
+record says whether its delivery can seed test maintenance."""
 
 from contextlib import closing
 import sqlite3
@@ -6,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import history
+from agentkit import history, suite_care
 
 
 class DeliveryReceipts(Sandbox):
@@ -132,6 +133,121 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(during["runs"]["live"]["turn_usage"], [])
         self.assertEqual(after["usage"]["reviewer"]["reported_tokens"], 3)
         self.assertEqual(after["runs"]["live"]["turn_usage"][0]["input"], 3)
+
+
+class MaintenanceSource(unittest.TestCase):
+    READ, DELIVERED, TREE, MERGE, OTHER = (digit * 40 for digit in "abcde")
+
+    def setUp(self):
+        self.task = {
+            "state": "pass", "verdict": "PASS", "merged": True, "repo": "/work/acme", "scratch": False,
+            "no_merge": False, "merge_failed": False, "on_target": False, "review_pr": None,
+            "policy": {"review_rounds": 3}, "reviewers": ["bee"], "executor": "ant", "reviewer": "bee",
+            "reviewed_sha": self.READ, "delivery_sha": self.DELIVERED, "merge_sha": self.MERGE,
+            "review": {"verdict": "PASS", "returncode": 0, "done_when": True,
+                       "executor": "ant", "executor_provider": "other",
+                       "reviewer": "bee", "reviewer_provider": "lab", "passed_head_sha": self.READ,
+                       "head_sha": self.DELIVERED, "tree_sha": self.TREE},
+            "final_check": {"outcome": "passed", "where": "landing", "suite": "verify",
+                            "sha": self.DELIVERED, "tree_sha": self.TREE, "tested": self.TREE}}
+        # written by the seat's orchestrator, with no check of its own before the suite at landing
+        self.seat = self.having(self.task, {
+            "review_pr": "https://github.com/acme/acme/pull/1", "own_pr": True, "own_orchestrator": "cat",
+            "launched_session": "fix-api", "executor": None, "review.executor": None,
+            "review.executor_provider": None, "review.done_when": None})
+
+    def having(self, state, fields):
+        """`state` with each of `fields` set, `review.x` naming the review's own `x`."""
+        state = {key: dict(value) if isinstance(value, dict) else value for key, value in state.items()}
+        for path, value in fields.items():
+            *inside, key = path.split(".")
+            (state[inside[0]] if inside else state)[key] = value
+        return state
+
+    def seeds(self, state, fields={}):
+        return suite_care.reviewed(self.having(state, fields), {"models": {"unused": {}}})
+
+    def refuses(self, state, *changes):
+        self.assertIs(self.seeds(state), True)
+        for fields in changes:
+            with self.subTest(fields):
+                self.assertIs(self.seeds(state, fields), False)
+
+    def test_a_merge_reviewed_before_its_rebase_or_on_its_final_commit(self):
+        unmoved = {"reviewed_sha": self.DELIVERED, "review.passed_head_sha": self.DELIVERED}
+        fixed = {"executor": "ant", "review.executor": "ant", "review.executor_provider": "other"}
+        wide = {path: digit * 64 for path, digit in (
+            ("reviewed_sha", "a"), ("review.passed_head_sha", "a"), ("delivery_sha", "b"),
+            ("review.head_sha", "b"), ("final_check.sha", "b"), ("review.tree_sha", "c"),
+            ("final_check.tree_sha", "c"), ("final_check.tested", "c"), ("merge_sha", "d"))}
+        older = {**self.seat, "session": self.seat["launched_session"]}
+        del older["launched_session"]
+        for state, fields in ((self.task, {}), (self.task, unmoved), (self.task, wide),
+                              (older, {}), (self.seat, {"pr": "https://github.com/Acme/acme/pull/1/"}),
+                              # why an earlier try at landing waited outlives the merge
+                              (self.seat, {"merge_note": "origin/main moved"}),
+                              (self.task, {"live_at": None, "followups": ["api.py:4 unrelated"]}),
+                              (self.task, {"delta_from": self.READ, "review.rebased_from": self.OTHER}),
+                              (self.task, {"merge_sha": None, "merge_commit": self.MERGE}),
+                              (self.task, {"executor": "bee", "review.executor": "bee",
+                                           "review.executor_provider": "lab"}),
+                              (self.seat, {}), (self.seat, unmoved), (self.seat, fixed),
+                              (self.seat, {"review.done_when": True})):
+            with self.subTest(fields, pr=state["review_pr"]):
+                self.assertIs(self.seeds(state, fields), True)
+
+    def test_each_id_must_be_the_one_its_evidence_shares(self):
+        pins = ("delivery_sha", "review.head_sha", "final_check.sha", "review.tree_sha",
+                "final_check.tree_sha", "final_check.tested", "reviewed_sha", "review.passed_head_sha")
+        self.refuses(self.task, *({pin: value} for pin in pins for value in (self.OTHER, None)))
+        self.refuses(self.task, {"delta_from": self.OTHER}, {"merge_commit": self.OTHER},
+                     {"review.rebased_from": "e" * 12}, {"review.rebased_from": "e" * 64})
+        # alike everywhere, yet no full id of this repository's width
+        for shared in (pins[:3], pins[3:6], pins[6:], ("merge_sha",)):
+            self.refuses(self.task, *(dict.fromkeys(shared, bad) for bad in (
+                None, 7, [self.OTHER], "", "e" * 12, "0" * 40, "E" * 40, "e" * 64, self.OTHER + "\n")))
+
+    def test_no_other_road_to_a_merge(self):
+        for state in (self.task, self.seat):
+            self.refuses(state, *(
+                {"state": "fail"}, {"verdict": "FAIL"}, {"merged": False}, {"repair": {"command": "verify"}},
+                {"split_suite": "verify"}, {"followup": {"run": "done"}}, {"night": "2026-12-16"},
+                {"scratch": True}, {"no_merge": True}, {"merge_failed": True}, {"on_target": True},
+                {"delivery_conflict": True}, {"review_stale": True}, {"notify_sink": "/tmp/sink"},
+                {"review_pending": {"passed_head_sha": self.OTHER}},
+                {"repo": "/home/acme/.agentkit/tmp/smoke-1/acme"}, {"repo": None},
+                {"checks_only": True}, {"policy": {"review_rounds": 0}}, {"reviewers": []},
+                {"review.no_review": True}, {"review.overridden": "verify"}, {"review.verdict": "FAIL"},
+                {"review": None}, {"final_check": None}, {"final_check.outcome": "failed"},
+                {"final_check.where": "round"}, {"final_check.suite": " "},
+                {"final_check.over": ["test_api"]}, {"final_check.looks": True},
+                {"final_check.line": "verify exited 1"}, {"final_check.log": "/tmp/verify.log"}))
+        # bound to no reviewer, a run records a pass that is whole without one
+        self.refuses(self.task, {
+            "reviewers": [], "reviewer": None, "review.reviewer": None, "review.no_review": True})
+
+    def test_a_task_and_a_seats_pr_each_prove_their_own_writer_and_checks(self):
+        self.refuses(self.task, {"review.done_when": None}, {"own_pr": True}, {"review_pr": ""},
+                     {"executor": None, "review.executor": None, "review.executor_provider": None})
+        self.refuses(self.seat, {"review.done_when": False}, {"own_pr": False}, {"own_pr": None},
+                     {"own_orchestrator": None}, {"launched_session": None, "session": "fix-api"},
+                     {"review_pr": None}, {"pr": "https://github.com/acme/acme/pull/2"},
+                     {"executor": "ant"}, {"review.executor_provider": "other"})
+
+    def test_a_value_that_only_resembles_the_evidence(self):
+        self.refuses(self.task, *(
+            {"merged": 1}, {"scratch": 0}, {"delivery_conflict": "no"}, {"checks_only": 1},
+            {"review.returncode": False}, {"review.returncode": 0.0}, {"review.done_when": 1},
+            {"policy": []}, {"policy": {"review_rounds": False}}, {"reviewers": "bee"},
+            {"reviewers": ["cat"]}, {"reviewer": ["bee"], "review.reviewer": ["bee"]},
+            {"executor": " ", "review.executor": " "}, {"review.reviewer": "cat"},
+            {"review.reviewer_provider": True}, {"review.executor_provider": ["other"]},
+            {"reviewers": ["bee", True]}, {"reviewers": ["bee", " "]},
+            {"executor": "bee", "review.executor": "bee"},      # one model, of two providers
+            {"repair": {}}, {"split_suite": []}, {"followup": {}}, {"night": ""}))
+        self.refuses(self.seat, {"own_pr": 1}, {"own_orchestrator": ["cat"]}, {"review_pr": True},
+                     {"review_pr": [self.seat["review_pr"]]}, {"review_pr": " "})
+        self.assertIs(suite_care.reviewed(None, {"models": {}}), False)
 
 
 if __name__ == "__main__":

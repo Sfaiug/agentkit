@@ -152,10 +152,13 @@ def stands_on_dependency(state):
             f"waits for; once that has merged, relaunch with `from: {branch}`")
 
 
+# What ak's own launches leave on a record, and the kind each makes the run; no other run has one
+OWN_LAUNCHES = {"repair": "repair", "split_suite": "split", "followup": "follow-up", "night": "night"}
+
+
 def run_kind(state):
     """The launch origin a history row keeps after its run record is collected."""
-    for field, kind in (("repair", "repair"), ("split_suite", "split"),
-                        ("followup", "follow-up"), ("night", "night")):
+    for field, kind in OWN_LAUNCHES.items():
         if state.get(field):
             return kind
     if state.get("review_pr"):
