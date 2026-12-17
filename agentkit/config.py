@@ -2276,7 +2276,17 @@ def _validate_session(cfg, name, data, prune=False):
     # the orchestrator's own model may work for it too: nothing here excludes one from the other
     # Whatever else the record carries -- where the seat ran, when, and the conversation the
     # harness kept -- is handed back untouched: only the model fields are this file's to judge.
-    return {**data, "orchestrator": orchestrator, **groups}
+    record = {**data, "orchestrator": orchestrator, **groups}
+    return role_choices.checked(record, session_path(name), None if prune else cfg)
+
+
+def _preserve_empty_roles(table, stored, touched):
+    """Keep raw empty role tables from `stored` for roles `touched` did not name."""
+    if not isinstance(stored, dict):
+        return table
+    kept = {role: {} for role, choices in stored.items()
+            if role not in touched and choices == {}}
+    return {**kept, **(table or {})} if kept else table
 
 
 def record_lock_path(path):
@@ -2390,19 +2400,36 @@ def update_session(name, change=None, /, **fields):
         if not isinstance(data, dict) or "renamed" in data:
             return None
         if change:      # of its efforts as a read takes them, as change_efforts changes them
-            fields = change(data | {"efforts": _worded(data["efforts"])} if "efforts" in data
-                            else data)
-        if all(data.get(key) == value and (key != "repo" or key in data)
-               for key, value in fields.items()):
-            return data
+            record = copy.deepcopy(data)   # an in-place edit must not change its own comparison
+            if "efforts" in record:
+                record["efforts"] = _worded(record["efforts"])
+            fields = change(record)
+        previous = copy.deepcopy(data)
         for key, value in fields.items():
             if value is None and key != "repo":
                 data.pop(key, None)
             else:
                 data[key] = value
+        cfg, field = None, role_choices.FIELD
+        if field in fields and field in data:
+            cfg = load()
+            submitted, stored = fields[field], previous.get(field)
+            if isinstance(submitted, dict) and submitted and field in previous:
+                if not isinstance(stored, dict):
+                    raise Error(f"{path}.{field} must be a table of roles")
+                data[field] = {**stored, **submitted}
+            marks = _validate_session(
+                cfg, name, {k: v for k, v in data.items() if k != field}, prune=True)
+            data = role_choices.checked(data, path, cfg, marks=marks, previous=previous,
+                                        explicit=submitted if isinstance(submitted, dict) else ())
+            if isinstance(submitted, dict) and submitted:
+                if merged := _preserve_empty_roles(data.get(field), stored, submitted):
+                    data[field] = merged
+        if data == previous:
+            return data
         if fields.keys() & {"orchestrator", "workers", "reviewers"}:
             try:        # a model the seat takes on runs at its entry's efforts as of now
-                data = own_efforts(load()["models"], name, data)
+                data = own_efforts((cfg or load())["models"], name, data)
             except Error:
                 pass
         # The record's directory already exists. In particular, project inference while
@@ -2441,10 +2468,30 @@ def change_session(name, change):
         data = _read_json(path)
         if not isinstance(data, dict) or "renamed" in data:
             return None
-        cfg = load()
-        changed = own_efforts(cfg["models"], name, change(_as_read(cfg, name, data), cfg))
-        if changed != data:
-            _write_json(path, changed, prepare=False)
+        cfg, field = load(), role_choices.FIELD
+        record = _as_read(cfg, name, copy.deepcopy(data))
+        returned = change(copy.deepcopy(record), cfg)
+        raw_table = returned.get(field) if isinstance(returned, dict) else None
+        changed = own_efforts(cfg["models"], name, returned)
+        changed = role_choices.checked(changed, path, cfg, previous=data)
+        if changed == record:
+            return changed
+        if ({k: v for k, v in changed.items() if k != field}
+                == {k: v for k, v in record.items() if k != field}):
+            # A change to role_choices alone validates over effective marks without persisting
+            # fallbacks or erasing raw empty tables on unrelated roles.
+            written = dict(data)
+            touched = raw_table if isinstance(raw_table, dict) else ()
+            if table := _preserve_empty_roles(changed.get(field), data.get(field), touched):
+                written[field] = table
+            else:
+                written.pop(field, None)
+        else:
+            written = changed
+            if field in data and changed.get(field) == record.get(field):
+                written = {**changed, field: data[field]}
+        if written != data:
+            _write_json(path, written, prepare=False)
     return changed
 
 
