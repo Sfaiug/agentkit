@@ -41,6 +41,7 @@ import sys
 import tempfile
 import time
 import tokenize
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -72,6 +73,23 @@ def source_files(root):
             yield Path(directory) / name
 
 
+def _import_nodes(tree):
+    # An expression cannot contain an import statement; traverse statement containers
+    # generically in breadth-first order without descending into expressions.
+    todo = deque([tree])
+    iter_child_nodes = ast.iter_child_nodes
+    expr = ast.expr
+    imports = (ast.Import, ast.ImportFrom)
+    while todo:
+        node = todo.popleft()
+        if isinstance(node, imports):
+            yield node
+            continue
+        for child in iter_child_nodes(node):
+            if not isinstance(child, expr):
+                todo.append(child)
+
+
 def import_errors(root):
     local = set()
     for path in source_files(root):
@@ -95,7 +113,7 @@ def import_errors(root):
             except (SyntaxError, UnicodeError) as exc:
                 errors.append(f"{path.relative_to(root)}: invalid Python 3.11: {exc}")
                 continue
-            for node in ast.walk(tree):
+            for node in _import_nodes(tree):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
                 elif isinstance(node, ast.ImportFrom) and not node.level:
