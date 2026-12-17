@@ -52,7 +52,7 @@ def review_pass(state, cfg, ended=False):
         return False
     if state.get("repo") and not all(evidence.get(key) for key in ("head_sha", "tree_sha")):
         return False
-    if run_record.no_review(state):
+    if run_record.no_review(state) and not run_record.care_followup(state):
         return (evidence.get("no_review") is True and evidence.get("done_when") is True
                 and evidence.get("verdict") == "PASS" and evidence.get("returncode") == 0
                 and evidence.get("executor") == state.get("executor")

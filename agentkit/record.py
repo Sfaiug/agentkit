@@ -181,10 +181,17 @@ def review_off(state):
                  or (not state.get("review_pr") and state.get("own_pr") is not False)))
 
 
+def care_followup(state):
+    """Whether `state` is a test-maintenance follow-up carrying `followup.care`."""
+    followup = state.get("followup")
+    care = followup.get("care") if isinstance(followup, dict) else None
+    return isinstance(care, str) and bool(care.strip())
+
+
 def no_review(state):
     """Whether the run delivers without reviewer evidence: under `review_off`, or with a change
     its last round found touching only paths its target marks checks-only (`roundloop.review`)."""
-    return review_off(state) or state.get("checks_only") is True
+    return review_off(state) or (state.get("checks_only") is True and not care_followup(state))
 
 
 def round_shown(state):
