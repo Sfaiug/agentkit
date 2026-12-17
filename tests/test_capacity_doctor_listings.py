@@ -241,6 +241,44 @@ class DoctorListings(Sandbox):
             self.assertEqual(len(waits), 2)
             self.assertEqual(second[6:], ["effort  every model takes the effort it is set to"])
 
+    def test_harness_selected_models_never_start_catalog_requests(self):
+        self.manifest("acme-omitted", '[effort]\nlevels = ["low"]\n')
+        self.manifest("acme-blank", '[effort]\nlevels = ["low"]\n')
+        self.manifest("acme-auto", '[effort]\nlevels = ["low"]\n')
+        self.manifest("acme-bad", '[effort]\nlevels = ["low"]\n')
+        self.write_config({
+            "omitted": {"harness": "acme-omitted", "provider": "acme", "effort": "low"},
+            "blank": {"harness": "acme-blank", "provider": "acme", "model": "", "effort": "low"},
+            "auto": {"harness": "acme-auto", "provider": "acme", "model": config.DEFAULT_MODEL,
+                     "effort": "low"},
+            "bad": {"harness": "acme-bad", "provider": "acme", "model": 42, "effort": "high",
+                    "review_effort": "max"},
+        })
+        cfg = config.load()
+        self.assertTrue(all(config.model_id(entry) is None for entry in cfg["models"].values()))
+        for name in ("blank", "auto"):
+            config.launch_model(cfg, name)
+        with patch.object(config, "_ask", return_value=None) as ask:
+            lines = self.doctor()
+        self.assertEqual(ask.call_args_list, [])
+        self.assertEqual(lines[6:], [
+            "effort  bad: 42 takes low, not high",
+            "review_effort  bad: 42 takes low, not max",
+        ])
+
+        self.write_config({
+            "blank": {"harness": "acme-blank", "provider": "acme", "model": "", "effort": "high"},
+            "auto": {"harness": "acme-auto", "provider": "acme", "model": config.DEFAULT_MODEL,
+                     "effort": "low", "exec_effort": "xhigh"},
+        })
+        with patch.object(config, "_ask", return_value=None) as ask:
+            lines = self.doctor()
+        self.assertEqual(ask.call_args_list, [])
+        self.assertEqual(lines[6:], [
+            "effort  blank:  takes low, not high",
+            "exec_effort  auto: default takes low, not xhigh",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
