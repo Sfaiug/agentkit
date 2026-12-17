@@ -8,9 +8,7 @@ history writer holding the database changes nothing; an empty sample prints no l
 Offline: InFlightByRepo's invented checkouts and seats, with saved run records.
 """
 
-from contextlib import nullcontext, redirect_stdout
-import io
-import os
+from contextlib import nullcontext
 from pathlib import Path
 import sqlite3
 import unittest
@@ -18,7 +16,6 @@ from unittest.mock import patch
 
 from test_in_flight_by_repo import InFlightByRepo
 from agentkit import config, history, orch
-from agentkit import record as run_record
 
 # each would be acme's newest task, of 99 rounds, but for what it differs in
 LEFT_OUT = {"stopped": {"state": "stopped"}, "unknown": {"state": "unknown"},
@@ -28,18 +25,6 @@ LEFT_OUT = {"stopped": {"state": "stopped"}, "unknown": {"state": "unknown"},
 
 
 class ProjectSample(InFlightByRepo):
-    def ended(self, name, finished, rounds, **fields):
-        directory = config.RUNS / name
-        directory.mkdir(parents=True)
-        run_record.save_state(directory, {
-            "run_id": name, "repo": str(self.acme), "project": str(self.acme), "state": "pass",
-            "finished_at": finished, "round_summaries": [{"summary": "done"}] * rounds, **fields})
-
-    def project(self, checkout):
-        with patch.dict(os.environ, {"COLUMNS": "80"}), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", checkout]), 0)
-        return out.getvalue().splitlines()
-
     def test_the_newest_finished_tasks_launched_for_the_checkout(self):
         alias = config.CODE / "acme-alias"     # acme listed twice, the second name a link
         alias.symlink_to(self.acme)
@@ -63,6 +48,7 @@ class ProjectSample(InFlightByRepo):
         for n in range(1, history.SUMMARY_TASKS + 1):
             self.ended(f"r{n}", n, 1 if n % 2 else 3, state=("pass", "fail", "error")[n % 3])
         self.add_run("going", "design", self.acme, "app.py")
+        empty = ["  over 400 words: -", "  over 3 numbered points: -"]
         for busy in (nullcontext(), patch.object(sqlite3, "connect", side_effect=(
                 sqlite3.OperationalError("database is locked")))):
             with busy:
@@ -70,13 +56,13 @@ class ProjectSample(InFlightByRepo):
                     "filed fix-api under acme", "in flight on acme, plan around it:",
                     "  design", "    changing: app.py",
                     "review rounds on acme: a median 2 over the last 20 finished tasks, grouped by",
-                    "the project path each run recorded"])
+                    "the project path each run recorded", *empty])
         self.assertEqual(self.project("bramble")[2:], [
             "review rounds on bramble: a median 5 over the last 1 finished task, grouped by",
-            "the project path each run recorded"])
-        self.assertEqual(self.project("acme-alias")[-2:], [
+            "the project path each run recorded", *empty])
+        self.assertEqual(self.project("acme-alias")[-4:], [
             "review rounds on acme-alias: a median 7 over the last 1 finished task, grouped",
-            "by the project path each run recorded"])
+            "by the project path each run recorded", *empty])
 
 
 def load_tests(loader, tests, pattern):

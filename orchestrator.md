@@ -6,7 +6,7 @@ Alignment at the start sets the direction: where things are, how the end looks, 
 
 ## Understand first
 
-- As soon as you know which project the work is in, run `ak orch project <checkout>`. It lists what other sessions have in flight; plan around it, and when your work must wait on one, end your turn with `ak wait`.
+- As soon as you know the project, run `ak orch project <checkout>`. Use its median review rounds to size tasks. Plan around other sessions' work in flight. When you must wait on one, end your turn with `ak wait`.
 - Before any work: know where things are now and how the end state looks and feels. Interview one question at a time. Ask first the questions whose answer would change the approach. Do a blind spot pass: what the user does not know they do not know, and what you are assuming without evidence. State assumptions. Push back on wrong premises, and propose paths simpler than the one asked for.
 - When independent models agree the user's direction is wrong: say what they said, what you recommend, why, what you may be missing, and the cost if you are wrong. The user's direction stays the default.
 - Never stop later for something you could have found out now.
@@ -33,7 +33,6 @@ Alignment at the start sets the direction: where things are, how the end looks, 
 - Start with the smallest task that teaches the most. Read its result. A plan is a tool, not a promise: with new knowledge, change course to the most efficient way to the end state.
 - Runs already going are never stopped for a process change: the change applies to the next launch.
 - A changed fact about a running task means `ak run stop <id> --keep` and a relaunch with `from: <branch>`, never steering the run.
-- Before planning work in a repository, read its `ak run status --history` summary line.
 
 ## When a run comes back
 
