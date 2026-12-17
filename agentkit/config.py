@@ -2206,6 +2206,15 @@ def _check_continue_with(where, table):
         raise Error(f"{where} must be a table of lists of distinct model names")
 
 
+def session_efforts(name, data):
+    """Seat `name`'s `efforts` table as `_worded` reads it, or Error if malformed."""
+    efforts = _worded(data.get("efforts", {}))
+    if not isinstance(efforts, dict) or any(not isinstance(held, dict) or not isinstance(
+            held.get("effort"), str) for held in efforts.values()):
+        raise Error(f"{session_path(name)}: efforts must give each model its effort")
+    return efforts
+
+
 def _validate_session(cfg, name, data, prune=False):
     if not isinstance(data, dict):
         raise Error(f"{session_path(name)}: expected a JSON object")
@@ -2261,10 +2270,7 @@ def _validate_session(cfg, name, data, prune=False):
                     model(cfg, worker)
                 except Error as exc:
                     raise Error(f"{session_path(name)}: {exc}") from None
-    efforts = _worded(data.get("efforts", {}))
-    if not isinstance(efforts, dict) or any(not isinstance(held, dict) or not isinstance(
-            held.get("effort"), str) for held in efforts.values()):
-        raise Error(f"{session_path(name)}: efforts must give each model its effort")
+    efforts = session_efforts(name, data)
     if "efforts" in data:
         data = {**data, "efforts": efforts}
     # the orchestrator's own model may work for it too: nothing here excludes one from the other
