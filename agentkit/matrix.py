@@ -152,6 +152,10 @@ def counted(cfg, until=None, *, with_own=False):
     days = week_meters.days(cfg, since, until, meters=meters)
     fits = rates.fitted(days)
     plans = by_plan(days, fits)
+    # Usage is read inside the window alone, so a counted task's attempts from before it keep
+    # their hours and not their tokens (under half a percent of a window's tokens when asked),
+    # as a turn whose tokens reached only its run's total has none.  Asked on 16 Dec 2026
+    # whether to count them, the owner: "Leave all four".
     by_run = week_meters.run_usage(cfg, since, until, fits, meters=meters)
     seats = week_meters.seat_usage(cfg, since, until, fits, meters=meters)
     got = ledger.counted(by_run, seats, until=until, with_own=with_own)
