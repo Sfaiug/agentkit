@@ -102,28 +102,31 @@ class CancelledTurn(unittest.TestCase):
         self.assertFalse(hold.taking.locked())
 
     def test_pieces_next_with_queued_repeat_stopped_during_more_releases_surplus_turn(self):
-        turns = self.make_turns(2)
+        turns = self.make_turns(3)
         stop = threading.Event()
 
         def more(*_args):
             stop.set()
-            return turns[1:], 2
+            return turns[2:], 2
 
-        hold = gate._GateHold(ExitStack(), turns[:1], more=more, cost=(0.8, 410))
-        pieces = gate._Pieces([0, 1])
+        hold = gate._GateHold(ExitStack(), turns[:2], more=more, cost=(0.8, 410))
+        pieces = gate._Pieces([0, 1, 2])
         pieces.hold = hold
 
-        first = pieces.next(lambda: False, None)
-        self.assertEqual(first, (0, turns[0], False))
-        self.assertEqual(pieces.waiting, [1])
-
         with patch.object(host, "cpu_room", return_value=None):
-            second = pieces.next(stop.is_set, None)
+            self.assertEqual(pieces.next(lambda: False, None), (0, turns[1], False))
+            self.assertEqual(pieces.next(lambda: False, None), (1, turns[0], False))
+            # Piece 0 fails and queues a real repeat while original piece 1 still runs on turns[0].
+            pieces.done(0, False, turns[1], None, repeat=True)
+            hold.shed()
+            self.assertEqual((pieces.early, pieces.waiting, sorted(pieces.out)), (0, [0, 2], [1]))
+            self.assertEqual([is_locked(turn) for turn in turns], [True, False, True])
+            cancelled = pieces.next(stop.is_set, None)
 
-        self.assertIsNone(second)
-        # Piece 1 is still in `waiting` (so `spare()` cannot shed it), yet its surplus turn is free.
-        self.assertEqual(pieces.waiting, [1])
-        self.assertEqual([is_locked(turn) for turn in turns], [True, False])
+        self.assertIsNone(cancelled)
+        # Repeat 0 is still queued (so `spare()` cannot shed it), yet its surplus turn is free.
+        self.assertEqual((pieces.early, pieces.waiting, sorted(pieces.out)), (0, [0, 2], [1]))
+        self.assertEqual([is_locked(turn) for turn in turns], [True, False, False])
         self.assertEqual((hold.slots, hold.idle), ([turns[0]], []))
         self.assertFalse(hold.taking.locked())
 
