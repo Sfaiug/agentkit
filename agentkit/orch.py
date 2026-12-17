@@ -4681,9 +4681,55 @@ def changed_files(state, directory):
                 return False
             return True
 
+        # The run's index is another seat's: refreshing it for a touched path would rewrite it,
+        # so a path whose stat alone changed stays listed until its content is compared.
+        worktree = ["-c", "diff.autoRefreshIndex=false", "diff", "--no-renames", "--no-textconv",
+                    "--no-ext-diff", "-z"]
+        unlocked = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        # Per-path magic, unlike a global setting, leaves Git run by a project's filters as it was:
+        # literal, and case-sensitive over the whole path even under the caller's icase setting.
+        # Git reads the caller's literal setting as false when empty, no, off or zero.
+        setting = os.environ.get("GIT_LITERAL_PATHSPECS", "").strip().lower()
+        literal = setting not in ("false", "no", "off") and bool(setting.strip("+-0xkmg"))
+
+        def edited(ref, paths):
+            # -G^ matches any changed line, blank or binary, through the project's own filters.
+            specs = paths if literal else [f":(literal,prefix:{len(os.fsencode(p))}){p}"
+                                           for p in paths]
+            try:
+                done = run([*git, "-c", "core.fsmonitor=false", *worktree, "--name-only", "--text",
+                            "-G^", ref, "--", *specs], env=unlocked, capture_output=True)
+            except subprocess.CalledProcessError:
+                return set(paths)
+            except OSError as error:
+                if error.errno != errno.E2BIG or len(paths) < 2:
+                    raise
+                half = len(paths) // 2
+                return edited(ref, paths[:half]) | edited(ref, paths[half:])
+            return set(os.fsdecode(done.stdout).split("\0"))
+
         def worktree_diff(ref):
-            done = run([*git, *diff, ref, "--"], capture_output=True)
-            return [path for path in os.fsdecode(done.stdout).split("\0") if path]
+            done = run([*git, *worktree, "--raw", "--no-abbrev", ref, "--"], env=unlocked,
+                       capture_output=True)
+            fields = os.fsdecode(done.stdout).split("\0")
+            raw = {path: meta[1:].split() for meta, path in zip(fields[::2], fields[1::2])}
+            # A file (not a gitlink) only touched shows as modified, mode kept and content unhashed.
+            touched = {path: old for path, (mode, new_mode, old, new, status) in raw.items()
+                       if status == "M" and mode == new_mode and int(mode, 8) != 0o160000
+                       and not new.strip("0")}
+            if not touched:
+                return list(raw)
+            try:
+                done = run([*git, "rev-list", "--objects", "--no-object-names", "--no-walk",
+                            "--missing=allow-any", "--stdin"], env=local_env, capture_output=True,
+                           input="".join(f"{blob}\n" for blob in set(touched.values())).encode())
+            except subprocess.CalledProcessError:
+                return list(raw)
+            local = set(done.stdout.decode().split())
+            # Without the old content locally, or a comparison Git can make, the raw word stands.
+            checked = [path for path, blob in touched.items() if blob in local]
+            same = set(checked) - edited(ref, checked) if checked else set()
+            return [path for path in raw if path not in same]
 
         def resolve_head():
             try:

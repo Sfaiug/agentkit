@@ -168,7 +168,7 @@ class ProjectPaths(unittest.TestCase):
             self.assertEqual(self.home.calls("upload-pack"), [])
             self.assertEqual(objects(git, head), [head, "?" + head_tree])
 
-    def test_no_fork_falls_back_to_recorded_base_then_head_and_preserves_filter_errors(self):
+    def test_no_fork_falls_back_to_recorded_base_then_head_but_not_past_a_filter_error(self):
         repo = Rig(self.home, "acme", files={"app.py": "one\n", "other.py": "one\n"})
         base = repo.head()
         work = self.home.path / ".agentkit/wt/orphan"
@@ -193,7 +193,7 @@ class ProjectPaths(unittest.TestCase):
         repo.git("-C", str(fwork), "config", "filter.broken.clean", "false")
         repo.git("-C", str(fwork), "config", "filter.broken.required", "true")
         (fwork / "doc.txt").write_text("changed\n")
-        self.assertEqual(self.project(repo.path, fwork, fbase), [])
+        self.assertEqual(self.project(repo.path, fwork, fbase), ["    changing: doc.txt"])
 
     def test_timeout_stops_immediately_without_falling_back(self):
         repo = Rig(self.home, "acme", files={"app.py": "one\n"})
