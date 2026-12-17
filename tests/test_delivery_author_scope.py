@@ -24,14 +24,15 @@ class TaskScope(unittest.TestCase):
                 ('echo "${1%:*}" "${2%:*}" "${3%:*}"', False),
                 ('echo "${1%:*}"', False),
                 ('echo "${3%:*}" "${1%:*}"', False),
+                ('printf "%s\\n" "${1%:*}" "${3%:*}" | LC_ALL=C sort | paste -sd " " -', False),
                 ('echo "${1%:*}" "${3%:*}"; exit 1', False),
             ):
                 with self.subTest(output=output):
                     Path(directory, "export.sh").write_text(
                         '[[ $1 == *:active && $2 == *:archived && $3 == *:active ]] || exit 2\n'
                         + output)
-                    result = subprocess.run(["bash", "-c", check], cwd=directory)
-                    self.assertEqual(result.returncode == 0, passes)
+                    result = subprocess.run(["bash", "-c", check], cwd=directory, capture_output=True)
+                    self.assertEqual(result.returncode == 0, passes, result)
         example = shlex.split(command_help.COMMANDS["plan"][2])
         self.assertEqual(example[example.index("--check") + 1:], [check])
 

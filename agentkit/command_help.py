@@ -186,8 +186,8 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
              "Listing ticks each check line that now passes on its project's default branch;\n"
              "with every line ticked, a model checks the work against what the owner asked,\n"
              "and with nothing missing the session's work is done.",
-             "ak plan add \"export only active names in order\" --check "
-             "'out=$(bash export.sh Ada:active Bea:archived Cy:active) && test \"$out\" = \"Ada Cy\"'"),
+             "ak plan add \"export only active names in input order\" --check "
+             "'set -o pipefail && bash export.sh Cy:active Bea:archived Ada:active | diff <(echo \"Cy Ada\") -'"),
     "update": ("usage: ak update [--dry-run]",
                "Upgrade harnesses and verify with acceptance gates; --dry-run prints the plan.",
                "ak update --dry-run"),

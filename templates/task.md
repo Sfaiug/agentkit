@@ -1,27 +1,23 @@
 # Title
 
-<!-- One behaviour per task, at most $max_checks checks per round. Allow $executor_size. -->
 ## Goal
-One checkable outcome. For example, the existing export.sh takes name:status
-arguments and should print only active names, space-separated and in input order.
+`export.sh` prints active names, space-separated in input order.
 
 ## Constraints
-- Boundaries the work must respect.
+- One behaviour, at most $max_checks checks per round.
+- Allow $executor_size.
 - $Review_rounds round$s is the budget (`rounds` defaults to $review_rounds).
 
-<!-- Optional. -->
 ## Decided
-Not wanted: add an archive browser.
-Accepted: the export skips archived rows.
+Not wanted: sorting.
+Accepted: skip archived rows.
 
 ## Done when
-Start with what existing checks cover and which mistakes would still pass.
-Use a temporary probe for one-off evidence. Prefer extending existing tests
-when a lasting gap remains. A new test is welcome when needed.
-Focused checks exit 0 on success. At least one must fail on the old behaviour.
-Omit the suite declared by `tests:` in AGENTS.md. Otherwise mark it `# once`.
+Probe likely mistakes. Extend tests for lasting gaps.
+One check must fail before patching.
+Omit `tests:`. Mark other suites `# once`.
 
 ```bash
-out=$(bash export.sh Ada:active Bea:archived Cy:active) && test "$out" = "Ada Cy"
+set -o pipefail && bash export.sh Cy:active Bea:archived Ada:active | diff <(echo "Cy Ada") -
 bash tests/smoke.sh  # once
 ```
