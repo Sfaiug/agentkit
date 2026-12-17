@@ -744,8 +744,10 @@ def _needed():
 
 
 def used(out_dir):
-    """What the box's command used (`reaped`), {} where PID 1 reported none."""
-    return _report(out_dir).get("used", {})
+    """What the box's command used (`reaped`) and all its reaped processes' CPU
+    (`box_cpu_seconds`), {} where PID 1 reported none."""
+    found = _report(out_dir).get("used")
+    return found if isinstance(found, dict) else {}
 
 
 def reaped(pid=-1, within=None):
@@ -865,9 +867,10 @@ def _supervise(report, argv, drain=False):
         except (ProcessLookupError, ChildProcessError):
             pass
     spent = resource.getrusage(resource.RUSAGE_CHILDREN)
+    box_cpu = spent.ru_utime + spent.ru_stime
     Path(report).write_text(json.dumps({"returncode": code, "processes": left,
-                                        "cpu_seconds": needed(spent.ru_utime + spent.ru_stime),
-                                        "used": usage}))
+                                        "cpu_seconds": needed(box_cpu),
+                                        "used": {**usage, "box_cpu_seconds": box_cpu}}))
     return 128 - code if code < 0 else code
 
 

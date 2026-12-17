@@ -7,6 +7,7 @@ verdict in that record and wakes its owner to act.
 import copy
 import fcntl
 import json
+import math
 import os
 import tempfile
 import threading
@@ -56,6 +57,14 @@ def text(state, *keys):
         value = state.get(key)
         if isinstance(value, str) and value.strip():
             return value
+
+
+def finite_number(value):
+    """Whether `value` is a finite int or float convertible to float, a bool being none."""
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def merge_sha(state):

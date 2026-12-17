@@ -836,7 +836,7 @@ def owes_ending(state):
     """
     if state.get("state") == "stopped":
         return False
-    if transitions.going(state) and state.get("state") == "error":
+    if state.get("state") == "error" and transitions.going(state):
         return False
     return (state.get("state") in run_record.ENDED and not already_handed_back(state)
             and not state.get("reported"))
@@ -2088,7 +2088,8 @@ def reap(run_dir, state, memory_probe=None):
                     # was already told about -- and so it counts towards the third death, unless
                     # a restart caused it. Once: one the tick recorded and held for its backoff
                     # is already there.
-                    state["deaths"] = [*(state.get("deaths") or []),
+                    deaths = state.get("deaths")
+                    state["deaths"] = [*(deaths if isinstance(deaths, list) else ()),
                                        {"at": time.time(), "pid": state.get("pid"),
                                         "reason": reason, **({"restart": True} if restart else {})}]
                 run_record.save_state(run_dir, state)

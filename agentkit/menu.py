@@ -3737,24 +3737,26 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts), and without UTF-8.
-# The second is one act for each kind of reset it can spend now, named after it (`spend a
+# One act for each kind of reset it can spend now, named after it (`spend a
 # Fable reset`), as the owner reads what a press spends before pressing.
-# Its line opens lit on the first, where offered, and on nothing else: `spend a reset`
+# Its line opens lit on `log in again`, where offered, and on nothing else: `spend a reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
-SUBSCRIPTION_ACTS = (("→ log in again", "log in again"), ("→ spend a {}reset", "spend a {}reset"),
-                     ("− remove", "- remove"))
+SUBSCRIPTION_ACTS = {"login": ("→ log in again", "log in again"),
+                     "spend": ("→ spend a {}reset", "spend a {}reset"),
+                     "remove": ("− remove", "- remove")}
 
 
-def act_text(act, kind=None):
-    """`act`, one of SUBSCRIPTION_ACTS, as this terminal draws it, naming `kind` where it is
-    `spend a reset` of one."""
-    return act[0 if terminal.utf8() else 1].format(f"{kind} " if kind else "")
+def act_text(choice):
+    """A subscription act as this terminal draws it, naming the kind of reset it spends."""
+    act, kind = choice
+    text = SUBSCRIPTION_ACTS[act][0 if terminal.utf8() else 1]
+    return text.format(f"{kind} " if kind else "")
 
 
-def act_word(text):
+def act_word(choice):
     """What Enter does on an act, as the key line names it: its text without its glyph, `log in
     again` for `→ log in again`."""
-    return text.lstrip("→−- ")
+    return act_text(choice).lstrip("→−- ")
 
 
 # The company each provider the shipped default has is (company_name).
@@ -4877,7 +4879,7 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False):
+               room_keys=None, flash=None, wake=None, ticks=False, enter_identity=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4923,8 +4925,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     shown, first = body[top:top + room], 3 + len(over)     # the screen row of the page's first
     if began is not None and clock is None:
         clock = motion.Clock()
-    spots = terminal.frame(title, [*over, *shown, *under, *said], keys, first=lead, places={
-        **(over_places or {}), **page_places(places, top, room, len(over))},
+    spots = terminal.frame(title, [*over, *shown, *under, *said], keys, first=lead,
+        enter_identity=enter_identity,
+        places={**(over_places or {}), **page_places(places, top, room, len(over))},
         drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
                                              else first + line - top
                                              if top <= line < top + room else
@@ -5788,9 +5791,9 @@ def config_spend_reset(cfg, picked, kind, on_spent):
 
 
 def subscription_acts(cfg, keyboard, row, ends, on_spent):
-    """What subscription `row`, one of usage_rows', offers, as (text, act) each, an act what to
-    say under the screen or "": `log in again` while its own login ends soon or has ended
-    (`ends`, login_notes' as drawn), where its harness signs it in afresh (sign_in,
+    """What subscription `row`, one of usage_rows', offers, keyed by (action, reset kind).
+    Each returns what to say under the screen or "". Offer `log in again` while its own login
+    ends soon or has ended (`ends`, login_notes' as drawn), where it can sign in afresh (sign_in,
     config.signs_in_again), `spend a reset` while it holds one (config_spend_reset, telling
     `on_spent`) -- where its reading names kinds, `spend a Fable reset` for each it can spend
     now, in its order -- and `remove` (config_remove_provider).  A login the tick finds logged
@@ -5800,17 +5803,16 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent):
     # its label as usage_cells has it, which config_spend_reset reads its week back by
     picked = (name, account, label)
     harness = logins.harness(cfg, name)
-    kinds = prov.get("reset_kinds")
-    spends = [] if not in_hand(prov) else [None] if not kinds else [
-        kind["kind"] for kind in kinds if kind.get("usable")]
-    return [(act_text(text, kind), act) for text, kind, act, offers in (
-        (SUBSCRIPTION_ACTS[0], None, lambda: sign_in(cfg, keyboard, picked),
-         ends and harness and config.signs_in_again(harness, account)),
-        *((SUBSCRIPTION_ACTS[1], kind,
-           lambda kind=kind: config_spend_reset(cfg, picked, kind, on_spent), True)
-          for kind in spends),
-        (SUBSCRIPTION_ACTS[2], None, lambda: config_remove_provider(cfg, picked), True))
-        if offers]
+    acts = {}
+    if ends and harness and config.signs_in_again(harness, account):
+        acts["login", None] = lambda: sign_in(cfg, keyboard, picked)
+    if in_hand(prov):
+        kinds = prov.get("reset_kinds")
+        spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
+        for kind in spends:
+            acts["spend", kind] = lambda kind=kind: config_spend_reset(cfg, picked, kind, on_spent)
+    acts["remove", None] = lambda: config_remove_provider(cfg, picked)
+    return acts
 
 
 # The owner chose this layout on 26 Oct 2026, so the details stay calm until pointed at.
@@ -5872,7 +5874,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         if whose != opened:
-            opened, on = whose, act_text(SUBSCRIPTION_ACTS[0])
+            opened, on = whose, ("login", None)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -5927,14 +5929,17 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 clock.touch(("spent", login))
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
-            acts = dict(subscription_acts(cfg, keyboard, sub, ends, on_spent))
+            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent)
+            choices = list(acts)
             on = on if on in acts else None
             plan = plan_name(cfg, name, plan)
             kind = "amber" if ends else "dim"
             told = [(ending_note(email, ends) if ends else email, kind), (plan, kind),
                     (not beside and held, "info")]
-            for shown, spans in opened_line(told, list(acts), on, width - 4):
-                places[len(body)] = (("sub", number), [*spans, *row])
+            for shown, spans in opened_line(told, choices, on, width - 4):
+                targets = [(first, last, index, here, (whose, choices[index]))
+                           for first, last, index in spans]
+                places[len(body)] = (here, [*targets, *row])
                 moves.append((len(body), ("opened",), lit, motion.fading(shown)))
                 body.append(shown)
         # seen with no line too, so the pointer coming back onto a row is news
@@ -5993,7 +5998,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
-                                              clock=clock, moves=moves, wake=hub.fd)
+                                              clock=clock, moves=moves, wake=hub.fd,
+                                              enter_identity=(whose, on) if on in acts else None)
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
@@ -6002,7 +6008,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
         if clicked is not None:
-            on = list(acts)[clicked]
+            on = choices[clicked]
         here = moved
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
@@ -6011,17 +6017,15 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if act == "back":
             return ""
         if act in ("left", "right") and acts:
-            texts, step = list(acts), 1 if act == "right" else -1
-            on = texts[min(max(texts.index(on) + step, 0), len(texts) - 1) if on in acts else 0]
+            step = 1 if act == "right" else -1
+            on = choices[min(max(choices.index(on) + step, 0), len(choices) - 1) if on in acts else 0]
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
-            def signed(rows):     # a provider's only login is its usual one, listed or not
-                return [(name, account or config.DEFAULT_ACCOUNT) for name, _, _, account in rows]
-            before, seen = signed(subs), clock.seen
+            before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
             said = (acts[on]() if here[0] == "sub"
                     else config_add_provider(cfg, keyboard)) or ""
             rows = usage_rows(cfg)
-            after = signed(rows)
+            after = list(map(subscription, rows))
             added = [number for number, login in enumerate(after, 1) if login not in before]
             for number in added:      # whose login it is, for its line, then coming up on draw
                 _renewed(cfg, *after[number - 1], rows[number - 1][1])
@@ -6035,9 +6039,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 clock = motion.Clock(page=True)
 
 
-def opened_line(told, texts, on, room):
+def opened_line(told, choices, on, room):
     """The line a pointed row of `Subscriptions` opens: `told`'s parts, (text, kind) each, ` · `
-    apart in dim whatever their kind, as the eye skips it, then `texts` three spaces apart, the one
+    apart in dim whatever their kind, as the eye skips it, then `choices` three spaces apart, the one
     that is `on` lit with a cell before and after it (terminal.selected, bracketed with no colour),
     wrapped in `room` cells, never cut; each line with its texts' places, (first, last, index),
     from 1, as wide as one is lit."""
@@ -6055,8 +6059,9 @@ def opened_line(told, texts, on, room):
             runs += [[ink, ""]] * (runs[-1][0] != ink)
             runs[-1][1] += char
         pieces.append(("".join(terminal.styled(text, ink) for ink, text in runs), None))
-    for index, text in enumerate(texts):
-        pieces.append((f"[{text}]" if text == on and not terminal.colour_depth() else text,
+    for index, choice in enumerate(choices):
+        text = act_text(choice)
+        pieces.append((f"[{text}]" if choice == on and not terminal.colour_depth() else text,
                        index))
     lines, used = [("    ", [])], 0
     for shown, index in pieces:
@@ -6071,7 +6076,7 @@ def opened_line(told, texts, on, room):
             lines[-1] = (lines[-1][0] + " " * gap + part, lines[-1][1])
             used += gap + wide
     return [(next((terminal.selected(line, first, last) for first, last, index in cells
-                   if texts[index] == on), line), cells) for line, cells in lines]
+                   if choices[index] == on), line), cells) for line, cells in lines]
 
 
 # Each mark a page's value may lead with, as UTF-8 draws it and as ASCII does.

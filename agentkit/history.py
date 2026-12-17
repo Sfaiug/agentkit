@@ -127,10 +127,11 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # NULL where it never returned.  Its wait and wall are differences of its moments, and `rerun` is
 # 1 where the command, or a list holding it, already ran on this tree in this run.  Since
 # `CHECK_MIGRATIONS`, a command reaped here keeps what it used (`box.reaped`): `cpu_seconds` and
-# `peak_mb`, NULL for one run elsewhere, run in ak's own process, or never reaped, and `narrow`,
-# 1 for a narrowed re-run that hands back to the whole set if it passes. A helper's first
-# passing piece keeps its prepare_seconds, separate from both the queue wait and execution.
-# Pieces share a repository_id across worktrees and a split_id only within one invocation.
+# `peak_mb`, plus `box_cpu_seconds` for a supervised box's reaped processes, NULL for one run
+# elsewhere, run in ak's own process, or never reaped, and `narrow`, 1 for a narrowed re-run that
+# hands back to the whole set if it passes. A helper's first passing piece keeps its
+# prepare_seconds, separate from both the queue wait and execution. Pieces share a repository_id
+# across worktrees and a split_id only within one invocation.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -147,7 +148,8 @@ CREATE TABLE IF NOT EXISTS checks (
 )
 """
 CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
-                    ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"))
+                    ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"),
+                    ("box_cpu_seconds", "REAL"))
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
 TEST_REDS_SCHEMA = """
@@ -707,7 +709,8 @@ def check(checked, command, requested_at, place=None, narrow=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
-    (`box.reaped`), and its end is written however the block ends.
+    (`box.reaped`, and `box_cpu_seconds` for a supervised box), and its end is written however
+    the block ends.
     `checked` is its `(run directory, round, kind, tree)`, None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
@@ -724,9 +727,9 @@ def check(checked, command, requested_at, place=None, narrow=False):
         if row:
             _write(lambda connection: connection.execute(
                 "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
-                "repository_id=?, split_id=?, finished_at=? WHERE rowid=?",
+                "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
                 (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
-                                  "repository_id", "split_id")),
+                                  "repository_id", "split_id", "box_cpu_seconds")),
                  time.time(), row)))
 
 
@@ -1247,10 +1250,14 @@ def reviewed_runs(harness, model):
         return {}
 
 
+def numbered_review(row):
+    return type(row.get("round")) is int and row["round"] > 0
+
+
 def _reviews_read():
-    """({run_id: [dict(row), ...]}, {run_id: effort}, {run_id: (disputed, taken_back)}) from one
-    transaction of `reviews` and `findings`: each run's review rows in the order written, the
-    effort of the first row SQLite's `ORDER BY round, rowid` picks, and its answered disputes
+    """({run_id: [dict(row), ...]}, {run_id: dict(row)}, {run_id: (disputed, taken_back)}) from
+    one transaction of `reviews` and `findings`: each run's review rows in the order written,
+    the first written of its lowest positive round, and its answered disputes
     (`findings` rows whose `outcome` is a text, and of them those `conceded` or `dropped`);
     ({}, {}, {}) where the database cannot answer, and no disputes where `findings` cannot be
     read."""
@@ -1260,16 +1267,15 @@ def _reviews_read():
             connection = _connect(readonly=True)
             try:
                 connection.execute("BEGIN")     # one snapshot for reviews and findings
-                cursor = connection.execute(
-                    "SELECT ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY round, rowid), "
-                    "reviews.* FROM reviews ORDER BY rowid")
-                columns = [column[0] for column in cursor.description[1:]]
+                connection.row_factory = sqlite3.Row
                 by_run, first = {}, {}
-                for rank, *values in cursor:
-                    row = dict(zip(columns, values))
-                    if rank == 1:
-                        first[row["run_id"]] = row.get("effort")
-                    by_run.setdefault(row["run_id"], []).append(row)
+                for values in connection.execute("SELECT * FROM reviews ORDER BY rowid"):
+                    row = dict(values)
+                    run_id = row["run_id"]
+                    by_run.setdefault(run_id, []).append(row)
+                    if numbered_review(row) and (
+                            run_id not in first or row["round"] < first[run_id]["round"]):
+                        first[run_id] = row
                 try:
                     disputes = {run_id: (disputed, taken_back)
                                 for run_id, disputed, taken_back in connection.execute(

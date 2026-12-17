@@ -2143,6 +2143,13 @@ def passes_what_it_holds(code, only, ran, failed, absent):
         code == 0 or ran_to_end(code) and len(there) < len(only) and not set(there) & set(failed))
 
 
+def _landing_clean_eligible(checked, blamed, chosen, shard, only, known):
+    """Whether a check is a whole landing eligible for clean split timings."""
+    return (isinstance(checked, (tuple, list)) and len(checked) >= 3
+            and checked[2] == "landing" and bool(blamed) and not chosen
+            and shard is None and only is None and not known)
+
+
 def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known=(),
               blamed=False, **kwargs):
     """Run a suite and keep its named reds and flakes beside its check rows, its flakes alone
@@ -2165,7 +2172,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), chosen=(), blamed=False, **kwargs):
+              known=(), chosen=(), blamed=False, clean_timings=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -2329,6 +2336,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
         with ExitStack() as files, ThreadPoolExecutor(max_workers=2 * count + 1) as pool:
             early = None
+            starts, helper_starts, first_shards = 0, 0, set()
 
             def over():
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
@@ -2341,7 +2349,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
                 any go silence stops names as its failed tests what it had not ended
                 (`unfinished`)."""
+                nonlocal starts, helper_starts
                 run_record.stop_check(run_dir)
+                with writing:
+                    starts += 1
+                    if there is not None:
+                        helper_starts += 1
+                    elif first and only is None and not speculative:
+                        first_shards.add(shard)
                 piece = files.enter_context(tempfile.NamedTemporaryFile(
                     dir=activity.parent, prefix=f"{activity.stem}-piece-", suffix=".log"))
                 label = go_label(shard, only)
@@ -2968,6 +2983,30 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if pieces is not None:
                 for share, (code, _, killed, _, _) in started.items():
                     pieces[share] = None if killed else OUT_OF_MEMORY if share in starved else code
+            if clean_timings is not None:
+                began = time.monotonic()
+                try:
+                    if (confirmed is not None and flaky is not None
+                            and _landing_clean_eligible(checked, blamed, chosen, None, only, known)
+                            and count >= 2 and starts == count and helper_starts == 0
+                            and len(first_shards) == count and away is None and not any(where)
+                            and not pieces_left.lost and not unrun and not cancel.is_set()
+                            and not silenced and not starved and not measure.short()
+                            and not flakes and not flaky and not confirmed and len(results) == count
+                            and all(result is not None and result[0] == 0
+                                    and not result[2] and not result[3] for result in results)):
+                        run_record.stop_check(run_dir)
+                        try:
+                            sample = suite_times.inventory(
+                                [Path(result[1].name) for result in results])
+                        except OSError:
+                            sample = None
+                        run_record.stop_check(run_dir)
+                        if sample is not None:
+                            clean_timings[command] = sample
+                finally:
+                    if on_wait is not None:
+                        on_wait(time.monotonic() - began)
             return next((code for code, *_ in started.values() if code), 0), text, any(
                 killed for _, _, killed, _, _ in started.values())
 
@@ -3011,7 +3050,8 @@ def _running_commands(pid):
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
-                  took=None, absent=None, known=(), blamed=False, chosen=False):
+                  took=None, absent=None, known=(), blamed=False, chosen=False,
+                  clean_timings=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -3088,7 +3128,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
     runs without it: it reads a red go and a green one as a flake that blames nobody, and counts
     a part not there by that rule.
+    `clean_timings`, a dict cleared on every use, gets after the whole list passes each
+    unique, clean local full-landing split's `suite_times.inventory` tuple by command.
     """
+    if clean_timings is not None:
+        clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = set(gitcall.dirty_paths(cwd))
@@ -3105,6 +3149,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
 
     # a command run as one piece is the one command it is: its output read and re-run as any
     split = names_shard if shard is None else lambda _: False
+    clean = ({} if clean_timings is not None
+             and _landing_clean_eligible(checked, blamed, chosen, shard, only, known) else None)
+    counts = Counter(cmds) if clean is not None else None
     suite = next((cmd for cmd in cmds if split(cmd)), None)
     asked = time.time()     # the first command's wait holds the heavy-suite turn's; a later
                             # one is asked for as the one before it ends
@@ -3135,6 +3182,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             lacked, seen, missing = ([], [], []) if chosen else (None, None, None)
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None else None
+            first_attempt = True
 
             def record_flake(rerun_span, tests):
                 # blank lines dropped: a record is what lies between two, and these are one
@@ -3164,6 +3212,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     progress.write(f"$ {cmd}\n".encode())
                     progress.flush()
                     offset = progress.tell()
+                    sample_clean = (clean if clean is not None and first_attempt
+                                    and counts[cmd] == 1 and split(cmd)
+                                    and reds is not None and flakes is not None else None)
+                    first_attempt = False
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest,
                         silence=rest if first_span is not None else window or silence,
@@ -3176,7 +3228,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
-                        known=known, blamed=blamed)
+                        known=known, blamed=blamed, clean_timings=sample_clean)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - time.monotonic())
@@ -3313,6 +3365,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
     artifacts.update(set(gitcall.dirty_paths(cwd)) - before)
+    if clean_timings is not None and clean and ok and not held_none:
+        clean_timings.update(clean)
     return (None if held_none and ok else ok), text
 
 

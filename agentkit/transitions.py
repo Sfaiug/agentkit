@@ -99,7 +99,8 @@ def invalidate_saved_pass(state, cfg, log):
     Never a line member's: erased there, the review was read by the member's own delivery and by
     the lander's check of every member, which both stopped (17 Nov 2026).  Its resume takes it
     out of the line first (`leaves_line`)."""
-    if (state.get("verdict") != "PASS" or (state.get("waiting_on") or {}).get("line")
+    if (state.get("verdict") != "PASS"
+            or (isinstance(wait := state.get("waiting_on"), dict) and wait.get("line"))
             or review_pass(state, cfg)):
         return
     log("WARN saved PASS lacks eligible review or commit verification evidence; reviewing again")
@@ -117,8 +118,8 @@ def leaves_line(state, cfg):
     its delivery and the lander's stacks read that review, and its rounds resume the pending one.
     A member under a landing fix waits there without one."""
     from . import land  # here, not at the top: it reaches transitions
-    wait = state.get("waiting_on") or {}
-    if (not wait.get("line") or review_pass(state, cfg)
+    wait = state.get("waiting_on")
+    if (not isinstance(wait, dict) or not wait.get("line") or review_pass(state, cfg)
             or (state.get("verdict") != "PASS"
                 and not (land.green_delivery(wait) and state.get("review") is None))):
         return False
@@ -904,8 +905,8 @@ def loop_death(state):
     loop's would need its pid handed out again within the second.  A record that names no
     start, or an entry no time, is read by its pid alone.
     """
-    deaths = state.get("deaths") or []
-    death = deaths[-1] if deaths else None
+    deaths = state.get("deaths")
+    death = deaths[-1] if isinstance(deaths, list) and deaths else None
     if not isinstance(death, dict) or death.get("pid") != state.get("pid"):
         return None
     identity = state.get("process_identity")
@@ -1237,7 +1238,7 @@ def going(state, now=None):
     (`exhausted_wait`): one that waits on nobody is his, not going. Line members
     stay going until the lander ends them.
     """
-    if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
+    if landing_line(state):
         return True  # the line is unfinished work, not an ending with timed recovery
     if state.get("state") in ("error", "waiting") and not tick_admission(state, now=now):
         return False
@@ -1284,10 +1285,10 @@ def tick_admission(state, now=None):
         return ""
     now = time.time() if now is None else now
     ended = state.get("finished_at")
-    if not isinstance(ended, (int, float)) or isinstance(ended, bool):
+    if not run_record.finite_number(ended):
         return ""
     since = state.get("error_since") if state.get("state") == "error" else None
-    if isinstance(since, (int, float)) and not isinstance(since, bool):
+    if run_record.finite_number(since):
         ended = since
     if not 0 <= now - ended < 86400:
         return ""
@@ -1348,7 +1349,8 @@ def upstream_sha(wt, ref):
 
 def landing_line(state):
     """The repository lock named by a waiting line member."""
-    return (state.get("waiting_on") or {}).get("line") if state.get("state") == "waiting" else None
+    wait = state.get("waiting_on")
+    return wait.get("line") if state.get("state") == "waiting" and isinstance(wait, dict) else None
 
 
 def unfinished(state, records=None, index=None):
@@ -1634,4 +1636,4 @@ def reviewer_transport_dead(error):
     without a verdict is not dead -- it is stuck, and another lap at the tick's pace
     will not unstick it -- so only this half resumes a run outside a job.
     """
-    return "API/transport errors" in (error or "")
+    return isinstance(error, str) and "API/transport errors" in error

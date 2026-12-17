@@ -28,11 +28,11 @@ def cpu_count():
 
 def alive(pid):
     """Process existence only; run ownership also requires process_active's identity check."""
-    if not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError):
         return False
     except PermissionError:
         return True
