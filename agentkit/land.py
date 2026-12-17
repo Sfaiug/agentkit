@@ -663,7 +663,7 @@ def _waiting_flaky_repair(turn, repo, upstream, hint_file, seen_members):
     def has_commit(where, head):
         return (isinstance(where, (str, Path)) and bool(str(where)) and "\x00" not in str(where)
                 and (Path(where) / ".git").exists()
-                and gitcall.git_out(where, "cat-file", "-e", f"{head}^{{commit}}")[0] == 0)
+                and gitcall.git_out(where, "--no-lazy-fetch", "cat-file", "-e", f"{head}^{{commit}}")[0] == 0)
 
     def matches(state):
         try:
@@ -709,7 +709,7 @@ def _waiting_flaky_repair(turn, repo, upstream, hint_file, seen_members):
         if directory.name in seen_members or not matches(state) or record.process_active(state):
             continue
         try:
-            with record.recovery_lock(directory):
+            with record.recovery_lock(directory, wait=False):
                 current = record.read_state(directory)
                 if matches(current) and not record.process_active(current):
                     return directory

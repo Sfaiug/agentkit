@@ -286,7 +286,7 @@ def process_active(state):
 
 
 @contextmanager
-def recovery_lock(run_dir):
+def recovery_lock(run_dir, *, wait=True):
     """Serialize reaping, acknowledgment and launch handoff; never hold across model work.
 
     Reentrant within a thread, and counted here because flock is not: `save_state`
@@ -303,7 +303,7 @@ def recovery_lock(run_dir):
     held.add(mine)
     try:
         with (Path(run_dir) / RECOVERY_LOCK).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
     finally:
         held.discard(mine)

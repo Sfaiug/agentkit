@@ -10,8 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-TESTS = Path(__file__).resolve().parent
-sys.path[:0] = [str(TESTS), str(TESTS.parent)]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from agentkit import config, gate, gitcall, host, land, look, record
 from fixtures.akline import READINGS, SUITE, Line
 from fixtures.sandbox import Sandbox
@@ -27,15 +26,14 @@ class RepairArrivalLine(unittest.TestCase):
     def batch(self, extra=None, linked=False, silence=None):
         line = Line({"t/a.sh": "true\n", "t/b.sh": "true\n", "t/c.sh": "true\n", "t/target.sh": TARGET_TEST, **(extra or {})})
         self.addCleanup(line.close)
-        repo = line.home.path / "linked" if linked else None
+        repo = line.home.path / "linked"
         if linked:
             line.rig.git("worktree", "add", "--detach", str(repo), "main")
         updates = {**({"repo": str(repo)} if linked else {}), **({"silence_minutes": silence} if silence is not None else {})}
         for n in range(1, 9):
             line.member({"branch8": "8\n"} if n == 8 else {f"m{n}.txt": f"{n}\n"})
             if updates:
-                p = line.members[-1] / "run.json"
-                p.write_text(json.dumps({**json.loads(p.read_text()), **updates}))
+                (p := line.members[-1] / "run.json").write_text(json.dumps({**json.loads(p.read_text()), **updates}))
         return line
 
     def park_repair(self, line, name, files, **overrides):
@@ -95,6 +93,7 @@ class RepairArrivalLine(unittest.TestCase):
                     elif mode == "ineligible":
                         for name, f, ov in (("r-other", "u", {"repair": {"target": "main", "command": "other.sh", "flaky": 1000.0}}),
                                             ("r-active", "a", {"pid": os.getpid(), "process_identity": host.process_identity(os.getpid())}),
+                                            ("r-fail", "r", {"review": {"verdict": "FAIL", "head_sha": line.base}}),
                                             ("r-norev", "c", {"checks_only": True, "review": {"verdict": "PASS", "head_sha": line.base, "no_review": True, "reviewer": None}}),
                                             ("r-badsha", "s", {"review": {"verdict": "PASS", "head_sha": "missing-review-expression"}}),
                                             ("r-ghost", "g", {"review": {"verdict": "PASS", "head_sha": "f" * 40}})):
@@ -132,8 +131,7 @@ class RepairArrivalRules(Sandbox):
                 return False, "FAIL t/target.sh"
             with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}), patch.object(land, "_flaked"),
                   patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=fake_dw), patch("agentkit.run.git_out", side_effect=[(0, ""), (int(moved), "")])):
-                return land._check_tree(self.root, {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}},
-                                        self.root, "b" * 40, [SUITE], lambda _: None, SUITE)
+                return land._check_tree(self.root, {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}, self.root, "b" * 40, [SUITE], lambda _: None, SUITE)
         self.assertEqual((check_tree(False).get("hint"), check_tree(True).get("hint")), ("t/target.sh", None))
 
     def test_waiting_flaky_repair_reads_afresh_revalidates_and_rejects_bad(self):
@@ -143,9 +141,7 @@ class RepairArrivalRules(Sandbox):
         rep, rev, wait = {"target": "main", "command": "t/target.sh", "flaky": 50.0}, {"verdict": "PASS", "head_sha": "a" * 40}, {"line": turn.name, "joined": 1}
         good = {"run_id": "ok", "state": "waiting", "repo": str(repo), "target": "main", "base": "origin/main", "review": rev, "repair": rep, "waiting_on": wait}
         find = lambda seen=set(), r=repo: land._waiting_flaky_repair(turn, r, "origin/main", "t/target.sh", seen)
-        def park(name, fields):
-            (config.RUNS / name).mkdir()
-            record.save_state(config.RUNS / name, {**good, "run_id": name, **fields})
+        park = lambda name, fields: ((config.RUNS / name).mkdir(), record.save_state(config.RUNS / name, {**good, "run_id": name, **fields}))
         with look.one_look():
             self.assertEqual(record.runs(), [])
             for name, fields in (("wrong_file", {"repair": {**rep, "command": "t/other.sh"}}), ("non_flaky", {"repair": {"target": "main", "command": "t/target.sh"}}), ("revert", {"repair": {**rep, "revert": True}}),
@@ -161,22 +157,25 @@ class RepairArrivalRules(Sandbox):
             park("repair-ok", {})
             with patch.object(record, "process_active", return_value=False):
                 self.assertEqual((find(), find({"repair-ok"})), (config.RUNS / "repair-ok", None))
-            for attr, val in (("process_active", True), ("read_state", {**good, "state": "running"}), ("read_state", None)):
-                with patch.object(record, attr, return_value=val):
+            for attr, kw in (("process_active", {"side_effect": [False, True]}), ("read_state", {"return_value": {**good, "state": "running"}}), ("read_state", {"return_value": None})):
+                with patch.object(record, attr, **kw):
                     self.assertIsNone(find())
-            with patch.object(land, "line", lambda t, orig=land.line: (orig(t), shutil.rmtree(config.RUNS / "repair-ok", ignore_errors=True))[0]):
-                self.assertIsNone(find())
-            park("active-locked", record.process_owner())
-            with (config.RUNS / "active-locked" / record.RECOVERY_LOCK).open("a") as taken:
+            with (config.RUNS / "repair-ok" / record.RECOVERY_LOCK).open("a") as taken:
                 fcntl.flock(taken, fcntl.LOCK_EX)
                 with patch.object(fcntl, "flock", lambda f, op, orig=fcntl.flock, ino=os.fstat(taken.fileno()).st_ino: (self.assertFalse(os.fstat(f.fileno()).st_ino == ino and not op & fcntl.LOCK_NB), orig(f, op))[1]):
                     self.assertIsNone(find())
+            with patch.object(land, "line", lambda t, orig=land.line: (orig(t), shutil.rmtree(config.RUNS / "repair-ok", ignore_errors=True))[0]):
+                self.assertIsNone(find())
         (self.root / "gitdirs").mkdir()
         for name in ("p1", "p2"):
             gitcall.git_out(self.root, "init", "--separate-git-dir", str(self.root / "gitdirs" / name), str(self.root / name))
             gitcall.git_out(self.root / name, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", name)
+        gitcall.git_out(self.root / "p1", "config", "remote.origin.promisor", "true")
         park("other-sep", {"repo": str(self.root / "p2"), "review": {"verdict": "PASS", "head_sha": gitcall.git_out(self.root / "p2", "rev-parse", "HEAD")[1]}})
-        self.assertIsNone(find(r=self.root / "p1"))
+        park("missing-obj", {"repo": str(self.root / "p1"), "review": {"verdict": "PASS", "head_sha": "f" * 40}})
+        with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace := self.root / "trace.jsonl")}):
+            self.assertIsNone(find(r=self.root / "p1"))
+        self.assertFalse([e for e in map(json.loads, trace.read_text().splitlines()) if e["event"] == "child_start" and "fetch" in e.get("argv", [])])
 
 
 if __name__ == "__main__":
