@@ -12,7 +12,7 @@ import os
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import config, host, look, parsed
@@ -463,7 +463,11 @@ def record(run_dir):
     one's changes, and write over them.
     """
     run_dir = Path(run_dir)
-    with recovery_lock(run_dir):
+    with ExitStack() as held:
+        try:
+            held.enter_context(recovery_lock(run_dir))
+        except FileNotFoundError:   # its directory is gone, run.json with it
+            raise Unreadable("run.json cannot be read") from None
         loaded = read_state(run_dir)
         if loaded is None:
             raise Unreadable("run.json cannot be read")

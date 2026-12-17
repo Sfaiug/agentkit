@@ -153,21 +153,25 @@ class ExpiredSample(HealthAfterMerge):
         self.assertIn("output", record.read_state(older)["health"])
 
     def test_a_record_archived_after_its_notice_holds_no_other_repository_back(self):
-        first = self.expired("first project expired", deployed=None)
-        self.expired("second project expired", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30,
-                     pr="https://github.com/acme/z-tool/pull/8")
-        deliver = watch.after_merge_deliver
+        for archive in ("run.json", ""):    # the record alone, or its whole directory
+            with self.subTest(archive=archive):
+                self.setUp()
+                first = self.expired("first project expired", deployed=None)
+                self.expired("second project expired", name="run-b",
+                             age=watch.AFTER_MERGE_WINDOW + 30,
+                             pr="https://github.com/acme/z-tool/pull/8")
+                deliver = watch.after_merge_deliver
 
-        def archived(directory, *args, **kwargs):
-            told = deliver(directory, *args, **kwargs)
-            if directory == first:
-                (first / "run.json").rename(first / "run.json.archived")
-            return told
+                def archived(directory, *args, first=first, archive=archive, **kwargs):
+                    told = deliver(directory, *args, **kwargs)
+                    if directory == first:
+                        (first / archive).rename(self.root / "archived")
+                    return told
 
-        with patch.object(watch, "after_merge_deliver", archived):
-            self.tick()
-        self.assertEqual(len(self.lines), 2)
-        self.assertIn("second project expired", self.lines[1][1])
+                with patch.object(watch, "after_merge_deliver", archived):
+                    self.tick()
+                self.assertEqual(len(self.lines), 2)
+                self.assertIn("second project expired", self.lines[1][1])
 
     def test_a_probe_recorded_after_the_notice_is_never_erased(self):
         directory = self.expired("stale-502")
