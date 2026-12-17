@@ -60,6 +60,7 @@ if not dry_run:     # a dry run keeps the real listing, rows, probe, notices, cr
     orch.sessions = lambda: []
     orch.held_names = lambda: set()
     menu.usage.collect = lambda cfg, **kwargs: json.loads(os.environ["SCREEN_PROVIDERS"])
+    menu.usage.held = menu.usage.collect    # the cache holds what was read, as the real one does
     orch.job_notices = lambda: []
     orch.listing = lambda reconcile=True: []
     menu.usage_lines = lambda cfg, width, **_kw: []
@@ -76,6 +77,9 @@ EVERYTHING_SPENT = {**{name: {"meters": [{"name": "weekly_all", "used": 100,
                                           "resets_at": time.time() + 86400}]}
                        for name in ("anthropic", "meta", "xai", "google", "mimo")},
                     "openai": {"meters": [{"name": "weekly_all", "used": 100}]}}
+# under the new row on SPENT: who builds and reviews, then that its orchestrator is used up
+CREW, WARNING = ("build and review: 6 Astra xhigh",
+                 "Opus 5.5 is used up; this session starts on it anyway")
 
 
 class Screen:
@@ -198,6 +202,19 @@ class Screen:
     def send(self, keys):
         os.write(self.master, keys)
 
+    def week(self, used):
+        """Anthropic's week reads `used` percent used in the dry run's usage cache, written as a
+        probe landing writes it: whole, under its lock.  None is a reading nobody can judge."""
+        cache = self.home / ".agentkit" / "state" / "usage.json"
+        with open(cache.with_suffix(".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            blob = json.loads(cache.read_text())
+            blob["providers"]["anthropic"]["meters"] = [{
+                "name": "weekly_all", "used": used, "resets_at": time.time() + 3 * 86400}]
+            fresh = cache.with_name("usage.new")
+            fresh.write_text(json.dumps(blob))
+            fresh.replace(cache)
+
     def leave(self):
         self.send(b"\x1b")
         self.case.assertEqual(self.proc.wait(15), 0, self.text()[-3000:])
@@ -205,6 +222,12 @@ class Screen:
 
 def highlighted(lines):
     return next(line for line in lines if line.startswith("›"))
+
+
+def under(lines):
+    """What the highlighted row has open under it: each line down to the keys."""
+    at = lines.index(highlighted(lines))
+    return [line.strip() for line in lines[at + 1:-1] if line.strip()]
 
 
 def models(lines):
@@ -298,11 +321,10 @@ class NewSessionScreen(unittest.TestCase):
         screen.leave()
 
     def test_the_row_warns_while_its_orchestrator_is_used_up_and_enter_still_starts_it(self):
-        warning = "Opus 5.5 is used up; this session starts on it anyway"
         screen = Screen(self, providers=SPENT)
         screen.menu()
         screen.send(b"n")
-        self.assertIn(warning, "\n".join(screen.born()))
+        self.assertEqual(under(screen.born()), [CREW, WARNING])
         screen.send(TAB)
         screen.picker()
         screen.send(DOWN * 2 + SPACE)              # Astra, with usage left, orchestrates
@@ -310,7 +332,7 @@ class NewSessionScreen(unittest.TestCase):
                       and marks(highlighted(lines)).startswith("●"))
         mark = len(screen.text())
         screen.send(ESC)
-        self.assertNotIn("used up", "\n".join(screen.born(after=mark)))
+        self.assertEqual(under(screen.born(after=mark)), [CREW])
         screen.send(TAB)
         screen.picker()
         screen.send(DOWN + SPACE)
@@ -318,9 +340,27 @@ class NewSessionScreen(unittest.TestCase):
                       and marks(highlighted(lines)).startswith("●"))
         mark = len(screen.text())
         screen.send(ESC)
-        self.assertIn(warning, "\n".join(screen.born(after=mark)))
+        self.assertEqual(under(screen.born(after=mark)), [CREW, WARNING])
         screen.start()
         screen.saw("<created new opus")
+        screen.leave()
+
+    def test_the_open_row_warns_as_its_meter_reads_not_as_it_opened(self):
+        screen = Screen(self, providers=SPENT, dry_run=True)
+        screen.menu()
+        screen.send(b"n")
+        self.assertEqual(under(screen.born()), [CREW, WARNING])
+        # its week opens again, is read badly and fills: the row says of each what its meter does,
+        # on the draw that shows it
+        for used, meter, said in ((10, "90% left", [CREW]), (None, "bad reading", [CREW]),
+                                  (100, "empty until", [CREW, WARNING])):
+            mark = len(screen.text())
+            screen.week(used)
+            self.assertEqual(under(screen.drawn(meter, after=mark)), said)
+        screen.start()
+        text = screen.saw("would attach new")
+        self.assertIn("would start new: opus, workers astra, reviewers astra", text)
+        screen.menu(after=text.index("would attach new"))
         screen.leave()
 
     def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):

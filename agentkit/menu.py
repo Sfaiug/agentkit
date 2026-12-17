@@ -2266,17 +2266,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                 for seat in project["seats"]], width)
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
-    # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
-    # orchestrator is used up (`born_spent`): amber, its
-    # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
-    newrow = next((info["born"] for info in infos if "born" in info), None)
-    warned = newrow and (born_refusal(newrow) or newrow.get("said") or newrow.get("spent"))
-    refusal = warned if isinstance(warned, orch.RoleRefusal) else None
-    if refusal is not None:
-        warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
-    asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
-                                   terminal.wrap(warned, said_room)]) if warned else (None, ()))
-    asked = list(card) if asking in words else []
     # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
     # the screen is laid out around, its news and every frame of a gliding meter are of those
     # cells, and a click signs in what was drawn amber
@@ -2285,6 +2274,19 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     ending = login_notes(rows, now)
     cells = usage_cells(cfg, now, rows=rows)
     meters_full = usage_lines(cfg, layout, rows=rows, ending=ending, cells=cells)
+    # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
+    # orchestrator is used up (`born_spent`), judged after the meters above are read, so never
+    # on an older reading than theirs: amber, its card, budgeted with the keys as `x`'s question
+    # is, so no row's lines push it off
+    newrow = next((info["born"] for info in infos if "born" in info), None)
+    refused = newrow and (born_refusal(newrow) or newrow.get("said"))
+    warned = refused or newrow and born_spent(newrow)
+    refusal = warned if isinstance(warned, orch.RoleRefusal) else None
+    if refusal is not None:
+        warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
+    asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
+                                   terminal.wrap(warned, said_room)]) if warned else (None, ()))
+    asked = list(card) if asking in words else []
     # Height is budgeted the way width is: the frame, the usage and the keys always, and the
     # rows in what is left, a page at a time. Sized from the rows on screen, leaving one
     # line for the prompt and one to spare, exactly as the tests check.
@@ -2336,9 +2338,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
     # The highlighted seat's lines go under its row: as many kept on its page as the most any
     # seat on it opens, up to half the screen, so no page overflows or turns as the highlight
-    # moves; a question longer than that is cut to them, ending in `…`.
+    # moves; a question longer than that is cut to them, ending in `…`.  A card that asks or
+    # refuses is in their place; the new row's warning is under them, who builds and reviews
+    # being what Enter starts all the same.
     opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
-             if owned and not asked else 0)
+             if owned and not (asked and (ask or refused)) else 0)
     # a worker login that ends soon, or has, stands under the usage on every screen, grid or
     # folded, keyboard or not, while no pointer is there; a compact screen gives it a row
     from . import watch    # here, not at the top: the menu draws without the tick
@@ -2826,17 +2830,24 @@ def born(found):
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
-            "default": default, "reason": reason, "spent": born_spent(cfg, selected, providers)}
+            "default": default, "reason": reason}
 
 
-def born_spent(cfg, selected, providers):
+def born_spent(born):
     """What the born row says under it while its orchestrator is used up, as `orch.choose` judges
-    it, else "".  A warning, never a refusal: Enter starts the seat on it all the same."""
+    it, else "".  A warning, never a refusal: Enter starts the seat on it all the same.  Judged
+    at each draw (`draw`) on the usage cache as it stands (`usage.held`), which the meters over
+    the row are drawn from, never on the reading the row opened with: a week fills, and opens
+    again, while a name is typed."""
     # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
     # it is used up, with a warning".
-    model = selected["orchestrator"]
+    cfg, model = born["cfg"], born["selected"]["orchestrator"]
+    try:
+        spent = usage.model_spent(cfg, model, usage.held(cfg))[0]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        spent = False       # a reading nobody can judge, as its meter says (`reading`)
     return (f"{config.model_name(cfg, model)} is used up; this session starts on it anyway"
-            if usage.model_spent(cfg, model, providers)[0] else "")
+            if spent else "")
 
 
 def born_groups(groups, born):
@@ -2915,10 +2926,8 @@ def born_models(born, keyboard):
     """Tab on the born row: its models and efforts on `c`'s screen (config_matrix), changed on
     the row alone; true where Enter there starts the seat, false where Esc brings them to the
     row."""
-    starts = config_matrix(born["cfg"], keyboard, update.agentkit_version(),
-                           selected=born["selected"], providers=born["providers"], born=True)
-    born["spent"] = born_spent(born["cfg"], born["selected"], born["providers"])
-    return starts
+    return config_matrix(born["cfg"], keyboard, update.agentkit_version(),
+                         selected=born["selected"], providers=born["providers"], born=True)
 
 
 def start_born(born, dry_run, keyboard):
