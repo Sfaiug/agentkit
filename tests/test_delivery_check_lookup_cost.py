@@ -9,6 +9,8 @@ from fixtures.sandbox import Sandbox
 from agentkit import history
 
 SUITE = "python3 suite.py"
+CHECK = ("INSERT INTO checks (run_id, kind, tree, command, exit, rerun, started_at, finished_at) "
+         "VALUES (?, ?, CAST(? AS TEXT), CAST(? AS TEXT), ?, ?, ?, ?)")
 
 
 def old_history(db):
@@ -150,19 +152,174 @@ class CheckLookup(Sandbox):
             db.execute("ANALYZE")
         self.assert_bounded(self.pace)
 
-    def test_tied_audit_budgets_follow_check_order_even_when_runs_started_in_reverse(self):
+    def test_audit_breaks_ties_by_first_eligible_check_after_skipping_newer_partials(self):
         with closing(sqlite3.connect(history.path())) as db, db:
             old_history(db)
-            db.execute("INSERT INTO runs (run_id, repo) VALUES ('fix-web', 'acme')")
-            db.executemany(
-                "INSERT INTO checks (run_id, tree, kind, command, exit, rerun, started_at, finished_at) "
-                "VALUES (?, 'tree', 'landing', ?, 0, 0, ?, 200)",
-                [(run, f"AK_SHARD={k}/2 {SUITE}", began)
-                 for run, began in (("fix-web", 112), ("fix-api", 172)) for k in (1, 2)])
-        self.assertEqual(history.test_audit("acme")[1], 88)
+            db.execute(history.TEST_REDS_SCHEMA)
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, ?)",
+                           [("fix-web", "acme"), ("partial", "acme"), ("away", "other")])
+            db.execute("INSERT INTO test_reds (run_id, test, at) VALUES ('fix-api', 'api', 0)")
+            db.executemany(CHECK, [
+                # The time index visits fix-api first, but its earliest row is a rerun.
+                ("fix-api", "landing", "a", "AK_SHARD=1/2 café", 0, 1, 10, 90),
+                ("fix-web", "landing", "a", "AK_SHARD=1/2 café", 1, 0, 150, 190),
+                ("fix-api", "landing", "a", "AK_SHARD=1/2 café", 0, 0, 100, 200),
+                ("fix-api", "landing", "a", "AK_SHARD=2/2 café", 0, 0, 110, 200),
+                ("fix-web", "landing", "a", "AK_SHARD=2/2 café", 0, 0, 140, 200),
+                ("fix-web", "landing", "a", "AK_SHARD=1/2 cafe", 0, 0, 170, 200),
+                ("fix-web", "landing", "a", "AK_SHARD=2/2 cafe", 0, 0, 170, 200),
+                # An older whole split in the newest run must not end the search.
+                ("partial", "landing", "a", "AK_SHARD=1/2 old", 0, 0, 170, 180),
+                ("partial", "landing", "a", "AK_SHARD=2/2 old", 0, 0, 170, 180),
+                ("partial", "landing", "b", "AK_SHARD=1/2 café", 0, 0, 280, 300),
+                ("partial", "landing", "b", "AK_SHARD=2/2 café", 137, 0, 280, 310),
+                ("partial", "landing", "b", "AK_SHARD=2/2 café", 0, 1, 280, 400),
+                ("partial", "landing", "b", "AK_SHARD=2/2 cafe", 0, 0, 280, 320),
+                ("partial", "landing", "c", "AK_SHARD=2/2 café", 0, 0, 280, 330),
+                ("partial", "landing", "c", "AK_SHARD=1/2 café", 0, 0, 500, 450),
+                ("partial", "landing", "c", "AK_SHARD=1/2 café", 0, 0, 500, "bad"),
+                ("partial", "landing", "c", "AK_SHARD=1/2 café", 0, 0, 500, float("inf")),
+                *[("away", "landing", "a", f"AK_SHARD={k}/2 café", 0, 0, -100, 600)
+                  for k in (1, 2)]])
+            version = db.execute("PRAGMA schema_version").fetchone()
+
+        before = history.test_audit("acme")
+        self.assertEqual(before[1:], (50, 400 / 86400))
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone(), version)
+        with closing(history._connect()) as db:
+            self.assertEqual([r[2] for r in db.execute("PRAGMA index_info(checks_split_times)")],
+                             ["finished_at", "started_at", "run_id"])
+        self.assertEqual(history.test_audit("acme"), before)
+        for index in ("sharded_runs", "checks_split_runs", "checks_run_id", "checks_split_times"):
+            with closing(history._connect()) as db:
+                db.execute(f"DROP INDEX {index}")
+            self.assertEqual(history.test_audit("acme"), before)
+
+    def test_audit_uses_times_but_no_damaged_text_from_ineligible_checks(self):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            old_history(db)
+            db.executemany(CHECK, [
+                ("fix-api", "done-when", "a", b"AK_SHARD=1/2 x\x80", 0, 0, 1, 2),
+                ("fix-api", "landing", b"\x80", "AK_SHARD=1/2 x", 0, 1, 2, 9),
+                ("fix-api", "landing", "b", b"AK_SHARD=1/2 x\x80", 124, 0, 2, 10),
+                ("fix-api", "landing", "b", "AK_SHARD=1/2 x", 0, 0, 3, 6),
+                ("fix-api", "landing", "b", "AK_SHARD=2/2 x", 0, 0, 3, 8)])
+            db.execute("INSERT INTO checks (run_id, kind, command, exit, rerun, started_at, finished_at) "
+                       "VALUES ('fix-api', 'landing', 'AK_SHARD=1/2 x', CAST(X'80' AS TEXT), 0, 2, 11)")
+        self.assertEqual(history.test_audit("acme"), ({}, 4, 10 / 86400))
         with closing(history._connect()):
             pass
-        self.assertEqual(history.test_audit("acme")[1], 88)
+        self.assertEqual(history.test_audit("acme"), ({}, 4, 10 / 86400))
+
+    def test_audit_tracks_shards_finished_or_moved_after_insertion(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            db.executemany(CHECK, [("fix-api", "landing", "a", f"AK_SHARD={k}/2 x", 0, 0, 1, None)
+                                   for k in (1, 2)])
+        self.assertEqual(history.test_audit("acme"), ({}, None, 0))
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE checks SET finished_at=21")
+        self.assertEqual(history.test_audit("acme"), ({}, 20, 20 / 86400))
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE checks SET run_id='moved'")
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('moved', 'other')")
+            self.assertEqual(db.execute("SELECT run_id FROM runs WHERE has_shards=1").fetchall(),
+                             [("moved",)])
+        self.assertEqual(history.test_audit("other"), ({}, 20, 20 / 86400))
+        with closing(history._connect()) as db, db:
+            db.execute("DELETE FROM checks")
+            self.assertIsNone(db.execute("SELECT 1 FROM runs WHERE has_shards=1").fetchone())
+
+    def test_audit_reads_only_commands_of_contending_runs_even_with_stale_statistics(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            splits(db, [("fix-api", "whole", 80, 0)])
+            db.execute("ANALYZE")
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('partial', 'acme')")
+            db.executemany(CHECK, [("partial", "landing", "a", f"AK_SHARD={k}/3 x", 0, 0, 90, 100)
+                                   for k in (1, 2)])
+
+        def commands_read(more):
+            with closing(history._connect()) as db, db:
+                db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'acme')",
+                               ((f"old-{n}",) for n in more))
+                splits(db, ((f"old-{n}", "old", 20, 0) for n in more))
+                db.executemany(CHECK, (("fix-api", "done-when", "a", "AK_SHARD=1/1 ü", 0, 0, 1, 2)
+                                       for _ in more))
+            commands = 0
+
+            def decode(raw):
+                nonlocal commands
+                if raw.startswith(b"AK_SHARD="):
+                    commands += 1
+                return raw.decode()
+
+            with closing(history._connect(readonly=True)) as db:
+                db.text_factory = decode
+                with patch.object(history, "_connect", return_value=db):
+                    self.assertEqual(history.test_audit("acme"), ({}, 80, 99 / 86400))
+            return commands
+
+        self.assertEqual(commands_read(range(100)), 4)
+        self.assertEqual(commands_read(range(100, 3000)), 4)
+        with closing(history._connect()) as db, db:
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
+            splits(db, [("away", "other", 120, 0)])
+        self.assertEqual(commands_read(()), 4)
+
+    def test_audit_skips_runs_without_shards_in_empty_and_shared_history(self):
+        def measure(expected):
+            return steps(lambda: self.assertEqual(history.test_audit("acme"), expected))
+
+        with closing(history._connect()) as db, db:
+            old_history(db)
+        empty = measure(({}, None, 0))
+        with closing(history._connect()) as db, db:
+            splits(db, [("fix-api", "whole", 20, 0)])
+            db.execute("ANALYZE")
+        expected = ({}, 20, 20 / 86400)
+        small = measure(expected)
+        with closing(history._connect()) as db, db:
+            old = [(f"old-{n}",) for n in range(10000)]
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'acme')", old)
+            db.executemany("INSERT INTO checks (run_id, command) VALUES (?, 'suite')", old)
+        self.assertLess(measure(expected), 2 * small)
+        with closing(history._connect()) as db, db:
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
+            db.execute("INSERT INTO test_reds (run_id, test, at) VALUES ('away', 'api', 0)")
+        self.assertLess(measure(expected), 2 * small)
+        with closing(history._connect()) as db, db:
+            splits(db, [("away", "other", 60, 0)])
+        self.assertLess(measure(expected), 2 * small)
+        with closing(history._connect()) as db, db:
+            db.execute("DELETE FROM checks WHERE run_id IN ('fix-api', 'away')")
+        self.assertLess(measure(({}, None, 0)), 2 * empty)
+
+    def test_audit_skips_other_projects_shards_even_between_a_partial_and_the_winner(self):
+        peers = [f"away-{n}" for n in range(10000)]
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            splits(db, [("fix-api", "whole", 20, 0)])
+            db.execute("ANALYZE")
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('partial', 'acme')")
+            db.execute(CHECK, ("partial", "landing", "a", "AK_SHARD=1/2 x", 0, 0, 90, 100))
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'away')",
+                           ((run,) for run in peers))
+            # Interleaved IDs defeat skipping ranges of unrelated runs in either index.
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'acme')",
+                           ((run + "-local",) for run in peers))
+
+        def measure(runs, count):
+            with closing(history._connect()) as db, db:
+                db.executemany(CHECK, (
+                    (run, "landing", f"{count}-{end}", f"AK_SHARD={k}/{count} x", 0, 0, 40, end)
+                    for run in runs for end in (60, 120) for k in range(1, count + 1)))
+            return steps(lambda: self.assertEqual(history.test_audit("acme"), ({}, 20, 90 / 86400)))
+
+        small = measure(peers[:100], 4)
+        self.assertLess(measure(peers[:100], 32), 2 * small)
+        self.assertLess(measure(peers[100:], 4), 2 * small)
 
     def test_only_a_writer_upgrades_old_checks_and_keeps_their_rerun_history(self):
         commands = f"echo ready\n{SUITE}\necho done"
