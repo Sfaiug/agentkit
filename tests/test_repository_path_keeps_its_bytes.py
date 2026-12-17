@@ -4,6 +4,7 @@ abandoned, in-progress state is seen and the repository locks, each through git 
 read byte for byte and named as the filesystem names them -- under an ASCII filesystem encoding
 too."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gitcall, land
+from agentkit import config, gitcall, land, record
 
 # a carriage return, which text folds into a newline; a byte that is not UTF-8; and UTF-8, which
 # an ASCII filesystem encoding spells otherwise
@@ -146,6 +147,32 @@ class RepositoryPathBytes(unittest.TestCase):
                     '{"pid": null}')
                 land._clear_left()
                 self.assertFalse(scratch.exists())
+
+    def test_inherited_git_dir_does_not_misdirect_scratch_marking_or_cleanup(self):
+        config.WT.mkdir(parents=True, exist_ok=True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        repo, _ = self.repository(b"acme\rwidgets")
+        live = config.WT / "land-live"
+        dead = self.root / "land-dead"
+        for path in (live, dead):
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach",
+                            str(path), "HEAD"], env=env, check=True, capture_output=True)
+        admin = repo / ".git" / "worktrees"
+        (admin / live.name / land.SCRATCH_MARK).write_text(json.dumps(record.process_owner()))
+        (admin / dead.name / land.SCRATCH_MARK).write_text('{"pid": null}')
+        output = live / "check-output"
+        output.write_text("current check\n")
+
+        with patch.dict(os.environ, {"GIT_DIR": str(admin / dead.name)}):
+            land._clear_left()
+            self.assertTrue(output.is_file())
+            marked = self.root / "marked-under-git-dir"
+            code, out = gitcall.add_worktree(repo, marked, "--detach", "HEAD",
+                                             mark=land.SCRATCH_MARK)
+            self.assertEqual(code, 0, out)
+            self.assertTrue((admin / marked.name / land.SCRATCH_MARK).is_file())
+            self.assertFalse((admin / marked.name / "locked").exists())
 
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
