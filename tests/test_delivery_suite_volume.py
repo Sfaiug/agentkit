@@ -200,9 +200,9 @@ class DeliverySuiteVolume(unittest.TestCase):
         res = run_docker("--volume", "/home/ak", "--volume", "/home/ak/cache",
                          script="/in/home_cache.sh")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        for bad in (["--volume", "relative/path"], ["--volume", "/"],
+        for bad in (["--volume", "relative/path"], ["--volume", "/"], ["--volume", "//"],
                     ["--volume", "/home/ak", "--volume", "/home/ak"],
-                    ["--volume", "/in/cache"]):
+                    ["--volume", "/in/cache"], ["--volume", "//in/cache"]):
             with self.subTest(bad=bad):
                 self.assertEqual(run_docker(*bad, script="/in/nested.sh").returncode, 125)
         self.assertFalse((in_dir / "cache/left").exists())

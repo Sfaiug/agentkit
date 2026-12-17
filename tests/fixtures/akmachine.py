@@ -99,7 +99,8 @@ elif words[0] == "run":
         if flag in ("-v", "--volume"):
             parts = value.split(":")
             target = parts[0] if len(parts) == 1 else parts[1]
-            inside = posixpath.normpath(target) if target.startswith("/") else "/"
+            inside = ("/" + posixpath.normpath(target).lstrip("/")
+                      if target.startswith("/") else "/")
             bad_bind = len(parts) > 1 and (len(parts) > 3 or not parts[0] or (len(parts) == 3 and not parts[2]))
             if bad_bind or inside == "/" or inside in links or inside in volumes:
                 sys.exit(125)
