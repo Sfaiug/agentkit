@@ -5989,7 +5989,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         moves += [(line, key, True, came(key, body[line])) for line, number in logins_at.items()
                   for key in (("added", subscription(subs[number - 1])),)]
         body.append("")
-        places[len(body)] = (("row", "add"), [])
+        places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
         keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
@@ -5999,7 +5999,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
                                               clock=clock, moves=moves, wake=hub.fd,
-                                              enter_identity=(whose, on) if on in acts else None)
+                                              enter_identity=(("row", "add") if here[0] == "row"
+                                                              else (whose, on) if on in acts
+                                                              else None))
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
