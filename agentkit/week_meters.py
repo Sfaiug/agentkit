@@ -37,10 +37,11 @@ def days(cfg, since, until, *, meters=None):
     rows of its provider's harnesses (`_ours`) after its first reading and by its second:
     a seat row its `tokens`, a turn row its four counts summed, each a whole number or a turn
     row's NULL, summing above zero.  Output counts apart from the rest, zero where the row
-    kept none.  A step holding a row of no model counts for nothing, as what that row ran is
-    unknown.  Read in one transaction of the history, so a row written meanwhile is in all
-    reads or none.  A history that cannot answer, such as one whose readings keep no plan,
-    gives no days."""
+    kept none.  A step holding a row of no model counts its points apart from its day's, with no
+    tokens, as what that row ran is unknown: so none of it is fitted, a day with no token
+    changing no rate (`rates.fitted`), while its plan's rise stays whole (`rates.counted`).  Read
+    in one transaction of the history, so a row written meanwhile is in all reads or none.  A
+    history that cannot answer, such as one whose readings keep no plan, gives no days."""
     ours = _ours(cfg)
     try:
         with closing(history._connect(readonly=True)) as db:
@@ -73,22 +74,23 @@ def days(cfg, since, until, *, meters=None):
         if (found := _turn(ours, turn, counts)) is not None:
             provider, tokens = found
             ran.setdefault((provider, account), []).append((at, usage._text(model), tokens))
-    found = {}      # {(provider, account, plan, day): [points, {model: tokens}]}
+    found = {}      # {(provider, account, plan, day, named): [points, {model: tokens}]}
     for login, readings in logins.items():
         kept = sorted(ran.get(login, []), key=lambda row: row[0])
         times = [at for at, *_ in kept]
         for (began, low, plan), (at, used, then) in zip(readings, readings[1:]):
-            step = kept[bisect_right(times, began):bisect_right(times, at)]
-            if (plan is None or plan != then or used < low
-                    or any(model is None for _, model, _ in step)):
+            if plan is None or plan != then or used < low:
                 continue
-            day = found.setdefault((*login, plan, int(at // DAY)),
+            step = kept[bisect_right(times, began):bisect_right(times, at)]
+            named = all(model is not None for _, model, _ in step)
+            day = found.setdefault((*login, plan, int(at // DAY), named),
                                    [Fraction(0), defaultdict(Counter)])
             day[0] += Fraction(used - low)
-            for _, model, counts in step:
-                day[1][model].update(counts)
+            if named:
+                for _, model, counts in step:
+                    day[1][model].update(counts)
     return [(provider, plan, points, tokens)
-            for (provider, _, plan, _), (points, tokens) in found.items()]
+            for (provider, _, plan, *_), (points, tokens) in found.items()]
 
 
 def run_usage(cfg, since, until, fitted, *, meters=None):
