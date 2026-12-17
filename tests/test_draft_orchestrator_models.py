@@ -56,18 +56,16 @@ class ToggleOrchestratorPure(unittest.TestCase):
         cfg_snap, base_snap = copy.deepcopy(cfg), copy.deepcopy(base)
 
         both = toggle_orchestrator(cfg, base, "fable")
-        self.assertEqual(marked(cfg, both, "orchestrator"),
-                         {"astra": ["high", "xhigh"], "fable": ["xhigh"]})
-        self.assertEqual(list(both[FIELD]["orchestrator"]), ["astra", "fable"])
+        self.assertEqual((marked(cfg, both, "orchestrator"), list(both[FIELD]["orchestrator"])),
+                         ({"astra": ["high", "xhigh"], "fable": ["xhigh"]}, ["astra", "fable"]))
         self.assertIs(both[FIELD]["orchestrator"]["astra"], astra_levels)
         self.assertIs(both[FIELD]["executor"], other_exec)
         for key in ("workers", "continue_with", "custom"):
             self.assertIs(both[key], base[key])
         self.assertNotIn("reviewers", both)
-
         only_fable = toggle_orchestrator(cfg, both, "astra")
-        self.assertEqual(marked(cfg, only_fable, "orchestrator"), {"fable": ["xhigh"]})
-        self.assertEqual(only_fable["orchestrator"], "astra")
+        self.assertEqual((marked(cfg, only_fable, "orchestrator"), only_fable["orchestrator"]),
+                         ({"fable": ["xhigh"]}, "astra"))
         self.assertIs(only_fable[FIELD]["orchestrator"]["fable"], both[FIELD]["orchestrator"]["fable"])
         self.assertEqual(toggle_orchestrator(cfg, only_fable, "fable"), only_fable)
         self.assertEqual((cfg, base), (cfg_snap, base_snap))
@@ -86,12 +84,12 @@ class ToggleOrchestratorPure(unittest.TestCase):
         self.assertNotIn(FIELD, still)
 
         pooled = toggle_orchestrator(cfg, legacy, "fable")
-        self.assertEqual(marked(cfg, pooled, "orchestrator"), {"astra": ["low"], "fable": ["medium"]})
-        self.assertEqual(pooled["orchestrator"], "astra")
+        self.assertEqual((marked(cfg, pooled, "orchestrator"), pooled["orchestrator"]),
+                         ({"astra": ["low"], "fable": ["medium"]}, "astra"))
         self.assertNotIn("reviewers", pooled)
         self.assertIs(pooled["efforts"], legacy["efforts"])
-        self.assertEqual(marked(cfg, pooled, "executor"), {"astra": ["high"], "fable": ["low"]})
-        self.assertEqual(marked(cfg, pooled, "reviewer"), {"astra": ["low"], "fable": ["high"]})
+        self.assertEqual((marked(cfg, pooled, "executor"), marked(cfg, pooled, "reviewer")),
+                         ({"astra": ["high"], "fable": ["low"]}, {"astra": ["low"], "fable": ["high"]}))
 
         # Moved session with back_to and running fallback: neither field changes on edits.
         moved = {
@@ -127,18 +125,17 @@ class ToggleOrchestratorPure(unittest.TestCase):
         self.assertRaises(config.Error, toggle_orchestrator, cfg, rec, "retired")
 
         added = toggle_orchestrator(cfg, rec, "fable")
-        self.assertEqual(list(added[FIELD]["orchestrator"]), ["retired", "astra", "fable"])
+        self.assertEqual((list(added[FIELD]["orchestrator"]), marked(cfg, added, "orchestrator")),
+                         (["retired", "astra", "fable"], {"astra": ["high", "xhigh"], "fable": ["xhigh"]}))
         self.assertIs(added[FIELD]["orchestrator"]["retired"], retired_levels)
         self.assertIs(added[FIELD]["orchestrator"]["astra"], astra_levels)
         self.assertIs(added[FIELD]["reviewer"], dormant_rev)
-        self.assertEqual(marked(cfg, added, "orchestrator"),
-                         {"astra": ["high", "xhigh"], "fable": ["xhigh"]})
 
         dropped = toggle_orchestrator(cfg, added, "astra")
-        self.assertEqual(list(dropped[FIELD]["orchestrator"]), ["retired", "fable"])
+        self.assertEqual((list(dropped[FIELD]["orchestrator"]), marked(cfg, dropped, "orchestrator")),
+                         (["retired", "fable"], {"fable": ["xhigh"]}))
         self.assertIs(dropped[FIELD]["orchestrator"]["retired"], retired_levels)
         self.assertIs(dropped[FIELD]["orchestrator"]["fable"], added[FIELD]["orchestrator"]["fable"])
-        self.assertEqual(marked(cfg, dropped, "orchestrator"), {"fable": ["xhigh"]})
         self.assertEqual(toggle_orchestrator(cfg, dropped, "fable"), dropped)
 
         # Pool holding only an unavailable name still seeds the effective legacy fallback.
@@ -146,9 +143,9 @@ class ToggleOrchestratorPure(unittest.TestCase):
                         FIELD: {"orchestrator": {"retired": retired_levels}}}
         self.assertEqual(toggle_orchestrator(cfg, only_retired, "astra"), only_retired)
         seeded = toggle_orchestrator(cfg, only_retired, "fable")
-        self.assertEqual(list(seeded[FIELD]["orchestrator"]), ["retired", "astra", "fable"])
+        self.assertEqual((list(seeded[FIELD]["orchestrator"]), marked(cfg, seeded, "orchestrator")),
+                         (["retired", "astra", "fable"], {"astra": ["high"], "fable": ["xhigh"]}))
         self.assertIs(seeded[FIELD]["orchestrator"]["retired"], retired_levels)
-        self.assertEqual(marked(cfg, seeded, "orchestrator"), {"astra": ["high"], "fable": ["xhigh"]})
         self.assertEqual(rec, snap)
 
     def test_refusals_for_retired_unconfigured_missing_or_blank_scalar_and_bad_inputs(self):
@@ -166,11 +163,14 @@ class ToggleOrchestratorPure(unittest.TestCase):
                           "null_effort", "blank_effort", "space_effort", None, ["fable"], 7):
             with self.subTest(model=bad_model):
                 self.assertRaises(config.Error, toggle_orchestrator, cfg, base, bad_model)
-        for blank in ("", " \t "):
-            self.assertRaises(config.Error, toggle_orchestrator, cfg,
-                              {**base, "efforts": {"fable": {"effort": blank}}}, "fable")
-        rescued = toggle_orchestrator(cfg, {**base, "efforts": {"blank_effort": {"effort": "low"}}},
-                                      "blank_effort")
+        for bad_override in ({"effort": ""}, {"effort": " \t "}, {"exec_effort": "low"},
+                             {"effort": 42}, {"effort": None}, {}, None):
+            with self.subTest(override=bad_override):
+                self.assertRaises(config.Error, toggle_orchestrator, cfg,
+                                  {**base, "efforts": {"fable": bad_override}}, "fable")
+        rescued = toggle_orchestrator(
+            cfg, {**base, "efforts": {"blank_effort": {"effort": "low"}, "opus": None}},
+            "blank_effort")
         self.assertEqual(marked(cfg, rescued, "orchestrator"),
                          {"astra": ["high"], "blank_effort": ["low"]})
         for bad_rec in ("not-a-dict", None, []):
@@ -199,9 +199,9 @@ class ToggleOrchestratorIntegration(Sandbox):
                                          FIELD: {"orchestrator": {"astra": ["xhigh", "high"]}}})
 
         roles = ("orchestrator", "executor", "reviewer")
-        fable_chg = current_roles.changes(self.cfg, fable_seat, both, draft, roles)
-        astra_chg = current_roles.changes(self.cfg, astra_seat, both, draft, roles)
-        same_chg = current_roles.changes(self.cfg, astra_same, both, draft, roles)
+        fable_chg, astra_chg, same_chg = (
+            current_roles.changes(self.cfg, seat, both, draft, roles)
+            for seat in (fable_seat, astra_seat, astra_same))
         self.assertEqual((fable_chg.roles, fable_chg.switch_orchestrator, fable_chg.preserve_reviewers),
                          ({"orchestrator": {"astra": ["xhigh", "high"]}}, True, None))
         self.assertEqual((astra_chg.roles, astra_chg.switch_orchestrator, astra_chg.preserve_reviewers),

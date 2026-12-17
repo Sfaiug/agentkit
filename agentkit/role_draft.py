@@ -18,6 +18,21 @@ def _stored_levels(levels):
     return isinstance(levels, list) and bool(levels) and all(isinstance(word, str) for word in levels)
 
 
+def _starting_effort(cfg, record, model):
+    held = record.get("efforts")
+    if isinstance(held, dict) and model in held:
+        override = held[model]
+        if not isinstance(override, dict):
+            raise config.Error(f"{model!r} has no usable orchestration effort")
+        entry = config.at_efforts(cfg, {"efforts": {model: override}})["models"][model]
+    else:
+        entry = cfg["models"][model]
+    effort = entry.get(config.ROLE_EFFORTS["orchestrator"])
+    if not isinstance(effort, str) or not effort.strip():
+        raise config.Error(f"{model!r} has no usable orchestration effort")
+    return effort
+
+
 def toggle(cfg, record, role, model, word, offered):
     """Return `record` with `word` toggled for `model` in `role`, or `record` unchanged on its
     last remaining effort.
@@ -74,10 +89,7 @@ def toggle_orchestrator(cfg, record, model):
                                                 if name != model})
     if model not in config.offered(cfg):
         raise config.Error(f"{model!r} is not a configured model")
-    probe = {role: model, **({"efforts": record["efforts"]} if "efforts" in record else {})}
-    levels = role_choices.marked(cfg, probe, role).get(model)
-    if not levels or not levels[0].strip():
-        raise config.Error(f"{model!r} has no usable orchestration effort")
+    effort = _starting_effort(cfg, record, model)
     seeded = {name: efforts for name, efforts in current.items()
               if not _stored_levels(choices.get(name))}
-    return _with_role(record, table, role, {**choices, **seeded, model: levels})
+    return _with_role(record, table, role, {**choices, **seeded, model: [effort]})
