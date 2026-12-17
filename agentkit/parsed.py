@@ -50,29 +50,37 @@ def read(path, parse, *, from_text=None):
     except OSError:
         if before is not None:
             with _LOCK:
-                if _snapshot(key) == (before, confirmations):
+                same = (_KEPT.get(key) is before if from_text is None
+                        else _snapshot(key) == (before, confirmations))
+                if same:
                     del _KEPT[key]
         raise
     stamp = _stamp(info)
-    with _LOCK:
-        if match := _match(_KEPT.get(key), stamp, before):
-            return match.value
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
     if from_text is None:
+        with _LOCK:
+            found = _KEPT.get(key)
+            if found is not None and found.stamp == stamp:
+                if found.hint:
+                    # Replace the entry on confirmation so a delayed read holding the hint sees it moved.
+                    _KEPT[key] = _Entry(stamp, found.value)
+                return found.value
         mature = time.time_ns() - info.st_ctime_ns >= FRESH
         value = parse(path)
         with _LOCK:
             found = _KEPT.get(key)
-            if found is not None and (not found.hint or found.confirmations):
+            if found is not None and not found.hint:
                 if found.stamp == stamp:
-                    found.confirmations += 1
                     return found.value
-                if found is not before or (found.hint and not confirmations):
+                if found is not before:
                     return value
             if mature:
                 _KEPT[key] = _Entry(stamp, value)
         return value
     else:
+        with _LOCK:
+            if match := _match(_KEPT.get(key), stamp, before):
+                return match.value
         # Stamp and age-check the opened descriptor across the read so a same-tick or in-place
         # rewrite cannot pair old or torn bytes with a matching stamp.
         with path.open() as source:

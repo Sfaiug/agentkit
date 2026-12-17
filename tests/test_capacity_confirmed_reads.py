@@ -196,6 +196,19 @@ class ConfirmedReads(RecordReads):
                     self.assertIs(hit(), self.old if replace else value)
                 self.check_cached(self.old if replace else None)
 
+    def test_path_only_reads_keep_existing_eviction_and_refresh_behavior(self):
+        def read():
+            return parsed.read(self.path, record._state)
+
+        self.point_at(self.a)
+        self.assertEqual(read(), self.old)
+        with self.interrupt(os, "stat", lambda: (self.point_at(self.replacement), self.forget(), read())):
+            self.assertEqual(read(), self.new)
+        with self.on_stat(self.fail_after(lambda: self.assertEqual(read(), self.new))), \
+                self.assertRaises(FileNotFoundError):
+            read()
+        self.check_cached(None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
