@@ -1,8 +1,6 @@
 """Child StopFailure reports change only the work that child owns, leaving the parent turn intact.
 
-Exercises Claude's registered hooks (`tests/fixtures/hookdrive.py`): parent turn protection,
-coexistence, per-child release across races, parent inventories, and anonymous task IDs.
-"""
+Exercises Claude's registered hooks (`tests/fixtures/hookdrive.py`)."""
 
 import json, sys, unittest
 from pathlib import Path
@@ -42,8 +40,8 @@ class SubscriptionChildWork(unittest.TestCase):
         env = {"PYTHONPATH": self.pypath, "CLOCK": str(clock)}
         if after is not None:
             ev, clk, body = after
-            env["INTERLEAVE_CMD"] = self.cmds[ev]
-            env["INTERLEAVE_STEPS"] = json.dumps([[clk, False, {"hook_event_name": ev, **body}]])
+            env.update(INTERLEAVE_CMD=self.cmds[ev],
+                       INTERLEAVE_STEPS=json.dumps([[clk, False, {"hook_event_name": ev, **body}]]))
         fired = self.hooks.fire(event, payload, seat=seat, env=env)
         self.assertEqual(fired.code, 0, fired.err)
         return self.fact(seat)
@@ -150,6 +148,10 @@ class SubscriptionChildWork(unittest.TestCase):
                              ["shell", "shell"])
         fact = self.fire("Stop", self.stop_body(seat), seat, 2005.0)
         self.assertEqual((fact.get("holds"), self.cut_off(seat)), (None, (None, None)))
+        for tasks, want in ((["job-17"], (True, None)), ([MONITOR, "job-17"], ("work", ["monitor"]))):
+            s = self.seat()
+            got = self.fire("StopFailure", child_body({"agent_type": "worker"}, tasks), s, 2001.0)
+            self.assertEqual((got.get("child"), got.get("holds"), self.cut_off(s)), (*want, (None, None)))
         # Repeating a legacy type-only child list does not duplicate tasks.
         legacy = [{"type": "monitor", "status": "running"}, {"type": "shell", "status": "running"}]
         for event, marker in (("StopFailure", {"child": "work"}),

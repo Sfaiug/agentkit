@@ -74,12 +74,10 @@ def _is_num(val):
 def _anon_owners(tasks, at):
     owners, counts = {}, {}
     for task in tasks if _is_num(at) else ():
-        if isinstance(task, str):
-            kind, tid = task, None
-        elif isinstance(task, dict):
-            kind, tid = str(task.get("type") or "task"), _id(task, "id", "task_id", "taskId")
-        else:
+        if not isinstance(task, dict):
             continue
+        kind = str(task.get("type") or "task")
+        tid = _id(task, "id", "task_id", "taskId")
         key = f"t:{tid}" if tid is not None else f"k:{kind}:{counts.setdefault(kind, 0)}"
         if tid is None:
             counts[kind] += 1
@@ -154,9 +152,9 @@ def _work_state(standing):
     holds = held_work(standing)
     if standing.get("child") is not None:
         at = standing["child"] if _is_num(standing.get("child")) else standing.get("at")
-        return [], _anon_owners(holds, at)
+        return [], _anon_owners(({"type": h} for h in holds), at)
     if _is_num(standing.get("child_work_at")):
-        return [], _anon_owners(holds, standing["child_work_at"])
+        return [], _anon_owners(({"type": h} for h in holds), standing["child_work_at"])
     return holds, {}
 
 
@@ -186,7 +184,8 @@ def merge(standing, fact, keep):
             return
         ch = fact.get("child_holds")
         incoming = (ch.get("owners") if isinstance(ch, dict)
-                    else _anon_owners(held_work(fact), fact["at"]) if fact.get("holds") else {})
+                    else _anon_owners(({"type": h} for h in held_work(fact)), fact["at"])
+                    if fact.get("holds") else {})
         changed = False
         if _newer(fact["at"], holds_at):
             for key, (cat, kinds) in (incoming or {}).items():
