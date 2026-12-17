@@ -2008,8 +2008,14 @@ def cmd_resume(argv):
             raise
         # A queued child that cannot replay its saved task/workspace must release its
         # place, otherwise every later receipt would wait behind it forever.
-        if (directory := _resume_child_dir(argv)) is not None:
-            with run_record.recovery_lock(directory):
+        if (directory := _resume_child_dir(argv)) is None:
+            raise
+        with ExitStack() as held:
+            try:
+                held.enter_context(run_record.recovery_lock(directory))
+            except FileNotFoundError:
+                pass  # Collection took the run before we could lock it. Keep the resume error.
+            else:
                 state = None if (directory / "run.json").is_symlink() else run_record.read_state(directory)
                 if _owns_queued_resume(directory, state):
                     # Narrow any real scope on the single error transition so cleanup and reap never expand it.
