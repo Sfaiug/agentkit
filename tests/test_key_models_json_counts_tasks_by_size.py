@@ -4,8 +4,9 @@ is the most lines a first review of one of its runs read, its row the least whol
 than that, 100 for 0; one no run of which kept a size is in no row.  Per row, smallest first, and
 none for a hundred with no task: its tasks, those any of whose runs merged, the sizes of those
 summed, the hours every run of them spent, and their usage as a team's, `orchestrator` taking of
-each team's share its tasks there over the team's, unrated tokens exact as points.  A follow-up
-counts in no row.
+each team's share its tasks there over the team's, unrated tokens exact as points, and beside
+it what the own changes of their writers took (`usage_own`,
+tests/test_key_a_seats_tasks_carry_its_own_changes.py).  A follow-up counts in no row.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
 runs written into the Home's history.db; judged by the output and exit code.  Fails against
@@ -44,7 +45,7 @@ RUNS = [
 def size(upto, tasks, live, lines_live, runs, usage=EMPTY):
     return {"upto": upto, "tasks": tasks, "live": live, "lines_live": lines_live,
             "hours": {"build": runs, "review": runs / 2, "checks": runs / 4, "waiting": runs},
-            "usage": usage}
+            "usage": usage, "usage_own": EMPTY}
 
 
 class ModelsJsonCountsTasksBySize(unittest.TestCase):

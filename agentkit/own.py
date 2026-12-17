@@ -162,21 +162,36 @@ MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the m
                 "orchestrators with both (any if none), at no other effort")
 
 
-def usage_of(found):
-    """What each role of the ledger's teams `found` took of each plan, together (`summed`)."""
+def usage_of(found, key="usage"):
+    """What each role of the ledger's teams `found` took of each plan in `key`, together
+    (`summed`)."""
     out = {role: Usage() for role in ROLES}
     for team in found:
         for role, to in out.items():
-            to.add(team["usage"][role])
+            to.add(team[key][role])
     return out
 
 
 def summed(found):
-    """The counts, hours and usage of the ledger's teams `found` together, exact: what a row
-    sums."""
+    """The counts, hours, `usage` and `usage_own` of the ledger's teams `found` together, exact:
+    what a row sums."""
     return {**{key: sum(team[key] for team in found) for key in OWN_COUNTS},
             "hours": {part: total(team["hours"][part] for team in found) for part in HOURS},
-            "usage": usage_of(found)}
+            **{key: usage_of(found, key) for key in ("usage", "usage_own")}}
+
+
+# What `your runs` prices of a row: what its tasks took and what the own changes of their writers
+# took, where the row counts those (`by_role`); the Limits tables price the tasks' alone.
+COUNTED = ("usage", "usage_own")
+
+
+def used(row, role, keys):
+    """What `row` took in `role` in each of `keys` it holds."""
+    took = Usage()
+    for key in keys:
+        if key in row:
+            took.add(row[key][role])
+    return took
 
 
 # A name of config.toml is a mark that moves from one release to the next, so a row is the model
@@ -251,7 +266,8 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
     Each row sums teams matching `now` for the other roles in PAIR (`ours`), with `own_work`
-    for orchestrators, of its role's usage what its model alone took (`Usage.by_model`).  Those drawn
+    for orchestrators, of its role's usage what its model alone took (`Usage.by_model`), and
+    `usage_own` on the team and orchestrators alone.  Those drawn
     in use in `opened` (`now` when omitted) come first in the order held, then by most tasks
     across `teams`, model, harness, name and effort, None last."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
@@ -321,8 +337,13 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # 15 Dec 2026 whether to record each turn's effort and count it in that model's row, or
         # leave it, the owner: "Leave it".
         for (_, model, name, _), row in rows.items():
+            # an own change is its writer's work, never a builder's or reviewer's on the tasks
+            # that writer wrote
+            if role != "orchestrator":
+                del row["usage_own"]
             if name is None:
-                row["usage"][role] = row["usage"][role].by_model()[model]
+                for took in (row[key] for key in COUNTED if key in row):
+                    took[role] = took[role].by_model()[model]
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
@@ -393,7 +414,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     on is a spot (terminal.under) and the pointer or a click on that mark, the name, numbers or any
     folded line is as blank space; row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
-    amounts = UsageAmounts(paid)
+    amounts = UsageAmounts(paid, COUNTED)
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks merged",
             f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait "
@@ -408,7 +429,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     # each row its mark, one character, filled where in use, then its model's name
     tables, notes = {}, {}
     for role in ROLES:
-        amounts = UsageAmounts(paid)
+        amounts = UsageAmounts(paid, COUNTED)
         tables[role] = [(f"{marks[role != 'orchestrator'][not row['in_use']]} {named(cfg, row)}",
                          numbers(row, COLUMNS[role], amounts)) for row in own[role]]
         notes[role] = amounts.note(room)
@@ -506,7 +527,7 @@ def unpriced(own, paid):
         (provider, plan)
         for row, roles in drawn if row["tasks"] >= FEW
         for role in roles
-        for provider, plan in row["usage"][role].plans()
+        for provider, plan in used(row, role, COUNTED).plans()
         if paid["month"].get(provider, {}).get(plan) is None))
 
 
@@ -536,7 +557,8 @@ def per_live(counts, parts):
 
 
 class UsageAmounts:
-    """Usage as drawn, keeping only the missing rates of amounts actually shown."""
+    """Usage as drawn, of each row its `keys` (`used`), keeping only the missing rates of amounts
+    actually shown."""
 
     # Usage is drawn as money and as a share of one login's week, never as a count of tokens:
     # a million tokens of one model take another share of a week than a million of the next, so
@@ -546,12 +568,12 @@ class UsageAmounts:
 
     MARK = "*"
 
-    def __init__(self, paid):
-        self.paid = paid
+    def __init__(self, paid, keys=("usage",)):
+        self.paid, self.keys = paid, keys
         self.missing = set()
 
     def marked(self, amount, row, roles):
-        missing = {model for role in roles for model in row["usage"][role].unrated}
+        missing = {model for role in roles for model in used(row, role, self.keys).unrated}
         self.missing.update(missing)
         return amount + self.MARK if missing else amount
 
@@ -567,7 +589,7 @@ class UsageAmounts:
     def priced(self, row, roles):
         return [(points, self.paid["month"].get(provider, {}).get(plan))
                 for role in roles
-                for (provider, plan), points in row["usage"][role].plans().items()]
+                for (provider, plan), points in used(row, role, self.keys).plans().items()]
 
     def spent(self, team):
         """Money per merged task, or in all (`per_merged`), in total and by role, when every plan

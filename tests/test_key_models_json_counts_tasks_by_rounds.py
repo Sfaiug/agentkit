@@ -27,7 +27,7 @@ from test_key_models_json_run_usage import EMPTY, TABLES
 def row(rounds, tasks, first_run, live, runs, usage=EMPTY):
     return {"rounds": rounds, "tasks": tasks, "first_run": first_run, "live": live,
             "hours": {"build": runs, "review": runs / 2, "checks": runs / 4, "waiting": runs},
-            "usage": usage}
+            "usage": usage, "usage_own": EMPTY}
 
 
 class ModelsJsonCountsTasksByRounds(unittest.TestCase):
