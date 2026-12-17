@@ -55,7 +55,7 @@ class OwnPrLandingFixer(line.OwnPrLineFixture, unittest.TestCase):
             (out / "final.md").write_text("## Summary\nFixed.")
             return "## Summary\nFixed."
 
-        def view(url):
+        def view(url, **_kw):
             pr = self.prs[url]
             pr["head"] = run.git(self.remote, "rev-parse", pr["branch"])
             return self.view(url)

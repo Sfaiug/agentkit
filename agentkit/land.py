@@ -1197,7 +1197,7 @@ def _member_commit(repo, state, head):
     return run.git_out(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--", str(source), head)
 
 
-def _pr_moved(state, heads):
+def _pr_moved(directory, state, heads):
     """Why a PR in the line no longer holds the head that passed its review, or "": its seat
     pushed since.  `heads` keeps each PR's head for the pass; an unreadable one is not moved."""
     from . import deliver, run
@@ -1205,11 +1205,17 @@ def _pr_moved(state, heads):
     if not url:
         return ""
     if url not in heads:
+        current = {}
         try:
-            heads[url] = run.pr_view(url).get("headRefOid")
+            head = run.pr_view(url, observe=current.update).get("headRefOid")
         except config.Error:
-            heads[url] = None
-    head = heads[url]
+            head = None
+        heads[url] = head, current
+    head, current = heads[url]
+    if current and deliver.source_conflict(state, current):
+        with record.record(directory) as saved:
+            if saved.get("delivery_sha") == state["delivery_sha"]:
+                state["delivery_conflict"] = saved["delivery_conflict"] = True
     if not head or head in deliver.own_pr_heads(state):
         return ""
     return (f"its PR's head moved to {head[:12]} after review of "
@@ -1552,7 +1558,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 if run.git(scratch, "rev-parse", "HEAD^{tree}") != saved["waiting_on"]["land"]:
                     return verdicts
             for member, saved in pending:
-                moved = _pr_moved(saved, heads)
+                moved = _pr_moved(member, saved, heads)
                 if moved:
                     # The seat pushed past the head that passed review: checking that head
                     # tests code nobody will land, so the PR goes back to be reviewed.

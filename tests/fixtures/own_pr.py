@@ -131,7 +131,7 @@ class OwnPr(unittest.TestCase):
         """The seat pushes one of the prepared commits by hand."""
         self.git("push", "-q", "--force", "origin", f"{self.heads[n]}:refs/heads/{BRANCH}")
 
-    def view(self, _url):
+    def view(self, _url, **_kw):
         return {**self.pr, "headRefOid": self.remote_head()}
 
     def gh(self, cwd, *args, **_kw):
