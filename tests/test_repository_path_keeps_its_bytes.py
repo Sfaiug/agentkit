@@ -4,6 +4,7 @@ abandoned, in-progress state is seen and the repository locks, each through git 
 read byte for byte and named as the filesystem names them -- under an ASCII filesystem encoding
 too."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -173,6 +174,63 @@ class RepositoryPathBytes(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertTrue((admin / marked.name / land.SCRATCH_MARK).is_file())
             self.assertFalse((admin / marked.name / "locked").exists())
+            self.assertEqual((admin / dead.name / land.SCRATCH_MARK).read_text(), '{"pid": null}')
+
+        other = self.root / "other"
+        subprocess.run(["git", "-C", str(self.root), "clone", "-q", "--local", str(repo),
+                        str(other)], env=env, check=True, capture_output=True)
+        commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True,
+                                capture_output=True, text=True).stdout.strip()
+        with patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            with ExitStack() as opened:
+                scratch, why = land._scratch(repo, commit, opened)
+                self.assertIsNotNone(scratch, why)
+                registrations = [project / ".git" / "worktrees" / scratch.name
+                                 for project in (repo, other)]
+                self.assertEqual(sum(path.is_dir() for path in registrations), 1)
+            self.assertFalse(scratch.exists())
+            self.assertFalse(any(path.exists() for path in registrations))
+
+    def test_add_worktree_keeps_caller_git_settings(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        repo, _ = self.repository(b"acme")
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        hook = repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\nexit 42\n")
+        hook.chmod(0o755)
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                     "GIT_CONFIG_VALUE_0": str(hooks)}):
+            scratch = self.root / "hooks-scratch"
+            code, out = gitcall.add_worktree(repo, scratch, "--detach", "HEAD",
+                                             mark=land.SCRATCH_MARK)
+            self.assertEqual(code, 0, out)
+            private = repo / ".git" / "worktrees" / scratch.name
+            self.assertTrue((private / land.SCRATCH_MARK).is_file())
+            self.assertFalse((private / "locked").exists())
+        hook.unlink()
+
+        item = repo / "item"
+        item.write_text("requested\n")
+        subprocess.run(["git", "-C", str(repo), "add", "item"], env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "requested"],
+                       env=env, check=True)
+        requested = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], env=env,
+                                   check=True, capture_output=True, text=True).stdout.strip()
+        item.write_text("replacement\n")
+        subprocess.run(["git", "-C", str(repo), "add", "item"], env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Acme",
+                        "-c", "user.email=acme@example.test", "commit", "-qm", "replacement"],
+                       env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "replace", requested, "HEAD"], env=env, check=True)
+        with patch.dict(os.environ, {"GIT_NO_REPLACE_OBJECTS": "1"}):
+            scratch = self.root / "replace-scratch"
+            code, out = gitcall.add_worktree(repo, scratch, "--detach", requested,
+                                             mark=land.SCRATCH_MARK)
+            self.assertEqual(code, 0, out)
+            self.assertEqual((scratch / "item").read_text(), "requested\n")
 
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
