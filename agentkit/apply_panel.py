@@ -13,23 +13,30 @@ def _groups(cfg, records):
     return groups
 
 
+def _ascii_label(labels, name):
+    return session_rosters._model_label(labels, name).encode("ascii", "backslashreplace").decode()
+
+
 def _only(groups, checked, labels, room):
     models = groups.keys() - {None}
     if len(models) < 2:
         return None
 
-    def label(model):
-        return normalize("NFC", terminal.plain(session_rosters._model_label(labels, model)))
-
     model = next((name for name in models if groups[name] == checked), None)
     if model is None:
         return None
-    shown = label(model)
-    if not terminal.utf8() and not shown.isascii():
+    utf8 = terminal.utf8()
+    if not utf8 and not session_rosters._model_label(labels, model).isascii():
         return None
+
+    def label(name):
+        display = session_rosters._model_label if utf8 else _ascii_label
+        return normalize("NFC", terminal.plain(display(labels, name)))
+
+    shown = label(model)
     if None in groups and shown == "Unreadable record":
         return None
-    # A break inside a long word can look exactly like a break at a space.
+    # Escaping a character or breaking a long word can make two labels look alike.
     wrapped = terminal.wrap(shown, room)
     others = (models | labels.keys()) - {model}
     if all(terminal.wrap(label(other), room) != wrapped for other in others):
@@ -112,8 +119,7 @@ def render(cfg, included, records, checked, changes, expanded=False, *, labels, 
     if expanded:
         if not utf8:
             # Include removed models and escape before the roster measures its buttons.
-            labels = {name: session_rosters._model_label(labels, name).encode(
-                "ascii", "backslashreplace").decode() for name in (labels.keys() | groups.keys()) - {None}}
+            labels = {name: _ascii_label(labels, name) for name in (labels.keys() | groups.keys()) - {None}}
         roster, spans, buttons = session_rosters.render(
             cfg, records, checked, labels=labels, at=at, width=room)
         places.update((len(lines) + row, place) for row, place in spans.items())

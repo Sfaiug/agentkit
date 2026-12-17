@@ -138,6 +138,17 @@ class ApplyRosters(unittest.TestCase):
         row, first, last = next((i, lo, hi) for i, lo, hi, _, t in _spans(places) if t == ("only", key))
         self.assertEqual(lines[row][first - 1:last], r"Only caf\xe9")
 
+    def test_ascii_labels_collide_after_escaping(self):
+        self.labels.update(fable=r"Caf\xe9", astra="Café")
+        with patch.object(terminal, "utf8", return_value=False):
+            for expanded, arrow in ((False, ">"), (True, "v")):
+                lines, _, _ = self.panel(self.fable, expanded)
+                self.assertIn(f"  {arrow} Choose sessions  10 of 16 selected", lines)
+        for model in ("fable", "astra"):
+            self.assertIn(fr"Only Caf\xe9 [{model}]", "\n".join(lines))
+        lines, _, _ = self.panel(self.fable)
+        self.assertIn(r"10 of 16 selected · Caf\xe9 only", lines[-2])
+
 
 if __name__ == "__main__":
     unittest.main()
