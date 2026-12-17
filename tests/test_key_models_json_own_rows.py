@@ -12,8 +12,10 @@ builder and reviewer, other than its own role, are the team now's — whoever or
 (zeros and empty usage where none do, their `usage` role by role and plan by plan, exact, of its
 own role only what rows naming its model took, all of it where a name stands in), each
 orchestrator row also carrying the `turns`, `turn_seconds`, `checks` and `gaps` of the
-`runs.seats` its tasks were orchestrated as and the `outcomes` and `outcomes_live` they own; those in use first in the order held, then most tasks across
-the ledger, model, harness, name and effort (none last).
+`runs.seats` its tasks were orchestrated as, the `outcomes` and `outcomes_live` they own and,
+as `team` does, what the own changes of their writers took (`usage_own`,
+tests/test_key_a_seats_tasks_carry_its_own_changes.py); those in use first in the order held,
+then most tasks across the ledger, model, harness, name and effort (none last).
 `team` sums the teams whose builder and reviewer are both the team now's, whoever orchestrated.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
@@ -79,7 +81,11 @@ def row(harness, model, effort, in_use, tasks, live, first_pass=None, reviews=No
 
 
 def orch(*args, **extra):
-    return {**row(*args, **extra), **IDLE}
+    return {**row(*args, **extra), "usage_own": EMPTY, **IDLE}
+
+
+def team(*args, **extra):
+    return {**summed(*args, **extra), "usage_own": EMPTY}
 
 
 def own_of(runs, reviews, findings=None):
@@ -103,7 +109,7 @@ class ModelsJsonOwnRows(unittest.TestCase):
         # fix-api, fix-docs, fix-sage, fix-login and the never reviewed fix-menu. fix-cli has no
         # recorded builder effort and fix-cache no recorded review effort: each counts only in
         # that role's row at no effort.
-        self.assertEqual(own["team"], summed(5, 3, 4, 4))
+        self.assertEqual(own["team"], team(5, 3, 4, 4))
         self.assertEqual(own["orchestrator"], [
             orch("claude", "nova", "high", True, 3, 1, 2, 2),
             orch("claude", "nova", None, False, 1, 1),
@@ -140,7 +146,7 @@ class ModelsJsonOwnRows(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         own = json.loads(done.out)["own"]
         # fix-cache, reviewed at no recorded effort, counts only in crux's row at none
-        self.assertEqual(own["team"], summed(2, 2, 1, 3, 2))
+        self.assertEqual(own["team"], team(2, 2, 1, 3, 2))
         self.assertEqual(own["orchestrator"], [
             orch("claude", "nova", "high", True, 1, 1, 1, 1, 0),
             orch("claude", "nova", None, False, 1, 1, 0, 2, 2)])
@@ -163,7 +169,7 @@ class ModelsJsonOwnRows(unittest.TestCase):
         done = own_of(runs, reviews, findings)
         self.assertEqual(done.code, 0, done.err)
         own = json.loads(done.out)["own"]
-        self.assertEqual(own["team"], summed(2, 2, disputed=3, taken_back=2))
+        self.assertEqual(own["team"], team(2, 2, disputed=3, taken_back=2))
         self.assertEqual(own["orchestrator"], [
             orch("claude", "nova", "high", True, 1, 1, disputed=2, taken_back=1),
             orch("claude", "nova", None, False, 1, 1, disputed=1, taken_back=1)])
@@ -242,7 +248,7 @@ class ModelsJsonOwnRows(unittest.TestCase):
                 "executor": {"points": {"brine": {"Plus": 10}}, "unrated": 2_000},
                 "reviewer": {"points": {"brine": {"Plus": 2}, "acme": {"Max": 1}}, "unrated": 0}}
         # a row's own role holds what its model took alone: no other model's points or tokens
-        self.assertEqual(own["team"], summed(2, 2, usage=both))
+        self.assertEqual(own["team"], team(2, 2, usage=both))
         self.assertEqual(own["orchestrator"], [
             orch("echo", "nova", "high", True, 1, 1, usage={
                 "orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 0},

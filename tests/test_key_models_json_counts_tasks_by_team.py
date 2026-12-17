@@ -9,7 +9,8 @@ reviewer took back (`conceded` or `dropped`), the hours every run of them spent,
 every run of them took by role (as `runs.usage`, tests/test_key_models_json_run_usage.py), and,
 as `orchestrator`, of the `runs.seats` entry of its orchestrator's name and effort (of no name
 where it has no effort, whatever name it holds) its tasks over those of every team of that entry,
-`unrated` exact as `points`; an entry no team matches is in no team.
+`unrated` exact as `points`; an entry no team matches is in no team; and beside it what the
+own changes of that entry took (`usage_own`, tests/test_key_a_seats_tasks_carry_its_own_changes.py).
 A follow-up, a seat's own pull request and a task whose first run ended outside the window, or
 recorded no end, count nowhere, nor do its relaunches.
 
@@ -144,7 +145,7 @@ def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, iss
             "first_pass": first_pass, "broke": broke, "reviews": reviews, "issues": issues,
             "disputed": disputed, "taken_back": taken_back,
             "hours": {"build": runs, "review": runs / 2, "checks": runs / 4, "waiting": runs},
-            "usage": usage, "usage_live": usage}
+            "usage": usage, "usage_own": EMPTY, "usage_live": usage}
 
 
 def without_rows(teams):
