@@ -45,6 +45,18 @@ class InFlightByRepo(Sandbox):
         run_record.save_state(directory, {"run_id": name, "launched_session": seat,
                                           "repo": str(repo), "state": "queued"})
 
+    def ended(self, name, finished, rounds, **fields):
+        directory = config.RUNS / name
+        directory.mkdir(parents=True)
+        run_record.save_state(directory, {
+            "run_id": name, "repo": str(self.acme), "project": str(self.acme), "state": "pass",
+            "finished_at": finished, "round_summaries": [{"summary": "done"}] * rounds, **fields})
+
+    def project(self, checkout, columns=80):
+        with patch.dict(os.environ, {"COLUMNS": str(columns)}), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(orch.main(["project", checkout]), 0)
+        return out.getvalue().splitlines()
+
     def line(self, what, checkout):
         return f"- [ ] {what} · check: `true` · {checkout} · written 2026-10-15 12:00\n"
 
@@ -62,14 +74,27 @@ class InFlightByRepo(Sandbox):
 
     def test_a_run_launched_from_no_seat_is_listed_by_its_id(self):
         self.add_run("r1", None, self.acme, "app.py")
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", "acme"]), 0)
-        self.assertEqual(out.getvalue().splitlines(), [
+        self.assertEqual(self.project("acme"), [
             "filed fix-api under acme",
             "in flight on acme, plan around it:",
             "  run r1",
             "    changing: app.py",
         ])
+
+    def test_project_shows_its_own_sizing_history(self):
+        self.ended("short", 1, 1, task_words=400, task_points=3)
+        self.ended("long", 2, 2, task_words=401)
+        self.ended("many", 3, 3, task_points=4)
+        self.ended("both", 4, 4, task_words=401, task_points=4)
+        self.add_run("going", "design", self.acme, "app.py")
+        self.assertEqual(self.project("acme", columns=40), [
+            "filed fix-api under acme", "in flight on acme, plan around it:",
+            "  design", "    changing: app.py",
+            "review rounds on acme: a median 2.5 over",
+            "the last 4 finished tasks, grouped by",
+            "the project path each run recorded",
+            "  over 400 words: median 3",
+            "  over 3 numbered points: median 3.5"])
 
     def test_one_look_at_the_checkouts_files_every_seat_and_run(self):
         # a look for each, asking git about every checkout there, took 18 s on a host with 50
@@ -77,11 +102,10 @@ class InFlightByRepo(Sandbox):
         for n in range(4):
             self.add_run(f"r{n}", "design", self.acme, f"f{n}.py")
         looks, listed = [], orch.listed
-        with patch.object(orch, "listed", lambda: looks.append(1) or listed()), \
-                redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", "acme"]), 0)
+        with patch.object(orch, "listed", lambda: looks.append(1) or listed()):
+            lines = self.project("acme")
         self.assertEqual(looks, [1])
-        self.assertEqual(out.getvalue().splitlines(), [
+        self.assertEqual(lines, [
             "filed fix-api under acme", "in flight on acme, plan around it:",
             "  design", "    changing: f0.py, f1.py, f2.py, f3.py"])
 

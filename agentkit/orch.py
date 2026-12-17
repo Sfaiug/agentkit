@@ -42,7 +42,6 @@ import shutil
 import signal
 import socket
 import stat
-import statistics
 import struct
 import subprocess
 import sys
@@ -4580,12 +4579,18 @@ def cmd_project(argv):
                 terminal.layout_width()):
             print(part.replace("~", " "))
     if sample:
+        overall, words, points = history.size_medians(sample)
         for part in terminal.wrap(
-                f"review rounds on {repo.name}: a median {statistics.median(sample):g} over the "
+                f"review rounds on {repo.name}: a median {overall:g} over the "
                 f"last {len(sample)} finished task{'s' * (len(sample) > 1)}, grouped by the "
                 "project path each run recorded",
                 terminal.layout_width()):
             print(part)
+        for size, value in ((f"{history.SUMMARY_WORDS} words", words),
+                            (f"{history.SUMMARY_POINTS} numbered points", points)):
+            result = f"median {value:g}" if value is not None else "-"
+            for part in terminal.wrap(f"over {size}: {result}", room + 2):
+                print(f"  {part}")
     return 0
 
 
@@ -4600,8 +4605,8 @@ def in_flight(name, repo, stands=None, sample=None):
     seat with neither is left out.  A going run launched from no seat counts as `run <id>`.
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
     however many seats and runs there are.
-    A list as `sample` takes, from the same pass over the runs, the review rounds
-    (`round_summaries`) of the newest `history.SUMMARY_TASKS` ended tasks whose launch saved
+    A list as `sample` takes, from the same pass over the runs, (rounds, task_words,
+    task_points) for the newest `history.SUMMARY_TASKS` ended tasks whose launch saved
     `repo` as their `project`: failures in, stopped runs out, as `history.size_summary` counts.
     """
     from . import menu, watch  # here, not at the top: menu imports this module
@@ -4628,7 +4633,8 @@ def in_flight(name, repo, stands=None, sample=None):
                     and state.get("state") in run_record.ENDED and state["state"] != "stopped"
                     and run_record.finite_number(state.get("finished_at"))
                     and transitions.run_kind(state) == "task"):
-                ended.append((state["finished_at"], len(rounds)))
+                ended.append((state["finished_at"], len(rounds),
+                              state.get("task_words"), state.get("task_points")))
             continue
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state)
@@ -4646,7 +4652,8 @@ def in_flight(name, repo, stands=None, sample=None):
                 lines.append(plan.BOX.sub("", line, count=1).strip())
     rows.extend((seat, lines, files) for seat, (lines, files) in seats.items() if lines or files)
     if sample is not None:
-        sample.extend(rounds for _, rounds in sorted(ended, reverse=True)[:history.SUMMARY_TASKS])
+        ended.sort(key=lambda row: row[:2], reverse=True)
+        sample.extend(row[1:] for row in ended[:history.SUMMARY_TASKS])
     return sorted(rows)
 
 

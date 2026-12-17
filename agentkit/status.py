@@ -631,8 +631,9 @@ def size_summary_line(repo):
         return f"median {value:g} rounds" if value is not None else "–"
 
     overall, words, points = summary
-    line = (f"{repo}: last 20 tasks: {med(overall)} · over 400 words: {med(words)} · "
-            f"over 3 points: {med(points)}")
+    line = (f"{repo}: last {history.SUMMARY_TASKS} tasks: {med(overall)} · "
+            f"over {history.SUMMARY_WORDS} words: {med(words)} · "
+            f"over {history.SUMMARY_POINTS} points: {med(points)}")
     rules, ceiling = history.rules_size(repo), config.instruction_ceiling()
     if rules:
         line += f" · AGENTS.md {rules:,} bytes" + (f" of {ceiling[0]:,}" if ceiling else "")
