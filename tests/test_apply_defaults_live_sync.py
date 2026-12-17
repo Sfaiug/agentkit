@@ -50,8 +50,10 @@ class ApplyLive(Sandbox):
     def apply(self, *keys):
         """Each draw's session and Only buttons, what `a` says and the seats changed."""
         drawn, keys = [], iter(keys)
+        self.prompts = []
 
-        def matrix_key(_title, body, places, _rows, here, top, *_a, **_kw):
+        def matrix_key(_title, body, places, _rows, here, top, *_a, over, **_kw):
+            self.prompts.append(" ".join(map(terminal.plain, over)))
             drawn.append(["›" * (target == here) + terminal.plain(body[row], True)[lo - 1:hi]
                           for row, lo, hi, _, target in _spans(places) if target[0] in ("only", "session")])
             before, act, name = (*next(keys, (None, "back", None)), None)[:3]
@@ -85,6 +87,30 @@ class ApplyLive(Sandbox):
         self.assertEqual((said, taken), ({}, {self.old, "delta", "gamma"}))
         self.assertEqual([call.args[1:3] for call in self.switch.call_args_list],
                          [(self.old, self.old), ("delta", self.old)])
+
+    def test_enter_confirms_the_restart_destination_even_when_snapshots_share_a_label(self):
+        orch.switch_lines.return_value = []
+
+        def default(name, date, label="Nova 7.1 Édition"):
+            cfg = config.load()
+            cfg["models"][name] = {**cfg["models"]["fable"], "model": f"claude-nova-7-1-{date}",
+                                   "label": label}
+            self.assertEqual(config.model_name(cfg, name), label)
+            config.save(cfg, {**cfg["defaults"], "orchestrator": name})
+
+        default("early", "20251101", "Nova\u200b 7.1 E\u0301dition")
+        drawn, _, taken = self.apply((lambda: default("early", "20251102"), None),
+                                     (lambda: default("late", "20251201"), "enter"),
+                                     (lambda: default("late", "20251202"), "enter"),
+                                     (None, "enter"))
+        self.assertEqual(len(drawn), 4)
+        self.assertIn("claude-nova-7-1-20251102", self.prompts[1])
+        self.assertIn("claude-nova-7-1-20251201", self.prompts[2])
+        self.assertIn("claude-nova-7-1-20251202", self.prompts[3])
+        self.assertEqual(taken, {"alpha", "beta", "gamma"})
+        switched = [(call.args[2], config.worker_model(call.args[0], call.args[2])[1])
+                    for call in self.switch.call_args_list]
+        self.assertEqual(switched, [("late", "claude-nova-7-1-20251202")] * 3)
 
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
         def meanwhile():

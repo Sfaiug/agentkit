@@ -13,8 +13,10 @@ from . import config, matrix, role_choices, terminal
 
 
 def model_labels(cfg):
-    """Read the grid's names once before rendering so a redraw never opens a manifest."""
-    return {key: config.model_name(cfg, key) for key in cfg.get("models", {})}
+    """Read names once so a redraw never opens a manifest. Compare them as the terminal
+    shows them, including equivalent spellings of accented letters."""
+    return {key: normalize("NFC", terminal.plain(config.model_name(cfg, key)))
+            for key in cfg.get("models", {})}
 
 
 def _model_label(labels, name):

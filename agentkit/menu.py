@@ -7622,7 +7622,7 @@ def apply_defaults(cfg, back, clock=None):
 
     # Start with every session ticked. Keep exclusions by seat so a rename carries them
     # along and a new seat that takes an old name starts ticked.
-    kept = {}
+    kept, destinations = {}, {}
     previous, question, moves = None, None, {}
 
     def ask(enter):
@@ -7643,10 +7643,19 @@ def apply_defaults(cfg, back, clock=None):
             cfg, record)["models"][lead]["effort"] != effort for name, record in ticked}
         restarts = [name for name, moving in moves.items()
                     if moving and not orch.switch_lines(cfg, name, lead, effort)]
-        means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                 f"{labels[lead]} at {effort}." if restarts
-                 else "No session restarts.")
-        question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means
+        means, destination = "No session restarts.", None
+        if restarts:
+            label = labels[lead]
+            harness, model = config.worker_model(cfg, lead)
+            destination = lead, harness, model
+            # A live redraw can reuse a label even after the old snapshot leaves the config.
+            seen = destinations.setdefault(label, set())
+            seen.add(destination)
+            if len(seen) > 1 or list(labels.values()).count(label) > 1:
+                label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
+            means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
+                     f"{label} at {effort}.")
+        question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means, destination
         return question
 
     here, top, page_clock = ("all",), 0, motion.Clock(page=True)
@@ -7667,7 +7676,7 @@ def apply_defaults(cfg, back, clock=None):
             keys = terminal.keys("esc back", space="mark", enter=asked and asked[0])
             over = []
             if asked:
-                _, prompt, meaning = asked
+                _, prompt, meaning, _ = asked
                 width = terminal.layout_width() - 2
                 over = [*("  " + line for line in terminal.wrap(prompt, width)),
                         *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
