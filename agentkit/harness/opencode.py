@@ -791,7 +791,7 @@ def card(record, cwd, conversation):
     try:
         forms = json.loads((path_for(record) / "forms.json").read_bytes()).get(conversation)
         return {"event": "Question", "kind": "", "text": forms[0]["text"], "at": forms[0]["at"],
-                "question_ids": [form["id"] for form in forms]} if forms else None
+                "question_ids": [form["id"] for form in forms], "forms": forms} if forms else None
     except (FileNotFoundError, AttributeError, TypeError, ValueError, LookupError):
         pass    # no receipt, or no list in it: an OpenCode or plugin from before forms
     from . import moment, seconds
