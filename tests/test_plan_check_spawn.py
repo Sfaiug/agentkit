@@ -42,7 +42,7 @@ class PlanCheckSpawn(unittest.TestCase):
         subreaper()  # Adopt the group if the probe itself times out.
         existing = children()
         for sig in (signal.SIGINT, signal.SIGTERM):
-            for leader in ("exit", "wait", "repeat", "cleanup", "final"):
+            for leader in ("exit", "wait", "repeat", "cleanup", "final", "queue"):
                 with self.subTest(signal=sig.name, leader=leader), tempfile.TemporaryDirectory() as home:
                     try:
                         subprocess.run([sys.executable, __file__, "--probe", sig.name, leader],
@@ -65,7 +65,7 @@ class PlanCheckSpawn(unittest.TestCase):
         killpg = os.killpg
         release = threading.Event()
         shell = child = None
-        end = "exit" if leader in ("exit", "final") else "wait"
+        end = "exit" if leader in ("exit", "final", "queue") else "wait"
 
         def interrupt(args, **kw):
             nonlocal shell, child
@@ -73,7 +73,9 @@ class PlanCheckSpawn(unittest.TestCase):
             shell = real_popen(args, **kw)
             with shell.stdout:
                 child = os.pidfd_open(int(shell.stdout.readline()))
-            if end == "exit":
+            if leader == "queue":
+                self.assertEqual(shell.wait(), 0)
+            elif end == "exit":
                 os.waitid(os.P_PID, shell.pid, os.WEXITED | os.WNOWAIT)
             else:
                 self.assertIsNone(shell.poll())
@@ -87,7 +89,18 @@ class PlanCheckSpawn(unittest.TestCase):
         # Interrupt the caller's first attempt to wait out the cancelled spawn.
         def interrupt_again(method):
             def call(*args, **kw):
-                if leader == "repeat" and shell is not None and not release.is_set():
+                if shell is None or release.is_set():
+                    return method(*args, **kw)
+                if leader == "queue":
+                    release.set()
+                    # Deliver both cancellations before cleanup reaches the worker.
+                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+                    try:
+                        signal.raise_signal(signal.SIGINT)
+                        signal.raise_signal(signal.SIGTERM)
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                elif leader == "repeat":
                     try:
                         signal.raise_signal(signal.SIGINT)
                     finally:
@@ -117,11 +130,13 @@ class PlanCheckSpawn(unittest.TestCase):
                   patch.object(ThreadPoolExecutor, "submit", interrupt_again(ThreadPoolExecutor.submit)),
                   patch.object(os, "killpg", interrupt_cleanup),
                   patch.object(subprocess, "Popen", interrupt)):
+                previous = signal.getsignal(signal.SIGINT)
                 with self.assertRaises(cancelled) as caught:
                     plan.fails(Path.home(), f"sleep 60 & echo $!; {end}", env)
+                self.assertIs(signal.getsignal(signal.SIGINT), previous)
                 if sig == signal.SIGTERM:
                     self.assertEqual(caught.exception.code, 128 + sig)
-                if leader in ("repeat", "cleanup"):
+                if leader in ("repeat", "cleanup", "queue"):
                     self.assertTrue(release.is_set())
                 with self.assertRaises(ChildProcessError):
                     os.waitpid(shell.pid, os.WNOHANG)

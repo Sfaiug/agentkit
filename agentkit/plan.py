@@ -426,39 +426,54 @@ def fails(tree, cmd, env):
                                 stderr=subprocess.STDOUT, start_new_session=True)
 
     def stop():
-        nonlocal proc
         if proc is not None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             proc.wait()
-            proc = None
 
-    with ThreadPoolExecutor(1) as pool:
-        # submit can queue work before registering the new thread for shutdown.
-        pool.submit(lambda: None).result()
-        interrupted = None
+    # Only the first cancellation may interrupt a wait. Once cleanup starts,
+    # even submitting it to the worker must finish before cancellation escapes.
+    handlers = {}
+    interrupted = None
+    cleaning = False
+
+    def cancel(signum, frame):
+        nonlocal interrupted
         try:
-            pool.submit(spawn).result()
-            proc.wait(timeout=CHECK_LIMIT)
-            return proc.returncode != 0
-        except subprocess.TimeoutExpired:
-            raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
-                               "an unfinished check proves nothing") from None
+            handlers[signum](signum, frame)
         except (KeyboardInterrupt, SystemExit) as exc:
-            interrupted = exc
-        finally:
-            # Queue cleanup behind spawn even if Bash has already exited. Only the
-            # main thread runs signal handlers, so Ctrl-C cannot split the worker's kill and wait.
-            while True:
-                try:
-                    pool.submit(stop).result()
-                    break
-                except (KeyboardInterrupt, SystemExit) as exc:
-                    interrupted = interrupted or exc
-            if interrupted is not None:
-                raise interrupted
+            if interrupted is None:
+                interrupted = exc
+                if not cleaning:
+                    raise
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            handler = signal.getsignal(sig)
+            if callable(handler) and threading.current_thread() is threading.main_thread():
+                handlers[sig] = handler
+                signal.signal(sig, cancel)
+        with ThreadPoolExecutor(1) as pool:
+            # submit can queue work before registering the new thread for shutdown.
+            pool.submit(lambda: None).result()
+            try:
+                pool.submit(spawn).result()
+                proc.wait(timeout=CHECK_LIMIT)
+                return proc.returncode != 0
+            except subprocess.TimeoutExpired:
+                raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
+                                   "an unfinished check proves nothing") from None
+            finally:
+                cleaning = True
+                pool.submit(stop).result()
+    finally:
+        for sig, handler in handlers.items():
+            if signal.getsignal(sig) is cancel:  # SIGTERM's handler can leave it ignored
+                signal.signal(sig, handler)
+        if interrupted is not None:
+            raise interrupted
 
 
 @contextmanager
