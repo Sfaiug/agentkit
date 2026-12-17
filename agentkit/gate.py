@@ -3090,20 +3090,40 @@ def _running_commands(pid):
     return running
 
 
+def _git_ceilings():
+    """Ceiling directories from `GIT_CEILING_DIRECTORIES`, matching Git's empty-entry rule."""
+    ceilings, canonicalize = set(), True
+    for entry in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
+        if not entry:
+            canonicalize = False
+            continue
+        if not os.path.isabs(entry):
+            continue
+        try:
+            ceilings.add(Path(entry).resolve() if canonicalize else Path(os.path.normpath(entry)))
+        except (OSError, RuntimeError):
+            continue
+    return ceilings
+
+
 def _has_git_checkout(cwd):
     """Whether `cwd` sits in or points at a Git checkout whose gate inventory must succeed.
 
     Only provable absence skips the checked before/after listings: a plain or scratch workspace
-    has no checkout work to protect, whereas any `.git` marker (even a broken file or dangling
-    link) or explicit `GIT_DIR` must complete both Git reads before marking paths as artifacts.
+    has no checkout work to protect, whereas any `.git` marker within Git's discovery ceiling
+    (even a broken file or dangling link) or any explicit `GIT_DIR` (even empty) must complete
+    both Git reads before marking paths as artifacts.
     """
-    if os.environ.get("GIT_DIR"):
+    if "GIT_DIR" in os.environ:
         return True
     try:
         here = Path(cwd).resolve()
     except (OSError, RuntimeError):
         return True
+    ceilings = _git_ceilings()
     for directory in (here, *here.parents):
+        if directory != here and directory in ceilings:
+            break
         try:
             os.lstat(directory / ".git")
         except (FileNotFoundError, NotADirectoryError):

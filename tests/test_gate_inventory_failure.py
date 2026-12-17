@@ -183,45 +183,59 @@ class GateInventoryFailure(unittest.TestCase):
         state["artifacts"] = sorted(artifacts)
         self.assert_preserved_drafts(wt, state, excluded=artifacts)
 
-    def test_plain_workspace_skips_both_reads_even_when_command_inits_git(self):
+    def test_plain_and_ceiling_isolated_workspaces_skip_both_reads(self):
         plain = self.root / "plain"
         plain.mkdir()
-        artifacts = {"earlier.out"}
-        with patch.object(gitcall, "dirty_paths", side_effect=AssertionError("unexpected inventory")):
-            ok, text = gate.run_done_when(
-                ["git init -q && printf hello > out.txt"],
-                plain, self.root / "plain.log", artifacts)
-        self.assertTrue(ok, text)
-        self.assertEqual(artifacts, {"earlier.out"})
-        self.assertTrue((plain / ".git").is_dir())
-        self.assertEqual((plain / "out.txt").read_text(), "hello")
+        scratch = self.repo / "scratch"
+        isolated, isolated_sym = scratch / "ws", scratch / "ws-sym"
+        isolated.mkdir(parents=True)
+        isolated_sym.mkdir(parents=True)
+        sym_ceiling = self.root / "sym-scratch"
+        sym_ceiling.symlink_to(scratch)
+        cases = (
+            ("plain", plain, {}),
+            ("ceiling", isolated, {"GIT_CEILING_DIRECTORIES": str(scratch)}),
+            ("sym-ceiling", isolated_sym, {"GIT_CEILING_DIRECTORIES": str(sym_ceiling)}),
+        )
+        for label, cwd, extra_env in cases:
+            with self.subTest(label=label):
+                artifacts = {"earlier.out"}
+                with patch.dict(os.environ, extra_env), \
+                        patch.object(gitcall, "dirty_paths", side_effect=AssertionError("unexpected")):
+                    ok, text = gate.run_done_when(
+                        ["git init -q && printf hello > out.txt"],
+                        cwd, self.root / f"{label}.log", artifacts)
+                self.assertTrue(ok, text)
+                self.assertEqual(artifacts, {"earlier.out"})
+                self.assertTrue((cwd / ".git").is_dir())
+                self.assertEqual((cwd / "out.txt").read_text(), "hello")
 
     def test_broken_git_marker_and_explicit_git_dir_still_require_inventory(self):
         broken_file = self.root / "broken-file"
         broken_file.mkdir()
         (broken_file / ".git").write_text("gitdir: /nonexistent/repo\n")
-
         broken_link = self.root / "broken-link"
         broken_link.mkdir()
         (broken_link / ".git").symlink_to(self.root / "missing-target")
-
         nested_under_broken = broken_file / "sub"
         nested_under_broken.mkdir()
-
         plain = self.root / "plain-env"
         plain.mkdir()
-
-        for label, cwd, extra_env in (
-                ("broken-file", broken_file, {}),
-                ("broken-link", broken_link, {}),
-                ("subdir-broken", nested_under_broken, {}),
-                ("explicit-git-dir", plain, {"GIT_DIR": str(self.root / "missing-git-dir")})):
+        cases = (
+            ("broken-file", broken_file, {}),
+            ("broken-link", broken_link, {}),
+            ("subdir-broken", nested_under_broken, {}),
+            ("self-ceiling", nested_under_broken,
+             {"GIT_CEILING_DIRECTORIES": str(nested_under_broken)}),
+            ("explicit-git-dir", plain, {"GIT_DIR": str(self.root / "missing-git-dir")}),
+            ("empty-git-dir", plain, {"GIT_DIR": ""}),
+        )
+        for label, cwd, extra_env in cases:
             with self.subTest(label=label):
                 artifacts = {"earlier.out"}
                 log_path = self.root / f"{label}.log"
-                with patch.dict(os.environ, extra_env):
-                    with self.assertRaises(config.Error):
-                        gate.run_done_when(["printf ran > ran.txt"], cwd, log_path, artifacts)
+                with patch.dict(os.environ, extra_env), self.assertRaises(config.Error):
+                    gate.run_done_when(["printf ran > ran.txt"], cwd, log_path, artifacts)
                 self.assertEqual(artifacts, {"earlier.out"})
                 self.assertFalse((cwd / "ran.txt").exists())
                 self.assertFalse(log_path.exists())
