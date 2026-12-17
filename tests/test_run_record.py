@@ -326,14 +326,14 @@ class Tick(Fixture):
         record.save_state(self.run_dir, {**self.base, **state})
         path, real, logs, self.between = self.run_dir / "run.json", record.read_state, [], None
 
-        def read(run_dir):
+        def read(run_dir, **kw):
             if self.between is None:
-                first = real(run_dir)
+                first = real(run_dir, **kw)
                 between()
                 self.between = path.read_bytes()
                 return first
             locked = str(run_dir) in getattr(record._RECOVERY_HELD, "paths", ())
-            return None if fail and locked else real(run_dir)
+            return None if fail and locked else real(run_dir, **kw)
         with patch.object(record, "read_state", side_effect=read):
             run_pass(logs.append)
         return logs
