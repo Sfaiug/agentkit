@@ -31,11 +31,12 @@ SSH = ('#!/bin/bash\ncmd=${{@: -1}}\n'
 # /proc/vmstat, shared with every container and counting one more kill at each read; its command
 # runs with the paths it names there, outside this client's process tree, as a real container's
 # runs under the daemon, though in its process group, which a stopped turn's ssh takes down with
-# it. A volume at a path of this host's own, a turn's, is bound there by bubblewrap; one nested in
-# another, its mount point missing there, makes it as docker does, as root: here, read-only. `top`
-# runs ps on this host, keeping its lines of the processes under the command.
+# it. Anonymous volumes (`--volume PATH`) live in the container's own fresh root. A volume at a
+# path of this host's own, a turn's, is bound there by bubblewrap; one nested in another, its mount
+# point missing there, makes it as docker does, as root: here, read-only. `top` runs ps on this
+# host, keeping its lines of the processes under the command.
 DOCKER = r"""
-import itertools, json, os, re, shutil, subprocess, sys, threading
+import itertools, json, os, posixpath, re, shutil, subprocess, sys, threading
 from pathlib import Path
 state = Path(__file__).resolve().parent.parent / "docker"
 images, containers = state / "images", state / "containers"
@@ -79,15 +80,42 @@ elif words[0] == "top":    # top NAME PS-OPTIONS: ps's header, then its lines of
                                   text=True).stdout.splitlines()
     print("\n".join([head, *(line for line in lines if line.split()[0] in pids)]))
 elif words[0] == "run":
-    flags, links = {}, {}
+    flags, links, volumes = {}, {}, set()
     words.pop(0)
-    while words[0].startswith("--"):
-        flag = words.pop(0)
-        if flag == "--volume":
-            outside, inside = words.pop(0).split(":")[:2]
-            links[inside] = outside
-        elif flag not in ("--rm", "--init"):
-            flags[flag] = words.pop(0)
+    while words and words[0].startswith("-") and words[0] != "-":
+        token = words.pop(0)
+        if token == "--":
+            break
+        flag, eq, value = token.partition("=")
+        if flag in ("--rm", "--init"):
+            if eq and value not in ("true", "false"):
+                sys.exit(125)
+            flags[flag] = (value != "false") if eq else True
+            continue
+        if not eq:
+            if not words:
+                sys.exit(125)
+            value = words.pop(0)
+        if flag in ("-v", "--volume"):
+            parts = value.split(":")
+            if len(parts) == 1:
+                if not parts[0].startswith("/"):
+                    sys.exit(125)
+                inside = posixpath.normpath(parts[0])
+                if inside == "/" or inside in links or inside in volumes:
+                    sys.exit(125)
+                volumes.add(inside)
+            elif len(parts) in (2, 3) and parts[0] and parts[1].startswith("/"):
+                inside = posixpath.normpath(parts[1])
+                if inside == "/" or (len(parts) == 3 and not parts[2]) or inside in links or inside in volumes:
+                    sys.exit(125)
+                links[inside] = parts[0]
+            else:
+                sys.exit(125)
+        else:
+            flags[flag] = value
+    if len(words) < 3 or "--name" not in flags or "--memory" not in flags:
+        sys.exit(125)
     image, _, script, *args = words
     if not (images / image).exists():
         sys.exit(125)
@@ -118,6 +146,12 @@ elif words[0] == "run":
             (root / inside[1:]).symlink_to(outside)
         else:
             binds += ["--bind", outside, inside]
+    for inside in sorted(volumes):
+        vol = root / inside.lstrip("/")
+        vol.mkdir(parents=True, exist_ok=True)
+        if (inside != "/home/ak" and not inside.startswith("/home/ak/")
+                and inside[1:] not in ("in", "out", "mirror", "harness")):
+            binds += ["--bind", str(vol), inside]
     (containers / flags["--name"]).write_text(f"{int(flags['--memory'][:-1]) * 1048576}\n")
     text = re.sub(
         r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup|proc/sys|proc/vmstat)\b",

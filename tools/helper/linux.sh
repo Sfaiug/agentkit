@@ -113,13 +113,15 @@ linux() {
     expire
   }
   # start, from `run`, with piece.sh's arguments: the piece's container, with no network beyond
-  # loopback and no swap. Its sandboxes need user namespaces and an unmasked /proc.
+  # loopback and no swap. Its sandboxes need user namespaces and an unmasked /proc, and a fresh
+  # anonymous volume at /home/ak keeps the checkout off the container's overlayfs layer so tests
+  # using writable overlays work (`--rm` removes the volume with the container).
   start() {
     docker run --rm --init --name "$name" --network none --cpus "$cpus" --memory "${memory}m" \
       --memory-swap "${memory}m" --security-opt seccomp=unconfined \
       --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
-      --volume "$D:/in:ro" --volume "$M:/mirror:ro" --volume "$out:/out" "$image" \
-      /bin/bash /in/piece.sh "$@"
+      --volume /home/ak --volume "$D:/in:ro" --volume "$M:/mirror:ro" --volume "$out:/out" \
+      "$image" /bin/bash /in/piece.sh "$@"
   }
   # start_turn, from `turn`, with turn.sh's arguments: `start`'s container, but as the user who owns
   # its volumes, with a network for the harness's API and no CPU bound: a turn mostly waits.
