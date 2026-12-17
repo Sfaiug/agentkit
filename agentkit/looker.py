@@ -151,7 +151,11 @@ def record(seat, event, kind, text, said=""):
     if event == "StopFailure" and said:
         import json
         from . import lifecycle
-        fact.update(lifecycle.failure_fields(json.loads(said)))
+        payload = json.loads(said)
+        if payload == {"child": True}:
+            fact["child"] = True
+        else:
+            fact.update(lifecycle.failure_fields(payload))
 
     def background(standing):
         return ((event, kind) == ("Notification", "idle_prompt")

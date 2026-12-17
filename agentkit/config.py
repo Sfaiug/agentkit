@@ -3122,7 +3122,8 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
     Both hooks writing one -- hooks/seat-state.sh, and hooks/orchestrator-stop.sh for the Stop
     it judges -- read, decide and replace under the record's lock: an event its harness does not
     wait on can finish after a newer one, and a decision made outside the lock would put it back
-    over that one.
+    over that one.  A child failure carrying no work (`child`) writes only when no parent fact
+    stands, and any real parent fact takes its place even when heard earlier.
     """
     path = hook_facts_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3132,12 +3133,22 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
         except Error:
             standing = None
         standing = standing if isinstance(standing, dict) else {}
-        at = standing.get("at")
+        sc = standing.get("child")
+        if fact.get("child") is True and standing and sc is None:
+            return
+        parent_over_blank = fact.get("child") is None and sc is not False and isinstance(
+            sc, (int, float))
+        at = (None if sc is True else sc) if parent_over_blank else standing.get("at")
         if (isinstance(at, (int, float)) and not isinstance(at, bool) and at > fact["at"]
-                or keep(standing)):
+                or keep({} if parent_over_blank else standing)):
             return
         from . import lifecycle     # here: it reads this module's paths
-        _write_json(path, lifecycle.carried(standing, fact), prepare=False)
+        written = lifecycle.carried(standing, fact)
+        if fact.get("child") is True and "holds" not in fact and sc not in (None, True):
+            work_at = standing.get("at") if sc == "work" else sc
+            if isinstance(work_at, (int, float)) and not isinstance(work_at, bool):
+                written = {**written, "child": work_at}
+        _write_json(path, written, prepare=False)
 
 
 def plan_path(name):
