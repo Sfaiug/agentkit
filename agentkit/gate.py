@@ -95,7 +95,7 @@ def _slot_sessions(waiting):
         with look.aside(), look.one_look():
             for name in dict.fromkeys(current.values()):
                 try:
-                    resolved[name] = config.resolve_session(name)
+                    resolved[name], _ = config.followed_session(name)
                 except (config.Error, OSError):
                     resolved[name] = None
         updated = {old: resolved[name] or old for old, name in current.items()}
@@ -207,7 +207,7 @@ def slot_counts(state, *, remember=False):
     sessions = _slot_sessions(waiting)
     # A pending run carries its batch's turns through a rename, within its priority only.
     previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
-                for run_id in pending}
+                for run_id in pending if isinstance(run_id, str)}
     batches, counts, floor = {}, {}, {}
     for other in waiting:
         order = slot_order(other)

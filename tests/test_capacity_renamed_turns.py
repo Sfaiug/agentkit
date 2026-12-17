@@ -1,5 +1,8 @@
 """A seat keeps its place and spends its turn even while its receipts change names."""
 
+import functools
+import json
+import os
 import unittest
 from unittest.mock import patch
 
@@ -89,23 +92,23 @@ class RenamedTurns(AdmissionFixture, unittest.TestCase):
         config.rename_session("acme", "build")
         config.rename_session("build", "check")
         self.change("c", launched_session="build")
-        resolve = config.resolve_session
+        follow = config.followed_session
         moves = {"acme": "ship", "check": "release"}
         reached = []
 
         def racing(name):
-            current = resolve(name)
+            current, data = follow(name)
             reached.append(current)
             if name in moves:
-                with look.aside():
+                with look.aside(), patch.object(config, "followed_session", follow):
                     config.rename_session(current, moves.pop(name))
-            return current
+            return current, data
 
         def priority(state):
             self.assertIn("release", reached)
             return False
 
-        with look.one_look(), patch.object(config, "resolve_session", racing), \
+        with look.one_look(), patch.object(config, "followed_session", racing), \
                 patch.object(update, "first_place", side_effect=priority) as first:
             self.grant("b")
             self.assertCountEqual([call.args[0]["run_id"] for call in first.call_args_list],
@@ -153,6 +156,41 @@ class RenamedTurns(AdmissionFixture, unittest.TestCase):
             self.queued(name, at, "old " + "x" * 300)
         self.queued("c", 3, "docs")
         self.drain("acb")
+
+    def test_a_malformed_target_leaves_the_recorded_seats_separate(self):
+        config.STATE.mkdir()
+        config.session_path("acme").write_text('{"renamed":"build"}')
+        config.session_path("build").write_text('{"renamed":null}')
+        for at, name in enumerate("abcd", 1):
+            self.queued(name, at, "acme" if name in "ab" else "build")
+        self.grant("a")
+        self.assertEqual(gate.slot_queue()[2], list("cbd"))
+        self.drain("cbd")
+
+    def test_a_later_seats_pipe_cannot_block_a_grant(self):
+        config.STATE.mkdir()
+        fifo = config.session_path("build")
+        os.mkfifo(fifo)
+        self.queued("a", 1, "acme", first=True)
+        self.queued("b", 2, "build", first=True)
+        real_open = os.open
+
+        def guarded(path, flags, *args, **kwargs):
+            if os.fspath(path) == os.fspath(fifo):
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return real_open(path, flags, *args, **kwargs)
+
+        checked = functools.partial(open, opener=guarded)
+        with patch.object(os, "open", guarded), patch("io.open", checked), \
+                patch("builtins.open", checked):
+            self.grant("a")
+
+    def test_a_damaged_pending_id_in_a_stopped_batch_cannot_block_a_fresh_grant(self):
+        queue = {"at": 1, "running": 0, "queue": ["stopped"],
+                 "turns": [[True, True, True, "old", "", 4, [["stopped"]]]]}
+        (config.RUNS / ".slots.queue").write_text(json.dumps(queue))
+        self.queued("a", 2, "docs")
+        self.drain("a")
 
     def test_a_fresh_batch_and_seatless_arrivals_each_take_their_own_turn(self):
         self.queued("j", 6, "docs")
