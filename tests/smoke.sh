@@ -1152,10 +1152,12 @@ PYTHONPATH="$REPO" python3 -m agentkit.retention begin "$WORK" smoke "$$" || :
 # it: a passed suite takes its own sandbox with it, a failed one keeps its own and takes the
 # older ones, so the host holds at most one failed sandbox, the newest, and `ak run gc` takes
 # what is a day old.
-trap 'SMOKE_RC=$?
-      HOME="$SMOKE_CALLER_HOME" PYTHONPATH="$REPO" python3 -m agentkit.retention settle "$WORK" "$SMOKE_RC" || :
-      [ -z "${SMOKE_SHARD_HOME:-}" ] || rm -rf -- "$SMOKE_SHARD_HOME" "$SMOKE_SHARD_TMP"
-      exit "$SMOKE_RC"' EXIT
+BARE_INSTALL_PID= BARE_INSTALL_BLOCK=
+smoke_settle() {
+  HOME="$SMOKE_CALLER_HOME" PYTHONPATH="$REPO" python3 -m agentkit.retention settle "$WORK" "$SMOKE_RC" || :
+  [ -z "${SMOKE_SHARD_HOME:-}" ] || rm -rf -- "$SMOKE_SHARD_HOME" "$SMOKE_SHARD_TMP"
+}
+trap 'SMOKE_RC=$?; smoke_settle; exit "$SMOKE_RC"' EXIT
 # --- the suite's own tmux server, and nobody else's -------------------------
 # Every tmux command here runs against a throwaway server: a socket of its own, in a socket
 # directory of its own under $WORK, with $TMUX cleared so that running the suite from inside a
@@ -1426,6 +1428,65 @@ PY_RETRY_CLOCK
 # --- retry_start: start check 9 in the background -------------------------
 retrylaunch retry-exec flaky pass '["opus", "astra"]'
 retrylaunch retry-review work dead    # reviewer never comes back -> fall back to another provider
+
+# --- 52: this commit installs on a bare machine, and ak starts there ------
+# Started before the other live checks and joined at the shared result: tests/bare-install.sh
+# installs this commit in a Debian container of its own and shares no credentials or fixtures
+# with them.  HOME is the sandbox's here: docker reads the config it answered with
+# (suite_shares.py).
+BARE_INSTALL_BLOCK=$SMOKE_BLOCK BARE_INSTALL_SIGNAL= SMOKE_RC=
+bare_install_cancel() {
+  # Keep the first signal. At launch we must save $! before we can enter EXIT.
+  : "${BARE_INSTALL_SIGNAL:=$1}"
+  [ -n "$BARE_INSTALL_PID" ] || return 0
+  trap '' HUP INT TERM
+  exit 1
+}
+bare_install_traps() {
+  local signal
+  for signal in HUP INT TERM; do trap "bare_install_cancel $signal" "$signal"; done
+}
+bare_install_join() {   # the PID stays set until `wait` returns, for the EXIT trap to wait on
+  local SMOKE_BLOCK=$BARE_INSTALL_BLOCK
+  bare_install_traps
+  if [ -n "$BARE_INSTALL_PID" ] && wait "$BARE_INSTALL_PID"; then
+    ok "52 tests/bare-install.sh installed this commit in a bare Debian container, and ak started"
+  else
+    no "52 tests/bare-install.sh did not install this commit and start ak"
+    [ ! -f "$WORK/bare-install.log" ] || cat "$WORK/bare-install.log"
+  fi
+  BARE_INSTALL_PID=
+  trap - HUP INT TERM
+}
+# Bash defers trapped signals until a foreground command returns. Keep its default
+# cancellation during other checks, masking signals on the way into cleanup.
+bare_install_exit() {
+  trap '' HUP INT TERM
+  SMOKE_RC=$1
+  # Bash may have reaped the install just as a signal interrupted another command,
+  # before recording its status. A second wait then hangs on that other command.
+  if [ -n "$BARE_INSTALL_PID" ] && kill -0 "$BARE_INSTALL_PID" 2>/dev/null; then
+    wait "$BARE_INSTALL_PID" || :
+  fi
+  smoke_settle
+  if [ -n "$BARE_INSTALL_SIGNAL" ]; then
+    trap - "$BARE_INSTALL_SIGNAL"
+    kill -s "$BARE_INSTALL_SIGNAL" "$$"
+  fi
+  exit "$SMOKE_RC"
+}
+trap 'bare_install_exit "$?"' EXIT
+set +m   # under job control `wait` returns when the install stops, not only when it ends
+bare_install_traps
+(cd "$REPO" && DOCKER_CONFIG=${DOCKER_CONFIG:-$SMOKE_CALLER_HOME/.docker} \
+  bash tests/bare-install.sh) </dev/null >"$WORK/bare-install.log" 2>&1 &
+BARE_INSTALL_PID=$!
+[ -z "$BARE_INSTALL_SIGNAL" ] || bare_install_cancel "$BARE_INSTALL_SIGNAL"
+trap - HUP INT TERM
+# Shield even the transition to EXIT on explicit exit and errexit. Bash in
+# POSIX mode reserves the exit builtin.
+trap 'case "$BASH_COMMAND" in exit|exit\ *) trap "" HUP INT TERM ;; esac' DEBUG
+trap 'if [[ $- == *e* ]]; then trap "" HUP INT TERM; fi' ERR
 
 # --- 1: usage --------------------------------------------------------------
 model_unavailable() {   # missing binary/login, or nothing; a broken saved login exits 1
@@ -5589,17 +5650,11 @@ else
   no "47 host run queue"; cat "$WORK/v5am.log"
 fi
 
-# --- 52: this commit installs on a bare machine, and ak starts there ------
-# HOME is the sandbox's here: docker reads the config it answered with (suite_shares.py).
-if (cd "$REPO" && DOCKER_CONFIG=${DOCKER_CONFIG:-$SMOKE_CALLER_HOME/.docker} \
-    bash tests/bare-install.sh) >"$WORK/bare-install.log" 2>&1; then
-  ok "52 tests/bare-install.sh installed this commit in a bare Debian container, and ak started"
-else
-  no "52 tests/bare-install.sh did not install this commit and start ak"
-  cat "$WORK/bare-install.log"
-fi
-
 # --- shared result ---------------------------------------------
+if [ -n "$BARE_INSTALL_BLOCK" ]; then
+  trap - DEBUG ERR
+  bare_install_join
+fi
 echo "coverage: the checks labeled above: offline fixtures at landing, harness/GitHub/browser/docker checks in the live mode"
 echo "NOT EXERCISED: interactive logins (separate certification)"
 finish
