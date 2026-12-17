@@ -148,7 +148,8 @@ class ReloadOnWake(Sandbox):
             saved(swap)
             at.append(around("25"))
             return "25"
-        with patch.object(menu.matrix, "plans", return_value=[("acme", "max"), ("beta", "max")]), \
+        plans = {("acme", "max"): 0.75, ("beta", "max"): None}
+        with patch.object(menu.matrix, "plans", return_value=plans), \
                 patch.object(menu, "usage_rows", return_value=[]), \
                 patch.object(terminal, "field", side_effect=typed):
             drawn = self.keyed(key("enter", ("row", "Money")), key("enter", ("row", 2)),

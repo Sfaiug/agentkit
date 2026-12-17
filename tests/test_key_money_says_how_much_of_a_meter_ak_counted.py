@@ -1,0 +1,65 @@
+"""Money and `ak models --json` compare each plan's fitted points with its meter rise."""
+
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig
+from fixtures.akbin import REAL_TMUX
+import test_key_models_json_run_usage as run_usage
+from test_key_models_json_week_meters import LOGINS, NOW, WeekMeters
+import test_key_money_lists_a_past_plan as money
+
+
+class MoneyCountsMeters(WeekMeters):
+    turn = run_usage.ModelsJsonRunUsage.turn
+    enter_money = money.MoneyListsAPastPlan.enter_money
+
+    def meters(self):
+        # Two days, 50 and 150 points (a reset on the second), two and one million tokens.
+        # The fitted 50 points a million counts 150 of 200.
+        for ago, used in ((72, 0), (48, 50), (27, 100), (26, 0), (24, 100)):
+            self.read(ago, used, plan="max")
+        self.turn(49, (2_000_000, 0, 0, 0))
+        self.turn(25, (1_000_000, 0, 0, 0))
+        self.read(48, 10, plan="flat", account="second")
+        self.turn(25, (1_000_000, 0, 0, 0), account="second")
+        self.read(24, 10, plan="flat", account="second")
+        self.read(96, 0, plan="past")
+        self.read(95, 10, plan="past")     # a rise but no rates
+        return self.week_meters(run_usage.TABLES)["acme"]
+
+    def test_share_of_the_whole_rise_or_null_without_a_rise_or_rates(self):
+        plans = self.meters()
+        self.assertEqual(plans["max"]["points"], 200)
+        self.assertEqual(plans["max"]["counted"], 0.75)
+        self.assertIsNone(plans["flat"]["counted"])
+        self.assertIsNone(plans["past"]["counted"])
+
+    @unittest.skipUnless(REAL_TMUX, "no tmux installed")
+    def test_only_the_plan_with_a_share_says_it_after_its_price(self):
+        paid = {"EUR": {"acme": {"max": 180}}}
+        akconfig.write(self.home, {"anvil": {"harness": "echo", "provider": "acme"}},
+                       providers={"acme": {"mode": "subscription", "accounts": LOGINS["acme"]}},
+                       settings={"money": {"currency": "EUR", "paid": paid}})
+        self.home.write(".agentkit/state/logins.json", {"acme": {
+            account: {"email": None, "ends": None, "plan": plan, "checked_at": NOW}
+            for account, plan in (("default", "max"), ("second", "flat"))}})
+        self.meters()
+        self.enter_money("Anvil")
+        self.term.wait(money.page(
+            ("Currency", "€ euros"),
+            ("VAT", "none"),
+            ("Acme · max", "€180 a month · your price · counts 75% of its meter"),
+            ("Acme · flat", "no price in euros"),
+            ("Acme · past", "no price in euros · no login now"),
+            ("In all", "€180 a month · 1 login not counted")))
+        # A redraw reads prices again but keeps the comparison the page opened with.
+        (self.home.path / ".agentkit/history.db").unlink()
+        self.term.keys("Space")
+        self.term.wait(money.shows(r"  Acme · max +no price in US dollars · counts 75% of its meter"))
+
+
+if __name__ == "__main__":
+    unittest.main()

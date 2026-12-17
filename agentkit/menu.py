@@ -6855,12 +6855,18 @@ def config_money(cfg):
     the percent money.price adds to list prices (vat_value), Enter opening a field for it
     written at once, empty taking it out; under that the plans the logins were on when
     the page opened (usage_rows, usage.plan) and under them each other plan the tables' window
-    ran on (matrix.plans), their prices read at each draw (plan_rows)."""
+    ran on, their shares counted once (matrix.plans), their prices read at each draw (plan_rows)."""
     counts = {}
     for provider, _, _, account in usage_rows(cfg):
         on = provider, usage.plan(provider, account)
         counts[on] = counts.get(on, 0) + 1
-    for on in matrix.plans(cfg):
+    snapshot = copy.deepcopy(cfg)
+    try:
+        counted = waited(lambda: matrix.plans(snapshot), "config · money", doing=RUNS_DID,
+                         handoff=True)
+    except Back:
+        return
+    for on in counted:
         counts.setdefault(on, 0)
 
     def vat(write):
@@ -6886,11 +6892,11 @@ def config_money(cfg):
         return [("Currency", money_value(cfg), ("mark", lambda: write(
             "currency", codes[(codes.index(held) + 1) % len(codes)]))),
             ("VAT", vat_value(cfg), vat(write)),
-            *plan_rows(cfg, counts, write)], ""
+            *plan_rows(cfg, counts, counted, write)], ""
     config_page("money", page)
 
 
-def plan_rows(cfg, counts, write):
+def plan_rows(cfg, counts, counted, write):
     """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
     provider and plan (company_name, plan_name), or the provider alone, `plan not read yet`, where
     the plan is not known; its price a month in the config's currency (money.price, written by
@@ -6952,6 +6958,8 @@ def plan_rows(cfg, counts, write):
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
+        if (share := counted.get((provider, on))) is not None:
+            parts.append(f"counts {round(100 * share)}% of its meter")
         named = company_name(cfg, provider) + ("" if on is None
                                                else f" · {plan_name(cfg, provider, on)}")
         # the row is its provider's and plan's, whatever config.toml read again names them (who)

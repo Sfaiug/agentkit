@@ -35,7 +35,7 @@ class AModelsOutputTokensTakeTheirOwnRate(WeekMeters):
         self.seat(18, M)     # no counts kept, all other
         answer = self.answer(TABLES)
         self.assertEqual(answer["week_meters"]["acme"]["Max"], {
-            "points": 20, "tokens": {"anvil-1": {"output": M, "other": 10 * M}},
+            "points": 20, "counted": 1, "tokens": {"anvil-1": {"output": M, "other": 10 * M}},
             "rates": {"anvil-1": {"output": 10, "other": 1}}})
         self.assertEqual(answer["runs"]["usage"], {
             "executor": {"points": {"acme": {"Max": 10}}, "unrated": 0},
@@ -50,7 +50,8 @@ class AModelsOutputTokensTakeTheirOwnRate(WeekMeters):
         self.read(0, 21)
         # (3 * 9 + 6 * 12) / (3 ** 2 + 6 ** 2) = 2.2 points a million
         self.assertEqual(self.week_meters(TABLES)["acme"]["Max"], {
-            "points": 21, "tokens": {"anvil-1": {"output": 3 * M, "other": 6 * M}},
+            "points": 21, "counted": 0.942857,
+            "tokens": {"anvil-1": {"output": 3 * M, "other": 6 * M}},
             "rates": {"anvil-1": {"output": 2.2, "other": 2.2}}})
 
     def test_one_model_with_no_output_makes_the_whole_plan_use_daily_totals(self):
