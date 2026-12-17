@@ -1227,9 +1227,8 @@ def _visible_queued(captured, evidence):
 
 
 def _confirmed_question_ids(session, answer):
-    """(question_ids, complete) for a fresh question card, or ([], False).
+    """Return ids to record and ids whose prior delivery would cover the whole card.
 
-    `complete` is True only when every visible UI or chat question has an id in `question_ids`.
     Confirm live queued controls on the decided seat's launch pane without holding a seat lock
     over tmux, requiring identical pending ids before and after the capture.
     """
@@ -1239,12 +1238,13 @@ def _confirmed_question_ids(session, answer):
         notice = last(session)
         by_key = notice.get("question_ids") if isinstance((notice or {}).get("question_ids"), dict) else {}
         all_ids = [by_key.get(question_key(q)) for q in questions(notice)] if notice else []
-        return ids, bool(ids and all_ids and all(isinstance(q, str) and q for q in all_ids)
-                         and set(all_ids) <= set(ids))
+        complete = (all_ids and all(isinstance(q, str) and q for q in all_ids)
+                    and set(all_ids) <= set(ids))
+        return ids, ids if complete else []
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
     if (source != "screen" or answer.get("question_rule") != QUEUED_RULE
             or not seat_harness or not isinstance(decided_seat, dict)):
-        return [], False
+        return [], []
     from . import orch, watch
     pending = lambda: list(dict.fromkeys(
         qid for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
@@ -1253,15 +1253,18 @@ def _confirmed_question_ids(session, answer):
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not (captured or "").strip():
-        return [], False
+        return [], []
     try:
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
-        return [], False
+        return [], []
     if (state, rule) != ("asking", QUEUED_RULE) or pending() != before:
-        return [], False
+        return [], []
     visible = _visible_queued(captured, evidence)
-    return before, visible is not None and visible <= len(before)
+    if not visible or visible > len(before):
+        return [], []
+    # A smaller queue could be any subset, so only prior delivery of all ids covers it.
+    return (before if visible == len(before) else []), before
 
 
 def _send_card(session, kind, card, answer, completion=None):
@@ -1275,11 +1278,11 @@ def _send_card(session, kind, card, answer, completion=None):
     payload = card_payload(kind, session)
     key = _card_key(card["episode"])
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    question_ids, complete = (_confirmed_question_ids(session, answer)
-                              if kind == "needs" and _read_event(key) is None else ([], False))
+    question_ids, candidates = (_confirmed_question_ids(session, answer)
+                                if kind == "needs" and _read_event(key) is None else ([], []))
     delivered = card.get("delivered_question_ids")
-    if (complete and question_ids and isinstance(delivered, list)
-            and set(question_ids) <= {qid for qid in delivered if isinstance(qid, str) and qid}):
+    if (candidates and isinstance(delivered, list)
+            and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}):
         return 0
     with outbox_lock():
         event = _read_event(key)
