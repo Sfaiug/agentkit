@@ -319,8 +319,8 @@ def join_line():
         branch = gitcall.git(config.REPO, "symbolic-ref", "-q", "--short",
                              "refs/remotes/origin/HEAD",
                              check=False).removeprefix("origin/") or "HEAD"
-        url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/{branch}/"
-               "tools/join.sh")
+        url = (f"https://raw.githubusercontent.com/{gitcall.owner_name(origin)}/"
+               f"{urllib.parse.quote(branch)}/tools/join.sh")
         proto = ""
     # Capture before piping inside /bin/sh -c so a failed download exits non-zero without running
     # sudo bash, while the outer command pastes cleanly into bash, zsh and fish.

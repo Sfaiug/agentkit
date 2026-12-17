@@ -64,9 +64,14 @@ def git(*args):
                           text=True).stdout.strip()
 
 
-def raw(branch, origin=None):
-    """The URL of tools/join.sh on `branch` of `origin` (default: this checkout's origin)."""
-    origin = (git("remote", "get-url", "origin") if origin is None else origin).strip()
+def default_branch_path():
+    branch = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    return urllib.parse.quote(branch.removeprefix("origin/") or "HEAD")
+
+
+def raw(branch, origin):
+    """The URL of tools/join.sh on the encoded branch path of `origin`."""
+    origin = origin.strip()
     if scheme := re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", origin):
         authority, _, path = re.split(r"[?#]", origin[scheme.end():], maxsplit=1)[0].partition("/")
         hostport = authority.rpartition("@")[2]
@@ -141,7 +146,9 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         """The line the open field shows as copied off the screen, its URL and its key."""
         self.term.keys("Enter")
         self.term.wait(lambda screen: LINE.search(self.term.screen(copied=True)))
-        return LINE.search(self.term.screen(copied=True)).groups()
+        line, word, key = LINE.search(self.term.screen(copied=True)).groups()
+        url, = shlex.split(word)
+        return line, url, key
 
     def private_half(self, key):
         """The file of the Home's secrets whose public half is `key`."""
@@ -166,8 +173,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
     def test_the_open_field_shows_the_line_with_origin_and_a_key_ak_keeps(self):
         _, url, key = self.opened()
         origin = git("remote", "get-url", "origin")
-        branch = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
-        self.assertEqual(url, expected_join_url(origin, branch.removeprefix("origin/") or "HEAD"))
+        self.assertEqual(url, expected_join_url(origin, default_branch_path()))
         self.assertIn("the address it prints", " ".join(self.term.screen().split()))
         self.assertRegex(key, r"^ssh-ed25519 \S+")
         self.assertEqual(self.private_half(key).stat().st_mode & 0o777, 0o600)
@@ -191,13 +197,15 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         self.leave()
 
     def test_pasted_into_bash_the_line_fetches_a_forks_branch_whatever_it_is_named(self):
-        branch = "release;next"
+        branch = "release;next/{2.0}#123%23"
         self.home.fake("git", FORK.format(
             origin=shlex.quote(FORK_ORIGIN),
             branch=shlex.quote(f"origin/{branch}"),
             git=shlex.quote(shutil.which("git", path=os.pathsep.join(SYSTEM))),
         ))
-        line, pasted = self.opened()[0], self.home.root / "pasted"
+        line, url, _ = self.opened()
+        self.assertEqual(url, raw("release%3Bnext/%7B2.0%7D%23123%2523", FORK_ORIGIN))
+        pasted = self.home.root / "pasted"
         pasted.mkdir()
         asked = pasted / "asked"
         for name, script in PASTED.items():
@@ -205,8 +213,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             (pasted / name).chmod(0o755)
         done = subprocess.run([shutil.which("bash"), "-c", line], env={"PATH": str(pasted)},
                               capture_output=True, text=True, timeout=30)
-        self.assertEqual(asked.read_text().splitlines(), ["-fsSL", raw(branch, FORK_ORIGIN)],
-                         line + "\n" + done.stderr)
+        self.assertEqual(asked.read_text().splitlines(), ["-fsSL", url], line + "\n" + done.stderr)
         self.leave()
 
     def test_pasted_line_fails_without_running_sudo_when_download_fails(self):
@@ -313,7 +320,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             f'case " $* " in *" remote get-url origin "*) cat {shlex.quote(str(origin_file))}; exit;; esac\n'
             f'exec {shlex.quote(shutil.which("git", path=os.pathsep.join(SYSTEM)))} "$@"\n'
         ))
-        branch = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/") or "HEAD"
+        branch = default_branch_path()
         cases = [
             ("https://agorsy.com/agentkit.git", "https://agorsy.com/join", True),
             ("https://mirror.example//agentkit.git", "https://mirror.example/join", True),
