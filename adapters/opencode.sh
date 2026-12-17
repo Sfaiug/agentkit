@@ -737,12 +737,18 @@ except (ValueError, RecursionError):
   }
   # If detail also fails, keep the usage refusal so a detail 401 cannot retry the pair.
   JS="(async () => { \
-    const host = location.host, result = {ok: true, host}; \
+    const page = location.protocol && location.protocol !== 'https:' ? location.protocol + '//' + location.host : location.host; \
+    const result = {ok: true, host: page}; \
     let refusal; \
     try { \
       for (const stage of ['usage', 'detail']) { \
         const r = await fetch('/api/v1/tokenPlan/' + stage, {credentials: 'include'}); \
-        if (stage === 'usage' && host === '$HOST' && r.status === 403) { \
+        const u = r.url ? new URL(r.url) : null; \
+        const from = u ? (u.protocol === 'https:' ? u.host : u.protocol + '//' + u.host) : page; \
+        const host = page !== '$HOST' ? page : from; \
+        if (host !== '$HOST') \
+          return JSON.stringify({ok: false, stage, http: r.status, host}); \
+        if (stage === 'usage' && r.status === 403) { \
           await r.arrayBuffer(); \
           refusal = {ok: false, stage, http: r.status, host}; \
           continue; \
@@ -757,7 +763,7 @@ except (ValueError, RecursionError):
         result[stage] = body; \
       } \
       return JSON.stringify(result); \
-    } catch { return JSON.stringify({ok: false, stage: 'fetch', host}); } \
+    } catch { return JSON.stringify({ok: false, stage: 'fetch', host: page}); } \
   })()"
   fetch_payload() {  # [by]: one fetch round in the remembered tab, as JSON or empty
     payload=$(bridge_eval "$JS" "${1:-}" | response_json bridge) || payload=""
@@ -804,16 +810,15 @@ except (ValueError, RecursionError):
       done
       [ "$SECONDS" -lt 20 ] && { fetch_payload 20; renewed=1; }
     fi
-    if [ -n "$payload" ] && printf '%s' "$payload" | jq -e '.ok == true' >/dev/null 2>&1; then
+    if [ -n "$payload" ] && printf '%s' "$payload" | jq -e --arg host "$HOST" '.ok == true and .host == $host' >/dev/null 2>&1; then
       tokenplan "$payload"
       note "browser session answered no usage items"
     elif [ -z "$payload" ]; then
       note "browser bridge unreachable"
     else
-      host=$(printf '%s' "$payload" | jq -r '.host // empty' 2>/dev/null || true)
       http=$(printf '%s' "$payload" | jq -r '.http // empty' 2>/dev/null || true)
       stage=$(printf '%s' "$payload" | jq -r '.stage // empty' 2>/dev/null || true)
-      if [ "$host" != "$HOST" ]; then
+      if ! printf '%s' "$payload" | jq -e --arg host "$HOST" '.host == $host' >/dev/null 2>&1; then
         bridge_eval "location.href='$CONSOLE'" 20 >/dev/null 2>&1 || true
         note "browser has no Xiaomi login"; login_missing=1
       elif [ "$http" = 401 ] && [ "$renewed" = 0 ]; then
