@@ -156,6 +156,9 @@ class HeavySuiteTurns(unittest.TestCase):
 
         def limited(path, *args, **kwargs):
             if path == gate.gate_lock(ACME, 2):
+                # Older suites can try the slot without taking the cost lock.
+                with open_path(free, "a") as check, self.assertRaises(BlockingIOError):
+                    fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 raise OSError(errno.EMFILE, "open limit reached")
             return open_path(path, *args, **kwargs)
 

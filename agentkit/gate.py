@@ -694,17 +694,6 @@ def gate_lock(repo, slot):
     return config.RUNS / f".heavy-{slot}.lock"
 
 
-def take_slot(slots):
-    """The first of the open slot files this call locks, or None while a gate holds each."""
-    for slot in slots:
-        try:
-            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            continue
-        return slot
-    return None
-
-
 def _heavy_max_existing():
     """Highest heavy-slot index with a lock file on disk, or -1 when none do.
 
@@ -1466,31 +1455,43 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 total = max(1, _heavy_max_existing() + 1, len(slots))
                 while len(slots) < total:
                     slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
-                held, others = 0, []
-                for fh in slots:
-                    if fh in mine:
-                        held += 1     # this suite's own turn: its own lock would take it again
-                    elif take_slot([fh]) is None:
-                        held += 1
-                        others.append(_held_cost(fh.name))
-                    else:
-                        # _place_costs keeps other suites from taking turns while we grow the pool.
+
+                # Older suites do not take _place_costs, so keep probes locked through admission.
+                probes = set()
+                def probe(fh):
+                    if fh not in probes:
+                        try:
+                            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return False
+                        probes.add(fh)
+                    return True
+
+                try:
+                    others = []
+                    for fh in slots:
+                        if fh not in mine and not probe(fh):
+                            others.append(_held_cost(fh.name))
+                    held = len(slots) - len(probes)
+                    new_limit = pinned if pinned is not None else derived_heavy_limit(
+                        readings, held - idle, *cost, unit=pieces, others=others)
+                    while len(slots) < new_limit:
+                        slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
+                    candidates = []
+                    if held < new_limit:
+                        wanted = new_limit - held if pieces else 1
+                        for fh in slots[:new_limit]:
+                            if fh not in mine and probe(fh):
+                                candidates.append(fh)
+                            if len(candidates) == wanted:
+                                break
+                    for fh in candidates:
+                        _say_cost(fh, cost)
+                    probes.difference_update(candidates)
+                    return candidates, new_limit, held
+                finally:
+                    for fh in probes:
                         fcntl.flock(fh, fcntl.LOCK_UN)
-                new_limit = pinned if pinned is not None else derived_heavy_limit(
-                    readings, held - idle, *cost, unit=pieces, others=others)
-                while len(slots) < new_limit:
-                    slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
-                candidates = []
-                if held < new_limit:
-                    wanted = new_limit - held if pieces else 1
-                    for fh in slots[:new_limit]:
-                        if fh not in mine and take_slot([fh]) is not None:
-                            candidates.append(fh)
-                        if len(candidates) == wanted:
-                            break
-                for fh in candidates:
-                    _say_cost(fh, cost)
-                return candidates, new_limit, held
         place = me_since
         slot, limit, held = admit()
         if not limit:
