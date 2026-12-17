@@ -38,10 +38,12 @@ CHECK_LIMIT = 600    # an unfinished check proves nothing
 EYE = "your eye"
 DEFERRED = " · deferred"
 STAMP = "%Y-%m-%d %H:%M"
+WHEN = r"\d{4}-\d\d-\d\d \d\d:\d\d"
+LINK_WRITTEN = re.compile(rf"(?:^|\s+)· written {WHEN}\Z")
 COMMIT = r"[0-9a-f]{7,40}"
 LINE = re.compile(r"^- \[(?P<mark>[ x])\] (?P<what>.+?) · (?:check: `(?P<check>[^`]+)`|"
                   + EYE + r") · (?P<project>.+?)(?P<deferred>" + re.escape(DEFERRED) + r")? · written "
-                  r"(?P<when>\d{4}-\d\d-\d\d \d\d:\d\d)"
+                  rf"(?P<when>{WHEN})"
                   rf"(?: on (?P<base>{COMMIT}))?(?: · done (?P<done>.+))?$")
 
 
@@ -496,6 +498,13 @@ def link(found):
     """The words a run names the parsed line it serves by (`plan_line`): its outcome and when
     it was written, which `ak plan check` keeps when it replaces the check."""
     return f"{found['what']} · written {found['when']}"
+
+
+def link_outcome(plan_line):
+    """The one-sentence outcome from a run's `plan_line`, without its written timestamp."""
+    if not isinstance(plan_line, str):
+        return ""
+    return LINK_WRITTEN.sub("", plan_line.rstrip()).strip()
 
 
 def _matching_lines(name, checks, repo):
