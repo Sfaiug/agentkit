@@ -5,10 +5,20 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, current_roles
+from agentkit import audit, config, current_roles
 
 
 class CurrentSessionBatch(Sandbox):
+    def test_legacy_seat_inherits_model_effort_even_with_an_unreadable_audit(self):
+        record = {"orchestrator": "opus", "workers": ["opus"]}
+        config.session_path("weekly").write_text("{")
+        for name, contents in ((audit.NAME, "{"), ("weekly", '{"renamed": "weekly"}')):
+            config.session_path(audit.NAME).write_text(contents)
+            selected = config.session_selections(self.cfg, {"healthy": record, name: record})
+            self.assertEqual(selected["healthy"], {**record, "efforts": {"opus": {"effort": "xhigh"}}})
+            self.assertEqual(selected[name], record)
+            self.assertNotIn("efforts", record)
+
     def test_only_checked_records_are_read_and_only_bad_records_are_refused(self):
         self.cfg["models"]["Unreadable"] = {**self.cfg["models"]["opus"], "label": "Unreadable"}
         original = {"orchestrator": "Unreadable", "workers": ["opus"]}
