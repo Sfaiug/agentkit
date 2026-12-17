@@ -49,21 +49,20 @@ def supervise(command, deadline, env):
 
     shell = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL, env=env)
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
-    timed_out = False
     while True:
         try:
             pid, status_code = os.waitpid(shell.pid if shell.returncode is None else -1, WAIT_FLAGS)
         except ChildProcessError:
             if shell.returncode is None:
                 raise
-            return {"returncode": shell.returncode, "timed_out": timed_out}
+            # A writer can exit past the deadline before we get scheduled to stop it.
+            return {"returncode": shell.returncode, "timed_out": time.monotonic() >= deadline}
         if pid:
             if shell.returncode is None:
                 shell.returncode = os.waitstatus_to_exitcode(status_code)
             continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            timed_out = True
             # Killing a parent can expose another generation of adopted children.
             stop_children()
             remaining = .05

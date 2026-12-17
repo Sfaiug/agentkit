@@ -64,10 +64,11 @@ class CleanupReaping(unittest.TestCase):
         self.report, write = os.pipe()
         self.addCleanup(os.close, self.report)
         self.log = self.root / "log"
+        self.deadline = time.monotonic() + budget
         with os.fdopen(write, "wb"), self.log.open("wb") as log:
             self.proc = subprocess.Popen(
                 [sys.executable, RUNNER, command.replace("@fd", str(write)),
-                 str(time.monotonic() + budget), str(write)],
+                 str(self.deadline), str(write)],
                 cwd=self.root, pass_fds=(write,), preexec_fn=inherited_signals,
                 stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
                 env={"LANG": "C"})
@@ -109,6 +110,19 @@ class CleanupReaping(unittest.TestCase):
         self.result(0, timed_out=True)
         self.assertRaises(ProcessLookupError, os.kill, pid, 0)
         self.assertFalse((self.root / "finished").exists())
+
+    def test_writer_exits_after_deadline_before_supervisor_resumes(self):
+        pid = self.writer(0, 2)
+        self.proc.send_signal(signal.SIGSTOP)
+        self.assertTrue(os.WIFSTOPPED(os.waitpid(self.proc.pid, os.WUNTRACED)[1]))
+        with os.fdopen(os.pidfd_open(pid), "rb") as writer:
+            remaining = max(0, self.deadline - time.monotonic())
+            self.assertFalse(select.select([writer], [], [], remaining)[0])
+            os.write(self.release, b"go\n")
+            self.assertTrue(select.select([writer], [], [], 10)[0])
+        self.proc.send_signal(signal.SIGCONT)
+        self.result(0, timed_out=True)
+        self.assertRaises(ProcessLookupError, os.kill, pid, 0)
 
     def test_shell_itself_times_out(self):
         self.start("bash -c 'echo $$ $PPID > ready; read line < release' & wait", 2)
