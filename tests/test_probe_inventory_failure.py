@@ -1,0 +1,211 @@
+"""Probes and reviewer sandboxes start only after a complete checkout inventory and branch read."""
+
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_fix_run_regression as regression
+from agentkit import config, gitcall, handback, prompts, record, roundloop, run
+
+DIAGNOSTIC = "fatal: index file corrupt"
+NON_ENGLISH_WARN = "Warnung: Verzeichnis 'drafts/' konnte nicht geoeffnet werden\n"
+DESTRUCTIVE = {"reset", "checkout", "clean"}
+FAILURES = {
+    "tracked": (lambda cmd: "--no-renames" in cmd, (128, "", DIAGNOSTIC)),
+    "untracked": (lambda cmd: "--others" in cmd, (128, "", DIAGNOSTIC)),
+    "branch": (lambda cmd: "symbolic-ref" in cmd, (128, "", DIAGNOSTIC)),
+    "partial": (lambda cmd: "--others" in cmd, (0, "", NON_ENGLISH_WARN)),
+}
+
+
+def git_subcommand(cmd):
+    index = 1
+    while index < len(cmd) and cmd[index].startswith("-"):
+        index += 2 if cmd[index] in ("-C", "-c") else 1
+    return cmd[index] if index < len(cmd) else ""
+
+
+class ProbeInventoryFailure(unittest.TestCase):
+    setUp = regression.RegressionFailsBefore.setUp
+    commit = regression.RegressionFailsBefore.commit
+    loop = regression.RegressionFailsBefore.loop
+
+    def fail_once(self, kind):
+        match, result = FAILURES[kind]
+        real, failed, seen = gitcall.tool_run, [], []
+
+        def tool_run(cmd, *args, **kwargs):
+            seen.append(git_subcommand(cmd))
+            if not failed and match(cmd):
+                failed.append(cmd)
+                return result
+            return real(cmd, *args, **kwargs)
+        return patch.object(gitcall, "tool_run", tool_run), seen
+
+    def prepare_work(self, *, dirty_tracked=False):
+        (self.wt / "work.txt").write_text("draft work\n")
+        if dirty_tracked:
+            (self.wt / "keep.txt").write_text("local edit\n")
+        head = run.git(self.wt, "rev-parse", "HEAD")
+        lp = self.loop()
+        lp.state["review"] = {"verdict": "PASS", "done_when": True, "head_sha": head}
+        record.save_state(self.directory, lp.state)
+        return lp, head
+
+    def assert_preserved(self, head, branch="ak/fix-api", *, dirty_tracked=False):
+        self.assertEqual(run.git(self.wt, "rev-parse", "--verify", "HEAD^{commit}"), head)
+        if branch:
+            self.assertEqual(run.git(self.wt, "symbolic-ref", "--short", "HEAD"), branch)
+        else:
+            self.assertEqual(gitcall.git_out(self.wt, "symbolic-ref", "--quiet", "HEAD")[0], 1)
+        self.assertEqual((self.wt / "work.txt").read_text(), "draft work\n")
+        self.assertEqual((self.wt / "keep.txt").read_text(), "local edit\n" if dirty_tracked else "base\n")
+
+    def test_proof_on_refuses_incomplete_inventory_and_retries_cleanly(self):
+        for kind in FAILURES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                lp, head = self.prepare_work(dirty_tracked=True)
+                log = self.directory / f"proof-{kind}.log"
+                injected, seen = self.fail_once(kind)
+                with injected, self.assertRaises(config.Error):
+                    prompts.proof_on(lp, "true", log, self.base)
+                self.assertFalse(DESTRUCTIVE & set(seen), seen)
+                self.assertFalse(log.exists())
+                self.assertNotIn("probe_checkout", record.read_state(self.directory))
+                self.assert_preserved(head, dirty_tracked=True)
+
+                proof = prompts.proof_on(lp, "true", log, self.base)
+                self.assertEqual(proof["returncode"], 0)
+                self.assert_preserved(head)
+
+    def test_target_fails_refuses_incomplete_inventory_and_retries_cleanly(self):
+        for kind in FAILURES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                lp, head = self.prepare_work()
+                injected, seen = self.fail_once(kind)
+                with injected, patch.object(handback, "start_followups") as repair:
+                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
+                self.assertFalse(DESTRUCTIVE & set(seen), seen)
+                self.assertFalse((self.directory / "target-probe.log").exists())
+                self.assertNotIn("probe_checkout", record.read_state(self.directory))
+                repair.assert_not_called()
+                self.assert_preserved(head)
+
+                with patch.object(handback, "start_followups", return_value=None):
+                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
+                self.assert_preserved(head)
+
+    def test_reviewer_changes_refuses_incomplete_inventory_before_turn_and_retries(self):
+        for kind in FAILURES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                _, head = self.prepare_work(dirty_tracked=True)
+                out = self.directory / "round-1" / "reviewer"
+                out.mkdir(parents=True, exist_ok=True)
+                ran = []
+                injected, seen = self.fail_once(kind)
+                with injected, self.assertRaises(config.Error):
+                    with gitcall.reviewer_changes(self.wt, out, self.logs.append):
+                        ran.append("turn")
+                        (self.wt / "reviewer.txt").write_text("edit\n")
+                self.assertEqual(ran, [])
+                self.assertFalse(DESTRUCTIVE & set(seen), seen)
+                self.assertFalse((out.parent / "reviewer-changes.patch").exists())
+                self.assert_preserved(head, dirty_tracked=True)
+
+                with gitcall.reviewer_changes(self.wt, out, self.logs.append):
+                    (self.wt / "reviewer.txt").write_text("edit\n")
+                    run.git(self.wt, "checkout", "--quiet", "--detach", head)
+                self.assertFalse((self.wt / "reviewer.txt").exists())
+                self.assertEqual(run.git(self.wt, "symbolic-ref", "HEAD"), "refs/heads/ak/fix-api")
+                self.assert_preserved(head, dirty_tracked=True)
+
+    def test_unreadable_directory_blocks_probe_until_readable(self):
+        lp, head = self.prepare_work()
+        locked = self.wt / "locked"
+        locked.mkdir()
+        (locked / "secret.txt").write_text("private draft\n")
+        locked.chmod(0o000)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
+        log = self.directory / "locked.log"
+        with self.assertRaises(config.Error):
+            prompts.proof_on(lp, "true", log, self.base)
+        self.assertFalse(log.exists())
+        self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
+        self.assertFalse((self.directory / "target-probe.log").exists())
+
+        locked.chmod(0o700)
+        self.assertEqual(prompts.proof_on(lp, "true", log, self.base)["returncode"], 0)
+        self.assertEqual((locked / "secret.txt").read_text(), "private draft\n")
+        self.assert_preserved(head)
+
+    def test_detached_checkout_and_path_named_head_succeed_across_entries(self):
+        for mode in ("detached", "path-head"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                lp, head = self.prepare_work()
+                branch = "ak/fix-api"
+                if mode == "detached":
+                    run.git(self.wt, "checkout", "--quiet", "--detach", head)
+                    branch = ""
+                else:
+                    (self.wt / "HEAD").write_text("not a ref\n")
+
+                self.assertEqual(prompts.proof_on(lp, "true", self.directory / "ok.log", self.base)["returncode"], 0)
+                with patch.object(handback, "start_followups", return_value=None):
+                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
+                out = self.directory / "round-1" / "reviewer"
+                out.mkdir(parents=True, exist_ok=True)
+                with gitcall.reviewer_changes(self.wt, out, self.logs.append):
+                    (self.wt / "reviewer.txt").write_text("edit\n")
+                self.assertFalse((self.wt / "reviewer.txt").exists())
+                if mode == "path-head":
+                    self.assertEqual((self.wt / "HEAD").read_text(), "not a ref\n")
+                self.assert_preserved(head, branch=branch)
+
+    def test_scratch_and_unchecked_observations_stay_unchanged(self):
+        plain = self.root / "scratch"
+        plain.mkdir()
+        lp = self.loop()
+        lp.scratch, lp.wt = True, plain
+        self.assertEqual(prompts.proof_on(lp, "true", self.directory / "scratch.log")["returncode"], 0)
+        with self.fail_once("untracked")[0]:
+            self.assertEqual(gitcall.dirty_paths(self.wt), [])
+
+    def test_ordinary_success_keeps_present_entry_read_count(self):
+        real, seen = gitcall.tool_run, []
+
+        def record_git(cmd, *args, **kwargs):
+            seen.append(git_subcommand(cmd))
+            return real(cmd, *args, **kwargs)
+
+        lp, _ = self.prepare_work()
+        with patch.object(gitcall, "tool_run", record_git):
+            prompts.proof_on(lp, "true", self.directory / "count.log", self.base)
+        self.assertEqual(seen[:seen.index("reset")], ["rev-parse", "symbolic-ref", "diff", "ls-files"])
+
+        seen.clear()
+        with patch.object(gitcall, "tool_run", record_git), \
+                patch.object(handback, "start_followups", return_value=None):
+            self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
+        self.assertEqual(seen[:seen.index("checkout")],
+                         ["rev-parse", "rev-parse", "symbolic-ref", "diff", "ls-files", "diff"])
+
+        seen.clear()
+        out = self.directory / "round-1" / "reviewer"
+        out.mkdir(parents=True, exist_ok=True)
+        with patch.object(gitcall, "tool_run", record_git):
+            with gitcall.reviewer_changes(self.wt, out, self.logs.append):
+                entry = list(seen)
+        self.assertEqual(entry[:entry.index("write-tree")],
+                         ["rev-parse", "symbolic-ref", "diff", "ls-files"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
