@@ -1615,6 +1615,10 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     names = {m["name"] for m in fresh}
     stamps = _meter_asked(cached)
     probed = {name: at for name, at in stamps.items() if name not in names}
+    # This turn clears the failed probe below. Only its own meters become current again.
+    if _windows_hidden(cached):
+        for meter in old:
+            meter["retained"] = True
     merged = [new.get(_key(m)) or ({"asked_at": stamps[m["name"]], **m}
                                    if m["name"] in names and m["name"] in stamps else m)
               for m in old]
@@ -1961,6 +1965,11 @@ def readable(prov, now):
     return [m for m in legible(prov, now) if m.get("window_secs") != SESSION_SECS]
 
 
+def _windows_hidden(row):
+    return bool(row.get("probe_error") or row.get("probe_failed_at") is not None
+                or row.get("logged_in") is False)
+
+
 def display_reading(record, now=None):
     """The human view of one account's reading at `now`, without mutating `record`.
 
@@ -1972,10 +1981,7 @@ def display_reading(record, now=None):
     """
     now = time.time() if now is None else now
     out = dict(_record(record))
-    failed = (bool(out.get("probe_error"))
-              or out.get("probe_failed_at") is not None
-              or out.get("logged_in") is False)
-    meters = ([] if failed
+    meters = ([] if _windows_hidden(out)
               else [dict(m) for m in legible(out, now) if not m.get("retained")])
     out["meters"] = meters
     out["pace"] = max((m["pace"] for m in meters if m.get("pace") is not None), default=None)
