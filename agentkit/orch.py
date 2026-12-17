@@ -4612,14 +4612,16 @@ def in_flight(name, repo, stands=None, sample=None):
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
-    rows, ended, suite = [], [], os.path.join(config.TMP, "smoke-")
+    rows, ended = [], []
+    # the sandbox as named and as resolved now: a launch saves either
+    suite = tuple(os.path.join(tmp, "smoke-") for tmp in (config.TMP, os.path.realpath(config.TMP)))
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory) or {}
         if not transitions.going(state):
             rounds = state.get("round_summaries")
             # saved values alone, never what a path the record names is now: the project its
             # launch settled, so a worktree since reused for another project keeps its runs
-            # where they ran, and a suite's stamp or sandbox (`menu.smoke_run`) as written
+            # where they ran, and a suite's stamp or sandbox (`menu.smoke_run`) as saved
             if (state.get("project") == str(repo) and not state.get("notify_sink")
                     and not any(str(state.get(key)).startswith(suite) for key in ("task", "repo"))
                     and isinstance(rounds, list)

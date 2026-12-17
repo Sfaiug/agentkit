@@ -50,7 +50,11 @@ class ProjectSample(InFlightByRepo):
         self.assertIn(orch.checkout_of(spare), (self.acme, alias))  # bramble's worktree, now acme's
         self.ended("bramble", 1000, 5, repo=str(spare), project=str(self.bramble))
         self.ended("alias", 1000, 7, project=str(alias))
-        self.ended("smoke", 1000, 99, task=str(config.TMP / "smoke-1" / "task.md"))
+        volume = self.root / "volume"         # tmp a link to it, a launch saving either name
+        config.TMP.rename(volume)
+        config.TMP.symlink_to(volume)
+        for n, tmp in enumerate((config.TMP, volume)):
+            self.ended(f"smoke{n}", 1000, 99, task=str(tmp / "smoke-1" / "task.md"))
         for name, fields in LEFT_OUT.items():
             self.ended(name, 1000, 99, **fields)
         self.assertEqual(self.project("acme"),
