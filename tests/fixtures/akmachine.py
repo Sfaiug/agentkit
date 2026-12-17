@@ -98,20 +98,15 @@ elif words[0] == "run":
             value = words.pop(0)
         if flag in ("-v", "--volume"):
             parts = value.split(":")
-            if len(parts) == 1:
-                if not parts[0].startswith("/"):
-                    sys.exit(125)
-                inside = posixpath.normpath(parts[0])
-                if inside == "/" or inside in links or inside in volumes:
-                    sys.exit(125)
-                volumes.add(inside)
-            elif len(parts) in (2, 3) and parts[0] and parts[1].startswith("/"):
-                inside = posixpath.normpath(parts[1])
-                if inside == "/" or (len(parts) == 3 and not parts[2]) or inside in links or inside in volumes:
-                    sys.exit(125)
-                links[inside] = parts[0]
-            else:
+            target = parts[0] if len(parts) == 1 else parts[1]
+            inside = posixpath.normpath(target) if target.startswith("/") else "/"
+            bad_bind = len(parts) > 1 and (len(parts) > 3 or not parts[0] or (len(parts) == 3 and not parts[2]))
+            if bad_bind or inside == "/" or inside in links or inside in volumes:
                 sys.exit(125)
+            if len(parts) == 1:
+                volumes.add(inside)
+            else:
+                links[inside] = parts[0]
         else:
             flags[flag] = value
     if len(words) < 3 or "--name" not in flags or "--memory" not in flags:
@@ -140,22 +135,28 @@ elif words[0] == "run":
         point.mkdir(parents=True, exist_ok=True)
     for path in made:
         path.chmod(0o555)
-    binds = []
+    bind_pairs, anon_dirs = [], {}
     for inside, outside in sorted(links.items()):
         if inside[1:] in ("in", "out", "mirror", "harness"):
             (root / inside[1:]).symlink_to(outside)
         else:
-            binds += ["--bind", outside, inside]
-    for inside in sorted(volumes):
-        vol = root / inside.lstrip("/")
+            bind_pairs.append((inside, outside))
+    for idx, inside in enumerate(sorted(volumes)):
+        if inside == "/home/ak":
+            continue
+        vol = root / "volumes" / str(idx)
         vol.mkdir(parents=True, exist_ok=True)
-        if (inside != "/home/ak" and not inside.startswith("/home/ak/")
-                and inside[1:] not in ("in", "out", "mirror", "harness")):
-            binds += ["--bind", str(vol), inside]
+        anon_dirs[inside] = str(vol)
+        if inside.split("/")[1] not in ("in", "out", "mirror", "harness") and not inside.startswith("/home/ak/"):
+            bind_pairs.append((inside, str(vol)))
+    binds = [arg for inside, outside in sorted(bind_pairs) for arg in ("--bind", outside, inside)]
     (containers / flags["--name"]).write_text(f"{int(flags['--memory'][:-1]) * 1048576}\n")
+    text = (root / script[1:]).read_text()
+    for inside, vol in sorted(anon_dirs.items(), key=lambda kv: -len(kv[0])):
+        text = re.sub(rf"(?<![\w.-]){re.escape(inside)}(?=/|(?![\w.-]))", lambda _, v=vol: v, text)
     text = re.sub(
         r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup|proc/sys|proc/vmstat)\b",
-        f"{root}/\\1", (root / script[1:]).read_text())
+        f"{root}/\\1", text)
     bwrap = ["bwrap", "--dev-bind", "/", "/", *binds, "--"] if binds else []
     # A shell that exits at once leaves the command to a subshell of its own, which says on a pipe
     # its pid, then the command's exit.

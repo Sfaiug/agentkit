@@ -6,14 +6,8 @@ Black-box through agentkit.helper and tools/helper/{linux,mac,piece,turn}.sh on
 tests/fixtures/akmachine.py, spying on the actual docker argv emitted.
 """
 
-import io
-import json
-import os
+import io, json, os, subprocess, sys, tarfile, unittest
 from pathlib import Path
-import subprocess
-import sys
-import tarfile
-import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,34 +23,32 @@ with open({log!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 os.execv({real!r}, sys.argv)
 """
+BOOL_FLAGS = frozenset({"--rm", "--init", "--privileged", "--read-only", "--oom-kill-disable",
+                        "-i", "--interactive", "-t", "--tty", "-d", "--detach"})
+SECURITY_OPTS = ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]
 
 
 def parse_docker_run(argv):
     """Parse an emitted `docker run` argv into (bools, values, volumes, image, cmd)."""
     assert argv[:1] == ["run"], argv
-    bools, values, volumes = set(), {}, []
+    bools, values, volumes = {}, {}, []
     it = iter(argv[1:])
-    image, cmd = None, []
     for token in it:
         if token == "--":
-            image, cmd = next(it), list(it)
-            break
+            return bools, values, volumes, next(it), list(it)
         if not token.startswith("-") or token == "-":
-            image, cmd = token, list(it)
-            break
+            return bools, values, volumes, token, list(it)
         flag, eq, val = token.partition("=")
-        if flag in ("--rm", "--init"):
+        if flag in BOOL_FLAGS:
             assert not eq or val in ("true", "false"), token
-            if not eq or val == "true":
-                bools.add(flag)
+            bools[flag] = (val == "true") if eq else True
             continue
-        if not eq:
-            val = next(it)
+        val = val if eq else next(it)
         if flag in ("-v", "--volume"):
             volumes.append(val)
         else:
             values.setdefault(flag, []).append(val)
-    return bools, values, volumes, image, cmd
+    raise AssertionError(f"missing image in {argv!r}")
 
 
 class DeliverySuiteVolume(unittest.TestCase):
@@ -117,25 +109,17 @@ class DeliverySuiteVolume(unittest.TestCase):
         expected_names = [f"ak-{away.key}-1-2", f"ak-{away.key}-2-2", f"ak-{away.key}-1-2"]
         for argv, name in zip(runs, expected_names):
             bools, values, volumes, image, container_cmd = parse_docker_run(argv)
-            self.assertEqual(bools, {"--rm", "--init"})
-            self.assertEqual(values["--name"], [name])
-            self.assertEqual(values["--network"], ["none"])
-            self.assertEqual(values["--cpus"], [str(away.cpus)])
-            self.assertEqual(values["--memory"], [f"{away.memory_mb}m"])
-            self.assertEqual(values["--memory-swap"], [f"{away.memory_mb}m"])
-            self.assertEqual(values["--security-opt"],
-                             ["seccomp=unconfined", "apparmor=unconfined",
-                              "systempaths=unconfined"])
-            self.assertNotIn("--user", values)
+            self.assertEqual(bools, {"--rm": True, "--init": True})
+            self.assertEqual(values, {
+                "--name": [name], "--network": ["none"], "--cpus": [str(away.cpus)],
+                "--memory": [f"{away.memory_mb}m"], "--memory-swap": [f"{away.memory_mb}m"],
+                "--security-opt": SECURITY_OPTS,
+            })
             self.assertEqual(image, away.image)
             self.assertEqual(container_cmd[:2], ["/bin/bash", "/in/piece.sh"])
-            anon = [v for v in volumes if ":" not in v]
-            binds = [v for v in volumes if ":" in v]
-            self.assertEqual(anon, ["/home/ak"])
-            self.assertEqual(set(binds), {
-                f"{suite_dir}:/in:ro",
-                f"{mirror_dir}:/mirror:ro",
-                f"{suite_dir}/{name}.out:/out",
+            self.assertEqual([v for v in volumes if ":" not in v], ["/home/ak"])
+            self.assertEqual({v for v in volumes if ":" in v}, {
+                f"{suite_dir}:/in:ro", f"{mirror_dir}:/mirror:ro", f"{suite_dir}/{name}.out:/out",
             })
 
     def test_failing_piece_and_broken_sandbox_keep_their_exits(self):
@@ -143,10 +127,8 @@ class DeliverySuiteVolume(unittest.TestCase):
         failed = subprocess.run(helper.piece(away, "1/2", 'echo x >"$HOME/f"; exit 1'),
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-
         unshare = self.machine / "bin/unshare"
-        original = unshare.read_text()
-        self.addCleanup(unshare.write_text, original)
+        self.addCleanup(unshare.write_text, unshare.read_text())
         unshare.write_text("#!/bin/sh\nexit 1\n")
         broken = subprocess.run(helper.piece(away, "2/2", "true"),
                                 capture_output=True, text=True, timeout=60)
@@ -167,15 +149,13 @@ class DeliverySuiteVolume(unittest.TestCase):
                 tar.addfile(info, io.BytesIO(data))
 
         away = self.start_suite("true", turn=add_turn)
-        turn_home = self.home.root / "turn-home"
-        turn_work = self.home.root / "turn-work"
-        turn_out = self.home.root / "turn-out"
-        for d in (turn_home, turn_work, turn_out):
+        dirs = [self.home.root / n for n in ("turn-home", "turn-work", "turn-out")]
+        for d in dirs:
             d.mkdir()
         proc = subprocess.run(
             helper._remote(away.alias, "turn", away.key, away.image, away.memory_mb, away.repo,
-                           f"home:{turn_home}", f"work:{turn_work}", f"out:{turn_out}", "--",
-                           str(turn_work), str(config.REPO), away.branch, away.default, "true"),
+                           f"home:{dirs[0]}", f"work:{dirs[1]}", f"out:{dirs[2]}", "--",
+                           str(dirs[1]), str(config.REPO), away.branch, away.default, "true"),
             input=b"", capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         helper.finish(away)
@@ -183,9 +163,12 @@ class DeliverySuiteVolume(unittest.TestCase):
         runs = self.run_argvs()
         self.assertEqual(len(runs), 1)
         bools, values, volumes, image, container_cmd = parse_docker_run(runs[0])
-        self.assertEqual(bools, {"--rm", "--init"})
-        self.assertEqual(values["--user"], [f"{os.getuid()}:{os.getgid()}"])
-        self.assertNotIn("--network", values)
+        self.assertEqual(bools, {"--rm": True, "--init": True})
+        self.assertEqual(values, {
+            "--name": [f"ak-{away.key}-turn"], "--user": [f"{os.getuid()}:{os.getgid()}"],
+            "--memory": [f"{away.memory_mb}m"], "--memory-swap": [f"{away.memory_mb}m"],
+            "--security-opt": SECURITY_OPTS,
+        })
         self.assertEqual(image, away.image)
         self.assertEqual(container_cmd[:2], ["/bin/bash", "/in/turn.sh"])
         self.assertEqual([v for v in volumes if ":" not in v], [])
@@ -195,25 +178,30 @@ class DeliverySuiteVolume(unittest.TestCase):
         docker = str(self.machine / "bin/docker.real")
         (self.machine / "docker/images/acme:1").write_text("{}\n")
         in_dir = self.home.root / "in"
-        in_dir.mkdir()
+        (in_dir / "cache").mkdir(parents=True)
         (in_dir / "check.sh").write_text(
             'test ! -e /home/ak/left && echo ok >/home/ak/left && test -f "$HOME/left"\n')
-        base = ["--rm", "--init", "--name", "ak-k-1-1", "--memory", "256m",
-                "--volume", f"{in_dir}:/in:ro"]
-        for vol_args in (["--volume", "/home/ak"], ["--volume=/home/ak"],
-                         ["-v", "/home/ak"], ["-v=/home/ak"]):
-            with self.subTest(vol_args=vol_args):
-                res = subprocess.run([docker, "run", *base, *vol_args, "acme:1",
-                                      "/bin/bash", "/in/check.sh"],
-                                     capture_output=True, text=True, timeout=30)
+        (in_dir / "nested.sh").write_text("test ! -e /in/cache/left && touch /in/cache/left\n")
+
+        def run_docker(*extra, name="ak-k-1-1", script="/in/check.sh"):
+            return subprocess.run(
+                [docker, "run", "--rm", "--init", "--name", name, "--memory", "256m",
+                 "--volume", f"{in_dir}:/in:ro", *extra, "acme:1", "/bin/bash", script],
+                capture_output=True, text=True, timeout=30)
+
+        for vol in (["--volume", "/home/ak"], ["--volume=/home/ak"],
+                    ["-v", "/home/ak"], ["-v=/home/ak"]):
+            with self.subTest(vol=vol):
+                res = run_docker(*vol)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         for bad in (["--volume", "relative/path"], ["--volume", "/"],
                     ["--volume", "/home/ak", "--volume", "/home/ak"]):
             with self.subTest(bad=bad):
-                res = subprocess.run([docker, "run", *base, *bad, "acme:1",
-                                      "/bin/bash", "/in/check.sh"],
-                                     capture_output=True, text=True, timeout=30)
-                self.assertEqual(res.returncode, 125)
+                self.assertEqual(run_docker(*bad).returncode, 125)
+        for name in ("ak-k-1-2", "ak-k-2-2"):
+            res = run_docker("--volume", "/in/cache", name=name, script="/in/nested.sh")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertFalse((in_dir / "cache/left").exists())
 
 
 if __name__ == "__main__":
