@@ -3024,7 +3024,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         try:
                             sample = suite_times.inventory(
                                 [Path(result[1].name) for result in results])
-                        except OSError:
+                        except run_record.StopRequested:
+                            raise
+                        except Exception:
                             sample = None
                         run_record.stop_check(run_dir)
                         if sample is not None:

@@ -7,9 +7,30 @@ from pathlib import PurePosixPath
 import re
 import subprocess
 
-from . import config, delivery_latency, local_objects
+from . import config, delivery_latency, gitcall, local_objects, record
 
 _REGULAR = ("100644", "100755")
+
+
+def observation(cwd, tree, clean_timings):
+    """Only the checked tree's own suite counts, even when the target's also ran."""
+    try:
+        command = gitcall.declared_at(cwd, tree, "tests")
+        if not command or (report := clean_timings.get(command)) is None:
+            return None
+        files = expensive(cwd, tree, report)
+        if files is None:
+            return None
+        repository = gitcall.repository_ids(cwd)[1]
+        if not repository:
+            return None
+        _, _, total, pieces = report
+        return {"repository_id": repository, "suite": hashlib.sha256(command.encode()).hexdigest(),
+                "total": total, "pieces": pieces, "files": files}
+    except record.StopRequested:
+        raise
+    except Exception:
+        return None
 
 
 def _file(name):

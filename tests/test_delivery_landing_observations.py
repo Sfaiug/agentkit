@@ -16,7 +16,7 @@ PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "AND c.rowid<=d.through_check WHERE c.kind='landing' ")
 
 
-class LandingObservations(LanderFixture, unittest.TestCase):
+class LandingHistoryFixture(LanderFixture):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
@@ -27,11 +27,20 @@ class LandingObservations(LanderFixture, unittest.TestCase):
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute(sql).fetchall()
 
+    def assert_no_maintenance(self):
+        columns = self.rows("PRAGMA table_info(landing_decisions)")
+        if "maintenance" in {col[1] for col in columns}:
+            self.assertEqual(self.rows("SELECT rowid FROM landing_decisions "
+                                       "WHERE maintenance IS NOT NULL"), [])
+
+
+class LandingObservations(LandingHistoryFixture, unittest.TestCase):
     def test_one_hold_then_two_checks_of_the_same_commit_each_with_its_own_retry(self):
         first = self.member("first", **{"a.txt": "a"})
         last = self.member("last", joined=2, **{"b.txt": "b"})
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
-                        "test_api.sh": 'seen=$(git rev-parse --git-dir)/seen\n'
+                        "test_api.sh": 'echo "PASS  test_api.sh (5.0s)"\n'
+                                       'seen=$(git rev-parse --git-dir)/seen\n'
                                        'test -f "$seen" || { touch "$seen"; exit 1; }\n'})
         # Identical rebases and clocks, even across a fresh pass.
         self.stack.enter_context(patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}))
@@ -71,6 +80,7 @@ class LandingObservations(LanderFixture, unittest.TestCase):
             self.assertEqual(checks[3:], [(f"AK_SHARD=2/2 {NAMING}", 0)] * 2)
         self.assertEqual(self.rows("SELECT run_id, tree, test, flaky FROM test_reds"),
                          [("last", head, "test_api.sh", 1)] * 2)
+        self.assert_no_maintenance()
 
     def test_a_failed_stack_is_not_attribution_to_its_deciding_run(self):
         first = self.member("first", **{"broken.txt": "broken"})
