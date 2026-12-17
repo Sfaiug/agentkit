@@ -191,7 +191,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         self.leave()
 
     def test_pasted_into_bash_the_line_fetches_a_forks_branch_whatever_it_is_named(self):
-        branch = "release;next"
+        branch = "release;next/{2.0}#123%23"
         self.home.fake("git", FORK.format(
             origin=shlex.quote(FORK_ORIGIN),
             branch=shlex.quote(f"origin/{branch}"),
@@ -205,8 +205,8 @@ class AddAMachineShowsTheLine(unittest.TestCase):
             (pasted / name).chmod(0o755)
         done = subprocess.run([shutil.which("bash"), "-c", line], env={"PATH": str(pasted)},
                               capture_output=True, text=True, timeout=30)
-        self.assertEqual(asked.read_text().splitlines(), ["-fsSL", raw(branch, FORK_ORIGIN)],
-                         line + "\n" + done.stderr)
+        url = raw("release%3Bnext/%7B2.0%7D%23123%2523", FORK_ORIGIN)
+        self.assertEqual(asked.read_text().splitlines(), ["-fsSL", url], line + "\n" + done.stderr)
         self.leave()
 
     def test_pasted_line_fails_without_running_sudo_when_download_fails(self):
