@@ -2334,6 +2334,9 @@ def _candidates(cfg, providers, names, rule=None):
     candidates = [n for n in names if not gates[n][0]]
     if rule is not None:
         candidates = rule(candidates, reads)
+    # A marked payg model takes no half of the draw while a marked subscription model has room:
+    # it bills by the token.  Asked on 16 Dec 2026 whether it should be drawn like any other
+    # mark ("exec if multiple, then choose randomly 50/50"), the owner: "Leave all four".
     subs = [n for n in candidates if mode(n) != "payg"]
     if any((pace := model_pace(cfg, n, reads[n])[0]) is None or pace <= limit for n in subs):
         candidates = subs

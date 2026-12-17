@@ -363,7 +363,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": review.get("effort"),
                                            "reviewed": bool(review)}}
         # A name alone cannot identify yesterday's worker model. Keep it distinct from a role
-        # nobody was assigned, which can match a team configured without that role.
+        # nobody was assigned, which can match a team configured without that role.  Reading the
+        # model off such a run's turns failed review on 11 Dec 2026 (a launch alias or a helper
+        # model can stand where the worker's did), so it is in no row until it leaves the window.
+        # Asked on 16 Dec 2026, the owner: "Leave all four".
         for role in USAGE_ROLES:
             did = own_roles[role]
             if did["name"] is not None and not (did["harness"] or did["model"]):

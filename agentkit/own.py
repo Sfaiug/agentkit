@@ -112,7 +112,9 @@ def taken_back(row, _):
 
 
 # Models are compared on work (building and reviewing) and wait (the task's own checks and
-# waiting), ledger.HOURS' four parts two and two (the owner, 1 Dec 2026: "Work and wait").
+# waiting), ledger.HOURS' four parts two and two (the owner, 1 Dec 2026: "Work and wait"), not on
+# each model's own time a round as the screen of 24 Nov drew it: asked on 16 Dec 2026 whether a
+# row should show that instead, the owner: "Leave all four".
 WORK, WAIT = ("build", "review"), ("checks", "waiting")
 
 
