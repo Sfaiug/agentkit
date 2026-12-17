@@ -6,12 +6,13 @@ plan or pull request) from its earliest timed approval across all its attempts a
 one a later round overturned or whose review never finished (a run's first, kept as ak stood
 behind it), through every repair, retry and deployment, to the first verified live moment of a
 passing attempt at or after it.  A change without one by `now` is unfinished:
-its age counts against every target it has passed.  An attempt keeping its merge or a live probe
-is live no earlier than its first passing probe of that merge completed (an older follower
-stamped the probe's start), and never without one.  Read from a history snapshot's `runs`,
-`reviews` and `checks` alone, it cannot know an approval recorded without its time (an older
-install's, which gives no measurement at all), nor a change live that ak never verified live (a
-project without a real `health:`), which stays unfinished.
+its age counts against every target it has passed.  An attempt is live only with its receipt, a
+real merge, and a passing `health` probe of that run and merge completed after its finish by
+`now`, timed no earlier than either receipt or probe (an older follower stamped the probe's
+start); a bare receipt, or a history lacking merges or probes, stays unfinished.  Read from a
+history snapshot's `runs`, `reviews` and `checks` alone, it cannot know an approval recorded
+without its time (an older install's, which gives no measurement at all), nor a change live that
+ak never verified live (a project without a real `health:`), which stays unfinished.
 """
 
 import sqlite3
@@ -27,18 +28,14 @@ CHANGE = "COALESCE(NULLIF(attempts.change, ''), attempts.run_id)"
 # reads it whole in any encoding.
 GIT_ID = ("typeof({0}) = 'text' AND length({0}) IN (40, 64) "
           "AND trim({0}, '0123456789abcdefABCDEF') = '' AND trim({0}, '0') <> ''")
-# A passing attempt's live moment: its receipt, but where it keeps its merge or a live probe, no
-# earlier than the end of the first passing `health` check of that run and merge (in either case),
-# the run starting by its finish, its receipt and the check both following that finish, and the
-# check ending by `now` (so each moment finite); none without that check.  `{checks}` is the
-# table read, by run where indexed (`history._check_tables`).
-PROVEN = ("CASE WHEN merge_sha IS NOT NULL THEN MAX(live_at, (SELECT MIN(finished_at) FROM {checks} "
+# A passing attempt's live moment: the later of its receipt and the end of its first passing
+# `health` check of that run and merge (in either case), after the run's finish and ending by
+# `now` (so each moment finite); none without that check.  `{checks}` is the table read, by run
+# where indexed (`history._check_tables`).
+PROVEN = ("MAX(live_at, (SELECT MIN(finished_at) FROM {checks} "
           "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha COLLATE NOCASE "
-          f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.started_at <= attempts.finished_at "
-          "AND attempts.finished_at <= attempts.live_at AND attempts.finished_at <= started_at "
-          "AND started_at <= finished_at AND finished_at <= :now)) "
-          "WHEN NOT EXISTS (SELECT 1 FROM {checks} WHERE run_id = attempts.run_id AND kind = 'health') "
-          "THEN live_at END")
+          f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.finished_at <= started_at "
+          "AND started_at <= finished_at AND finished_at <= :now))")
 
 
 def summary(seconds):
@@ -64,9 +61,9 @@ def measure(db, since, until, now, project=None):
 
     An attempt is evidence only from a finite start (SQLite reads 9e999 as infinity): its
     approval on a real commit (`GIT_ID`) at a positive moment from its start through `now`, and its
-    live moment from its start through `now` once it passed, as `PROVEN` where history keeps
-    probes.  SQLite orders every number before any text or blob, so `<= :now` refuses a time of
-    either.
+    live moment from its start through `now` once it passed, as `PROVEN` with a real merge and
+    matching probe (none where history lacks them).  SQLite orders every number before any text or
+    blob, so `<= :now` refuses a time of either.
     """
     scope = " AND suite_repository_id = :project" if project is not None else ""
     try:
@@ -76,26 +73,29 @@ def measure(db, since, until, now, project=None):
             "first_approved_at", "first_approved_head"} <= columns else ""
         own = f" UNION ALL SELECT run_id{first} FROM attempts" if first else ""
         checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
-        probed = {"finished_at", "merge_sha"} <= columns and {
+        probed = {"final_state", "live_at", "finished_at", "merge_sha"} <= columns and {
             "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks
-        proof, live = ((", finished_at, merge_sha", PROVEN.format(checks=history._check_tables(db)[0]))
-                       if probed else ("", "live_at"))
+        proof = ", final_state, live_at, finished_at, merge_sha" if probed else ""
         # the window's changes' live moments, joined once to their first approvals: a correlated
         # MIN would read every attempt again for each change, and only these attempts' probes
-        # are read
+        # are read; a history lacking merges or probes proves none live, keeping the cohort
+        tail = (f", lives AS (SELECT firsts.id, {PROVEN.format(checks=history._check_tables(db)[0])} AS live "
+                f"FROM firsts JOIN attempts ON {CHANGE} = firsts.id "
+                f"WHERE final_state = 'pass' AND {GIT_ID.format('merge_sha')} "
+                "AND started_at <= finished_at AND finished_at <= live_at "
+                "AND live_at <= :now AND live_at >= approved) "
+                "SELECT approved, MIN(live) FROM firsts "
+                "LEFT JOIN lives ON lives.id = firsts.id GROUP BY firsts.id"
+                if probed else " SELECT approved, NULL FROM firsts")
         rows = db.execute(
-            f"WITH attempts AS (SELECT run_id, started_at, change, final_state, live_at{proof}{first} "
+            f"WITH attempts AS (SELECT run_id, started_at, change{proof}{first} "
             f"FROM runs WHERE abs(started_at) < 9e999{scope}), "
             "approvals AS (SELECT run_id, approved_at AS at, reviewed_head_sha AS head "
             f"FROM reviews{own}), "
             f"firsts AS (SELECT {CHANGE} AS id, MIN(at) AS approved "
             f"FROM attempts JOIN approvals USING (run_id) WHERE {GIT_ID.format('head')} AND at > 0 "
             "AND at BETWEEN attempts.started_at AND :now GROUP BY id "
-            "HAVING approved >= :since AND approved < :until), "
-            f"lives AS (SELECT firsts.id, {live} AS live FROM firsts JOIN attempts ON {CHANGE} = firsts.id "
-            "WHERE final_state = 'pass' AND live_at BETWEEN started_at AND :now AND live_at >= approved) "
-            "SELECT approved, MIN(live) FROM firsts "
-            "LEFT JOIN lives ON lives.id = firsts.id GROUP BY firsts.id",
+            f"HAVING approved >= :since AND approved < :until){tail}",
             {"project": project, "since": since, "until": until, "now": now}).fetchall()
     except sqlite3.Error:
         return None

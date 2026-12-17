@@ -32,6 +32,15 @@ def measured(now):
     return found["latencies"], found["unfinished"], found["deadlines"]
 
 
+def prove(run_id, finished_at, merge_sha, live_at):
+    history.update_run(run_id, final_state="pass", finished_at=finished_at,
+                       merge_sha=merge_sha, live_at=live_at)
+    with closing(sqlite3.connect(history.path())) as db, db:
+        db.execute("INSERT INTO checks (run_id, kind, command, tree, exit, started_at, finished_at) "
+                   "VALUES (?, 'health', 'true', ?, 0, ?, ?)",
+                   (run_id, merge_sha, finished_at, live_at))
+
+
 class InFlight(approval.Approving):
     def setUp(self):
         super().setUp()
@@ -78,6 +87,8 @@ class InFlight(approval.Approving):
         self.assertLess(approved_at, repaired_at)
         self.assertEqual(self.first(), first)
         history.update_run("fix-api", final_state="pass", live_at=late + 1)
+        self.assertEqual(measured(late + 2)[:2], ([], [TARGETS[-1] + 2]))
+        prove("fix-api", late, head, late + 1)
         self.assertEqual(measured(late + 2)[:2], ([TARGETS[-1] + 1], []))
 
     def test_a_lost_first_write_leaves_the_reviews_own_approval_to_count(self):
@@ -100,21 +111,28 @@ class InFlight(approval.Approving):
         with closing(sqlite3.connect(history.path())) as db, db:
             for table, schema, migrations in (("runs", history.SCHEMA, history.MIGRATIONS),
                                               ("reviews", history.REVIEWS_SCHEMA,
-                                               history.REVIEW_MIGRATIONS)):
+                                               history.REVIEW_MIGRATIONS),
+                                              ("checks", history.CHECKS_SCHEMA,
+                                               history.CHECK_MIGRATIONS)):
                 db.execute(schema)
                 for name, kind in migrations:
                     if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")} | {
                             "first_approved_at", "first_approved_head"}:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
-            db.executemany("INSERT INTO runs (run_id, repo, started_at, final_state, live_at) "
-                           "VALUES (?, 'acme', 0, ?, ?)", (("fix-api", "running", None),
-                                                           ("add-cache", "pass", 3)))
-            db.execute("INSERT INTO reviews (run_id, review_id, approved_at, reviewed_head_sha) "
-                       "VALUES ('add-cache', 'reviewer', 1, ?)", (self.head,))
+            db.executemany("INSERT INTO runs (run_id, repo, started_at, finished_at, final_state, "
+                           "merge_sha, live_at) VALUES (?, 'acme', 0, ?, ?, ?, ?)",
+                           (("fix-api", None, "running", None, None),
+                            ("add-cache", 2, "pass", self.head, 3),
+                            ("legacy", None, "pass", None, 3)))
+            db.executemany("INSERT INTO reviews (run_id, review_id, approved_at, reviewed_head_sha) "
+                           "VALUES (?, 'reviewer', 1, ?)",
+                           (("add-cache", self.head), ("legacy", self.head)))
+            db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                       "VALUES ('add-cache', 'health', ?, 0, 2, 3)", (self.head,))
         verdict, approved_at, _ = self.review(approval.PASS)
         self.assertEqual((verdict, self.first()), ("PASS", (approved_at, self.head)))
         self.assertEqual(self.first("add-cache"), (None, None))
-        self.assertEqual(measured(approved_at + 2)[:2], ([2], [2]))
+        self.assertEqual(measured(approved_at + 2)[:2], ([2], [2, approved_at + 1]))
 
     def test_a_run_history_does_not_keep_gains_no_row(self):
         history.start_run("smoke", repo="agentkit-smoke")      # a suite's run, never recorded
