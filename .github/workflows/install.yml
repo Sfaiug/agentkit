@@ -125,8 +125,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-Content -Raw "$dir\.agentkit\state\server").Trim() -cne 'acme') { throw 'Wrong server' }
           if (!(Test-Path "$dir\.local\bin\ak.cmd" -PathType Leaf)) { throw 'Missing ak.cmd' }
-          $result = & "$dir\.local\bin\ak.ps1" --dry-run
-          if ($LASTEXITCODE -or "$result" -cne $env:EXPECTED) { throw "ak.ps1 printed $result" }
+          if (!(Test-Path "$dir\.agentkit\ak.ps1" -PathType Leaf)) { throw 'Missing ak.ps1' }
+          if (Test-Path "$dir\.local\bin\ak.ps1") { throw 'ak.ps1 shadows ak.cmd' }
+          $env:PATH = "$dir\.local\bin;$env:PATH"
+          $result = powershell.exe -NoProfile -ExecutionPolicy Restricted -Command '$global:LASTEXITCODE = 1; ak --dry-run; exit $LASTEXITCODE'
+          if ($LASTEXITCODE -or "$result" -cne $env:EXPECTED) { throw "ak exited $LASTEXITCODE and printed $result" }
       - shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

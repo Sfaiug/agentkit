@@ -112,9 +112,14 @@ class InstallWorkflow(unittest.TestCase):
     def test_windows_clients(self):
         steps = self.jobs["windows-client"]["steps"]
         scripts = {step["shell"]: step["run"] for step in steps if "shell" in step}
-        self.assertIn("powershell.exe", scripts["powershell"])
-        self.assertIn("install.ps1 --client acme", scripts["powershell"])
-        self.assertIn("ak.ps1", scripts["powershell"])
+        for command in ("install.ps1 --client acme",
+                        r'if (!(Test-Path "$dir\.local\bin\ak.cmd" -PathType Leaf))',
+                        r'if (!(Test-Path "$dir\.agentkit\ak.ps1" -PathType Leaf))',
+                        r'if (Test-Path "$dir\.local\bin\ak.ps1")',
+                        r'$env:PATH = "$dir\.local\bin;$env:PATH"',
+                        "powershell.exe -NoProfile -ExecutionPolicy Restricted -Command '$global:LASTEXITCODE = 1; ak --dry-run; exit $LASTEXITCODE'",
+                        'if ($LASTEXITCODE -or "$result" -cne $env:EXPECTED)'):
+            self.assertIn(command, scripts["powershell"])
         self.assertIn("python bin/ak --dry-run", scripts["pwsh"])
 
 

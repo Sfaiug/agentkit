@@ -8,6 +8,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install.ps1"
 HOST_RE = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$"
+LAUNCH = r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\..\.agentkit\ak.ps1" %*'
 
 
 def balanced(text):
@@ -72,8 +73,7 @@ class WindowsInstallPs1(unittest.TestCase):
     def test_contract_flags_validation_shim_and_wsl2(self):
         for needle in (
             "'-Client', '--client'", "-HomeDir", "-InstallDir", "-SkipPath", HOST_RE,
-            "[System.Text.UTF8Encoding]::new($false)", "state', 'server'", "ak.ps1", "ak.cmd",
-            'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ak.ps1" %*',
+            "[System.Text.UTF8Encoding]::new($false)", "state', 'server'", "ak.cmd", LAUNCH,
             "python.exe", "sys.version_info >= (3, 11)", "would run ssh -t $alias ak --client",
             "Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue",
             "ConnectTimeout=10", "BatchMode=yes", "standby --takers", "$code -ne 255",
@@ -114,9 +114,18 @@ foreach ($i in 1..2) {
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertIn("client: the server is `ssh acme`; `ak` runs the menu there", ok.stdout)
             self.assertEqual((home / ".agentkit" / "state" / "server").read_bytes(), b"acme\n")
-            self.assertIn('"%~dp0ak.ps1" %*', (home / ".local" / "bin" / "ak.cmd").read_text())
+            ak = home / ".agentkit/ak.ps1"
+            cmd = home / ".local/bin/ak.cmd"
+            stale = home / ".local/bin/ak.ps1"
+            expected_cmd = f"@echo off\r\n{LAUNCH}\r\n".encode("utf-8")
+            self.assertTrue(ak.is_file())
+            self.assertFalse(stale.exists())
+            self.assertEqual(cmd.read_bytes(), expected_cmd)
+            stale.write_text("exit 1")
             self.assertEqual(run(str(SCRIPT), "-HomeDir", str(home), "-SkipPath").returncode, 0)
-            ak = home / ".local" / "bin" / "ak.ps1"
+            self.assertFalse(stale.exists())
+            self.assertEqual(cmd.read_bytes(), expected_cmd)
+            self.assertFalse(ak.read_bytes().startswith(b"\xef\xbb\xbf"))
             for args in (("--dry-run",), ("attach", "--dry-run")):
                 self.assertEqual(run(str(ak), *args).stdout.strip(), "would run ssh -t acme ak --client")
             self.assertEqual((run(str(ak), "--help").returncode, run(str(ak), "bogus").returncode), (0, 2))
@@ -154,7 +163,7 @@ foreach ($i in 1..2) {
             code = r"""
 $ErrorActionPreference = 'Stop'
 & $env:INSTALL --client acme -HomeDir $env:STATE -InstallDir $env:REPO -SkipPath | Out-Null
-$ak = Join-Path $env:STATE '.local/bin/ak.ps1'
+$ak = Join-Path $env:STATE '.agentkit/ak.ps1'
 foreach ($case in @(@('Continue', $false, $null), @('Stop', $true, 'keep-home'))) {
   $ErrorActionPreference = $case[0]; $PSNativeCommandUseErrorActionPreference = $case[1]
   $env:AK_CLIENT_HOME = $case[2]
