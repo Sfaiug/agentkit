@@ -159,6 +159,11 @@ class CheckCpuCeiling(unittest.TestCase):
         self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.repo), self.derived()), (0, False, 1))
         with self.hold() as held:
             self.assertEqual((len(held.slots), held.more(held.slots, 0, COST)[0]), (1, []))
+        with self.others(1):    # the ceiling only slows a check in one piece
+            ordinary = gate._acquire_gate_turn(None, None, None, "true", self.repo,
+                                               context={"repo": str(self.repo)}, wait=False)
+            self.assertEqual(len(ordinary.slots), 1)
+            ordinary.release()
         self.write(self.worker_dir, "cpu.max", "150000 100000\n")
         self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
         self.write(self.sibling_dir, "cpu.weight", "40\n")

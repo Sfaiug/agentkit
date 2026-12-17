@@ -440,11 +440,14 @@ def _memory_groups(cgroup_file=None, cgroup_root=None):
     for group in (start, *start.parents):
         if not group.is_relative_to(root):
             break
+        ceilings = [ceiling for name in ("memory.high", "memory.max")
+                    if (ceiling := _read_number(group / name, bytes_to_mb=True)) is not None]
+        if not ceilings:
+            continue    # its use bounds nothing, so it is not read
         raw, cache = charged_mb(group), _reclaimable_mb(group / "memory.stat") or 0.0
         used = None if raw is None else max(0.0, raw - cache)
-        for name in ("memory.high", "memory.max"):
-            if (ceiling := _read_number(group / name, bytes_to_mb=True)) is not None:
-                groups.append((str(group), None if used is None else ceiling - used, ceiling))
+        groups += [(str(group), None if used is None else ceiling - used, ceiling)
+                   for ceiling in ceilings]
     return groups
 
 
@@ -1161,10 +1164,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = cpu_dir()
     if cpu_dir is None:
         cpu_dir = slice_dir
-    groups = _memory_groups(cgroup_file, cgroup_root) if check else None
-    named = groups is not None
-    limits = [] if named else _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
-    caps = [] if named else _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
+    limits = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
+    caps = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
     readings = {"free_mb": meminfo.get("MemAvailable"), "mem_total_mb": meminfo.get("MemTotal"),
                 "load": load, "cpus": cpu_count(), "unit_limits": limits,
                 "unit_memory_max_headroom_mb": min((cap - used for used, cap, *_ in caps),
@@ -1211,9 +1212,11 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         if shared_used is not None and whole in rates:
             outside = max(0.0, rates[whole] - shared_used)
     try:
-        mem = None if named else _slice_memory(slice_dir)
+        # After CPU sampling, as the slice's: use that rose while it ran leaves no room.
+        groups = _memory_groups(cgroup_file, cgroup_root) if check else None
+        mem = None if groups is not None else _slice_memory(slice_dir)
     except Exception:
-        mem = None
+        groups = mem = None
     readings["runs_memory_swap_mb"] = _swap_mb(cpu_dir) if cpu_dir not in (None, slice_dir) else None
     readings["slice_cpu_quota"] = cpu_quota
     readings["slice_cpu_used"] = cpu_used

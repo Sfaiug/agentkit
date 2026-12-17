@@ -1255,7 +1255,7 @@ class _GateHold:
 
 
 def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
-                        job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=()):
+                        job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=(), check=False):
     """Running suites plus how many more the live headroom fits; at least one.
 
     The runs slice's idle cores over one suite's 0.7, and free memory over 0.4 GB,
@@ -1267,10 +1267,11 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     no slice answers, the host's idle cores and free memory stand in.  An
     unreadable gate fails open to the other resource, and to one suite where
     neither answers.  `job_cpus` and `job_mem_mb` are one job's cost, such as a suite
-    piece's as measured (`suite_cost`). With `unit`, a check's turns also fit this process's
-    own CPU ceiling and each memory ceiling around it (`_memory_ceilings`), in the room left
-    there now and in what is left of it once each turn held under it takes its cost, its use
-    yet to rise: a sibling's turns under a ceiling of their own take none of it.
+    piece's as measured (`suite_cost`). With `check`, a check's turns also fit each memory
+    ceiling around it (`_memory_ceilings`), in the room left there now and in what is left of it
+    once each turn held under it takes its cost, its use yet to rise: a sibling's turns under a
+    ceiling of their own take none of it.  With `unit`, its pieces fit those and its own CPU
+    ceiling, which only slows a check in one.
     Running and new never pass what the slice's cores and memory fit with nothing running:
     a held piece's use dips while it waits, and room read in a dip piled 60 turns on 8 cores.
     Of the `running` turns, those `others` hold take what their holders say a piece costs
@@ -1282,8 +1283,8 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
         others = _heavy_held()
         running = len(others)
     if readings is None:
-        readings = _run_readings(check=unit)
-    more = _more(readings, running, job_cpus, job_mem_mb, unit, others)
+        readings = _run_readings(check=unit or check)
+    more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check)
     return 1 if more is None else max(1, running + more)
 
 
@@ -1321,12 +1322,12 @@ def fits_whole(command, cwd):
     return room is None or room >= max(1, every)
 
 
-def _memory_ceilings(readings, unit):
+def _memory_ceilings(readings, check):
     """Each memory ceiling a check's turns run under, as (group, free, ceiling), free None where
-    its use is unread: those `host._memory_groups` names for every derived check, else, for a
-    check's own pieces (`unit`), its soft limit and hard caps, which no group names."""
+    its use is unread: those `host._memory_groups` names, else, for a `check`, its soft limit
+    and hard caps, which no group names."""
     named = readings.get("memory_groups")
-    if named or not unit:
+    if named or not check:
         return [(Path(group), free, ceiling) for group, free, ceiling in named or ()]
     own = host._unit_memory(readings)
     return [*([(None, own[1] - own[0], own[1])] if own else ()),
@@ -1347,7 +1348,7 @@ def _room_readings():
     return readings if kept is None else {**readings, "slice_cpu_used": kept}
 
 
-def _more(readings, running, job_cpus, job_mem_mb, unit, others):
+def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers."""
     cpu_quota = host._reading(readings, "slice_cpu_quota")
@@ -1385,7 +1386,7 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others):
     mine = max(0, running - len(others))
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
-    for group, free, ceiling in _memory_ceilings(readings, unit):
+    for group, free, ceiling in _memory_ceilings(readings, unit or check):
         if free is not None:
             candidates.append(_fits(free, job_mem_mb))
         if ceiling is not None:
@@ -1496,7 +1497,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             others.append(_held_cost(fh.name))
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
-                        readings, held - idle, *cost, unit=True, others=others)
+                        readings, held - idle, *cost, unit=pieces, others=others, check=True)
                     while len(slots) < new_limit:
                         slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
                     candidates = []

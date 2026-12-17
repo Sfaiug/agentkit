@@ -125,9 +125,18 @@ class SiblingClaims(unittest.TestCase):
                               host.host_readings(check=True)["memory_groups"])
                 with patch.object(host, "_read_number", wraps=host._read_number) as read:
                     self.assertEqual(gate.places(*COST), places)
-                # One reading of its use: a second could tell the same decision another.
-                self.assertEqual([call.args[0] for call in read.call_args_list].count(
-                    scope / "memory.current"), 1)
+                # One reading of its use, a second could tell the same decision another, and
+                # none of the uncapped runs slice's, which bounds nothing.
+                paths = [call.args[0] for call in read.call_args_list]
+                self.assertEqual((paths.count(scope / "memory.current"),
+                                  paths.count(self.runs / "memory.current")), (1, 0))
+
+        def sampling(*_):
+            (scope / "memory.current").write_text(str(2000 * MB))
+            return {}
+        # Use read after CPU sampling, as it rose while that ran, leaves no room.
+        with patch.object(host, "_cpu_rates", sampling):
+            self.assertEqual(gate.places(*COST), 0)
 
     def test_a_slice_bounds_and_charges_only_what_runs_in_it(self):
         inside, outside = self.build()[1], self.cg / "session.slice"
