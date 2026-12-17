@@ -24,6 +24,19 @@ QUEUED = ["• Queued follow-up inputs", "  ? 2 questions", "    shift+← to an
 OPEN = ["• Queued follow-up inputs", "  Which shape?", "    1. Circle", "    2. Square",
         "  › 3. Other"]
 HINT = "  enter submit   ^] skip   shift+→ main prompt"
+PREV = HINT.replace("main prompt", "prev question")
+WITH_MESSAGE = [QUEUED[0], "  ↳ Check changelog", "\x1b[2m  2 of 2\x1b[0m", *OPEN[1:]]
+SECOND = {
+    "last": [WORKING, "  2 of 2", *OPEN[1:], PREV],
+    "queued messages": [WORKING, *WITH_MESSAGE, PREV, "  shift+← queued messages"],
+    "26 columns": [*WITH_MESSAGE, "  enter submit   ^] skip", "  shift+→ prev question",
+                   "  shift+← queued…"],
+    "22 columns": ["  2 of 2", *OPEN[1:], "  enter submit", "  ^] skip", "  shift+→ prev…"],
+    "14 columns": ["  2 of 2", "  Shape?", "  › 1. Box", "  enter…", "  ^] skip",
+                   "  option…", "  shift+→…", "  shift+←…"],
+    "scrollable": [WORKING, "  2 of 2", OPEN[1], "  › 1. Circle",
+                   PREV.replace("skip", "skip   option 1/5")],
+}
 # a reply streaming in over them, as drawn: the status line gone, the footer offers esc
 STREAMING = ["• Here are the draft notes.", "\x1b[2m• \x1b[0mQueued follow-up inputs",
              "\x1b[2m  ? \x1b[0;1m\x1b[38;5;75m1 question",
@@ -151,6 +164,20 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.looked("open")[0], "needs you")
         self.assertEqual(self.looked("worked-on")[0], "working")
         self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+
+    def test_second_question_pages_after_the_wait(self):
+        for index, title in enumerate(("Which size?", "Which shape?")):
+            watch.keep(SEAT, title, question_id=codex.question_id("call_1", index))
+        with patch.object(orch, "launch_pane", return_value="%7"):
+            for name, rows in SECOND.items():
+                with self.subTest(name):
+                    self.assertEqual(self.looked(name, rows)[0], "needs you")
+                    self.assertEqual(self.posts, [])
+                    self.assertEqual(self.looked(name, rows)[0], "needs you")
+                    self.assertEqual(notify._card_read(SEAT)["word"], "needs you")
+                    self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+                self.looked("worked-on")
+                self.posts.clear()
 
     def test_whole_raw_rows_binds_prompt_rules_too(self):
         for rule_id, state, prompt in (("prompt.draft", "draft", "› Write tests"),
@@ -296,6 +323,9 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]), ("working", [id1a, id1b]))
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
+            for name, rows in SECOND.items():
+                self.assertEqual((episode(rows), counts()), ("needs you", (3, 3, False)), name)
+                self.assertEqual(step(PANES["worked-on"]), "working")
             watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
             self.assertEqual(step(PANES["worked-on"]), "out of usage")
             watch.seat_write(SEAT, usage_wait=None)
@@ -314,6 +344,8 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual((episode(PANES["counting"]), counts()), ("needs you", (4, 4, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
             self.assertEqual((episode(PANES["open-last"]), counts()), ("needs you", (4, 4, False)))
+            narrow = [*OPEN[1:], "  enter submit", "  ^] skip", "  shift+→ main…", "  shift+← queued…"]
+            self.assertEqual((step(narrow), counts()), ("needs you", (4, 4, False)))
             self.assertEqual((step(PANES["open"]), counts()), ("needs you", (5, 5, True)))
             self.assertEqual(step(PANES["worked-on"]), "working")
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (6, 6, True)))

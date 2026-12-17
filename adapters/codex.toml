@@ -206,9 +206,10 @@ rows = '^  tab to add notes(?: \| |\n  )enter to submit answer(?: \| |\n  )esc t
 # Questions a turn asked with `request_user_input_async` wait while it works on (0.177.4):
 # queued right over the composer, ruled on one terminal and not another, as `? 2 questions` over
 # `shift+← to answer`, counting down first (`? 1 question · 16s`); opened in its place, as a key
-# hint on the pane's last row (paging `prev question`/`prev…`, `next question`/`next…` in 0.178.0),
-# wrapped at any gap in a narrow pane.  Read `whole`, as a draft under them grows with no cap, and
-# named by that count or hint, never a draft row quoting it.
+# hint at the bottom.  Hints wrap between shortcuts and shorten at word boundaries when one
+# alone is too wide (`prev question`/`prev…`, `next question`/`next…` in 0.178.0).  Read `whole`,
+# as a draft under them grows with no cap, and named by that count or hint, never a draft row
+# quoting it.
 # While a reply streams in, the status line goes and the footer offers `esc to interrupt` (or
 # shortens to `tab to queue` in a narrow pane): the reply can then quote these rows right over
 # the composer (even bolding the count in Markdown), so `raw_rows` requires the real styled
@@ -233,7 +234,14 @@ raw_rows = '''(?mx)
   shift\+←[ ]?(?:\x1b\[[0-9;]*m)*
   \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*2(?:;[0-9;]*)?m(?:\x1b\[[0-9;]*m)*
   [ ]?to[ ]answer(?:\x1b\[[0-9;]*m)*$'''
-rows = '^  \? \d+ questions?(?: · \d+s)?\n    shift\+← to answer\n(?:─+\n)?[▌›»] .*(?:\n(?:─+|  .*))*\Z|^  enter submit(?:   |\n  )\^\] skip(?:   |\n  )shift\+→ (?:main prompt|prev(?: question|…))(?:(?:   |\n  )shift\+← next(?: question|…))?\Z'
+rows = '''(?x)
+  ^[ ]{2}\?[ ]\d+[ ]questions?(?:[ ]·[ ]\d+s)?\n[ ]{4}shift\+←[ ]to[ ]answer\n
+  (?:─+\n)?[▌›»][ ].*(?:\n(?:─+|[ ]{2}.*))*\Z
+| ^[ ]{2}enter(?:[ ]submit|…)
+  [ \n][ ]{2}\^\][ ]skip
+  (?:[ \n][ ]{2}option(?:[ ]\d+/\d+|…))?
+  [ \n][ ]{2}shift\+→(?:…|[ ]main(?:[ ]prompt|…)|[ ]prev(?:[ ]question|…))
+  (?:[ \n][ ]{2}shift\+←(?:…|[ ]next(?:[ ]question|…)|[ ]queued(?:[ ]messages|…)))?\Z'''
 
 [[rule]]
 id = "working.interrupt"
