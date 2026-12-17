@@ -1174,7 +1174,7 @@ def _visible_queued(captured, evidence):
     tail = " ".join(watch.strip_sgr(raws[-1]).split()) if raws else ""
     if tail.endswith("shift+→ main prompt"):
         return 1
-    if tail.endswith("shift+← next question"):
+    if tail.endswith(("shift+← next question", "shift+→ prev question")):
         styled = "\x1b[" in captured
         dims = watch.dim_rows(raws) if styled else ()
         i = len(raws) - 1

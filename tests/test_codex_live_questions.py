@@ -290,12 +290,16 @@ class CodexLiveQuestions(Sandbox):
                 episode(PANES["queued"])
                 self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT).get("delivered_question_ids")), ("working", None))
             mode[0] = "delivered"
-            self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, True)))
+            second = [WORKING, "  2 of 2", *OPEN[1:], HINT.replace("main prompt", "prev question")]
+            self.assertEqual((step(second), notify._card_read(SEAT)["word"], len(self.posts)),
+                             ("needs you", "needs you", 2))
+            self.assertEqual((step(second), counts()), ("needs you", (3, 3, True)))
 
             # Multiple card gaps and intermediate words produce no duplicate or extra event.
             self.assertEqual((step(PANES["worked-on"]), notify._card_read(SEAT)["delivered_question_ids"]), ("working", [id1a, id1b]))
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (3, 3, False)))
             self.assertEqual(step(PANES["worked-on"]), "working")
+            self.assertEqual((episode(second), counts()), ("needs you", (3, 3, False)))
             watch.seat_write(SEAT, usage_wait={"until": self.now + 600, "reason": "limit", "since": self.now})
             self.assertEqual(step(PANES["worked-on"]), "out of usage")
             watch.seat_write(SEAT, usage_wait=None)
