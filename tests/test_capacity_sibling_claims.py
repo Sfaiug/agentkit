@@ -123,17 +123,42 @@ class SiblingClaims(unittest.TestCase):
                 # Unread use is no room: the ceiling alone bounds what turns reserve.
                 self.assertIn((str(scope), free, 2000),
                               host.host_readings(check=True)["memory_groups"])
-                self.assertEqual(gate.places(*COST), places)
+                with patch.object(host, "_read_number", wraps=host._read_number) as read:
+                    self.assertEqual(gate.places(*COST), places)
+                # One reading of its use: a second could tell the same decision another.
+                self.assertEqual([call.args[0] for call in read.call_args_list].count(
+                    scope / "memory.current"), 1)
+
+    def test_a_slice_bounds_and_charges_only_what_runs_in_it(self):
+        inside, outside = self.build()[1], self.cg / "session.slice"
+        outside.mkdir()
+        for group in (outside, self.main):
+            (group / "memory.max").write_text(str(2000 * MB))
+        for holder, caller in ((outside, inside), (inside, outside)):
+            self.join(holder)
+            with self.subTest(caller=caller.name), self.request() as hold:
+                self.assertEqual(len(hold.slots), 4)
+                self.join(caller)
+                self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.root)), (4, True))
+                with self.request() as sibling:
+                    self.assertEqual(len(sibling.slots), 4)
 
     def test_a_snapshot_naming_no_group_bounds_the_checks_own_turns(self):
-        for limits in ({"unit_limits": [[0, 2000]]},
-                       {"unit_memory_max_mb": 2000, "unit_memory_max_headroom_mb": 2000}):
+        def sample(**limits):
             os.environ["AK_HOST_READINGS"] = json.dumps({
                 "cpus": 16, "free_mb": 65536, "slice_memory_used_mb": 0,
                 "slice_memory_high_mb": 4500, **limits})
-            with self.subTest(limits=limits), self.request() as hold:
+        for room, full in (({"unit_limits": [[0, 2000]]}, {"unit_limits": [[2000, 2000]]}),
+                           ({"unit_memory_max_mb": 2000, "unit_memory_max_headroom_mb": 2000},
+                            {"unit_memory_max_mb": 2000, "unit_memory_max_headroom_mb": 0})):
+            sample(**room)
+            with self.subTest(room=room), self.request() as hold:
                 self.assertEqual(len(hold.slots), 4)
                 self.assertEqual(hold.more(hold.slots, 0, COST)[0], [])
+                sample(**full)
+                for command in (SUITE, "true"):
+                    with self.request(command) as sibling:
+                        self.assertIsNone(sibling)
 
     def test_a_first_turn_and_an_owner_pin_still_hold(self):
         first, second = self.build(shared=True)

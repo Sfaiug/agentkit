@@ -1267,10 +1267,10 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     no slice answers, the host's idle cores and free memory stand in.  An
     unreadable gate fails open to the other resource, and to one suite where
     neither answers.  `job_cpus` and `job_mem_mb` are one job's cost, such as a suite
-    piece's as measured (`suite_cost`). With `unit`, pieces also fit this process's own CPU
-    ceiling.  Each memory ceiling around the caller (`_memory_ceilings`) fits them in the room
-    left there now and in what is left of it once each turn held under it takes its cost, its
-    use yet to rise: a sibling's turns under a ceiling of their own take none of it.
+    piece's as measured (`suite_cost`). With `unit`, a check's turns also fit this process's
+    own CPU ceiling and each memory ceiling around it (`_memory_ceilings`), in the room left
+    there now and in what is left of it once each turn held under it takes its cost, its use
+    yet to rise: a sibling's turns under a ceiling of their own take none of it.
     Running and new never pass what the slice's cores and memory fit with nothing running:
     a held piece's use dips while it waits, and room read in a dip piled 60 turns on 8 cores.
     Of the `running` turns, those `others` hold take what their holders say a piece costs
@@ -1292,7 +1292,7 @@ def places(piece_cpus, piece_mem_mb):
     check reads its room: a red stack's narrowing runs as many probes here in a round where no
     suite helper has a place (land._round). 0 where none fits."""
     others = _heavy_held()
-    return _more(_room_readings(check=True), len(others), piece_cpus, piece_mem_mb, True, others) or 0
+    return _more(_room_readings(), len(others), piece_cpus, piece_mem_mb, True, others) or 0
 
 
 def fits_whole(command, cwd):
@@ -1339,10 +1339,10 @@ def _check_cpu_limit(readings):
     return limit if limit is not None and math.isfinite(limit) and limit > 0 else None
 
 
-def _room_readings(*, check=False):
+def _room_readings():
     """The run readings a check reads its room in: at the top CPU weight (the line's checker) the
     use lower-weighted runs hold is its own (`host.kept_cpu`)."""
-    readings = _run_readings(check=check)
+    readings = _run_readings(check=True)
     kept = host.kept_cpu(orch.run_slice_cgroup())
     return readings if kept is None else {**readings, "slice_cpu_used": kept}
 
@@ -1472,7 +1472,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     log(f"done-when: {exc} · the heavy suite takes a derived turn")
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
-            readings = _room_readings(check=True) if pinned is None else None
+            readings = _room_readings() if pinned is None else None
             with _place_costs():
                 total = max(1, _heavy_max_existing() + 1, len(slots))
                 while len(slots) < total:
@@ -1496,7 +1496,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             others.append(_held_cost(fh.name))
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
-                        readings, held - idle, *cost, unit=pieces, others=others)
+                        readings, held - idle, *cost, unit=True, others=others)
                     while len(slots) < new_limit:
                         slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
                     candidates = []

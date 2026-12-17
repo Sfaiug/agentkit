@@ -319,13 +319,12 @@ def _unit_memory(readings):
 
 
 def _slice_or_unit_memory(readings):
-    """(used, high, raw, name, swap) for the slice, else the nearest limited unit where the
-    readings name no `memory_groups`: there the unit is one, charged only what runs in it."""
+    """(used, high, raw, name, swap) for the slice, else the nearest limited unit."""
     used = _reading(readings, "slice_memory_used_mb")
     high = _reading(readings, "slice_memory_high_mb")
     if used is not None and high is not None and high >= 0:
         return (used, high, None, None, _reading(readings, "slice_memory_swap_mb") or 0.0)
-    return None if readings.get("memory_groups") else _unit_memory(readings)
+    return _unit_memory(readings)
 
 
 def _read_number(path, *, bytes_to_mb=False):
@@ -426,7 +425,8 @@ def _unit_memory_limits(cgroup_file=None, cgroup_root=None, *, all_limits=False,
 
 
 def _memory_groups(cgroup_file=None, cgroup_root=None):
-    """Each memory.high and memory.max around this process, as (group, free, ceiling) in MB.
+    """Each memory.high and memory.max around this process, as (group, free, ceiling) in MB, or
+    None where its cgroup is unread.
 
     Free is None where the group's use is unread, never the whole ceiling, which still bounds
     what checks reserve under it; file cache counts as used where memory.stat cannot say how
@@ -434,7 +434,7 @@ def _memory_groups(cgroup_file=None, cgroup_root=None):
     """
     relative = process_cgroup(cgroup_file=cgroup_file)
     if not relative:
-        return []
+        return None
     root, start = cgroup_path(cgroup_root=cgroup_root), cgroup_path(relative, cgroup_root)
     groups = []
     for group in (start, *start.parents):
@@ -1133,7 +1133,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     `all_limits` includes hard memory caps and enclosing groups;
     `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling;
     `check` includes this process's affinity and own unified cgroup CPU ceiling, and each
-    memory ceiling around it (`_memory_groups`).
+    memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
+    would charge a check what runs outside them and read the same use twice.
     """
     if source is not None:
         readings = source() if callable(source) else source
@@ -1160,8 +1161,10 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = cpu_dir()
     if cpu_dir is None:
         cpu_dir = slice_dir
-    limits = _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
-    caps = _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
+    groups = _memory_groups(cgroup_file, cgroup_root) if check else None
+    named = groups is not None
+    limits = [] if named else _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
+    caps = [] if named else _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
     readings = {"free_mb": meminfo.get("MemAvailable"), "mem_total_mb": meminfo.get("MemTotal"),
                 "load": load, "cpus": cpu_count(), "unit_limits": limits,
                 "unit_memory_max_headroom_mb": min((cap - used for used, cap, *_ in caps),
@@ -1208,7 +1211,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         if shared_used is not None and whole in rates:
             outside = max(0.0, rates[whole] - shared_used)
     try:
-        mem = _slice_memory(slice_dir)
+        mem = None if named else _slice_memory(slice_dir)
     except Exception:
         mem = None
     readings["runs_memory_swap_mb"] = _swap_mb(cpu_dir) if cpu_dir not in (None, slice_dir) else None
@@ -1234,7 +1237,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
     if check:
         readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
-        readings["memory_groups"] = _memory_groups(cgroup_file, cgroup_root)
+        readings["memory_groups"] = groups
     return readings
 
 
