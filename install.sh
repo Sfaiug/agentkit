@@ -956,7 +956,16 @@ if [ "$OS" = Darwin ]; then
   printf '%s\n' '[[ -o interactive ]] && command -v ak >/dev/null 2>&1 && { ak macbridge --reader >/dev/null 2>&1 &! }' >>"$tmp"
 fi
 printf '%s\n' '# end agentkit aliases' >>"$tmp"
-if cmp -s -- "$tmp" "$rc"; then
+# Minimal installs can lack `cmp`, or leave an unrunnable shim on PATH; fall back to python3.
+same_file() {
+  local status=0
+  if program cmp; then
+    { command cmp -s -- "$1" "$2"; } >/dev/null 2>&1 || status=$?
+    if [ "$status" -le 1 ]; then return "$status"; fi
+  fi
+  python3 -c 'import pathlib, sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() == pathlib.Path(sys.argv[2]).read_bytes() else 1)' "$1" "$2"
+}
+if same_file "$tmp" "$rc"; then
   rm -f -- "$tmp"
   echo "yolo: $rc aliases already current"
 else
