@@ -1,9 +1,10 @@
 """The board times a change live no earlier than its first passing live probe completed, where an
 older follower stamped ak's receipt (`live_at`) as the probe began: `delivery_latency.measure`
 takes the later of the receipt and the first completed passing `health` check of that very run
-and merge from the run's finish through `now`, and leaves a receipt without that proof unfinished.
-A run keeping neither its merge nor a probe, and a history keeping no probes or no merges, read
-receipts as before.
+and merge (in either case) from the run's finish through `now`, and leaves a receipt without that
+proof, or from before the merge, unfinished.  A run keeping neither its merge nor a probe, and a
+history keeping no probes or no merges, read receipts as before; stale statistics never make a
+short window read every check.
 
 Offline: a sandbox HOME with its own history database, git answering nothing.
 """
@@ -35,6 +36,8 @@ CASES = (
     ("early", 55, MERGE, [(57, 61)], 61),                   # misses the minute its receipt met
     ("boundary", 290, MERGE, [(291, 300)], 300),            # exactly five minutes
     ("stamped-late", 30, MERGE, [(20, 25)], 30),            # a receipt after its probe stays
+    ("capitals", 10, MERGE.upper(), [(11, 20)], 20),        # the same commit, spelled otherwise
+    ("receipt-first", 0, MERGE, [(11, 12)], None),          # a receipt from before its merge
     ("duplicate", 10, MERGE, [(5, 8, 1), (11, 20), (30, 40)], 20),
     ("no-success", 10, MERGE, [(11, 12, 1), (13, 40, None)], None),
     ("in-flight", 10, MERGE, [(11, None)], None),
@@ -92,10 +95,10 @@ class Proof(unittest.TestCase):
         for n, (run_id, receipt, merge, checks, _) in enumerate(CASES):
             self.delivered(run_id, approved(n), receipt, merge, checks)
         self.assertEqual(self.current(), {
-            "latencies": [9, 20, 30, 42, 61, 300],
+            "latencies": [9, 20, 20, 30, 42, 61, 300],
             "unfinished": sorted(NOW - approved(n) for n, (*_, took) in enumerate(CASES) if took is None),
-            "completed": {"count": 6, "median": 36, "p90": 300, "p95": 300, "max": 300},
-            "deadlines": {60: {"mature": 17, "live": 4}, 300: {"mature": 17, "live": 6}}})
+            "completed": {"count": 7, "median": 30, "p90": 300, "p95": 300, "max": 300},
+            "deadlines": {60: {"mature": 19, "live": 5}, 300: {"mature": 19, "live": 7}}})
         # malformed rows of no run, or of one keeping its merge, prove nothing and spoil nothing
         before = self.current()
         with closing(sqlite3.connect(history.path())) as db, db:
@@ -115,6 +118,25 @@ class Proof(unittest.TestCase):
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("UPDATE runs SET finished_at = started_at - 1")
         self.assertEqual(self.current()["unfinished"], [3600])
+
+    def test_a_short_window_seeks_its_runs_checks_whatever_the_statistics_say(self):
+        self.delivered("fix-api", NOW - 3600, 10, MERGE, [(11, 12)])
+        self.delivered("legacy", NOW - 3600, 10, None, [])
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("ANALYZE")       # while checks holds one row
+
+        def steps():
+            ticks = []
+            with closing(sqlite3.connect(history.path())) as db:
+                db.set_progress_handler(lambda: ticks.append(1), 100)
+                self.assertEqual(measure(db, NOW - 7200, math.inf, NOW)["latencies"], [10, 12])
+            return len(ticks)
+
+        small = steps()
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executemany("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                           "VALUES (?, 'health', ?, 0, 1, 2)", ((f"old-{n}", MERGE) for n in range(10000)))
+        self.assertLess(steps(), 4 * (small + 1))
 
     def test_an_older_history_reads_receipts_as_before(self):
         # an early receipt and its proof, in a history keeping no probes, one keeping no merges,

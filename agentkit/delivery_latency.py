@@ -17,6 +17,8 @@ project without a real `health:`), which stays unfinished.
 import sqlite3
 from statistics import median
 
+from . import history
+
 TARGETS = (60, 300)     # the owner's deadlines in seconds: the median's, and 95 percent's
 # A run's change, else its own id; read by SQLite alone, as is every value of a row, since Python
 # fails a whole read on one value of undecodable text.
@@ -26,14 +28,16 @@ CHANGE = "COALESCE(NULLIF(attempts.change, ''), attempts.run_id)"
 GIT_ID = ("typeof({0}) = 'text' AND length({0}) IN (40, 64) "
           "AND trim({0}, '0123456789abcdefABCDEF') = '' AND trim({0}, '0') <> ''")
 # A passing attempt's live moment: its receipt, but where it keeps its merge or a live probe, no
-# earlier than the end of the first passing `health` check of that run and merge, with the run's
-# start and finish and the check's start and end in order through `now` (so each finite); none
-# without that check.
-PROVEN = ("CASE WHEN merge_sha IS NOT NULL THEN MAX(live_at, (SELECT MIN(finished_at) FROM checks "
-          "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha "
+# earlier than the end of the first passing `health` check of that run and merge (in either case),
+# the run starting by its finish, its receipt and the check both following that finish, and the
+# check ending by `now` (so each moment finite); none without that check.  `{checks}` is the
+# table read, by run where indexed (`history._check_tables`).
+PROVEN = ("CASE WHEN merge_sha IS NOT NULL THEN MAX(live_at, (SELECT MIN(finished_at) FROM {checks} "
+          "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha COLLATE NOCASE "
           f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.started_at <= attempts.finished_at "
-          "AND attempts.finished_at <= started_at AND started_at <= finished_at AND finished_at <= :now)) "
-          "WHEN NOT EXISTS (SELECT 1 FROM checks WHERE run_id = attempts.run_id AND kind = 'health') "
+          "AND attempts.finished_at <= attempts.live_at AND attempts.finished_at <= started_at "
+          "AND started_at <= finished_at AND finished_at <= :now)) "
+          "WHEN NOT EXISTS (SELECT 1 FROM {checks} WHERE run_id = attempts.run_id AND kind = 'health') "
           "THEN live_at END")
 
 
@@ -74,10 +78,11 @@ def measure(db, since, until, now, project=None):
         checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
         probed = {"finished_at", "merge_sha"} <= columns and {
             "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks
-        proof, live = (", finished_at, merge_sha", PROVEN) if probed else ("", "live_at")
+        proof, live = ((", finished_at, merge_sha", PROVEN.format(checks=history._check_tables(db)[0]))
+                       if probed else ("", "live_at"))
         # the window's changes' live moments, joined once to their first approvals: a correlated
         # MIN would read every attempt again for each change, and only these attempts' probes
-        # are read, each once
+        # are read
         rows = db.execute(
             f"WITH attempts AS (SELECT run_id, started_at, change, final_state, live_at{proof}{first} "
             f"FROM runs WHERE abs(started_at) < 9e999{scope}), "
@@ -88,9 +93,9 @@ def measure(db, since, until, now, project=None):
             "AND at BETWEEN attempts.started_at AND :now GROUP BY id "
             "HAVING approved >= :since AND approved < :until), "
             f"lives AS (SELECT firsts.id, {live} AS live FROM firsts JOIN attempts ON {CHANGE} = firsts.id "
-            "WHERE final_state = 'pass' AND live_at BETWEEN started_at AND :now) "
+            "WHERE final_state = 'pass' AND live_at BETWEEN started_at AND :now AND live_at >= approved) "
             "SELECT approved, MIN(live) FROM firsts "
-            "LEFT JOIN lives ON lives.id = firsts.id AND live >= approved GROUP BY firsts.id",
+            "LEFT JOIN lives ON lives.id = firsts.id GROUP BY firsts.id",
             {"project": project, "since": since, "until": until, "now": now}).fetchall()
     except sqlite3.Error:
         return None
