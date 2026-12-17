@@ -125,27 +125,22 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         separate files in `root`.  Cleanup signals the group while the anchor is still unreaped (so
         its PGID cannot be reused), then reaps bash and last the anchor."""
         out_path, err_path = root / "stdout", root / "stderr"
-        anchor = subprocess.Popen(
-            [root / "bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, cwd=root, env=env, process_group=0)
-        proc = None
-        try:
-            with out_path.open("wb") as out_fh, err_path.open("wb") as err_fh:
-                proc = subprocess.Popen(
-                    [root / "bin/bash", "live.sh"], stdin=subprocess.DEVNULL, stdout=out_fh,
-                    stderr=err_fh, cwd=root / "tests", env=env, pass_fds=pass_fds,
-                    process_group=anchor.pid)
-            yield proc, out_path, err_path
-        finally:
+        with ExitStack() as stack:
+            anchor = stack.enter_context(subprocess.Popen(
+                [root / "bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, cwd=root, env=env, process_group=0))
             try:
-                os.killpg(anchor.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            if proc is not None:
-                proc.wait()
-            if anchor.stdin is not None:
-                anchor.stdin.close()
-            anchor.wait()
+                with out_path.open("wb") as out, err_path.open("wb") as err:
+                    proc = stack.enter_context(subprocess.Popen(
+                        [root / "bin/bash", "live.sh"], stdin=subprocess.DEVNULL, stdout=out,
+                        stderr=err, cwd=root / "tests", env=env, pass_fds=pass_fds,
+                        process_group=anchor.pid))
+                yield proc, out_path, err_path
+            finally:
+                try:
+                    os.killpg(anchor.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def snapshot(self, path):
         with path.open("rb") as fh:
@@ -160,13 +155,10 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         stack.callback(os.close, w)
         return r, w
 
-    def wait_once(self, fd, out_path, err_path):
-        ready = select.select([fd], [], [], 10)[0]
-        if ready and os.read(fd, 64):
-            return
-        with out_path.open("rb") as out_fh, err_path.open("rb") as err_fh:
-            seen = (out_fh.read(4096) + err_fh.read(4096)).decode(errors="replace")
-        self.fail(f"the run never reached wait:\n{seen}")
+    def logs(self, out, err):
+        stdout, stderr = self.snapshot(out), self.snapshot(err)
+        self.assertEqual(re.findall(VERDICTS, stderr), [], stderr)
+        return stdout, stderr
 
     def test_a_live_run_holds_52_where_docker_answers(self):
         for host, fakes, no_model_calls, calls, verdict in HOSTS:
@@ -174,13 +166,12 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                 root, env = self.stand_in(stack, fakes, no_model_calls)
                 with self.start(root, {**env, "VERDICT": str(verdict)}) as (proc, out_p, err_p):
                     rc = proc.wait(timeout=60)
-                    out, err = self.snapshot(out_p), self.snapshot(err_p)
+                    out, err = self.logs(out_p, err_p)
                 self.assertEqual(rc, int(verdict == "FAIL"), out + err)
                 self.assertEqual((root / "calls").read_text().splitlines(),
                                  [call.format(root=root) for call in calls])
                 # every verdict printed on stdout, a skip's too, each check's once, none on stderr
                 ran = sorted(re.findall(VERDICTS, out))
-                self.assertEqual(re.findall(VERDICTS, err), [], err)
                 held = suite.LIVE_CHECKS - {"52"} - (suite.MODEL_CALLS if no_model_calls else set())
                 want = [("PASS", name) for name in held] + ([(verdict, "52")] if verdict else [])
                 self.assertEqual(ran, sorted(want), out + err)
@@ -199,41 +190,37 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         before_2 = live_order[:live_order.index("2")]
         # the first command after the launch, before its PID is kept, finds the run stopped
         at_launch = """trap '[ "$!" = "$OTHER" ] || { trap - DEBUG; kill -TERM $$; }' DEBUG\n"""
-        # deliver HUP and TERM right after EXIT captures SMOKE_RC, before the trap reaches `wait`
-        sig_in_exit = ('PS4=\'+ $(if [ -n "$SMOKE_RC" ] && [ ! -e "$EVENTS.sig" ]; then '
-                       ': >"$EVENTS.sig"; kill -HUP $$; kill -TERM $$; fi) \'; set -x')
-        # a case: check 2's fixture, checks expected before wait, the install's verdict, the run's
-        # exit and the checks it fails (None where the run ends before its result and is sent
-        # SIGTERM while waiting); what comes before check 52
+        # Bash traces the first EXIT command in the enclosing eval, before it saves $?.
+        sig_in_exit = r"""PS4='+ $(if [[ $BASH_COMMAND == eval\ * && ! -e "$EVENTS.sig" ]]; then
+            : >"$EVENTS.sig"; kill -HUP $$; kill -INT $$; kill -TERM $$; fi) '; set -x"""
+        # None for the failed checks means an early exit, with another TERM during cleanup.
         for case, other, seen, verdict, code, failed, *first in (
                 ("both pass", "ok '2'", held, "PASS", 0, []),
                 ("both fail", "no '2 acme'", held, "FAIL", 1, ["2", "52"]),
                 ("the kernel kills the install", "ok '2'", held, "KILLED", 137, ["52"]),
                 ("a check exits early", f"set -e; {sig_in_exit}; exit 7", before_2, "FAIL", 7, None),
+                ("errexit", f"set -e; {sig_in_exit}; (exit 7)", before_2, "FAIL", 7, None),
                 ("the run is stopped during a check", "stalled", before_2, "PASS",
                  -signal.SIGTERM, None),
                 ("the run is stopped", "ok '2'", held, "PASS", -signal.SIGTERM, None),
                 ("the run is stopped at the launch", "", (), "PASS", -signal.SIGTERM, None,
                  at_launch)):
             with self.subTest(case), ExitStack() as stack:
-                up, release, never = self.pipe(stack), self.pipe(stack), self.pipe(stack)
-                with ExitStack() as launch:
-                    waited_r, waited_w = os.pipe()
-                    stack.callback(os.close, waited_r)
-                    launch.callback(os.close, waited_w)
-                    check2 = (f"bash -c 'kill -TERM $PPID; read -r _ <&{never[0]}' {waited_w}>&-"
-                              if other == "stalled" else other)
-                    root, env = self.stand_in(stack, DOCKER, False, f"read -r _ <&{up[0]}; {check2}",
-                        "".join((
-                            f'wait() {{ echo "acme waits"; echo >&{waited_w}; builtin wait "$@"; }}\n',
-                            # another check's job retains stderr (and stdout) until group cleanup
-                            f"read -r _ <&{never[0]} {waited_w}>&- & OTHER=$!\n", *first)))
-                    env.update(UP=str(up[1]), RELEASE=str(release[0]), DOCKER_CONFIG="/acme/docker")
-                    proc, out_p, err_p = stack.enter_context(self.start(
-                        root, env, pass_fds=(*up, release[0], never[0], waited_w)))
-                self.wait_once(waited_r, out_p, err_p)
+                up, release, never, waited = (self.pipe(stack) for _ in range(4))
+                if other == "stalled":
+                    other = f"bash -c 'kill -TERM $PPID; read -r _ <&{never[0]}'"
+                setup = (f'wait() {{ echo "acme waits"; echo >&{waited[1]}; builtin wait "$@"; }}\n'
+                         # Another check's job holds stdout and stderr until group cleanup.
+                         f"read -r _ <&{never[0]} & OTHER=$!\n")
+                root, env = self.stand_in(stack, DOCKER, False, f"read -r _ <&{up[0]}; {other}",
+                                          setup + "".join(first))
+                env.update(UP=str(up[1]), RELEASE=str(release[0]), DOCKER_CONFIG="/acme/docker")
+                proc, out_p, err_p = stack.enter_context(self.start(
+                    root, env, pass_fds=(*up, release[0], never[0], waited[1])))
+                if not select.select([waited[0]], [], [], 10)[0] or not os.read(waited[0], 1):
+                    self.fail("never reached wait:\n" + "".join(self.logs(out_p, err_p)))
                 self.assertRaises(subprocess.TimeoutExpired, proc.wait, 0.5)
-                held_out, held_err = self.snapshot(out_p), self.snapshot(err_p)
+                held_out, _ = self.logs(out_p, err_p)
                 if failed is None:      # by now inside the wait, which the signal would cut short
                     proc.terminate()
                     self.assertRaises(subprocess.TimeoutExpired, proc.wait, 0.5)
@@ -243,14 +230,12 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                 self.assertTrue(held_out.endswith("acme waits\n"), held_out)
                 want_held = sorted((("FAIL" if n in (failed or ()) else "PASS"), n) for n in seen)
                 self.assertEqual(sorted(re.findall(VERDICTS, held_out)), want_held, held_out)
-                self.assertEqual(re.findall(VERDICTS, held_err), [], held_err)
                 self.assertFalse((root / "failed").exists(), held_out)
                 self.assertEqual((root / "events").read_text().split(), ["begin"])
                 os.write(release[1], f"{verdict}\n".encode())
                 rc = proc.wait(timeout=30)
-                final_out, final_err = self.snapshot(out_p), self.snapshot(err_p)
+                final_out, final_err = self.logs(out_p, err_p)
                 self.assertEqual(rc, code, final_out + final_err)
-                self.assertEqual(re.findall(VERDICTS, final_err), [], final_err)
                 self.assertTrue(final_out.startswith(held_out), final_out)
                 after = final_out[len(held_out):]
                 self.assertEqual((root / "calls").read_text().splitlines(),

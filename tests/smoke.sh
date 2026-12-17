@@ -1153,13 +1153,20 @@ PYTHONPATH="$REPO" python3 -m agentkit.retention begin "$WORK" smoke "$$" || :
 # older ones, so the host holds at most one failed sandbox, the newest, and `ak run gc` takes
 # what is a day old.  Check 52's install, if it is still running, writes in the sandbox, so it is
 # waited for first, whatever it exits with and whatever signal comes meanwhile.  Nothing the
-# environment brought in is waited for.
-BARE_INSTALL_PID= BARE_INSTALL_BLOCK= BARE_INSTALL_RC= SMOKE_RC=
-trap 'trap "${BARE_INSTALL_RC:0:$((BARE_INSTALL_RC=$?, 0))}" HUP INT TERM
-      SMOKE_RC=$BARE_INSTALL_RC
-      [ -z "$BARE_INSTALL_PID" ] || wait "$BARE_INSTALL_PID" || :
+# environment brought in is waited for. A signal can interrupt Bash after it has reaped the
+# install but before it records the status. Waiting again then blocks on a different child.
+BARE_INSTALL_PID= BARE_INSTALL_BLOCK= BARE_INSTALL_SIGNAL= SMOKE_RC=
+trap 'SMOKE_RC=$?
+      if [ -n "$BARE_INSTALL_PID" ]; then
+        trap "" HUP INT TERM
+        if kill -0 "$BARE_INSTALL_PID" 2>/dev/null; then wait "$BARE_INSTALL_PID" || :; fi
+      fi
       HOME="$SMOKE_CALLER_HOME" PYTHONPATH="$REPO" python3 -m agentkit.retention settle "$WORK" "$SMOKE_RC" || :
       [ -z "${SMOKE_SHARD_HOME:-}" ] || rm -rf -- "$SMOKE_SHARD_HOME" "$SMOKE_SHARD_TMP"
+      if [ -n "$BARE_INSTALL_SIGNAL" ]; then
+        trap - "$BARE_INSTALL_SIGNAL"
+        kill -s "$BARE_INSTALL_SIGNAL" "$$"
+      fi
       exit "$SMOKE_RC"' EXIT
 # --- the suite's own tmux server, and nobody else's -------------------------
 # Every tmux command here runs against a throwaway server: a socket of its own, in a socket
@@ -1439,7 +1446,8 @@ retrylaunch retry-review work dead    # reviewer never comes back -> fall back t
 # (suite_shares.py).
 BARE_INSTALL_BLOCK=$SMOKE_BLOCK
 bare_install_join() {   # the PID stays set until `wait` returns, for the EXIT trap to wait on
-  local SMOKE_BLOCK=$BARE_INSTALL_BLOCK
+  local SMOKE_BLOCK=$BARE_INSTALL_BLOCK signal
+  for signal in HUP INT TERM; do trap "BARE_INSTALL_SIGNAL=$signal; exit 1" "$signal"; done
   if [ -n "$BARE_INSTALL_PID" ] && wait "$BARE_INSTALL_PID"; then
     ok "52 tests/bare-install.sh installed this commit in a bare Debian container, and ak started"
   else
@@ -1447,16 +1455,26 @@ bare_install_join() {   # the PID stays set until `wait` returns, for the EXIT t
     [ ! -f "$WORK/bare-install.log" ] || cat "$WORK/bare-install.log"
   fi
   BARE_INSTALL_PID=
+  trap - HUP INT TERM ERR
+  unset -f exit
 }
+# While the install is outstanding, shield even the first command of EXIT on an
+# explicit exit or errexit. Trapping signals throughout a check would defer cancellation
+# until its foreground command finished.
+exit() {
+  local rc=${1-$?}
+  trap '' HUP INT TERM
+  builtin exit "$rc"
+}
+trap 'if [[ $- == *e* ]]; then trap "" HUP INT TERM; fi' ERR
 set +m   # under job control `wait` returns when the install stops, not only when it ends
 # A signal that comes before the EXIT trap has a PID to wait for is held until it has.
-BARE_INSTALL_SIGNAL=
 for signal in HUP INT TERM; do trap "BARE_INSTALL_SIGNAL=$signal" "$signal"; done
 (cd "$REPO" && DOCKER_CONFIG=${DOCKER_CONFIG:-$SMOKE_CALLER_HOME/.docker} \
   bash tests/bare-install.sh) </dev/null >"$WORK/bare-install.log" 2>&1 &
 BARE_INSTALL_PID=$!
 trap - HUP INT TERM
-[ -z "$BARE_INSTALL_SIGNAL" ] || kill -s "$BARE_INSTALL_SIGNAL" "$$"
+[ -z "$BARE_INSTALL_SIGNAL" ] || exit 1
 
 # --- 1: usage --------------------------------------------------------------
 model_unavailable() {   # missing binary/login, or nothing; a broken saved login exits 1
