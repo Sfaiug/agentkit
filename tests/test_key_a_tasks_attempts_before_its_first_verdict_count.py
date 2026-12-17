@@ -1,7 +1,7 @@
 """`ak models --json` counts in what a task took (`runs`) the hours and usage of each run of its
 kind its change ran before its first run with a verdict, one that errored or was stopped, in its
-team, its crew and every view it is in; all else about the task, its reviews among it, still
-comes from that first run with a verdict (tests/test_key_models_json_counts_tasks_by_team.py).
+team, its crew and every view it is in.  Its reviews count too
+(tests/test_key_a_tasks_earlier_attempts_reviews_count.py).
 A change none of whose runs got a verdict counts as
 tests/test_key_a_task_that_ended_without_a_verdict_counts_what_it_spent.py says.
 
@@ -38,8 +38,7 @@ class ATasksAttemptsBeforeItsFirstVerdictCount(WeekMeters):
         found = self.teams([run("fix-api", 2, **ERRORED),
                             run("fix-api-again", 1, change="fix-api")])
         team, = found["teams"]
-        # each run was reviewed once in round 1: the errored run's review is not the task's
-        self.assertEqual((team["tasks"], team["live"], team["reviews"]), (1, 1, 1))
+        self.assertEqual((team["tasks"], team["live"], team["reviews"]), (1, 1, 2))
         took = {"points": {"acme": {"Max": 3}}, "unrated": 0}
         self.assertEqual(team["usage_live"]["executor"], took)
         for row in (team, *found["crews"], *found["rounds"]):
