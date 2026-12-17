@@ -10593,11 +10593,18 @@ def doctor(argv):
     from . import machines
     cfg = config.load()
     print("\n".join(f"machine  {machine}" for machine in machines.known()), flush=True)
-    wrong = []
+    wrong, catalogs = [], {}
+
+    def listing(harness):
+        # One lookup per harness in a diagnostic: a slow listing finishing mid-loop must neither
+        # wait again per model nor split identical entries across old and new answers.
+        if harness not in catalogs:
+            catalogs[harness] = config.catalog(harness, cfg)
+        return catalogs[harness]
+
     for name in config.offered(cfg):
         entry = cfg["models"][name]
-        takes = config.efforts(entry.get("harness"), entry.get("model"),
-                               lambda harness: config.catalog(harness, cfg))
+        takes = config.efforts(entry.get("harness"), entry.get("model"), listing)
         for key in config.ROLE_EFFORTS.values():
             if (key == "effort" or key in entry) and entry.get(key) not in takes:
                 wrong.append(f"{key}  {name}: {entry.get('model')} takes {' '.join(takes)}, "
