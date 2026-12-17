@@ -425,38 +425,39 @@ def fails(tree, cmd, env):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.STDOUT, start_new_session=True)
 
-    def noop():
-        pass
-
-    interrupted = None
-    try:
-        with ThreadPoolExecutor(1) as pool:
-            # submit can queue work before registering the new thread for shutdown.
-            pool.submit(noop).result()
-            # A second Ctrl-C can cut join short. Wait behind any queued spawn
-            # before leaving the pool, even if submit never returned its future.
-            while True:
-                try:
-                    pool.submit(noop if interrupted else spawn).result()
-                    break
-                except (KeyboardInterrupt, SystemExit) as exc:
-                    interrupted = interrupted or exc
-        if interrupted is None:
-            proc.wait(timeout=CHECK_LIMIT)
-    except subprocess.TimeoutExpired:
-        raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
-                           "an unfinished check proves nothing") from None
-    finally:
-        # No child may outlive the checkout, including after an interruption.
+    def stop():
+        nonlocal proc
         if proc is not None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             proc.wait()
+            proc = None
+
+    interrupted = None
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            # submit can queue work before registering the new thread for shutdown.
+            pool.submit(lambda: None).result()
+            # Queue cleanup behind any interrupted spawn. Python runs signal handlers
+            # on the main thread, so another Ctrl-C cannot split the worker's kill and wait.
+            while True:
+                try:
+                    pool.submit(stop if interrupted else spawn).result()
+                    break
+                except (KeyboardInterrupt, SystemExit) as exc:
+                    interrupted = interrupted or exc
+        if interrupted is None:
+            proc.wait(timeout=CHECK_LIMIT)
+            return proc.returncode != 0
+    except subprocess.TimeoutExpired:
+        raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
+                           "an unfinished check proves nothing") from None
+    finally:
+        stop()
         if interrupted is not None:
             raise interrupted
-    return proc.returncode != 0
 
 
 @contextmanager

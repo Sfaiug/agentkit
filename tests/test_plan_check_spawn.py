@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import plan
+from agentkit import cleanup_children, plan
 
 
 def subreaper():
@@ -33,23 +33,36 @@ def stop_group(group):
             os.waitpid(-group, 0)
 
 
+def children():
+    return set(Path("/proc/thread-self/children").read_text().split())
+
+
 class PlanCheckSpawn(unittest.TestCase):
     def test_interrupted_spawn(self):
         subreaper()  # Adopt the group if the probe itself times out.
+        existing = children()
         for sig in (signal.SIGINT, signal.SIGTERM):
-            for leader in ("exit", "wait", "repeat"):
+            for leader in ("exit", "wait", "repeat", "cleanup"):
                 with self.subTest(signal=sig.name, leader=leader), tempfile.TemporaryDirectory() as home:
                     try:
                         subprocess.run([sys.executable, __file__, "--probe", sig.name, leader],
                                        env={"HOME": home, "PATH": os.defpath}, check=True, timeout=30)
-                    finally:
-                        group = Path(home) / "group"
-                        if group.exists():
-                            stop_group(int(group.read_text()))
+                    except BaseException:
+                        # The probe can die before Bash executes even its first command.
+                        # Reaping Bash can in turn leave its sleep in our child list.
+                        while adopted := children() - existing:
+                            for child in adopted:
+                                # /proc may show an outer PID namespace.
+                                status = cleanup_children.status(Path("/proc") / child)
+                                pid = int(status[b"NSpid"].split()[-1])
+                                os.kill(pid, signal.SIGKILL)
+                                os.waitpid(pid, 0)
+                        raise
 
     def probe(self, sig, leader):
         subreaper()
         real_popen = subprocess.Popen
+        killpg = os.killpg
         release = threading.Event()
         shell = child = None
 
@@ -80,6 +93,13 @@ class PlanCheckSpawn(unittest.TestCase):
                 return method(*args, **kw)
             return call
 
+        def interrupt_cleanup(group, signum):
+            killpg(group, signum)
+            if leader == "cleanup" and not release.is_set():
+                os.waitid(os.P_PID, shell.pid, os.WEXITED | os.WNOWAIT)
+                release.set()
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
         # Enter the plan's SIGTERM handler without needing a Git remote.
         git = subprocess.CompletedProcess([], 0, stdout="main")
         cancelled = KeyboardInterrupt if sig == signal.SIGINT else SystemExit
@@ -90,13 +110,14 @@ class PlanCheckSpawn(unittest.TestCase):
                   patch.object(plan, "CHECK_LIMIT", 5),
                   patch.object(threading.Thread, "join", interrupt_again(threading.Thread.join)),
                   patch.object(ThreadPoolExecutor, "submit", interrupt_again(ThreadPoolExecutor.submit)),
+                  patch.object(os, "killpg", interrupt_cleanup),
                   patch.object(subprocess, "Popen", interrupt)):
                 with self.assertRaises(cancelled) as caught:
                     end = "exit" if leader == "exit" else "wait"
-                    plan.fails(Path.home(), f"echo $$ > group; sleep 60 & echo $!; {end}", env)
+                    plan.fails(Path.home(), f"sleep 60 & echo $!; {end}", env)
                 if sig == signal.SIGTERM:
                     self.assertEqual(caught.exception.code, 128 + sig)
-                if leader == "repeat":
+                if leader in ("repeat", "cleanup"):
                     self.assertTrue(release.is_set())
                 with self.assertRaises(ChildProcessError):
                     os.waitpid(shell.pid, os.WNOHANG)
