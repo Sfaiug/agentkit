@@ -24,16 +24,16 @@ def reviewed(state, cfg):
 def _ordinary(state):
     """A merge made for its own sake, by the road every change takes."""
     seat = transitions.run_kind(state) == "seat PR"
+    pr = transitions.pr_key(state.get("review_pr"))
     return (state.get("state") == "pass" and state.get("merged") is True
             and state.get("own_pr", False) is seat
-            and (transitions.pr_key(state["review_pr"]) is not None if seat
-                 else state.get("review_pr") is None)
+            and (pr is not None and all(transitions.pr_key(url) == pr for url in _kept(state, "pr"))
+                 if seat else state.get("review_pr") is None)
             and all(state.get(flag, False) is False for flag in (
                 "scratch", "no_merge", "merge_failed", "on_target", "delivery_conflict",
                 "checks_only", "review_stale"))
-            # ak's or a suite's own launch, or a run that says it still owes a review or a merge
-            and not _kept(state, *transitions.OWN_LAUNCHES, "notify_sink", "review_pending",
-                          "merge_note", "error")
+            # ak's or a suite's own launch, or a run that still owes a review
+            and not _kept(state, *transitions.OWN_LAUNCHES, "notify_sink", "review_pending")
             and bool(record.text(state, "repo")) and not history.sandbox(state["repo"]))
 
 
@@ -50,7 +50,9 @@ def _judged(state, review):
     # no executor on a seat's PR that no fixer touched, which `review_pass` holds to that
     names = [*reviewers, lab, *_kept(review, "executor", "executor_provider")]
     if state.get("own_pr"):
-        names += [state.get("own_orchestrator"), transitions.launched_name(state)]
+        # the older name speaks only for a record without today's: None there is a launch from none
+        names += [state.get("own_orchestrator"),
+                  state.get("launched_session", state.get("session"))]
     return (all(isinstance(name, str) and name.strip() for name in names)
             and (review.get("executor") != reviewer or review.get("executor_provider") == lab)
             and type(review.get("returncode")) is int

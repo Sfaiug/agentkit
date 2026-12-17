@@ -180,7 +180,12 @@ class MaintenanceSource(unittest.TestCase):
             ("reviewed_sha", "a"), ("review.passed_head_sha", "a"), ("delivery_sha", "b"),
             ("review.head_sha", "b"), ("final_check.sha", "b"), ("review.tree_sha", "c"),
             ("final_check.tree_sha", "c"), ("final_check.tested", "c"), ("merge_sha", "d"))}
+        older = {**self.seat, "session": self.seat["launched_session"]}
+        del older["launched_session"]
         for state, fields in ((self.task, {}), (self.task, unmoved), (self.task, wide),
+                              (older, {}), (self.seat, {"pr": "https://github.com/Acme/acme/pull/1/"}),
+                              # why an earlier try at landing waited outlives the merge
+                              (self.seat, {"merge_note": "origin/main moved"}),
                               (self.task, {"live_at": None, "followups": ["api.py:4 unrelated"]}),
                               (self.task, {"delta_from": self.READ, "review.rebased_from": self.OTHER}),
                               (self.task, {"merge_sha": None, "merge_commit": self.MERGE}),
@@ -209,8 +214,7 @@ class MaintenanceSource(unittest.TestCase):
                 {"split_suite": "verify"}, {"followup": {"run": "done"}}, {"night": "2026-12-16"},
                 {"scratch": True}, {"no_merge": True}, {"merge_failed": True}, {"on_target": True},
                 {"delivery_conflict": True}, {"review_stale": True}, {"notify_sink": "/tmp/sink"},
-                {"review_pending": {"passed_head_sha": self.OTHER}}, {"merge_note": "PR is closed"},
-                {"error": "PR is closed"},
+                {"review_pending": {"passed_head_sha": self.OTHER}},
                 {"repo": "/home/acme/.agentkit/tmp/smoke-1/acme"}, {"repo": None},
                 {"checks_only": True}, {"policy": {"review_rounds": 0}}, {"reviewers": []},
                 {"review.no_review": True}, {"review.overridden": "verify"}, {"review.verdict": "FAIL"},
@@ -226,7 +230,8 @@ class MaintenanceSource(unittest.TestCase):
         self.refuses(self.task, {"review.done_when": None}, {"own_pr": True}, {"review_pr": ""},
                      {"executor": None, "review.executor": None, "review.executor_provider": None})
         self.refuses(self.seat, {"review.done_when": False}, {"own_pr": False}, {"own_pr": None},
-                     {"own_orchestrator": None}, {"launched_session": None}, {"review_pr": None},
+                     {"own_orchestrator": None}, {"launched_session": None, "session": "fix-api"},
+                     {"review_pr": None}, {"pr": "https://github.com/acme/acme/pull/2"},
                      {"executor": "ant"}, {"review.executor_provider": "other"})
 
     def test_a_value_that_only_resembles_the_evidence(self):
