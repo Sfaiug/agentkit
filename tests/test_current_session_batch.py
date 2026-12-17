@@ -17,12 +17,13 @@ class CurrentSessionBatch(Sandbox):
             "bad-table": {**original, "efforts": 7},
             "healthy": {**original, "workers": ["retired"]},
             "unticked": original,
+            "blank": {**original, "orchestrator": ""},
             "current": draft,
             "bad-entry": {**original, "efforts": {"Unreadable": "low"}},
             "unchecked-bad": {**original, "efforts": {"opus": {}}},
         }
         before = copy.deepcopy(records)
-        checked = ["current", "bad-entry", "gone", "healthy", "bad-table"]
+        checked = ["current", "bad-entry", "gone", "healthy", "blank", "bad-table"]
         with patch.object(config, "session_selections", wraps=config.session_selections) as read, \
                 patch.object(config, "load_session", side_effect=AssertionError("reopened a seat")):
             proposed, refused = current_roles.batch(self.cfg, records, checked, original, draft, {"executor"})
@@ -30,11 +31,16 @@ class CurrentSessionBatch(Sandbox):
         self.assertEqual(list(proposed), ["healthy"])
         # Implicit reviewers already follow the reader's fallback for the retired builder.
         self.assertEqual(list(proposed["healthy"].preserve_reviewers), config.offered(self.cfg)[:1])
-        self.assertEqual(refused, ["bad-table", "bad-entry"])
+        self.assertEqual(refused, ["bad-table", "blank", "bad-entry"])
         self.assertEqual(records, before)
         self.assertEqual(current_roles.batch(self.cfg, records, checked, original, draft, ()), ({}, []))
-        with self.assertRaisesRegex(config.Error, "orchestrator pool"):
-            current_roles.batch(self.cfg, records, checked, original, {}, {"orchestrator"})
+
+    def test_selected_orchestrator_needs_a_pool_even_without_readable_seats(self):
+        original = {"orchestrator": "opus", "workers": ["opus"]}
+        records = {"healthy": original, "damaged": {**original, "efforts": 7}}
+        for checked in (set(records), {"damaged"}, {"gone"}, set()):
+            with self.subTest(checked=checked), self.assertRaisesRegex(config.Error, "orchestrator pool"):
+                current_roles.batch(self.cfg, records, checked, original, {}, {"orchestrator"})
 
     def test_only_running_fable_includes_a_fallback(self):
         original = {"orchestrator": "astra", "workers": ["opus"]}

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from . import config, role_choices
+from . import config, role_choices, session_rosters
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,7 @@ class SessionChanges:
         return bool(self.roles)
 
 
-def _selected(selected):
+def _targets(cfg, draft, selected):
     if isinstance(selected, (str, bytes)):
         raise config.Error(f"selected roles must be a collection of role names, not {selected!r}")
     chosen = set()
@@ -23,7 +23,11 @@ def _selected(selected):
         if not isinstance(role, str) or role not in config.ROLE_EFFORTS:
             raise config.Error(f"unknown role {role!r}")
         chosen.add(role)
-    return tuple(role for role in config.ROLE_EFFORTS if role in chosen)
+    targets = {role: _pairs(role_choices.marked(cfg, draft, role))
+               for role in config.ROLE_EFFORTS if role in chosen}
+    if targets.get("orchestrator") == []:
+        raise config.Error("selected orchestrator pool must not be empty")
+    return targets
 
 
 def _pairs(marked):
@@ -50,13 +54,14 @@ def _running_orchestrator(cfg, session):
 
 def changes(cfg, session, original, draft, selected):
     """Report changed marks, whether to switch orchestrators and which reviewers to keep."""
+    return _changes(cfg, session, original, _targets(cfg, draft, selected))
+
+
+def _changes(cfg, session, original, targets):
     roles, switch_orchestrator = {}, False
-    for role in _selected(selected):
+    for role, target in targets.items():
         current = _pairs(role_choices.marked(cfg, session, role))
-        target = _pairs(role_choices.marked(cfg, draft, role))
         if role == "orchestrator":
-            if not target:
-                raise config.Error("selected orchestrator pool must not be empty")
             target_set = set(target)
             switch_orchestrator = _running_orchestrator(cfg, session) not in target_set
             if set(current) != target_set or switch_orchestrator:
@@ -78,15 +83,15 @@ def changes(cfg, session, original, draft, selected):
 
 def batch(cfg, records, checked, original, draft, selected):
     """Return proposed changes by name and refused names, both in listed order."""
-    selected = _selected(selected)
-    if not selected:
+    targets = _targets(cfg, draft, selected)
+    if not targets:
         return {}, []
     checked = set(checked)
     ticked = {name: record for name, record in records.items() if name in checked}
     proposed, refused = {}, []
     for name, session in config.session_selections(cfg, ticked).items():
-        if session is None:
+        if session_rosters._group_key(cfg, session)[0] != "model":
             refused.append(name)
-        elif change := changes(cfg, session, original, draft, selected):
+        elif change := _changes(cfg, session, original, targets):
             proposed[name] = change
     return proposed, refused
