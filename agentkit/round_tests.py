@@ -26,6 +26,7 @@ declared.  The whole suite runs at landing alone (10 Nov 2026); on 3-16 Nov a re
 whole-repository checks, neither guaranteed by this set.
 """
 
+from collections import Counter
 import contextlib
 from decimal import Decimal
 import hashlib
@@ -33,6 +34,7 @@ import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import tempfile
 import time
@@ -43,6 +45,7 @@ from . import batch_replay, gitcall, history, landing_history, suite_times
 # whose landings were red on fewer tests runs fewer.
 WINDOW = batch_replay.WINDOW
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_WORD_RUN = re.compile(r"\w+")
 
 
 def _now():
@@ -56,19 +59,63 @@ def _files(tests):
     return {test.partition("::")[0] for test in tests}
 
 
-def _publish(context, decided_at, repository_id, line, budget, proposals):
-    """Atomically publish one selection proposal per round and head, leaving the first intact."""
-    def finite(value, non_negative=False):
-        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
-            return None
-        try:
-            number = float(value)
-        except (OverflowError, ValueError):
-            return None
-        return number if math.isfinite(number) and (not non_negative or number >= 0) else None
+def _finite(value, non_negative=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) and (not non_negative or number >= 0) else None
 
+
+def _path_matches(times, edited_paths, excluded):
+    """Return the top unambiguous path-term matches from loaded timings without touching disk."""
+    def literal_relative(name):
+        return (isinstance(name, str) and not name.startswith("/")
+                and not any(ch in "\0:#\\" or ch.isspace() for ch in name)
+                and all(part not in ("", ".", "..") and part.casefold() != ".git"
+                        for part in name.split("/")))
+
+    def terms_of(path):
+        found = set()
+        for run in _WORD_RUN.findall(posixpath.splitext(path)[0]):
+            idx = next((i for i, ch in enumerate(run) if ch.isalpha()), None)
+            if idx is not None:
+                rest = run[idx:]
+                found.update(f for part in (rest, *rest.split("_")) if len(f := part.casefold()) > 2)
+        return found
+
+    query = {term for path in edited_paths if literal_relative(path) for term in terms_of(path)}
+    candidates = [(name, cost, terms_of(name)) for name, raw in times.items()
+                  if name not in excluded and literal_relative(name)
+                  and (cost := _finite(raw, non_negative=True)) is not None]
+    if not query or not candidates:
+        return []
+    total = len(candidates)
+    df = Counter(term for _, _, terms in candidates for term in terms)
+    scored = []
+    for name, cost, terms in candidates:
+        shared = sorted(query & terms)
+        if not shared:
+            continue
+        weight = math.fsum(math.log((total + 1) / (df[term] + 1)) ** 2 for term in shared)
+        score = weight / math.sqrt(1 + len(terms))
+        if score > 0:
+            scored.append((score, name, cost))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    picked = []
+    for idx, (score, name, cost) in enumerate(scored[:2]):
+        if idx + 1 < len(scored) and math.isclose(score, scored[idx + 1][0]):
+            break
+        picked.append({"name": name, "estimated_seconds": cost})
+    return picked
+
+
+def _publish(context, decided_at, repository_id, line, budget, proposals, path_matches=()):
+    """Atomically publish one selection proposal per round and head, leaving the first intact."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
-    at, budget_seconds = finite(decided_at), finite(budget, non_negative=True)
+    at, budget_seconds = _finite(decided_at), _finite(budget, non_negative=True)
     if (at is None or budget_seconds is None
             or not isinstance(head_sha, str) or not _HEX_SHA.fullmatch(head_sha)
             or not isinstance(run_id, str) or not run_id
@@ -81,7 +128,7 @@ def _publish(context, decided_at, repository_id, line, budget, proposals):
         if name not in seen:
             seen.add(name)
             items.append({"name": name, "reason": reason,
-                          "estimated_seconds": finite(cost, non_negative=True)})
+                          "estimated_seconds": _finite(cost, non_negative=True)})
     try:
         if os.path.lexists(dest):
             return
@@ -92,6 +139,8 @@ def _publish(context, decided_at, repository_id, line, budget, proposals):
             "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
             "budget_seconds": budget_seconds, "tests": items,
         }
+        if path_matches:
+            payload["path_matches"] = list(path_matches)
         body = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
@@ -218,5 +267,11 @@ def chosen(lp):
             proposals.append((name, "past_shared_edit", times[name]))
             break
     if context is not None:
-        _publish(context, decided_at, repository_id, line, budget, proposals)
+        try:
+            excluded = (held | moved | origins.keys() | set(tests)
+                        | _files(name for name, why, _ in proposals if why != "edited"))
+            matches = _path_matches(times, origins.keys(), excluded)
+        except Exception:
+            matches = ()
+        _publish(context, decided_at, repository_id, line, budget, proposals, matches)
     return (line, tests) if tests else None
