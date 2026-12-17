@@ -140,8 +140,8 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import carried, done_check, live_sync, logins, look, machines, money, open_runs, parsed
-from . import popup_swap, pty_relay, record, releases, session_rosters, size_table, standby, takers, warm
+from . import carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import popup_swap, pty_relay, record, releases, role_choices, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -4261,15 +4261,30 @@ def config_columns(cfg, selected, name):
                  or number >= 3 and texts[number - 3] in "●■▒")
 
 
+def _effort_room(selected, room=None):
+    # max folded effort past indent, 2-cell head, gap and optional mark
+    return (terminal.layout_width() if room is None else room) - 8 - (3 if selected else 0)
+
+
+def _model_keyed(places, here, column):
+    """Line index(es) within `here` in `places` that `matrix_page` keeps visible for `column`."""
+    if here[0] != "model":
+        return None
+    mine = [line for line, (row, _) in places.items() if row == here]
+    at = 1 + column % 3
+    return (at if len(mine) >= 4 else 0, len(mine) - 1) if len(mine) in (2, 5) else at
+
+
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
-                rows=CONFIG_ROWS, shows=None):
+                rows=CONFIG_ROWS, shows=None, room=None):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
     the three role marks of `selected` -- a session's record, whose missing reviewers are its
     workers -- each marked one followed by the effort the model runs that role at
-    (config_columns): a cell for each level it offers, full up to it (terminal.effort_cells,
-    effort_levels), then its word; a model with one effort is its word alone.  With no
+    (config_columns): a cell for each level it offers, full up to it (effort_row.cell,
+    effort_levels), then its word; a model with one effort is its word alone, and several
+    efforts the role marks (role_choices.marked) their words, `high + xhigh`.  With no
     `selected`, only the three efforts.  `moves`, a list, is handed each mark's line, key,
     glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
     key, word and how its cells move once a step changed it (_effort_moves), for the clock.
@@ -4288,21 +4303,25 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     -- is the For line over the headings, and a seat's efforts are its record's
     (config.at_efforts).
     """
-    room, marks = terminal.layout_width(), ROLE_MARKS[not terminal.utf8()]
+    room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
     if shows is None:
         shows = {name: config_columns(cfg, selected, name) for name in names}
+    chosen = [role_choices.marked(cfg, selected, role) if selected else {}
+              for role in config.ROLE_EFFORTS]
     cfg = config.at_efforts(cfg, selected)
     models = cfg["models"]
     levels = {name: effort_levels(models[name], cfg) for name in names}
-    efforts, levelled = {}, {}
-    for name in names:
-        entry, taken = models[name], levels[name]
-        for number, key in enumerate(config.ROLE_EFFORTS.values(), 3):
-            effort = efforts[name, number] = entry.get(key, entry.get("effort", "?"))
-            levelled[name, number] = terminal.effort_cells(len(taken), taken.index(
-                effort) + 1 if effort in taken else 0)
+    holds = _effort_room(selected, room)
     beside = [(name, number) for name in names for number in shows[name] if number >= 3]
+    keys = list(config.ROLE_EFFORTS.values())
+    efforts, levelled = {}, {}
+    for name, number in beside:
+        entry = models[name]
+        fallback = entry.get(keys[number - 3], entry.get("effort", "?"))
+        efforts[name, number], levelled[name, number] = effort_row.cell(
+            levels[name], chosen[number - 3].get(name),
+            fallback if isinstance(fallback, str) else "?", holds)
     full = [terminal.plain(config.model_name(cfg, name)) for name in names]
     label = max(terminal.cells(name) for name in full)
     word = max((terminal.cells(level) for taken in levels.values() for level in taken), default=0)
@@ -4320,7 +4339,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
               for key in beside if key[1] == number)])
             for number, head in enumerate(orch.ROLE_HEADS, 3)}
         return {**{number - 3: mark for number in wide if mark}, **wide}
-    tall = max(map(len, levelled.values()), default=0)   # the cells, before every word
+    tall = max((len(taken) for taken in levels.values() if len(taken) > 1), default=0)
     # names win over places: the bars and fixed columns, else the fixed columns alone, else each
     # column only as wide as what is marked in it, the label cut to what is left
     for tall, fixed in ((tall, True), (0, True), (0, False)):
@@ -4411,8 +4430,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 first += width[number]
             # a moved seat's marks stay true (orch.role_texts), its words say what runs: the model
             # it runs `in use`, its main why not in a seat row's own words (`last_column`), two
-            # cells past the row's last cell as each column sits past the one before
-            said = ""
+            # cells past the row's last cell as each column sits past the one before, or below
+            # as a non-celled line of the row when the row is too wide
+            said, beneath = "", []
             if texts and texts[0] == marks[4] and name == selected["orchestrator"]:
                 said = "in use"
             elif texts and spent and name == selected.get("back_to") != selected["orchestrator"]:
@@ -4420,10 +4440,13 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 said = "out of usage" + (f" · back {when}" if when else "")
             if said:
                 shown = line.rstrip()
-                said = (shown + " " * (last + 2 - terminal.cells(shown))
-                        + terminal.styled(said, "dim"))
-                line = said if terminal.cells(said) <= room else line      # else unsaid
-            for number, (part, cells) in enumerate([*parts, (line, cells)]):
+                after = (shown + " " * max(2, last + 2 - terminal.cells(shown))
+                         + terminal.styled(said, "dim"))
+                if terminal.cells(after) <= room:
+                    line = after
+                elif 4 + terminal.cells(said) <= room:
+                    beneath = [("    " + terminal.styled(said, "dim"), [])]
+            for number, (part, cells) in enumerate([*parts, (line, cells), *beneath]):
                 places[len(lines)] = (("model", name), cells)
                 lines.append(terminal.highlight(part.rstrip(), number == 0, band=False)
                              if at == ("model", name) else part.rstrip())
@@ -4849,7 +4872,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
              if row == here or any(len(cell) > 3 and cell[3] == here for cell in cells)] or [0]
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
-        held = [drawn[keyed]] if keyed is not None and 0 <= keyed < len(drawn) else drawn
+        want = keyed if isinstance(keyed, (tuple, list)) else (keyed,)
+        held = [drawn[i] for i in want if i is not None and 0 <= i < len(drawn)] or drawn
         lo, hi = held[0] - room + 1, held[-1]
     return max(0, min(max(top, lo), hi, len(body) - room)), room
 
@@ -5093,13 +5117,19 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column)
         opens = lambda row: row[0] != "model" and (row != YOUR_RUNS or marks)   # else changed in place
         continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w")
-        keys = terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * continues,
-                             *([APPLY_KEY] if fresh else []), "esc back",
-                             space=None if not acts else "step" if column >= 3 else
-                             "main" if continues else "mark",
-                             enter="open" if opens(here) else "start" if born else None)
+
+        def make_keys(shown):
+            return terminal.keys(
+                *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
+                *([APPLY_KEY] if fresh else []), "esc back",
+                space=None if not (acts and shown) else "step" if column >= 3 else
+                "main" if continues else "mark",
+                enter="open" if opens(here) else "start" if born else None)
+
+        keys, drawn_room = make_keys(True), terminal.layout_width()
         body, places = config_body(cfg, None if terminal.away() else here, column,
-                                   as_drawn, providers, moves, scope, under, shows=shows)
+                                   as_drawn, providers, moves, scope, under, shows=shows,
+                                   room=drawn_room)
         # agentkit's build, read under the page so every page shows it, and what was said under it
         version_line = f"Version {version or '?'}"
         shown_note = (note.fit(terminal.layout_width() - 2,
@@ -5109,12 +5139,20 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                          refused, page_room((), keys, over) - len(body))
         over, meters, body, places, moves = meters_led((over, meters), body, places,
                                                        note_lines(told), keys, moves)
+        keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
+        if on_model and isinstance(keyed, tuple):
+            cell_line = [ln for ln, (row, _) in places.items() if row == here][keyed[0]]
+            first, room = matrix_page(body, places, here, top, note_lines(told), keys, over,
+                                      keyed=keyed)
+            if not (on_page := first <= cell_line < first + room):
+                keys, room_keys = make_keys(False), keys
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3,
                                             timeout=STIR,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
-                                            keyed=1 + column % 3 if on_model else None,
+                                            keyed=keyed,
+                                            room_keys=room_keys,
                                             wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
@@ -5127,7 +5165,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
                 rows=under, shows=shows), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
-                                      keyed=1 + column % 3 if here[0] == "model" else None)
+                                      keyed=_model_keyed(places, here, column))
             shown = [*over, *body[first:first + room]]
             return framed(clock, title, [*shown, *card], len(shown), card, keys,
                           {**meters, **page_places(places, first, room, len(over))})
@@ -5175,7 +5213,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             elif act in ("left", "right"):
                 at = columns.index(column) + (1 if act == "right" else -1)
                 column = columns[min(max(at, 0), len(columns) - 1)]
-            elif act == "space" and column < 3 or act == "w" and continues:
+            elif (can_act := on_page or clicked is not None) and (
+                    act == "space" and column < 3 or act == "w" and continues):
                 # `w`: the owner, 1 Dec 2026, of the model selectors "in every role": "be an
                 # option to say, hey I want the following main models, but if out of usage, then
                 # continue with the following model/s".  Shown two designs, they picked their own
@@ -5189,21 +5228,25 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
-            elif act == "space" or isinstance(act, int):     # a role's effort
+            elif can_act and (act == "space" or isinstance(act, int)):
                 # a click on one of its cells takes that level, and one on its word, or the blank
                 # before it, steps it on as Space does; the row's other efforts stay as they
                 # are shown
                 role, key = list(config.ROLE_EFFORTS.items())[column - 3]
+                words = role_choices.marked(cfg, as_drawn, role).get(here[1]) if as_drawn else None
                 entry = config.at_efforts(cfg, as_drawn)["models"][here[1]]
                 before = entry.get(key, entry.get("effort", "?"))
                 hold, levels = effort_hold(cfg, selected, here[1], column), effort_levels(entry, cfg)
-                lead = next((last - first + 1 for row, cells in places.values() if row == here
-                             for first, last, at in cells if at == column), 0) - terminal.cells(
-                    before)
+                text, bar = effort_row.cell(levels, words,
+                                            before if isinstance(before, str) else "?",
+                                            _effort_room(as_drawn, drawn_room))
+                span = next((last - first + 1 for row, cells in places.values() if row == here
+                             for first, last, at in cells if at == column), 0)
+                lead = min(span - terminal.cells(text), len(bar))
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = (config_effort(cfg, here[1], 0, to=levels[act], role=role, seat=page,
                                       hold=hold)
-                        if isinstance(act, int) and act < min(lead, len(levels))
+                        if isinstance(act, int) and act < lead
                         else config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page,
                                            hold=hold))
                 if not note and terminal.on_screen() == screen:
@@ -5211,6 +5254,10 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                         here[1]]
                     if after.get(key, after.get("effort", "?")) != before:
                         blink(held_cells(places, here, column))
+            if here[0] == "model" and (act in ("left", "right") or (
+                    on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
+                if mine := [line for line, (row, _) in places.items() if row == here]:
+                    top = min(top, mine[1 + column % 3 if len(mine) >= 4 else 0])
         except Changed:     # the page it was made on closed; the next pass reads the file
             note = CHANGED
         except config.Error as exc:     # a page reading config.toml mid-edit closed, and why
