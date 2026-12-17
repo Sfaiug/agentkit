@@ -8,7 +8,7 @@ from test_opencode import FIXTURES, OpenCodeFixture
 API = "https://platform.xiaomimimo.com/api/v1/tokenPlan/"
 TAB = r"""
 const fs = require("node:fs");
-global.location = {host: "platform.xiaomimimo.com"};
+global.location = {host: process.env.TAB_HOST || "platform.xiaomimimo.com"};
 global.fetch = async (path, options) => {
     fs.appendFileSync(__dirname + "/fetches", path + " " + options.credentials + "\n");
     const file = __dirname + "/resp-tab_" + path.split("/").at(-1);
@@ -34,36 +34,85 @@ class DetailAfterRefusal(OpenCodeFixture):
         cli.chmod(0o755)
         self.usage = (FIXTURES / "mimo-tokenplan-usage.json").read_text()
         self.detail = self.bridge_payload()["detail"]
+        self.expired = json.dumps({"code": 0, "data": {**self.detail, "expired": True}})
+
+    def reading(self, **env):
+        proc = self.adapter("usage", env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def assert_fetches(self, *calls):
+        self.assertEqual((self.fake / "fetches").read_text().splitlines(),
+                         [f"/api/v1/tokenPlan/{call} include" for call in calls])
 
     def test_key(self):
         self.check_route("tokenPlan")
 
-    def test_browser(self):
-        self.FAKE_VENV = self.FAKE_VENV.replace('cat "$dir/bridge-eval"', 'exec node "$dir/eval.cjs" "$3"')
+    def test_curl_fail_with_body(self):
+        self.FAKE_CURL += 'if [ "$name" = tokenPlan_usage ]; then exit 22; fi\n'
+        self.fake_curl()
+        self.answer("tokenPlan_usage", 403, "Forbidden")
+        self.answer("tokenPlan_detail", 200, self.expired)
+        self.assertIs(self.reading()["expired"], True)
+        self.assertEqual(self.asked_urls(), [API + "usage", API + "detail"])
+
+    def browser(self):
+        self.FAKE_VENV = self.FAKE_VENV.replace('cat "$dir/bridge-eval"', """
+case "$3" in
+  *location.href*) exit 0 ;;
+  *document.readyState*) echo '"platform.xiaomimimo.com complete"' ;;
+  *) exec node "$dir/eval.cjs" "$3" ;;
+esac""")
         (self.fake / "eval.cjs").write_text(TAB)
         self.fake_bridge()
         self.preselect_tab()
         self.answer("tokenPlan_usage", 401)
+
+    def test_browser(self):
+        self.browser()
         self.check_route("tab")
 
+    def test_other_host_returns_to_console_without_reading_detail(self):
+        self.browser()
+        self.answer("tab_usage", 403, "Forbidden")
+        self.answer("tab_detail", 200, self.expired)
+        self.assertNotIn("expired", self.reading(TAB_HOST="console.acme.test"))
+        self.assert_fetches("usage")
+        self.assertIn("location.href", self.asked_bridge()[1])
+        self.assertEqual(self.asked_urls(), [API + "usage"])
+
+    def test_detail_401_does_not_retry_a_refused_usage(self):
+        self.browser()
+        self.answer("tab_usage", 403, "Forbidden")
+        self.answer("tab_detail", 401, "Unauthorized")
+        self.assertNotIn("expired", self.reading())
+        self.assert_fetches("usage", "detail")
+        self.assertEqual(len(self.asked_bridge()), 1)
+        self.assertEqual(self.asked_urls(), [API + "usage"])
+
+    def test_usage_401_still_renews_once(self):
+        self.browser()
+        self.answer("tab_usage", 401, "Unauthorized")
+        self.assertNotIn("expired", self.reading())
+        self.assert_fetches("usage", "usage")
+        self.assertIn("akRenew", self.asked_bridge()[1])
+        self.assertEqual(self.asked_urls(), [API + "usage"])
+
     def check_route(self, route):
-        expired = json.dumps({"code": 0, "data": {**self.detail, "expired": True}})
         active = json.dumps({"code": 0, "data": self.detail})
         malformed = '{"code":0,"data":{"expired":false,"expired":true}}'
         for usage, detail, interrupted, expected in (
             (self.usage, active, False, False),
-            ("Forbidden", expired, False, True),
+            ("Forbidden", self.expired, False, True),
             (self.usage, malformed, False, None),
-            ("", expired, True, None),
+            ("", self.expired, True, None),
         ):
             with self.subTest(expected=expected, interrupted=interrupted):
                 for log in ("asked-url", "asked-bridge", "fetches", "cli"):
                     (self.fake / log).unlink(missing_ok=True)
                 self.answer(route + "_usage", 403, usage)
                 self.answer(route + "_detail", 200, detail)
-                proc = self.adapter("usage", env={"INTERRUPTED": "1" if interrupted else ""})
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                answer = json.loads(proc.stdout)
+                answer = self.reading(INTERRUPTED="1" if interrupted else "")
                 self.assertIsNone(answer["error"])
                 self.assertEqual(answer["meters"], [])
                 self.assertIn("none", answer)
@@ -79,8 +128,7 @@ class DetailAfterRefusal(OpenCodeFixture):
                 calls = ["usage"] if interrupted else ["usage", "detail"]
                 if route == "tab":
                     self.assertEqual(len(self.asked_bridge()), 1)
-                    self.assertEqual((self.fake / "fetches").read_text().splitlines(),
-                                     [f"/api/v1/tokenPlan/{call} include" for call in calls])
+                    self.assert_fetches(*calls)
                     self.assertEqual((self.fake / "cli").exists(), expected is not True)
                     self.assertEqual(self.asked_urls(), [] if expected else [API + "usage"])
                 else:

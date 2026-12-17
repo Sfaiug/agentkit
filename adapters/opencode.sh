@@ -687,12 +687,12 @@ except (ValueError, RecursionError):
         body=$(probe_call "$1")
         rc=$?
       fi
-      [ "$rc" -eq 0 ] || body=000
-      # Refused counters say nothing about the plan itself.
-      if [ "$call" = usage ] && [ "$body" = 403 ]; then
+      # --fail-with-body exits 22 even for a completed HTTP refusal.
+      if [ "$call" = usage ] && [ "$body" = 403 ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 22 ]; }; then
         ubody=null
         continue
       fi
+      [ "$rc" -eq 0 ] || body=000
       case "$body" in
         000) note "console API unreachable from the provider key"; return ;;
         401|403) note "provider key refused (HTTP $body)"; return ;;
@@ -724,13 +724,16 @@ except (ValueError, RecursionError):
     [ "$left" -gt 0 ] || return 1
     BRIDGE_SESSION="$SESS" ${bexec:+$bexec $left} "$BRIDGE_VENV" "$BRIDGE_PY" eval "$1" 2>/dev/null
   }
+  # If detail also fails, keep the usage refusal so a detail 401 cannot retry the pair.
   JS="(async () => { \
     const host = location.host, result = {ok: true, host}; \
+    let refusal; \
     try { \
       for (const stage of ['usage', 'detail']) { \
         const r = await fetch('/api/v1/tokenPlan/' + stage, {credentials: 'include'}); \
-        if (stage === 'usage' && r.status === 403) { \
+        if (stage === 'usage' && host === '$HOST' && r.status === 403) { \
           await r.arrayBuffer(); \
+          refusal = {ok: false, stage, http: r.status, host}; \
           continue; \
         } \
         let body, code; \
@@ -739,7 +742,7 @@ except (ValueError, RecursionError):
           code = JSON.parse(body).code; \
         } catch {} \
         if (r.status !== 200 || code !== 0) \
-          return JSON.stringify({ok: false, stage, http: r.status, code, host}); \
+          return JSON.stringify(refusal || {ok: false, stage, http: r.status, code, host}); \
         result[stage] = body; \
       } \
       return JSON.stringify(result); \
