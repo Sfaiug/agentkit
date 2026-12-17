@@ -2477,7 +2477,7 @@ def change_session(name, change):
         returned = change(copy.deepcopy(record), cfg)
         raw_table = returned.get(field) if isinstance(returned, dict) else None
         changed = own_efforts(cfg["models"], name, returned)
-        changed = role_choices.checked(changed, path, cfg, previous=data)
+        changed = role_choices.checked(changed, path, cfg, previous=data, prior_record=record)
         if changed == record:
             return changed
         if any(changed.get(k) != record.get(k) or (k in changed) != (k in record)

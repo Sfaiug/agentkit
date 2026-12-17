@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 from . import config, role_choices, session_rosters
 
+_WORKER_ROLES = (("executor", "workers"), ("reviewer", "reviewers"))
+
 
 @dataclass(frozen=True)
 class SessionChanges:
@@ -13,6 +15,57 @@ class SessionChanges:
 
     def __bool__(self):
         return bool(self.roles)
+
+    def with_workers(self, cfg, session):
+        """Return `session` with this change's builder and reviewer updates applied sparsely."""
+        updates = [(role, key, self.roles[role]) for role, key in _WORKER_ROLES if role in self.roles]
+        if not updates and self.preserve_reviewers is None:
+            return session
+        if not isinstance(session, dict):
+            raise config.Error("session must be a table")
+        updated, changed = dict(session), False
+        for role, key, target in updates:
+            changed |= _apply_role(cfg, session, updated, role, key, target)
+        if "reviewer" not in self.roles and self.preserve_reviewers is not None:
+            drifted = role_choices.implicit_reviewers(updated) and updated.get("workers") != session.get("workers")
+            if drifted or set(_pairs(role_choices.marked(cfg, updated, "reviewer"))) != set(
+                    _pairs(self.preserve_reviewers)):
+                changed |= _apply_role(cfg, session, updated, "reviewer", "reviewers",
+                                       self.preserve_reviewers, force_key=drifted)
+        if changed and updated.get("workers") == [] and "reviewers" not in updated:
+            # Empty builders are valid only once reviewers is explicit on the record.
+            updated["reviewers"] = []
+        return updated if changed else session
+
+
+def _apply_role(cfg, session, record, role, key, target, *, force_key=False):
+    before = role_choices.marked(cfg, session, role)
+    changed = False
+    if force_key or set(role_choices.marked(cfg, record, role)) != set(target):
+        kept = list(dict.fromkeys(n for n in role_choices.names(session, role) if n in target))
+        record[key] = kept + [n for n in target if n not in kept]
+        changed = True
+    raw_table = record.get(role_choices.FIELD)
+    table = raw_table if isinstance(raw_table, dict) else {}
+    old_choices = table[role] if isinstance(table.get(role), dict) else {}
+    choices = dict(old_choices)
+    for model, efforts in target.items():
+        levels = list(dict.fromkeys(efforts))
+        if model in before and set(before[model]) == set(levels):
+            continue
+        scalar = role_choices.scalar_effort(cfg, session, role, model)
+        if scalar is not None and levels == [scalar]:
+            choices.pop(model, None)
+        else:
+            choices[model] = levels
+    if choices != old_choices:
+        new_table = {**table, role: choices} if choices else {k: v for k, v in table.items() if k != role}
+        if new_table:
+            record[role_choices.FIELD] = new_table
+        else:
+            record.pop(role_choices.FIELD, None)
+        changed = True
+    return changed
 
 
 def _targets(cfg, draft, selected):

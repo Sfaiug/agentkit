@@ -80,23 +80,28 @@ def names(record, role, offered=None):
     return _list(reviewers(record))
 
 
+def scalar_effort(cfg, record, role, name):
+    """The single effort `marked` falls back to for `name` in `role` without a `role_choices` entry."""
+    held = record.get("efforts") if isinstance(record, dict) else None
+    effort = _effort(held.get(name) if isinstance(held, dict) else None, role)
+    if effort is None:
+        models = cfg.get("models") if isinstance(cfg, dict) else None
+        effort = _effort(models.get(name) if isinstance(models, dict) else None, role)
+    return effort
+
+
 def marked(cfg, record, role):
     """Model name to marked efforts, for [defaults] or a seat, before any eligibility check."""
     choices = _choices(record, role)
     offered = set(config.offered(cfg))
-    held = record.get("efforts") if isinstance(record, dict) else None
     out = {}
     for name in names(record, role, offered):
         if name not in offered or name in out:
             continue
         if name in choices:
             out[name] = list(choices[name])
-        else:
-            effort = _effort(held.get(name) if isinstance(held, dict) else None, role)
-            if effort is None:
-                effort = _effort(cfg["models"][name], role)
-            if effort is not None:
-                out[name] = [effort]
+        elif (effort := scalar_effort(cfg, record, role, name)) is not None:
+            out[name] = [effort]
     return out
 
 
@@ -143,7 +148,7 @@ def inherited(source, cfg):
                     for role in config.ROLE_EFFORTS}}
 
 
-def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
+def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=None, explicit=()):
     """`record` with its choices' shape checked and empty roles dropped, read as written: a
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
     a pair differing from `previous`, or any in an `explicit` role, also needs a model `marks`
@@ -155,19 +160,26 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
     if not isinstance(table, dict):
         raise config.Error(f"{where} must be a table of roles")
     marks = record if marks is None else marks
+    offered = set(config.offered(cfg)) if cfg is not None else None
     kept = {}
     for role, choices in table.items():
         _check_role(role)
         if not isinstance(choices, dict):
             raise config.Error(f"{where}.{role} must be a table of models")
+        raw_prior = _table(previous, role)
         # only a pair valid as stored was accepted: one mended from a malformed pair is new
-        prior = {name: levels for name, levels in _table(previous, role).items() if _valid(levels)}
+        prior = {name: levels for name, levels in raw_prior.items() if _valid(levels)}
+        prior_names = set(names(prior_record, role, offered)) if prior_record is not None else set()
         for name, levels in choices.items():
             path = f"{where}.{role}.{name}"
             if not _valid(levels):
                 raise config.Error(f"{path} must list distinct nonblank efforts")
             if cfg is not None and (role in explicit or levels != prior.get(name)):
-                _check_new(cfg, marks, role, name, levels, prior.get(name, ()), path)
+                accepted = prior.get(name, ())
+                if not accepted and name not in raw_prior and name in prior_names:
+                    if (scalar := scalar_effort(cfg, prior_record, role, name)) is not None:
+                        accepted = (scalar,)
+                _check_new(cfg, marks, role, name, levels, accepted, path)
             kept.setdefault(role, {})[name] = list(levels)
     return {**record, FIELD: kept} if kept else record
 
