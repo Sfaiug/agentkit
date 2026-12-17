@@ -226,7 +226,10 @@ def _probe(cfg, provider, now, account=None):
         # something recognises this response, it is not a response with an age
         out["fetched_at"] = None
         harness_plugin(harness).usage_extra(out, data, config.STATE)
-    if probe_refused(out["error"]) is None:
+    if probe_refused(said) is None:
+        # A refused probe (`429`, `5xx`, timeout) did not measure current windows: ignore any
+        # meters the adapter repeated beside the refusal so cache and history keep the prior
+        # reading instead of treating them as freshly measured.
         out["meters"], odd = _reported(data.get("meters"), now)
         if odd:
             out["error"] = out["error"] or (f"unknown: {adapter.name} reported a meter without "
@@ -351,19 +354,18 @@ def _within(path, every, now):
 def _kept(cached, fresh, now):
     """`fresh` where the adapter answered with meters, else the reading it could not replace.
 
-    An ask that brings back no meters -- or a refusal (`probe_refused`), even if the adapter
-    repeated cached meters beside it -- keeps the last real reading: its meters, the moment
-    they were really measured at, the resets counted beside them and their own error, exactly
-    as they stood.  Three things of the failed ask's own are recorded beside them:
-    `probe_error` is what the endpoint said, `probe_failed_at` is when it said it, and
-    `stale_since` is when this reading stopped being refreshed -- the first failure after the
-    last real answer, which is the age the picker measures its trust in the reading against.
-    Only an unrefused answer with meters replaces them -- or a meterless harness's own answer,
-    which is a reading with nothing to keep.  A failed ask where there is no reading to stand
-    in -- meterless, or never a meter -- keeps that none and the ask's own error is the error.
-    An answer whose every meter is spent is a refusal and names only the window it hit: the
-    reading's other windows stand beside it (`_beside`), and so does the moment they were
-    measured at, the oldest the row now shows.
+    An ask that brings back no meters -- a 429, a 401, a 5xx, a timeout, anything -- keeps the
+    last real reading: its meters, the moment they were really measured at, the resets counted
+    beside them and their own error, exactly as they stood.  Three things of the failed ask's
+    own are recorded beside them: `probe_error` is what the endpoint said, `probe_failed_at`
+    is when it said it, and `stale_since` is when this reading stopped being refreshed -- the
+    first failure after the last real answer, which is the age the picker measures its trust
+    in the reading against.  Only an answer with meters replaces them -- or a meterless
+    harness's own answer, which is a reading with nothing to keep.  A failed ask where
+    there is no reading to stand in -- meterless, or never a meter -- keeps that none and
+    the ask's own error is the error.  An answer whose every meter is spent is a refusal and
+    names only the window it hit: the reading's other windows stand beside it (`_beside`),
+    and so does the moment they were measured at, the oldest the row now shows.
     The reading's `plan` is one value beside its meters, the last frame's to name: an answer
     holding the key read a frame and sets it, null included, its meters there or not, and
     every other keeps it.
@@ -371,7 +373,7 @@ def _kept(cached, fresh, now):
     cached = cached if isinstance(cached, dict) else {}
     if "plan" not in fresh and "plan" in cached:
         fresh = {**fresh, "plan": cached["plan"]}
-    if (fresh.get("meters") or fresh.get("none")) and probe_refused(fresh.get("error")) is None:
+    if fresh.get("meters") or fresh.get("none"):
         meters = _beside(cached.get("meters"), fresh.get("meters"), now, mark_retained=True)
         if meters is fresh.get("meters"):
             return fresh
@@ -393,12 +395,8 @@ def _kept(cached, fresh, now):
     # The ask that follows is this moment's; the measurement is not, so it is written down
     # here rather than inferred from it.
     kept["fetched_at"] = _taken(cached)
-    dropped = {k: v for k, v in fresh.items()
-               if k not in ("meters", "probed_meters", "none", "none_reason")}
-    if "pace" in dropped:
-        dropped["pace"] = None
-    return {"meters": [], **dropped, **kept, "probe_error": fresh.get("error"),
-            "probe_failed_at": now, "stale_since": now if since is None else since}
+    return {**fresh, **kept, "probe_error": fresh.get("error"), "probe_failed_at": now,
+            "stale_since": now if since is None else since}
 
 
 def _beside(old, new, now, *, mark_retained=False):
@@ -435,7 +433,6 @@ def _ask_probe(cfg, provider, now, account=None):
     fresh = _probe(cfg, provider, now, account)
     probed, taken = _number(fresh.get("probed_at")), _taken(fresh)
     if (fresh.get("meters") and not fresh.get("probe_error")
-            and probe_refused(fresh.get("error")) is None
             and probed is not None and taken is not None):
         at = min(probed, taken)
         fresh = {**fresh, "probed_meters": {
@@ -559,8 +556,7 @@ def _keep_probed(provider, account, cached, fresh):
     snapshot holds it, beside a shared week, holds what it held there."""
     at, stood = _taken(fresh), _taken(cached)
     meters = fresh.get("meters")
-    if (not meters or probe_refused(fresh.get("error")) is not None
-            or at is None or (stood is not None and at < stood)):
+    if not meters or at is None or (stood is not None and at < stood):
         return fresh
     if stood is None or at > stood:
         return {**fresh, "meters": _keep(provider, account, meters, at, "probe")}
