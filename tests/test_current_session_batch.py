@@ -1,0 +1,81 @@
+"""The inline count and Apply share one set of changes to the listed records."""
+
+import copy
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config, current_roles
+
+
+class CurrentSessionBatch(Sandbox):
+    def test_only_checked_records_are_read_and_only_bad_records_are_refused(self):
+        self.cfg["models"]["Unreadable"] = {**self.cfg["models"]["opus"], "label": "Unreadable"}
+        original = {"orchestrator": "Unreadable", "workers": ["opus"]}
+        draft = {**original, "workers": ["opus", "astra"]}
+        records = {
+            "bad-table": {**original, "efforts": 7},
+            "healthy": {**original, "workers": ["retired"]},
+            "unticked": original,
+            "blank": {**original, "orchestrator": ""},
+            "current": draft,
+            "bad-entry": {**original, "efforts": {"Unreadable": "low"}},
+            "unchecked-bad": {**original, "efforts": {"opus": {}}},
+        }
+        before = copy.deepcopy(records)
+        checked = ["current", "bad-entry", "gone", "healthy", "blank", "bad-table"]
+        with patch.object(config, "session_selections", wraps=config.session_selections) as read, \
+                patch.object(config, "load_session", side_effect=AssertionError("reopened a seat")):
+            proposed, refused = current_roles.batch(self.cfg, records, checked, original, draft, {"executor"})
+        read.assert_called_once_with(self.cfg, {n: records[n] for n in checked if n in records})
+        self.assertEqual(list(proposed), ["healthy"])
+        # Implicit reviewers already follow the reader's fallback for the retired builder.
+        self.assertEqual(list(proposed["healthy"].preserve_reviewers), config.offered(self.cfg)[:1])
+        self.assertEqual(refused, ["bad-table", "blank", "bad-entry"])
+        self.assertEqual(records, before)
+        self.assertEqual(current_roles.batch(self.cfg, records, checked, original, draft, ()), ({}, []))
+
+    def test_selected_orchestrator_needs_a_pool_even_without_readable_seats(self):
+        original = {"orchestrator": "opus", "workers": ["opus"]}
+        records = {"healthy": original, "damaged": {**original, "efforts": 7}}
+        for checked in (set(records), {"damaged"}, {"gone"}, set()):
+            with self.subTest(checked=checked), self.assertRaisesRegex(config.Error, "orchestrator pool"):
+                current_roles.batch(self.cfg, records, checked, original, {}, {"orchestrator"})
+
+    def test_only_running_fable_includes_a_fallback(self):
+        original = {"orchestrator": "astra", "workers": ["opus"]}
+        records = {
+            "temporary": {**original, "orchestrator": "fable", "back_to": "astra"},
+            "elsewhere": {**original, "back_to": "fable"},
+            "main": {**original, "orchestrator": "fable"},
+        }
+        checked = {n for n, seat in records.items() if seat["orchestrator"] == "fable"}
+        proposed, refused = current_roles.batch(self.cfg, records, checked, original, original, {"orchestrator"})
+        self.assertEqual((list(proposed), refused), (["temporary", "main"], []))
+        switch = current_roles.SessionChanges({"orchestrator": {"astra": ["xhigh"]}}, switch_orchestrator=True)
+        self.assertEqual(proposed, {"temporary": switch, "main": switch})
+
+    def test_adding_neon_changes_thirteen_of_sixteen_and_keeps_extras(self):
+        self.cfg["models"]["neon"] = {**self.cfg["models"]["gemini"], "model": "gemini-4-neon", "effort": "high"}
+        original = {"orchestrator": "opus", "workers": ["opus"]}
+        draft = {**original, "workers": ["opus", "neon"]}
+        records = {f"acme-{i}": dict(draft if i < 3 else original) for i in range(16)}
+        records["acme-3"]["workers"] = ["opus", "spark"]
+        checked = set(records)
+
+        def batch(edited):
+            return current_roles.batch(self.cfg, records, checked, original, edited, {"executor"})
+
+        proposed, refused = batch(draft)
+        self.assertEqual((len(proposed), refused), (13, []))
+        self.assertEqual(list(proposed), list(records)[3:])
+        self.assertEqual(proposed["acme-3"], current_roles.SessionChanges(
+            {"executor": {"opus": ["xhigh"], "spark": ["xhigh"], "neon": ["high"]}},
+            preserve_reviewers={"opus": ["xhigh"], "spark": ["xhigh"]}))
+        checked.remove("acme-3")
+        self.assertEqual(list(batch(draft)[0]), list(records)[4:])
+        self.assertEqual(batch(original), ({}, []))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
