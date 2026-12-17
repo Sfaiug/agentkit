@@ -676,7 +676,6 @@ def reviewer_checkout(wt, out_dir, log):
         stack.callback(remove_checkout)
         # A mirror keeps the source's base refs but owns its refs and index; a linked
         # worktree would still let a reviewer move the task branch through shared refs.
-        staged = git(wt, "write-tree")  # include the index tree even when clone copies objects
         clone_borrowing(wt, checkout / ".git", "--mirror")
         # Keep the copied refs without a mirror push destination back into the source.
         git(checkout, "config", "--remove-section", "remote.origin")
@@ -684,7 +683,7 @@ def reviewer_checkout(wt, out_dir, log):
         # A mirror copies origin/HEAD as a commit; it names the default branch here as there.
         if default := git(wt, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False):
             git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default)
-        git(checkout, "read-tree", staged)
+        git(checkout, "read-tree", git(wt, "write-tree"))
         copy_files(wt, checkout)
         for key in ("user.name", "user.email"):
             value = git(wt, "config", "--get", key, check=False)
@@ -692,6 +691,7 @@ def reviewer_checkout(wt, out_dir, log):
                 git(checkout, "config", key, value)
         exclude = common_dir(wt) / "info/exclude"
         if exclude.is_file():
+            (checkout / ".git/info").mkdir(exist_ok=True)
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
         with reviewer_changes(checkout, out_dir, log):
             yield checkout
@@ -866,9 +866,19 @@ def clone_borrowing(source, target, *how):
     """A clone of the checkout `source` borrowing its objects, for one check. It says which repository
     it is, as nothing else about it does: under names of their own, 169 clones each sent one machine
     the whole history until its memory was full (2 Nov 2026), and measured their suites afresh."""
-    # Git writes one path per line in objects/info/alternates.
-    mode = "--no-hardlinks" if "\n" in str(common_dir(source).resolve()) else "--shared"
-    git(source, "clone", "--quiet", mode, *how, str(source), str(target))
+    objects = os.fsencode(common_dir(source) / "objects")
+    args = (*how, str(source), str(target))
+    if b"\n" in objects:
+        # --shared writes the path unquoted, splitting it across lines. Supply one
+        # C-quoted alternate from the start so Git can borrow even the staged objects.
+        with tempfile.TemporaryDirectory() as template:
+            alternate = Path(template) / "objects/info/alternates"
+            alternate.parent.mkdir(parents=True)
+            quoted = b"".join(b"\\%03o" % byte for byte in objects)
+            alternate.write_bytes(b'"' + quoted + b'"\n')
+            git(source, "clone", "--quiet", "--no-local", "--template", template, *args)
+    else:
+        git(source, "clone", "--quiet", "--shared", *args)
     key, suite = repository_ids(source)
     git(target, "config", "ak.repository", key)
     if suite != key:

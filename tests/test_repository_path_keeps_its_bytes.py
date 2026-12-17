@@ -60,6 +60,22 @@ class RepositoryPathBytes(unittest.TestCase):
                         self.assertEqual(gitcall.git(review, "show", ":item"), "staged")
                         self.assertEqual((review / ".git/info/exclude").read_bytes(), b"ignored\n")
 
+    def test_review_borrows_objects_through_the_source_checkout(self):
+        out = self.root / "round" / "reviewer"
+        for number, alternate in enumerate((None, b"../store\n", b'"../store"\n')):
+            with self.subTest(alternate=alternate):
+                repo, _ = self.repository(b'acme%d"\\\xff\n' % number)
+                objects = repo / ".git/objects"
+                store = objects.rename(repo / ".git/store")
+                if alternate is None:
+                    objects.symlink_to(store)
+                else:
+                    (objects / "info").mkdir(parents=True)
+                    (objects / "info/alternates").write_bytes(alternate)
+                with gitcall.reviewer_checkout(repo, out, self.fail) as review:
+                    self.assertNotEqual(review, repo)
+                    self.assertEqual(gitcall.git(review, "show", "-s", "--format=%s"), "initial")
+
     def test_a_run_s_checkout_is_made(self):
         for number, name in enumerate(NAMES):
             with self.subTest(name=name):
