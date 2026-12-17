@@ -809,6 +809,19 @@ _TIMED_SHARDS = (f"{_SHARD_TIMES} "
                  "AND typeof(started_at) IN ('integer','real') AND abs(started_at)<9e999 "
                  "AND typeof(finished_at) IN ('integer','real') AND abs(finished_at)<9e999")
 
+# Seek from one sharded run to the next. DISTINCT walks every other project's
+# shards, and starting from runs visits even those with no checks.
+_NEXT_RUN = f"SELECT MIN(run_id) FROM checks INDEXED BY checks_split_runs WHERE {_SHARD_TIMES}"
+_SHARDED_RUNS = f"""
+    WITH RECURSIVE sharded(id) AS (
+        {_NEXT_RUN}
+        UNION ALL
+        SELECT ({_NEXT_RUN} AND run_id > sharded.id) FROM sharded WHERE id IS NOT NULL
+    )
+    SELECT id, (SELECT repo FROM runs INDEXED BY sqlite_autoindex_runs_1
+                WHERE run_id=sharded.id) AS repo FROM sharded WHERE id IS NOT NULL
+"""
+
 
 def _whole_split(db, source, value):
     """Rank complete splits by last finish, then earliest eligible rowid."""
@@ -827,41 +840,49 @@ def _whole_split(db, source, value):
                 if count == str(len(ran)) != "1"), default=None)
 
 
+def _split_candidates(db, repo, indexes):
+    """Newest finish first, with the project's earliest start even if we stop there."""
+    shards = f"FROM checks INDEXED BY checks_split_times WHERE {_TIMED_SHARDS}"
+    params = (repo,)
+    if {"checks_split_runs", "sqlite_autoindex_runs_1"} <= indexes:
+        # A shared history needs only this project's runs, sorted by latest shard.
+        if db.execute(f"SELECT 1 FROM ({_SHARDED_RUNS}) WHERE (repo=?) IS NOT TRUE LIMIT 1",
+                      params).fetchone():
+            return db.execute(
+                "SELECT run_id, MAX(finished_at) AS latest, MIN(MIN(started_at)) OVER () "
+                "FROM checks INDEXED BY checks_split_runs "
+                f"WHERE run_id IN (SELECT id FROM ({_SHARDED_RUNS}) WHERE repo=?) "
+                f"AND {_TIMED_SHARDS} GROUP BY run_id ORDER BY latest DESC", params)
+        # All sharded runs belong to this project. The time index is already in order.
+        shards += " AND run_id IS NOT NULL"
+        params = ()
+    else:
+        shards += " AND run_id IN (SELECT run_id FROM runs WHERE repo=?1)"
+    return db.execute(f"SELECT run_id, finished_at, (SELECT MIN(started_at) {shards}) "
+                      f"{shards} ORDER BY finished_at DESC", params)
+
+
 def _audit_checks(db, repo, moments):
     from . import gate
-    indexes = _indexes(db)
-    indexed = {"checks_split_times", "checks_run_id"} <= indexes
-    times = "checks INDEXED BY checks_split_times" if indexed else "checks"
-    # Finish order can stop early in a single project's history. In a shared
-    # history seek directly to this project's runs, even for the span.
-    shared = (indexed and "checks_split_runs" in indexes and db.execute(
-        "SELECT 1 FROM runs WHERE repo IS NOT ? LIMIT 1", (repo,)).fetchone() is not None)
-    if shared:
-        times = "checks INDEXED BY checks_split_runs"
-    project = f"{times} WHERE run_id IN (SELECT run_id FROM runs WHERE repo=?)"
-    shards = f"FROM {project} AND {_TIMED_SHARDS}"
-    first, last = db.execute(f"SELECT MIN(started_at), MAX(finished_at) {shards}", (repo,)).fetchone()
-    if first is None:
-        return None
-    moments.extend((first, last))
-
     db.create_function("ran_to_end", 1, gate.ran_to_end)
-    if not indexed:
+    indexes = _indexes(db)
+    if not {"checks_split_times", "checks_run_id"} <= indexes:
         # Before the first writer upgrades history, group the project in one pass.
+        project = "checks WHERE run_id IN (SELECT run_id FROM runs WHERE repo=?)"
+        first, last = db.execute(f"SELECT MIN(started_at), MAX(finished_at) FROM {project} "
+                                 f"AND {_TIMED_SHARDS}", (repo,)).fetchone()
+        if first is None:
+            return None
+        moments.extend((first, last))
         best = _whole_split(db, project, repo)
     else:
         best, seen = None, set()
-        if shared:
-            # Seek to each run's latest finish instead of grouping all its shards again.
-            candidates = (f"SELECT run_id, (SELECT MAX(finished_at) FROM {times} "
-                          f"WHERE run_id=runs.run_id AND {_TIMED_SHARDS}) AS latest "
-                          "FROM runs WHERE repo=? ORDER BY latest DESC")
-        else:
-            candidates = f"SELECT run_id, finished_at {shards} ORDER BY finished_at DESC"
-        for run, finished in db.execute(candidates, (repo,)):
+        for run, finished, first in _split_candidates(db, repo, indexes):
+            if not seen:
+                moments.extend((first, finished))
             # A partial can finish after the best whole split in its run. Other runs
             # can still win until even their latest check finishes strictly earlier.
-            if finished is None or (best and finished < best[0]):
+            if best and finished < best[0]:
                 break
             if run in seen:
                 continue

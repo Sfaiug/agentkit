@@ -248,21 +248,32 @@ class CheckLookup(Sandbox):
             db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
         self.assertEqual(commands_read(()), 4)
 
-    def test_audit_skips_unsharded_history_with_statistics_from_a_single_run(self):
+    def test_audit_skips_runs_without_shards_in_empty_and_shared_history(self):
+        def measure(expected):
+            return steps(lambda: self.assertEqual(history.test_audit("acme"), expected))
+
         with closing(history._connect()) as db, db:
             old_history(db)
-            splits(db, [("fix-api", "whole", 80, 0)])
+        empty = measure(({}, None, 0))
+        with closing(history._connect()) as db, db:
+            splits(db, [("fix-api", "whole", 20, 0)])
             db.execute("ANALYZE")
-            db.execute("INSERT INTO runs (run_id, repo) VALUES ('old', 'acme')")
-
-        def measure(more):
-            with closing(history._connect()) as db, db:
-                db.executemany("INSERT INTO checks (run_id, command) VALUES ('old', ?)",
-                               [(SUITE,)] * more)
-            return steps(lambda: self.assertEqual(history.test_audit("acme"), ({}, 80, 80 / 86400)))
-
-        small = measure(500)
-        self.assertLess(measure(10000), 4 * small)
+        expected = ({}, 20, 20 / 86400)
+        small = measure(expected)
+        with closing(history._connect()) as db, db:
+            old = [(f"old-{n}",) for n in range(10000)]
+            db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'acme')", old)
+            db.executemany("INSERT INTO checks (run_id, command) VALUES (?, 'suite')", old)
+        self.assertLess(measure(expected), 2 * small)
+        with closing(history._connect()) as db, db:
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('away', 'other')")
+        self.assertLess(measure(expected), 2 * small)
+        with closing(history._connect()) as db, db:
+            splits(db, [("away", "other", 60, 0)])
+        self.assertLess(measure(expected), 2 * small)
+        with closing(history._connect()) as db, db:
+            db.execute("DELETE FROM checks WHERE run_id IN ('fix-api', 'away')")
+        self.assertLess(measure(({}, None, 0)), 2 * empty)
 
     def test_audit_skips_other_projects_shards_even_between_a_partial_and_the_winner(self):
         peers = [f"away-{n}" for n in range(100)]
