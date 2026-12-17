@@ -78,7 +78,9 @@ PROBE, WAIT_IN, WAIT_OUT = b"\x1b]\x07", b"\x1b]99;1\x07", b"\x1b]99;0\x07"
 FADELESS = """
 import os, sys
 sys.path.insert(0, os.environ["MATRIX_REPO"])
-from agentkit import menu, motion
+from agentkit import menu, motion, terminal
+with open(os.path.join(os.environ["HOME"], ".utf8"), "w") as _f:
+    _f.write("1" if terminal.utf8() else "0")
 motion.FADE = 0
 motion.Clock.light = lambda clock, now, moves: None
 def _probed(fd, size, read=os.read, probe=%r, seen=[b""]):
@@ -146,6 +148,7 @@ class Screen:
         case.addCleanup(home.cleanup)
         self.path = Path(home.name) / ".agentkit" / "config.toml"
         self.path.parent.mkdir()
+        self.mode = Path(home.name) / ".utf8"
         self.session = Path(home.name) / ".agentkit" / "state" / f"session-{session}.json"
         if text is None:
             text = (REPO / "config.default.toml").read_text() + HAIKU
@@ -157,10 +160,6 @@ class Screen:
                           "LC_ALL": "C.UTF-8", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
                           "MATRIX_REPO": str(REPO), "MATRIX_SESSION": session or "",
                           "MATRIX_WORKERS": json.dumps(list(workers)), **(env or {})})
-        io_encoding = child_env.get("PYTHONIOENCODING", "").split(":")[0]
-        with mock.patch.dict(os.environ, child_env, clear=True), \
-                mock.patch.object(sys, "stdout", mock.Mock(encoding=io_encoding)):
-            self.header = "agentkit ·" if terminal.utf8() else "agentkit -"
         self.proc = subprocess.Popen([sys.executable, "-c", FADELESS + child], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=child_env,
                                      start_new_session=True)
@@ -227,8 +226,13 @@ class Screen:
                 lines.lit = next(((number, (terminal.ANSI.sub("", found[1]).split() or [""])[-1])
                                   for number, line in enumerate(raw)
                                   for found in [SELECTED.search(line)] if found), None)
-                if lines and lines[0].startswith(self.header):    # a narrow one sheds `config`
-                    return lines if where is None or where(lines) else None
+                mode = self.mode.read_text() if self.mode.exists() else None
+                if mode == "1":
+                    if lines and lines[0].startswith("agentkit ·"):    # a narrow one sheds `config`
+                        return lines if where is None or where(lines) else None
+                elif mode == "0":
+                    if lines and lines[0].startswith("agentkit -"):
+                        return lines if where is None or where(lines) else None
             return None
         return self.until(ready, "the config screen")
 
