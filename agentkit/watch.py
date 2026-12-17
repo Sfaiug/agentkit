@@ -8818,7 +8818,7 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
     providers = usage.collect(cfg) if providers is None else providers
     asked = False
     workers = config.workers(cfg) if workers is None else workers
-    found = [(run_dir, run_record.read_state(run_dir)) for run_dir in run_record.run_dirs()]
+    found = run_record.runs_now()
     index = transitions.supersession_index(
         state for run_dir, state in found if state and not menu_mod.smoke_run(state))
     for run_dir, state in found:
@@ -8922,7 +8922,7 @@ def resume_errored(dry_run=False, log=print, now=None):
     """
     from . import menu as menu_mod, run as run_mod
     now = time.time() if now is None else now
-    found = [(run_dir, run_record.read_state(run_dir)) for run_dir in run_record.run_dirs()]
+    found = run_record.runs_now()
     index = transitions.supersession_index(
         state for run_dir, state in found if state and not menu_mod.smoke_run(state))
     for run_dir, state in found:
