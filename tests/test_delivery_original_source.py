@@ -24,7 +24,7 @@ class OriginalSource(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.multiple(deliver, join_line=lambda lp, upstream, work: work(),
                                          wait_checks=lambda lp, url: True, require_review_pass=lambda lp: None,
-                                         merge_body=lambda *args: [], remote_tip=lambda *args: (0, self.tip, ""),
+                                         merge_body=lambda *args: [], remote_tip=self.remote_tip,
                                          git_push=self.push))
         self.enterContext(patch.multiple(gitcall, git=self.git, fetch=lambda *args: (0, ""), gh=self.gh))
         self.enterContext(patch.object(deliver.time, "sleep"))
@@ -35,7 +35,7 @@ class OriginalSource(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state = dict(state="running", base="main", pr=URL, rounds=1, round_summaries=[], branch=BRANCH,
                      executor="opus", reviewer="astra", merge_method="squash", review={"head_sha": SHA}, **fields)
-        self.events, self.reads, self.errors = [], [], []
+        self.events, self.errors = [], []
         self.origin = repo()["clone_url"]
         if reviewed:
             state.update(review_pr=URL, branch="review/1", head_sha=head)
@@ -55,7 +55,15 @@ class OriginalSource(unittest.TestCase):
             if not self.origin:
                 raise gitcall.Stopped("unavailable")
             return self.origin
-        return SHA if args == ("rev-parse", "HEAD") else ""
+        if args == ("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{BRANCH}"):
+            return ""
+        self.assertEqual(args, ("rev-parse", "HEAD"))
+        return SHA
+
+    def remote_tip(self, cwd, source, ref):
+        self.assertEqual(source, self.head["repo"]["clone_url"])
+        self.assertEqual(ref, "refs/heads/" + self.head["ref"])
+        return 0, self.head["sha"], ""
 
     def push(self, lp, *args):
         if lp.state.get("review_pr"):
@@ -69,11 +77,11 @@ class OriginalSource(unittest.TestCase):
             self.assertEqual(args[-2:], ("--match-head-commit", SHA))
             self.events.append(("merge", self.source()))
             return (1, self.errors.pop(0)) if self.errors else (0, "")
-        if args[:2] in (("api", "-X"), ("pr", "view")):
+        if args[:2] == ("api", "-X"):
             return 0, "{}"
         self.assertEqual(args, ("api", "repos/acme/widgets/pulls/1"))
         current = self.reads.pop(0)
-        self.tip = current["head"]["sha"]
+        self.head = current["head"]
         return 0, json.dumps(current)
 
     def interrupt_push(self, original):
@@ -84,8 +92,8 @@ class OriginalSource(unittest.TestCase):
             deliver.merge_own_pr(self.loop(), URL)
         self.interrupt = False
         source = {"ref": BRANCH, "repo": original}
-        self.assertEqual(self.events, [("push", source)])
-        self.events.clear()
+        self.assertEqual(self.events.pop(), ("push", source))
+        self.assertEqual(self.source(), source)
         return source
 
     def merged(self, events):
@@ -97,53 +105,52 @@ class OriginalSource(unittest.TestCase):
         self.assertEqual(self.source(), events[-1][1])
         self.assertEqual(self.reads, [])
 
-    def test_interrupted_before_push_resumes_with_or_without_another_push(self):
+    def test_interrupted_before_push_and_races_after_merge_request(self):
         local = repo("fork/widgets", clone_url="/one/fork/widgets.git")
+        mirror = repo(clone_url="/mirror/acme/widgets.git")
         for original, retry, same in (
                 (FORK, opened(repo("other/widgets")), False),
                 (local, opened(repo("fork/widgets", clone_url="/One/fork/widgets.git")), False),
                 (FORK, opened(FORK, ref="Fix/api"), False),
                 (FORK, opened(repo("fork/widgets", host="github.com:8443")), False),
                 (FORK, opened(repo("fork/widgets", full_name=[])), False),
+                (FORK, opened(repo("Fork/Widgets")), True),
                 (repo(), opened(repo("other/widgets"), base=repo("other/widgets")), False),
-                (repo(), opened(repo("Acme/Widgets")), True),
-                (FORK, opened(repo("Fork/Widgets")), True)):
+                (repo(), opened(FORK), False),
+                (repo(), opened(mirror, base=mirror), False),
+                (repo(), opened(repo(), ref="Fix/api"), False),
+                (repo(), opened(repo("Acme/Widgets")), True)):
             for sha in (OLD, SHA):
                 with self.subTest(original=original, retry=retry, sha=sha):
                     source = self.interrupt_push(original)
-                    retry["head"]["sha"] = sha
+                    current = {**retry, "head": {**retry["head"], "sha": sha}}
                     self.errors = ["HTTP 502"]
-                    self.reads = [retry, opened(original), answer({"repo": original})]
+                    self.reads = [current, opened(original), answer({"repo": original})]
                     expected = source if same else None
                     pushes = [("push", expected)] if sha == OLD else []
                     self.merged(pushes + [("merge", expected)] * 2)
-
-    def test_race_recheck_before_a_successful_retry(self):
-        mirror = repo(clone_url="/mirror/acme/widgets.git")
-        for reviewed in (False, True):
-            for error, current, same in (
-                    ("HTTP 502", opened(FORK), False),
-                    ("HTTP 502", opened(mirror, base=mirror), False),
-                    ("HTTP 502", opened(repo(), ref="Fix/api"), False),
-                    ("HTTP 502", opened(repo("Acme/Widgets")), True),
-                    ("Base branch was modified", opened(FORK), False)):
-                with self.subTest(reviewed=reviewed, error=error, current=current):
+            for reviewed in ([True, False] if original == repo() else [True]):
+                for error in ("HTTP 502", "Base branch was modified"):
                     self.start(reviewed)
-                    source = {"ref": BRANCH, "repo": repo()} if reviewed else BRANCH
-                    if not reviewed and current["base"]["repo"] == mirror:
-                        self.origin = "/original/acme/widgets.git"
-                    original = {"repo": repo(clone_url=self.origin)}
+                    source = {"ref": BRANCH, "repo": original} if reviewed else BRANCH
+                    final = answer({"repo": original})
                     if not reviewed:
+                        if retry["base"]["repo"] == mirror:
+                            self.origin = "/original/acme/widgets.git"
+                            final["head"]["repo"] = final["base"]["repo"] = repo(clone_url=self.origin)
                         self.assertTrue(deliver.push(self.loop()))
-                        self.origin = current["base"]["repo"]["clone_url"]
+                        self.origin = retry["base"]["repo"]["clone_url"]
                     self.errors = [error]
-                    self.reads = ([opened(repo())] if reviewed else []) + [current, answer(original, original)]
+                    self.reads = ([opened(original)] if reviewed else []) + [retry, final]
                     self.merged([("merge", source), ("merge", source if same else None)])
 
     def test_lander_sees_a_different_fork_before_retry(self):
         self.interrupt_push(FORK)
         self.reads = [opened(repo("other/widgets"), OLD), opened(FORK, OLD), answer({"repo": FORK})]
-        self.assertEqual(land._pr_moved(self.root, record.read_state(self.root), {}), "")
+        state = record.read_state(self.root)
+        with patch("agentkit.run.gh_json", return_value=({}, "")):
+            self.assertEqual(land._pr_moved(self.root, state, {}), "")
+        self.assertEqual(state, record.read_state(self.root))
         self.assertIsNone(self.source())
         self.merged([("push", None), ("merge", None)])
 

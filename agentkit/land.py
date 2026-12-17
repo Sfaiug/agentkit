@@ -1215,7 +1215,7 @@ def _pr_moved(directory, state, heads):
     if current and deliver.source_conflict(state, current):
         with record.record(directory) as saved:
             if saved.get("delivery_sha") == state["delivery_sha"]:
-                saved["delivery_conflict"] = True
+                state["delivery_conflict"] = saved["delivery_conflict"] = True
     if not head or head in deliver.own_pr_heads(state):
         return ""
     return (f"its PR's head moved to {head[:12]} after review of "

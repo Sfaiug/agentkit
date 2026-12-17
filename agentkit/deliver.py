@@ -579,15 +579,13 @@ def landed(url, origin, sha, target, source, current, *, revert):
         return isinstance(value, str) and re.fullmatch(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", value)
 
     try:
-        if type(revert) is not bool or not _matches_source(url, origin, target, source, current, revert=revert):
-            return False
         merge = current["merge_commit_sha"]
-        if (type(current["number"]) is not int or current["number"] <= 0
-                or str(current["number"]) != pr_parts(url)[-1] or current["state"] != "closed"
-                or current["merged"] is not True or not commit(merge) or not commit(sha) or len(merge) != len(sha)
-                or current["head"]["sha"] != sha):
-            return False
-        return not revert or current["body"] is None or sendable(current["body"])
+        return (type(revert) is bool and _matches_source(url, origin, target, source, current, revert=revert)
+                and type(current["number"]) is int and current["number"] > 0
+                and str(current["number"]) == pr_parts(url)[-1] and current["state"] == "closed"
+                and current["merged"] is True and bool(commit(merge) and commit(sha)) and len(merge) == len(sha)
+                and current["head"]["sha"] == sha
+                and (not revert or current["body"] is None or sendable(current["body"])))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -674,13 +672,12 @@ def _matches_source(url, origin, target, source, current, *, revert):
 
 def delivery_source(state):
     """The original source for landed. A retry cannot supply a missing reviewed pin."""
-    if state.get("delivery_conflict"):
+    if state.get("delivery_conflict") or not state.get("delivery_origin", True):
         return None
-    if not state.get("review_pr"):
-        return state.get("branch") if _head_ref(state.get("branch")) else None
-    source = state.get("delivery_source")
-    if isinstance(source, dict) and _head_ref(source.get("ref")) and isinstance(source.get("repo"), dict):
-        return source
+    if state.get("review_pr"):
+        source = state.get("delivery_source")
+        return source if isinstance(source, dict) and _head_ref(source.get("ref")) else None
+    return state.get("branch") if _head_ref(state.get("branch")) else None
 
 
 def _pin_origin(lp):
@@ -690,26 +687,24 @@ def _pin_origin(lp):
         origin = gitcall.git(lp.wt, "remote", "get-url", "origin")
         # Never put checkout credentials on the receipt.
         if not origin.startswith("/"):
-            origin = re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
-            if "?" in origin or "#" in origin:
-                origin = None
+            origin = None if re.search(r"[?#]", origin) else re.sub(r"^([^:/]+://)?[^/]*@", r"\1", origin)
     except (config.Error, OSError):
         origin = None
     lp.state["delivery_origin"] = origin
-    if not origin:
-        lp.state["delivery_conflict"] = True
+    if lp.state.get("delivery_sha"):
+        lp.write()
 
 
 def source_conflict(state, current):
-    if not state.get("delivery_sha") or state.get("delivery_conflict"):
-        return False
-    url = state.get("pr") or state.get("review_pr") or ""
-    origin = state.get("delivery_origin", url.partition("/pull/")[0])
     target = (state.get("target") or state["base"]).removeprefix("origin/")
-    return not _matches_source(url, origin, target, delivery_source(state), current, revert=True)
+    return (state.get("delivery_sha") and not state.get("delivery_conflict")
+            and not _matches_source(state.get("pr"), state.get("delivery_origin"), target,
+                                    delivery_source(state), current, revert=True))
 
 
 def observe_delivery(lp):
+    _pin_origin(lp)
+
     def observe(current):
         if source_conflict(lp.state, current):
             lp.state["delivery_conflict"] = True
@@ -843,6 +838,7 @@ def do_merge(lp, url, upstream):
     that passed review is never thrown away over one lost race or one bad answer.
     """
     method = lp.state["merge_method"]
+    observe = observe_delivery(lp)
     why, raced = "", 0
     for attempt in (1, 2):
         ready, lost = True, False
@@ -884,7 +880,7 @@ def do_merge(lp, url, upstream):
             if frc != 0:
                 return roundloop.note(lp, f"git fetch origin failed: {fetched[-400:]}", failed=True)
             try:
-                current = pr_head(lp.run_dir, url, observe=observe_delivery(lp))
+                current = pr_head(lp.run_dir, url, observe=observe)
             except gitcall.Stopped:
                 raise
             except config.Error as exc:
@@ -1349,12 +1345,10 @@ def merge_own_pr(lp, url):
                                    landing=False)
         pinned = gitcall.git(lp.wt, "rev-parse", "HEAD")
         # Keep the intended push before calling Git: a killed push may have gone through.
-        if not lp.state.get("delivery_sha"):
-            _pin_origin(lp)
-            if _matches_source(url, lp.state["delivery_origin"], upstream.removeprefix("origin/"),
-                               remote, current, revert=True):
-                lp.state["delivery_source"] = {"ref": remote["ref"], "repo": {
-                    key: remote["repo"][key] for key in ("full_name", "clone_url")}}
+        if not lp.state.get("delivery_sha") and _matches_source(
+                url, lp.state["delivery_origin"], upstream.removeprefix("origin/"), remote, current, revert=True):
+            lp.state["delivery_source"] = {"ref": remote["ref"], "repo": {
+                key: remote["repo"][key] for key in ("full_name", "clone_url")}}
         lp.state["delivery_sha"] = pinned
         lp.write()
         if remote["sha"] != pinned:
