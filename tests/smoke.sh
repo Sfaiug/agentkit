@@ -1154,22 +1154,12 @@ PYTHONPATH="$REPO" python3 -m agentkit.retention begin "$WORK" smoke "$$" || :
 # what is a day old.  Check 52's install, if it is still running, writes in the sandbox, so it is
 # waited for first, whatever it exits with and whatever signal comes meanwhile.  Nothing the
 # environment brought in is waited for.
-BARE_INSTALL_PID= BARE_INSTALL_BLOCK= BARE_INSTALL_SIGNAL= SMOKE_RC=
-bare_install_signal() {
-  # Ignore another HUP/INT/TERM once EXIT or an earlier signal is already settling; at launch,
-  # before BARE_INSTALL_PID is saved, record the signal so launch can exit once it has the PID.
-  [ -z "$SMOKE_RC" ] && [ -z "$BARE_INSTALL_SIGNAL" ] || return 0
-  BARE_INSTALL_SIGNAL=$1
-  [ -z "$BARE_INSTALL_PID" ] || exit 1
-}
-trap 'SMOKE_RC=$?
-      [ -z "$BARE_INSTALL_PID" ] || { trap "" HUP INT TERM; wait "$BARE_INSTALL_PID"; } || :
+BARE_INSTALL_PID= BARE_INSTALL_BLOCK= BARE_INSTALL_RC= SMOKE_RC=
+trap 'trap "${BARE_INSTALL_RC:0:$((BARE_INSTALL_RC=$?, 0))}" HUP INT TERM
+      SMOKE_RC=$BARE_INSTALL_RC
+      [ -z "$BARE_INSTALL_PID" ] || wait "$BARE_INSTALL_PID" || :
       HOME="$SMOKE_CALLER_HOME" PYTHONPATH="$REPO" python3 -m agentkit.retention settle "$WORK" "$SMOKE_RC" || :
       [ -z "${SMOKE_SHARD_HOME:-}" ] || rm -rf -- "$SMOKE_SHARD_HOME" "$SMOKE_SHARD_TMP"
-      if [ -n "$BARE_INSTALL_SIGNAL" ]; then
-        trap - EXIT "$BARE_INSTALL_SIGNAL"
-        kill -s "$BARE_INSTALL_SIGNAL" "$$"
-      fi
       exit "$SMOKE_RC"' EXIT
 # --- the suite's own tmux server, and nobody else's -------------------------
 # Every tmux command here runs against a throwaway server: a socket of its own, in a socket
@@ -1456,17 +1446,17 @@ bare_install_join() {   # the PID stays set until `wait` returns, for the EXIT t
     no "52 tests/bare-install.sh did not install this commit and start ak"
     [ ! -f "$WORK/bare-install.log" ] || cat "$WORK/bare-install.log"
   fi
-  trap - HUP INT TERM
   BARE_INSTALL_PID=
 }
 set +m   # under job control `wait` returns when the install stops, not only when it ends
-# Hold HUP/INT/TERM across launch and EXIT so the install always finishes before settle.
+# A signal that comes before the EXIT trap has a PID to wait for is held until it has.
 BARE_INSTALL_SIGNAL=
-for signal in HUP INT TERM; do trap "bare_install_signal $signal" "$signal"; done
+for signal in HUP INT TERM; do trap "BARE_INSTALL_SIGNAL=$signal" "$signal"; done
 (cd "$REPO" && DOCKER_CONFIG=${DOCKER_CONFIG:-$SMOKE_CALLER_HOME/.docker} \
   bash tests/bare-install.sh) </dev/null >"$WORK/bare-install.log" 2>&1 &
 BARE_INSTALL_PID=$!
-[ -z "$BARE_INSTALL_SIGNAL" ] || exit 1
+trap - HUP INT TERM
+[ -z "$BARE_INSTALL_SIGNAL" ] || kill -s "$BARE_INSTALL_SIGNAL" "$$"
 
 # --- 1: usage --------------------------------------------------------------
 model_unavailable() {   # missing binary/login, or nothing; a broken saved login exits 1

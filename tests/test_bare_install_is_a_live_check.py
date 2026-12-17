@@ -199,9 +199,9 @@ class BareInstallIsALiveCheck(unittest.TestCase):
         before_2 = live_order[:live_order.index("2")]
         # the first command after the launch, before its PID is kept, finds the run stopped
         at_launch = """trap '[ "$!" = "$OTHER" ] || { trap - DEBUG; kill -TERM $$; }' DEBUG\n"""
-        # deliver HUP right after EXIT captures SMOKE_RC, before the trap reaches `wait`
-        hup_in_exit = ('PS4=\'+ $(if [ -n "$SMOKE_RC" ] && [ ! -e "$EVENTS.hup" ]; then '
-                       ': >"$EVENTS.hup"; kill -HUP $$; fi) \'; set -x')
+        # deliver HUP and TERM right after EXIT captures SMOKE_RC, before the trap reaches `wait`
+        sig_in_exit = ('PS4=\'+ $(if [ -n "$SMOKE_RC" ] && [ ! -e "$EVENTS.sig" ]; then '
+                       ': >"$EVENTS.sig"; kill -HUP $$; kill -TERM $$; fi) \'; set -x')
         # a case: check 2's fixture, checks expected before wait, the install's verdict, the run's
         # exit and the checks it fails (None where the run ends before its result and is sent
         # SIGTERM while waiting); what comes before check 52
@@ -209,7 +209,9 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                 ("both pass", "ok '2'", held, "PASS", 0, []),
                 ("both fail", "no '2 acme'", held, "FAIL", 1, ["2", "52"]),
                 ("the kernel kills the install", "ok '2'", held, "KILLED", 137, ["52"]),
-                ("a check exits early", f"set -e; {hup_in_exit}; exit 7", before_2, "FAIL", 7, None),
+                ("a check exits early", f"set -e; {sig_in_exit}; exit 7", before_2, "FAIL", 7, None),
+                ("the run is stopped during a check", "stalled", before_2, "PASS",
+                 -signal.SIGTERM, None),
                 ("the run is stopped", "ok '2'", held, "PASS", -signal.SIGTERM, None),
                 ("the run is stopped at the launch", "", (), "PASS", -signal.SIGTERM, None,
                  at_launch)):
@@ -219,7 +221,9 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                     waited_r, waited_w = os.pipe()
                     stack.callback(os.close, waited_r)
                     launch.callback(os.close, waited_w)
-                    root, env = self.stand_in(stack, DOCKER, False, f"read -r _ <&{up[0]}; {other}",
+                    check2 = (f"bash -c 'kill -TERM $PPID; read -r _ <&{never[0]}' {waited_w}>&-"
+                              if other == "stalled" else other)
+                    root, env = self.stand_in(stack, DOCKER, False, f"read -r _ <&{up[0]}; {check2}",
                         "".join((
                             f'wait() {{ echo "acme waits"; echo >&{waited_w}; builtin wait "$@"; }}\n',
                             # another check's job retains stderr (and stdout) until group cleanup
@@ -253,8 +257,8 @@ class BareInstallIsALiveCheck(unittest.TestCase):
                                  [PROBE, INFO, f"bare-install {root} /acme/docker"])
                 self.assertEqual((root / "events").read_text().split(),
                                  ["begin", "installed", "settle"])
-                if hup_in_exit in other:
-                    self.assertTrue((root / "events.hup").exists())
+                if sig_in_exit in other:
+                    self.assertTrue((root / "events.sig").exists())
                 if failed is None:
                     self.assertEqual(re.findall(VERDICTS, after), [], after)
                     self.assertFalse((root / "failed").exists(), after)
