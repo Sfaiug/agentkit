@@ -68,15 +68,24 @@ class BuildersCanRunHere(unittest.TestCase):
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
                          ("opus", ["opus"], ["opus"]))
 
-    def test_with_all_marked_programs_missing_n_keeps_the_marks_and_refuses_start(self):
+    def test_with_all_marked_programs_missing_n_keeps_the_marks(self):
+        akconfig.write(self.home, ["opus", "astra", "spark"], orchestrator="spark",
+                       workers=["opus", "astra"])
         self.uninstall("claude", "codex")
         row, under, menu = self.new_row()
-        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Opus 5\.5 xhigh  new$")
+        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Spark 1\.3 Contributor xhigh  new$")
         self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
         menu.type("fix-api")
         menu.keys("Enter")
-        menu.wait(lambda _: "opus: claude is not installed" in " ".join(menu.screen(copied=True).split()))
-        self.assertFalse((self.home.path / ".agentkit/state/session-fix-api.json").exists())
+        path = self.home.path / ".agentkit/state/session-fix-api.json"
+        deadline = time.monotonic() + 30
+        while not path.exists():
+            self.assertLess(time.monotonic(), deadline,
+                            f"fix-api never started; the terminal shows:\n{menu.screen()}")
+            time.sleep(0.05)
+        record = json.loads(path.read_text())
+        self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
+                         ("spark", ["opus", "astra"], ["opus", "astra"]))
 
     def test_with_every_program_installed_the_row_is_todays(self):
         row, under, _ = self.new_row()
