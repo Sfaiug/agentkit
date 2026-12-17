@@ -122,6 +122,29 @@ class SubscriptionMeasuredWindows(Sandbox):
         self.assertIn("without a name and a numeric used%", view["error"])
         self.assertEqual(usage._taken(view), NOW)
 
+    def test_malformed_window_length_leaves_spent_session_available(self):
+        session = self.meter("session", 100, SESSION, resets_at=NOW + 600)
+        valid_week = self.meter("weekly_all", 40, WEEK, resets_at=NOW + WEEK)
+        for bad_window in ([], {"secs": WEEK}):
+            bad = self.meter("weekly_bad", 100, bad_window, resets_at=NOW + 60000)
+            # Malformed sibling in the spent probe leaves the spent session and valid cached week.
+            cached_week = self.roundtrip(self.ask([valid_week], NOW))
+            with_sibling = self.roundtrip(usage._kept(
+                cached_week, self.ask([session, bad], NOW + 60), NOW + 60))
+            self.assertEqual([(m["name"], m["used"]) for m in with_sibling["meters"]],
+                             [("session", 100), ("weekly_bad", 100), ("weekly_all", 40)])
+            self.assertEqual([(m["name"], m["used"])
+                              for m in usage.display_reading(with_sibling, NOW + 60)["meters"]],
+                             [("session", 100), ("weekly_bad", 100)])
+            # Malformed duration in the carried reading leaves a fresh spent session available.
+            carried = self.roundtrip(self.ask([{**bad, "used": 50}], NOW))
+            merged = self.roundtrip(usage._kept(carried, self.ask([session], NOW + 60), NOW + 60))
+            self.assertTrue(any(m["name"] == "session" and m["used"] == 100
+                                for m in merged["meters"]))
+            self.assertEqual([(m["name"], m["used"])
+                              for m in usage.display_reading(merged, NOW + 60)["meters"]],
+                             [("session", 100)])
+
     def test_beside_session_age_cache_age_rollover_and_replacement(self):
         cached = self.roundtrip(self.ask([
             self.meter("weekly_all", 40, WEEK, resets_at=NOW + WEEK),
