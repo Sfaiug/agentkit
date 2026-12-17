@@ -138,6 +138,22 @@ class ApplyRosters(unittest.TestCase):
         row, first, last = next((i, lo, hi) for i, lo, hi, _, t in _spans(places) if t == ("only", key))
         self.assertEqual(lines[row][first - 1:last], r"Only caf\xe9")
 
+    def test_removed_model_efforts(self):
+        seat = {"orchestrator": "café", "workers": ["astra"]}
+        self.records = {"fix-api": {**seat, "efforts": {"café": {"effort": "élevé"}, "astra": {"effort": "élevé"}}},
+                        "fix-web": seat,
+                        "fix-cli": {**seat, "orchestrator": "nova", "efforts": {"nova": {"effort": "élevé"}}}}
+        for utf8, effort in ((False, r"\xe9lev\xe9"), (True, "élevé")):
+            with patch.object(terminal, "utf8", return_value=utf8):
+                lines, _, _ = self.panel(self.records, True, width=40)
+            text = "\n".join(lines)
+            self.assertEqual(text.isascii(), not utf8)
+            self.assertTrue(all(terminal.cells(line) <= 40 for line in lines))
+            self.assertIn(f"nova {effort} (1)", text)
+            self.assertIn(f"effort: {effort}", text)
+            self.assertIn(f"builds: Astra {effort}", text)
+            self.assertIn(f"reviews: Astra {effort}", text)
+
     def test_ascii_labels_collide_after_escaping(self):
         self.labels.update(fable=r"Caf\xe9", astra="Café")
         with patch.object(terminal, "utf8", return_value=False):
