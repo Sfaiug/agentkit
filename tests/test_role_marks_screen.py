@@ -235,30 +235,23 @@ class RoleMarks(Sandbox):
                                                             selected=picked, born=True))
                     self.assertEqual(tuple(picked.values()), expected)
 
-    def test_an_empty_role_falls_back_to_an_allowed_fresh_pair(self):
+    def test_a_spent_role_keeps_its_marked_models_and_drops_spent_ones_while_another_is_fresh(self):
         for workers, reviewers, expected in (
-                (["opus"], ["fable"], (["astra"], ["spark"])),
-                (["opus"], ["astra"], (["spark"], ["astra"])),
-                (["astra"], ["opus"], (["astra"], ["spark"])),
-                (["astra"], ["spark"], (["astra"], ["spark"]))):
+                (["opus"], ["fable"], (["opus"], ["fable"])),
+                (["opus"], ["astra"], (["opus"], ["astra"])),
+                (["astra"], ["opus"], (["astra"], ["opus"])),
+                (["opus", "astra"], ["fable", "spark"], (["astra"], ["spark"]))):
             self.cfg["defaults"].update(workers=workers, reviewers=reviewers)
             with self.subTest(workers=workers, reviewers=reviewers), \
                     patch.object(orch, "spent_note", side_effect=lambda cfg, name, providers:
                                  "" if name in ("astra", "spark") else "spent"):
-                self.assertEqual(orch.default_crew(self.cfg, {}, "astra"),
+                self.assertEqual(orch.default_crew(self.cfg, {}, "opus"),
                                  dict(zip(("orchestrator", "workers", "reviewers"),
-                                          ("astra", *expected))))
+                                          ("opus", *expected))))
 
-    def test_an_empty_role_prefers_a_different_model_even_within_one_lab(self):
-        self.cfg["models"]["alias"] = dict(self.cfg["models"]["fable"])
-        self.cfg["defaults"].update(workers=["alias"], reviewers=["astra"])
-        with patch.object(orch, "spent_note", side_effect=lambda cfg, name, providers:
-                          "" if name in ("fable", "opus", "alias") else "spent"):
-            self.assertEqual(orch.default_crew(self.cfg, {}, "opus")["reviewers"], ["opus"])
-
-    def test_no_reviewer_marked_stays_none_and_every_model_spent_leaves_the_default_reviewing(self):
-        for reviewers, spent, workers, expected in ((["fable"], "spent", [], ["astra"]),
-                                                    ([], "spent", [], []), ([], "", ["opus"], [])):
+    def test_no_reviewer_marked_stays_none_and_every_model_spent_keeps_marked_groups(self):
+        for reviewers, spent, workers, expected in ((["fable"], "spent", ["opus"], ["fable"]),
+                                                    ([], "spent", ["opus"], []), ([], "", ["opus"], [])):
             self.cfg["defaults"].update(workers=["opus"], reviewers=reviewers)
             with self.subTest(reviewers=reviewers, spent=spent), \
                     patch.object(orch, "spent_note", return_value=spent):
@@ -266,13 +259,14 @@ class RoleMarks(Sandbox):
                                  {"orchestrator": "astra", "workers": workers,
                                   "reviewers": expected})
 
-    def test_uninstalled_models_fall_back_as_spent(self):
+    def test_uninstalled_models_are_dropped_within_marks_and_kept_when_none_is_left(self):
         self.cfg["defaults"].update(workers=["opus", "astra"], reviewers=["opus", "astra"])
         for present, spent, default, expected in (
-                ({"muse"}, set(), "spark", ("spark", ["spark"], ["spark"])),
-                ({"codex", "muse"}, set(), "astra", ("astra", ["astra"], ["astra"])),
-                ({"muse"}, {"spark"}, "spark", ("spark", [], ["spark"])),
-                (set(), set(), "opus", ("opus", ["opus", "astra"], ["opus", "astra"]))):
+                ({"muse"}, set(), "opus", ("opus", ["opus", "astra"], ["opus", "astra"])),
+                ({"codex", "muse"}, set(), "opus", ("opus", ["astra"], ["astra"])),
+                ({"codex", "muse"}, {"astra"}, "opus", ("opus", ["opus", "astra"], ["opus", "astra"])),
+                (set(), set(), "opus", ("opus", ["opus", "astra"], ["opus", "astra"])),
+                (set(), {"opus"}, "opus", ("opus", ["opus", "astra"], ["opus", "astra"]))):
             with self.subTest(present=present, spent=spent), \
                     patch.object(config, "harness_present",
                                  side_effect=lambda h, *_a, **_kw: h in present), \

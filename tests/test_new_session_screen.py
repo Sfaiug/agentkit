@@ -297,19 +297,19 @@ class NewSessionScreen(unittest.TestCase):
         screen.saw("<created new astra astra astra>")
         screen.leave()
 
-    def test_with_everything_spent_the_row_launches_its_default_and_marks_move_it(self):
+    def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):
         screen = Screen(self, providers=EVERYTHING_SPENT)
         screen.menu()
         screen.models()
         lines = screen.picker()
-        # the row's crew, as it would launch: the default orchestrating and reviewing, nobody
-        # marked to build
-        self.assertEqual([marks(row) for row in lines if "●" in row or "■" in row], ["●□■"])
+        # the row's crew, as it would launch: every marked model stays marked
+        self.assertEqual([marks(row) for row in lines if "●" in row or "■" in row], ["●■■", "○■■"])
         # a week at 100% whose reset nobody knows is spent all the same, only with no time
         self.assertRegex(screen.text(), r"\x1b\[[0-9;]*m" + re.escape(full("astra")))
         screen.send(SPACE)                         # Fable, the first, orchestrates
-        screen.send(RIGHT * 4 + DOWN * 2 + SPACE)  # past its efforts: Astra reviews
-        screen.send(UP + SPACE)                    # and Opus no longer does
+        screen.send(RIGHT * 2 + DOWN + SPACE)      # Opus no longer builds
+        screen.send(DOWN + SPACE)                  # Astra no longer builds
+        screen.send(RIGHT + UP + SPACE)            # Opus no longer reviews
         screen.picker(lambda lines: full("opus") in highlighted(lines)
                       and marks(highlighted(lines)) == "○□□")
         screen.start()
