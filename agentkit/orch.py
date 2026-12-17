@@ -2638,7 +2638,8 @@ def attach(name, log=print, wait=False, session=None):
 
 
 def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand_over=True,
-           account=None, model=None, still=None, line=None, give=lambda: None, home=False):
+           account=None, model=None, still=None, line=None, give=lambda: None, home=False,
+           continuing=False):
     """Put the orchestrator back in a seat whose process is gone, and hand the terminal over.
 
     Two ways in, and the same ownership check either way. A seat tmux is still holding -- the
@@ -2665,8 +2666,11 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     in `back_to` where that holds none, and when it moved in `auto_moved_at`; `home` drops
     `back_to` and makes `account` its `home_account`.
     `still` is `_start_harness`'s.  `line`, such a caller's, is what the conversation, where it
-    comes back with its past, opens on.  `give` gives back the terminal a caller holds, before
-    the seat is attached to it: once its harness is back, where it had none.
+    comes back with its past, opens on.  `continuing` says that move owes a continuation even
+    when its harness takes no initial `line`, so a guarded move off a removed login still
+    requires a real resume when neither login now answers `opened`.  `give` gives back the
+    terminal a caller holds, before the seat is attached to it: once its harness is back, where
+    it had none.
     """
     name = config.resolve_session(name)
     record = (config.session_records() if detached else records()).get(name) or {}
@@ -2732,8 +2736,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         with for_seat(name):
             return bool(opened(harness, ran_in, recorded, login))
 
-    had = False
-    if guarded:
+    had = bool(continuing)
+    if guarded and not had:
         try:
             had = any((opened_on(guarded[0]), opened_on(guarded[1])))
         except Exception as exc:
@@ -2747,7 +2751,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
             finally:
                 _KEEP_OPENED_ERROR.reset(token)
             if guarded and had and not resumed:
-                raise Kept(f"{name}: {harness} conversation {recorded} disappeared during preparation; kept")
+                raise Kept(f"{name}: {harness} conversation {recorded} has no history to resume; kept")
             if resumed:
                 cmd = login_move(cmd, harness, record, account, line)
             conversation = recorded

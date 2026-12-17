@@ -6400,7 +6400,8 @@ def _resume_on(cfg, name, log, account, continuing, still=None, model=None, home
     harness = seat_model(cfg, name)[0]
     takes = orch.takes_line(harness)
     resumed = orch.resume(cfg, name, log=log, hand_over=False, account=account, model=model,
-                          still=still, line=line if takes else None, home=home)
+                          still=still, line=line if takes else None, home=home,
+                          continuing=bool(continuing or line))
     if line and resumed == "resumed":
         relaunched(name, harness, line, at, account=True, launched=takes)
 

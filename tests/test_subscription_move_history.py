@@ -82,9 +82,9 @@ class RemovedLoginMoveHistory(unittest.TestCase):
         for login in history:
             self._put(harness, login, True, cwd=where)
 
-    def _move(self, target="second", still=lambda _pane: True, model=None):
+    def _move(self, target="second", still=lambda _pane: True, model=None, continuing=False):
         return orch.resume(self.cfg, NAME, log=self.logs.append, hand_over=False,
-                           account=target, model=model, still=still)
+                           account=target, model=model, still=still, continuing=continuing)
 
     def _in_rulebook(self, hook):
         real_write = orch.write_rulebook
@@ -127,6 +127,11 @@ class RemovedLoginMoveHistory(unittest.TestCase):
                 self.prepare(harness, model, provider)
                 self.assertEqual(self._move(), "fresh")
                 self._assert_launch("--session-id")
+            with self.subTest(harness=harness, case="continuing-without-history-kept"):
+                self.prepare(harness, model, provider)
+                with self.assertRaises(orch.Kept):
+                    self._move(continuing=True)
+                self._assert_kept()
             with self.subTest(harness=harness, case="source-appears-during-prep"):
                 self.prepare(harness, model, provider, separate=True)
                 with self._in_rulebook(lambda: self._put(harness, "pro", True)):
@@ -226,7 +231,7 @@ class RemovedLoginMoveHistory(unittest.TestCase):
             with self.subTest(preserved=label):
                 self.prepare("claude", "opus", "anthropic", listed=listed,
                              separate=True, history=("pro",), exited=exited)
-                self.assertEqual(self._move(still=still, model=model), "fresh")
+                self.assertEqual(self._move(still=still, model=model, continuing=True), "fresh")
                 self._assert_launch("--session-id")
 
 
