@@ -7,6 +7,20 @@ import sys
 import unittest
 from unittest.mock import patch
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--big5"]:
+    # gitcall selects its decoder at import. Give only the crashing child Python's
+    # Big5 codec, independent of the host's installed locales.
+    def fsdecode(path):
+        path = os.fspath(path)
+        return path if isinstance(path, str) else path.decode("big5", "surrogateescape")
+
+    def fsencode(path):
+        path = os.fspath(path)
+        return path if isinstance(path, bytes) else path.encode("big5", "surrogateescape")
+
+    sys.getfilesystemencoding = lambda: "big5"
+    os.fsdecode, os.fsencode = fsdecode, fsencode
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_probe_resume as resume
 from agentkit import config, gate, gitcall, prompts, record, roundloop, worker
@@ -66,7 +80,7 @@ class ProbePathIdentity(unittest.TestCase):
         self.assertEqual(gitcall.head_branch(self.wt, short=True), "ak/fix-api")
         self.assertNotIn("probe_checkout", record.read_state(self.directory))
 
-    def check_probe(self, kind, restart=False, **locale):
+    def check_probe(self, kind, restart=None):
         for name in PAIRS:
             self.path(name).write_bytes(b"draft")
             # TemporaryDirectory's own listing can lose the original spelling in Big5.
@@ -74,9 +88,8 @@ class ProbePathIdentity(unittest.TestCase):
         if restart:
             # Write the receipt in the other filesystem encoding.
             utf8 = "1" if sys.getfilesystemencoding() == "ascii" else "0"
-            env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": utf8, "PYTHONCOERCECLOCALE": "0",
-                   **locale}
-            result = subprocess.run([sys.executable, __file__, "--crash", str(self.root), kind],
+            env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": utf8, "PYTHONCOERCECLOCALE": "0"}
+            result = subprocess.run([sys.executable, __file__, restart, str(self.root), kind],
                                     env=env, timeout=30)
             self.assertEqual(result.returncode, 73)
             saved = record.read_state(self.directory)["probe_checkout"]
@@ -100,19 +113,16 @@ class ProbePathIdentity(unittest.TestCase):
         self.check_probe("target")
 
     def test_interrupted_proof(self):
-        self.check_probe("proof", restart=True)
+        self.check_probe("proof", restart="--crash")
 
     def test_interrupted_target(self):
-        self.check_probe("target", restart=True)
+        self.check_probe("target", restart="--crash")
 
     def test_big5_restart(self):
         # Both A1 FE and A2 41 decode to U+FF0F in Big5.
-        subprocess.run(["localedef", "-i", "zh_TW", "-f", "BIG5", self.root / "zh_TW.BIG5"],
-                       check=True, timeout=30)
         for kind in ("proof", "target"):
             with self.subTest(kind=kind):
-                self.check_probe(kind, restart=True, LC_ALL="zh_TW.BIG5", LOCPATH=str(self.root),
-                                 PYTHONUTF8="0")
+                self.check_probe(kind, restart="--big5")
 
     def test_new_repository_beside_a_draft_directory(self):
         draft = self.path(b"dir\r/draft")
@@ -169,9 +179,7 @@ class ProbePathIdentity(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--crash"]:
-        if os.environ["LC_ALL"] == "zh_TW.BIG5":
-            assert sys.getfilesystemencoding() == "big5"
+    if len(sys.argv) > 1 and sys.argv[1] in ("--crash", "--big5"):
         with resume.sandbox(Path(sys.argv[2])):
             probe(Path(sys.argv[2]), sys.argv[3], crash=True)
     else:
