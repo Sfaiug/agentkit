@@ -179,6 +179,29 @@ class CodexLiveQuestions(Sandbox):
                 self.looked("worked-on")
                 self.posts.clear()
 
+    def card_event(self):
+        return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
+
+    def test_mismatched_queue(self):
+        first, second = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
+        watch.keep(SEAT, "Which size?", question_id=first)
+        watch.keep(SEAT, "Which shape?", question_id=second)
+        self.status = "delivered"
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+
+        def delivery():
+            self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+            event = self.card_event()
+            self.assertEqual(event["status"], "delivered")
+            return event
+
+        self.assertNotIn("question_ids", delivery())
+        self.assertEqual(len(self.posts), 1)
+        notify.answered(SEAT, self.now, replies=[first])
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(delivery()["question_ids"], [second])
+        self.assertEqual(len(self.posts), 2)
+
     def test_delivery_after_navigation(self):
         from test_codex_queue_navigation import PAGES       # it imports this file's sandbox
         ids = [codex.question_id("call_1", n) for n in range(3)]
@@ -215,9 +238,6 @@ class CodexLiveQuestions(Sandbox):
         seat = {"name": SEAT, "attached": False}
         chooser = ["› 1. Allow", "  2. Deny", "  Press enter to confirm?"]
 
-        def card_event():
-            return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
-
         def keep_only(*pairs):
             watch.seat_write(SEAT, unasked=None)
             for text, qid in pairs:
@@ -240,7 +260,7 @@ class CodexLiveQuestions(Sandbox):
                     patch.object(orch, "launch_pane", return_value=launch) as lp, \
                     patch.object(watch, "pane_text", side_effect=capture):
                 notify.transition(SEAT, now=self.now, seat=seat)
-            return card_event(), reads, lp
+            return self.card_event(), reads, lp
 
         with patch.object(watch.time, "time", side_effect=lambda: self.now), \
                 patch.object(notify.time, "time", side_effect=lambda: self.now):
@@ -248,7 +268,7 @@ class CodexLiveQuestions(Sandbox):
             # asking.queued rule works across collapsed/expanded variants and countdown changes.
             id1a, id1b = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
             keep_only(("Which shape?", id1a), ("Which colour?", id1b))
-            ev1, reads1, lp1 = run_episode(PANES["counting"], PANES["open"])
+            ev1, reads1, lp1 = run_episode(PANES["counting"], SECOND["last"])
             self.assertEqual((ev1["question_ids"], reads1), ([id1a, id1b], [{**seat, "pane": "%7"}]))
             lp1.assert_called_once_with(SEAT, orch.seat_socket(seat))
 
@@ -258,6 +278,11 @@ class CodexLiveQuestions(Sandbox):
             ev2, _, _ = run_episode(PANES["counting"], PANES["counting"])
             self.assertEqual(ev2["question_ids"], [id2])
             self.assertNotEqual(ev1["question_ids"], ev2["question_ids"])
+
+            for name in ("open", "queued"):   # unknown count or more questions than ids
+                self.looked("worked-on")
+                event, _, _ = run_episode(PANES["counting"], PANES[name])
+                self.assertNotIn("question_ids", event, name)
 
             # Mutating unasked during pane_text succeeds (no seat lock over tmux) and voids ids.
             self.looked("worked-on")
@@ -300,7 +325,7 @@ class CodexLiveQuestions(Sandbox):
             self.now += 100000
             with patch.object(watch, "pane_text", side_effect=AssertionError("must not capture")):
                 notify.retry_pending(log=lambda _: None)
-            self.assertEqual(card_event()["question_ids"], [id5a])
+            self.assertEqual(self.card_event()["question_ids"], [id5a])
 
     def test_one_delivery_per_pending_question(self):
         seat, mode = {"name": SEAT, "attached": False}, ["delivered"]
