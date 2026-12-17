@@ -50,6 +50,27 @@ class DetailAfterRefusal(OpenCodeFixture):
     def test_key(self):
         self.check_route("tokenPlan")
 
+    def test_curl_before_fail_with_body(self):
+        # curl 7.74 rejects the option before making any request.
+        self.FAKE_CURL = self.FAKE_CURL.replace("#!/bin/sh\n", """#!/bin/sh
+for option in "$@"; do
+  case "$option" in
+    --no-fail-with-body) exit 2 ;;
+    --libcurl) [ "$NO_LIBCURL" ] && exit 2 ;;
+    --version) exit 0 ;;
+  esac
+done
+""")
+        self.fake_curl()
+        self.answer("tokenPlan_detail", 200, self.expired)
+        for status in (200, 403):
+            for no_libcurl in ("", "1"):
+                with self.subTest(status=status, no_libcurl=no_libcurl):
+                    (self.fake / "asked-url").unlink(missing_ok=True)
+                    self.answer("tokenPlan_usage", status, self.usage)
+                    self.assertIs(self.reading(NO_LIBCURL=no_libcurl)["expired"], True)
+                    self.assertEqual(self.asked_urls(), [API + "usage", API + "detail"])
+
     def test_curlrc_cannot_hide_an_incomplete_refusal(self):
         # curl can report exit 22 for both a complete and a broken transfer.
         calls = []

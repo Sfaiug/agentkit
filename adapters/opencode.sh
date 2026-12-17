@@ -672,13 +672,13 @@ except (ValueError, RecursionError):
   # for settings such as proxies while overriding verbose/trace and, where curl supports it,
   # `--libcurl` diagnostics).
   plan_probe() {
-    local flags=(-q) ubody body rc call
+    local flags=(-q) usage_flags=(--no-fail --no-fail-with-body) ubody body rc call
     [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
     probe_call() {
       local args=("${flags[@]}" -s -m 8)
       # Let curl report transfer failures separately from the usage HTTP status.
       if [ -z "$ACCOUNT" ] && [ "$call" = usage ]; then
-        args+=(--no-fail --no-fail-with-body)
+        args+=("${usage_flags[@]}")
       fi
       curl "${args[@]}" -w $'\n%{http_code}' "$API/tokenPlan/$call" \
         -H @<(printf '%s\n' "$1") 2>/dev/null | response_json curl
@@ -686,9 +686,16 @@ except (ValueError, RecursionError):
     for call in usage detail; do
       body=$(probe_call "$1")
       rc=$?
+      # Only drop options curl rejects before connecting, even with no curlrc.
       if [ "$rc" -eq 2 ] && [ "${flags[1]:-}" = --libcurl ] \
           && ! curl -q --libcurl /dev/null --version >/dev/null 2>&1; then
         flags=(--no-verbose)
+        body=$(probe_call "$1")
+        rc=$?
+      fi
+      if [ "$rc" -eq 2 ] && [ -z "$ACCOUNT" ] && [ "$call" = usage ] \
+          && ! curl -q --no-fail-with-body --version >/dev/null 2>&1; then
+        usage_flags=(--no-fail)
         body=$(probe_call "$1")
         rc=$?
       fi
