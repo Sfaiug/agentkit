@@ -382,12 +382,14 @@ def held(launched, payload, records=None):
     return delivery or (parked_reason(undecided) if undecided else config.name_owed(seat) or REASON)
 
 
-def written(launched, payload, held):
+def written(launched, payload, held, at=None):
     """This Stop (`lifecycle.stop_fact`), as hooks/seat-state.sh writes every other event down
     for the seat's row: under the name the seat goes by now, which is the name its row reads,
-    and in the order the two hooks heard their events (`config.record_hook_fact`)."""
+    and in the order the two hooks heard their events (`config.record_hook_fact`), dated `at`
+    when heard before judgement."""
     try:
-        fact = lifecycle.stop_fact(launched, payload, config.heard_at(launched), held)
+        at = config.heard_at(launched) if at is None else at
+        fact = lifecycle.stop_fact(launched, payload, at, held)
         config.record_hook_fact(resolve(launched), fact)
     except (OSError, config.Error):
         pass        # a Stop nobody could write down is no reason to let the turn end
@@ -413,6 +415,15 @@ def judge(launched, payload, records=None):
             if isinstance(text, str) and text.strip():
                 keep(seat, text)
         return ""
+    handed = lifecycle.handed_over(payload) is not None
+    at = None
+    if handed:
+        # date this Stop before unpark, held or turn_ended runs so a prompt heard while deciding
+        # stays newer; publish it only after the decision
+        try:
+            at = config.heard_at(launched)
+        except (OSError, config.Error):
+            pass        # a Stop nobody could date is no reason to let the turn end
     unpark(launched, payload)
     back = held(launched, payload, records)
     if not back:
@@ -420,8 +431,9 @@ def judge(launched, payload, records=None):
         # record before this harness takes its next prompt (`watch.turn_ended`)
         turn_ended(resolve(launched))
     # a harness that lists none has its stops judged, and written down, as before
-    if lifecycle.handed_over(payload) is not None:
-        written(launched, payload, bool(back))
+    if handed:
+        if at is not None:
+            written(launched, payload, bool(back), at)
         # looked at again now its Stop is on record, however long judging it took
         start_look(launched)
     return json.dumps({"decision": "block", "reason": back}) + "\n" if back else ""
