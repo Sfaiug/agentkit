@@ -20,7 +20,7 @@ from agentkit import config, terminal, usage
 NOW, WEEK, SESSION = 10000, 604800, usage.SESSION_SECS
 
 
-class SubscriptionMeasuredWindows(Sandbox):
+class SubscriptionProbe(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.object(usage.time, "localtime", side_effect=time.gmtime))
@@ -61,6 +61,8 @@ class SubscriptionMeasuredWindows(Sandbox):
                 patch.object(usage, "review_pair", return_value=None):
             return usage.render(self.cfg, flagged, [])
 
+
+class SubscriptionMeasuredWindows(SubscriptionProbe):
     def test_probe_failure_and_logout_hide_retained_windows_until_refresh(self):
         first = self.roundtrip(self.ask(
             [self.meter("weekly_all", 96), self.meter("weekly_scoped", 30, scope="Alpha")], NOW))
