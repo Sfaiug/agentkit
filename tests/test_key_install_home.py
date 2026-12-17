@@ -11,6 +11,7 @@ tests/fixtures/installer.py.
 """
 
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -153,7 +154,7 @@ class Roles(unittest.TestCase):
                 self.assertIn(args[0], done.err)
 
 
-class ReadOnlyRc(unittest.TestCase):
+class RcWriteFailure(unittest.TestCase):
     def test_a_read_only_rc_fails_the_install_without_reporting_it_written(self):
         rc_name = ".zshrc" if sys.platform == "darwin" else ".bashrc"
         cases = (
@@ -172,7 +173,35 @@ class ReadOnlyRc(unittest.TestCase):
                     self.assertNotEqual(done.code, 0, done.out + done.err)
                     self.assertNotIn(f"{claim}{rc}", done.out)
                     self.assertEqual(rc.read_text(), content)
-                    self.assertEqual(list((home.root / "tmp").iterdir()), [])
+
+    def test_a_short_write_fails_and_keeps_the_complete_staged_copy(self):
+        rc_name = ".zshrc" if sys.platform == "darwin" else ".bashrc"
+        real_cat = shutil.which("cat", path=os.defpath)
+        body = "# acme shell preferences\nexport EDITOR=vim\n" + "# managed environment\n" * 10
+        cases = (
+            ("path", body, "PATH line prepended to "),
+            ("aliases", "# agentkit PATH (managed by acme)\n" + body,
+             "yolo: alias orch and MUSE_NO_AUTO_UPDATE=1 written to "),
+        )
+        for label, initial, claim in cases:
+            with self.subTest(step=label):
+                with Home() as home:
+                    installer.prepare(home)
+                    rc = home.write(rc_name, initial)
+                    home.fake("cat", (
+                        f"#!{sys.executable}\n"
+                        "import os, resource, signal, sys\n"
+                        f"if os.path.samestat(os.fstat(1), os.stat({str(rc)!r})):\n"
+                        "    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+                        "    resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))\n"
+                        f"os.execv({real_cat!r}, [{real_cat!r}, *sys.argv[1:]])\n"
+                    ))
+                    done = installer.run(home, "--client", "acme-box")
+                    self.assertNotEqual(done.code, 0, done.out + done.err)
+                    self.assertNotIn(f"{claim}{rc}", done.out)
+                    staged = [p.read_bytes() for p in (home.root / "tmp").iterdir() if p.is_file()]
+                    self.assertTrue(any(initial.encode() in copy for copy in staged),
+                                    f"expected {initial!r} preserved in {staged!r}")
 
     def test_an_already_current_read_only_rc_still_succeeds(self):
         rc_name = ".zshrc" if sys.platform == "darwin" else ".bashrc"

@@ -350,8 +350,9 @@ for rc in "${rcs[@]}"; do
   tmp=$(mktemp)
   { printf '# agentkit PATH (kept above bashrc non-interactive early return)\n%s\n\n' "$line"
     cat -- "$rc"; } >"$tmp"
-  # cat, not mv: keep the rc file's own mode and owner; drop tmp and fail rather than swallow under `&&`
-  cat -- "$tmp" >"$rc" || { status=$?; rm -f -- "$tmp"; exit "$status"; }
+  # cat, not mv: keep the rc file's own mode and owner; separate from rm so set -e fails on a
+  # write error and leaves $tmp as a recovery copy after a short write
+  cat -- "$tmp" >"$rc"
   rm -f -- "$tmp"
   echo "PATH line prepended to $rc"
 done
@@ -971,8 +972,9 @@ if same_file "$tmp" "$rc"; then
   rm -f -- "$tmp"
   echo "yolo: $rc aliases already current"
 else
-  # cat, not mv: keep the rc file's own mode and owner; drop tmp and fail rather than swallow under `&&`
-  cat -- "$tmp" >"$rc" || { status=$?; rm -f -- "$tmp"; exit "$status"; }
+  # cat, not mv: keep the rc file's own mode and owner; separate from rm so set -e fails on a
+  # write error and leaves $tmp as a recovery copy after a short write
+  cat -- "$tmp" >"$rc"
   rm -f -- "$tmp"
   echo "yolo: alias orch and MUSE_NO_AUTO_UPDATE=1 written to $rc"
 fi
