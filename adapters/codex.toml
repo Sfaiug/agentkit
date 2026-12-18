@@ -144,6 +144,9 @@ editor = ["C-g"]
 # `← for agents · ` ahead of the hint, with no other row to tell its prompt by; 0.167.0 warns
 # so on every start with a `-c` override, as ak's.
 footer = ['(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?', '⚠ \d+ warnings? · f2 to view']
+# Physical rows needed to draw queued-question controls above the composer (measured on 0.178.0:
+# 105x4 clips to the composer alone while shift+← still opens the queue; 9 rows shows controls).
+queue_rows = 9
 
 # The chooser Codex draws in its composer's place once a login nears or reaches its limit
 # (0.153.4, 28 Sep 2026; 0.172.0, 26 Nov 2026): heading `Approaching rate limits`, a row

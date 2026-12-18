@@ -1276,6 +1276,10 @@ def _confirmed_question_ids(session, answer):
         complete = (all_ids and all(isinstance(q, str) and q for q in all_ids)
                     and set(all_ids) <= set(ids))
         return ids, ids if complete else []
+    if source == "clipped" and answer.get("question_rule") == QUEUED_RULE:
+        ids = [qid for qid in dict.fromkeys(answer.get("question_ids") or ())
+               if isinstance(qid, str) and qid]
+        return ids, ids
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
     if (source != "screen" or answer.get("question_rule") != QUEUED_RULE
             or not seat_harness or not isinstance(decided_seat, dict)):

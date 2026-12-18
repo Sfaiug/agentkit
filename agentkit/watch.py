@@ -1183,6 +1183,8 @@ def screen(harness):
              "boxed": bool(block.get("boxed")),
              "folds_over": block.get("folds_over") if isinstance(block.get("folds_over"), int)
              else None,
+             "queue_rows": (v if isinstance(v := block.get("queue_rows"), int)
+                            and not isinstance(v, bool) else None),
              "folded": _pattern(block.get("folded"), path),
              "scrolled": _pattern(block.get("scrolled"), path),
              # the top rule of a ruled composer scrolled past its height, opening it in place of
@@ -2647,6 +2649,73 @@ def _hidden_question(name, harness, found):
     return (" ".join(str(text or "").split()), when) if _question_ids(fact)[0] in confirmed else None
 
 
+def _pane_frame(pane, server):
+    """(height, captured) for `pane` on `server` in one tmux call (`pane_cursor`), or None."""
+    said = ("display-message", "-p", "-t", pane, "<height #{pane_height}>")
+    rc, out = orch.tmux_out(*said, ";", "capture-pane", "-p", "-e", "-J", "-t", pane,
+                            ";", *said, socket=server, rows=True)
+    first, *rows = out.split("\n")
+    if rc or not (read := re.fullmatch(r"<height ([0-9]+)>", first)) or len(rows) < 2 or rows[-1] != first:
+        return None
+    height, captured = int(read[1]), "\n".join(rows[:-1])
+    return (height, captured) if height > 0 and strip_sgr(captured).strip() else None
+
+
+def _turn_questions(name, data=None):
+    """Kept native questions owned by the current prompt (`prompted_at`), not yet replied to."""
+    turn = prompted_at(name)
+    kept = [q for q in questions_kept((seat_read(name) if data is None else data).get("unasked"))
+            if isinstance(q.get("id"), str) and q["id"] and q.get("prompted_at") == turn]
+    if not kept:
+        return []
+    try:
+        messages = notify.owner_messages(name)
+    except config.Error:
+        messages = ()
+    replied = [(m["at"], m["replies"]) for m in messages
+               if isinstance(m.get("replies"), list) and _stamp(m.get("at")) is not None]
+    return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
+
+
+def _clipped_queue(name, harness, session, pane, found, previous):
+    """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped."""
+    limit = screen(harness)["queue_rows"]
+    held = _question_ids(previous.get("clipped_questions"))
+    prev = held or _question_ids(previous.get("queued_questions"))
+    if (limit is None or not prev or found.get("state") == "asking"
+            or found.get("hooked") != "working" or found.get("interrupted")):
+        return []
+    live = {q["id"] for q in _turn_questions(name)}
+    candidates = [qid for qid in prev if qid in live]
+    if not candidates or not pane.strip():
+        return candidates if held else []
+    server = orch.seat_socket(session)
+    frame = _pane_frame(launch, server) if (launch := orch.launch_pane(name, server)) else None
+    if frame is None or frame[0] < limit:
+        return candidates if frame is not None or held else []
+    try:
+        return candidates if screen_state(harness, frame[1])[:2] == ("asking", notify.QUEUED_RULE) else []
+    except config.Error:
+        return candidates if held else []
+
+
+def _clipped_question(name, harness, found, record=None):
+    """(ids, reason) for a clipped confirmed queue still live on this same working turn."""
+    held = _question_ids(found.get("clipped_questions"))
+    if (not held or found.get("state") == "asking"
+            or found.get("hooked") != "working" or found.get("interrupted")):
+        return None
+    try:
+        hooked, event, _text, when = hook_state(harness, seat_fact(name, harness))
+    except config.Error:
+        return None
+    if hooked != "working" and (event, when) != (found.get("hooked_event"), found.get("hooked_at")):
+        return None
+    by_id = {q["id"]: q["text"] for q in _turn_questions(name, record)}
+    live = [qid for qid in held if qid in by_id]
+    return (live, " ".join(notify.ALSO.join(by_id[qid] for qid in live).split())) if live else None
+
+
 def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     """What that live seat is doing, since when, and what decided it.  A pure function.
 
@@ -2865,6 +2934,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # replies and turns since are for whoever reads it to check against what is pending.
     question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
     found["queued_questions"] = notify._confirmed_question_ids(name, question)[0]
+    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -2948,7 +3018,9 @@ def word_from(found):
     said = (found.get("evidence") if found.get("state") in ("asking", "draft")
             else found.get("stall") or found.get("login")) or ""
     hidden = _question_ids(found.get("hidden_questions"))
-    return [found.get("state"), found.get("rule"), said, *([hidden] if hidden else ())]
+    clipped = _question_ids(found.get("clipped_questions"))
+    return [found.get("state"), found.get("rule"), said,
+            *([hidden] if hidden else ()), *([{"clipped": clipped}] if clipped else ())]
 
 
 def _turn_in_flight(harness, found):
@@ -3013,7 +3085,7 @@ def questions_kept(unasked):
     if not isinstance(listed, list):
         listed = [unasked]
     return [{"text": q["text"], "id": q.get("id"),
-             **{key: q[key] for key in ("at", "ended", "asked_again")
+             **{key: q[key] for key in ("at", "ended", "asked_again", "prompted_at")
                 if _stamp(q.get(key)) is not None}}
             for q in listed if isinstance(q, dict) and isinstance(q.get("text"), str)]
 
@@ -3032,7 +3104,7 @@ def keep(name, text, question_id=None):
             data = seat_read(name)
             kept = [*questions_kept(data.get("unasked")),
                     {"text": text, "at": time.time(), "id": question_id,
-                     "asked_again": data.get("asked_again")}]
+                     "asked_again": data.get("asked_again"), "prompted_at": prompted_at(name)}]
             _seat_put(name, data, {"unasked": _kept(kept), "wait": None})
     except (OSError, config.Error) as exc:
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
@@ -3959,6 +4031,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if harness and not gone and (hidden := _hidden_question(name, harness, found)):
         return {"word": "needs you", "reason": hidden[0] or "waiting for you",
                 "since": hidden[1], "question": True}
+    if harness and not gone and not waiting and (clipped := _clipped_question(name, harness, found, record)):
+        return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
+                "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
+                                      "question_ids": clipped[0]} if card else {})}
     # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
     if (not gone and harness and not waiting and _composer_open(harness, found)
             and questions.unseen(name, harness, found)):
@@ -4605,6 +4681,8 @@ def unseen(launched, harness, pane):
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
+        if _question_ids(previous.get("clipped_questions")):
+            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous)
     except (config.Error, OSError):
         return False
     reading = word_from(found)
