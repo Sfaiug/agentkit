@@ -1262,11 +1262,7 @@ def _visible_queued(captured, evidence):
 
 
 def _confirmed_question_ids(session, answer):
-    """Return ids to record and ids whose prior delivery would cover the whole card.
-
-    Confirm live queued controls on the decided seat's launch pane without holding a seat lock
-    over tmux, requiring identical pending ids before and after the capture.
-    """
+    """Return ids to record and ids whose prior delivery would cover the whole card."""
     source = answer.get("question_source")
     if source == "chat":
         ids = list(answer.get("question_ids") or ())
@@ -1280,27 +1276,36 @@ def _confirmed_question_ids(session, answer):
         ids = [qid for qid in dict.fromkeys(answer.get("question_ids") or ())
                if isinstance(qid, str) and qid]
         return ids, ids
+    return _launch_queue(session, answer)[:2]
+
+
+def _launch_queue(session, answer):
+    """(ids to record, pending ids, rows drawn) of the queue on the decided seat's launch pane.
+
+    Confirm live queued controls there without holding a seat lock over tmux, requiring
+    identical pending ids before and after the capture.
+    """
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
-    if (source != "screen" or answer.get("question_rule") != QUEUED_RULE
+    if (answer.get("question_source") != "screen" or answer.get("question_rule") != QUEUED_RULE
             or not seat_harness or not isinstance(decided_seat, dict)):
-        return [], []
+        return [], [], 0
     from . import orch, watch
     before = _pending_question_ids(session)
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not (captured or "").strip():
-        return [], []
+        return [], [], 0
     try:
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
-        return [], []
+        return [], [], 0
     if (state, rule) != ("asking", QUEUED_RULE) or _pending_question_ids(session) != before:
-        return [], []
+        return [], [], 0
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
-        return [], []
+        return [], [], 0
     # A smaller queue could be any subset, so only prior delivery of all ids covers it.
-    return (before if visible == len(before) else []), before
+    return (before if visible == len(before) else []), before, visible
 
 
 def _queue_replaced(session, card, answer):

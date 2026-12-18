@@ -254,6 +254,32 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 last and notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[qid])
                 self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
 
+    def test_delayed_reply(self):
+        clipped, sizes = COMPOSER[:4], ("Which size?", "Which shape?", "Which colour?")
+        three = [WORKING, "• Queued follow-up inputs", "  ? 3 questions", "    shift+← to answer", *COMPOSER]
+        short = (0, "<height 4>\n" + "\n".join(clipped) + "\n<height 4>")
+        tmux = lambda *a, **_k: short if a[:2] == ("display-message", "-p") and "#{pane_height}" in a[4] else (0, "")
+        self.status, look = "delivered", lambda name, pane=None, **kw: self.looked(name, pane, **kw)[0]
+        with patch.object(orch, "launch_pane", return_value="%7"), patch.object(orch, "tmux_out", side_effect=tmux):
+            # A fourth id pending at the smaller capture leaves which two were drawn unknown.
+            for call, extra in (("call_1", ["Which port?"]), ("call_2", [])):
+                ids = [codex.question_id(call, n) for n in range(3 + len(extra))]
+                for qid, q in zip(ids, sizes):
+                    watch.keep(SEAT, q, question_id=qid)
+                self.assertEqual(look("three", three, attached=True), "needs you")
+                for qid, q in zip(ids[3:], extra):
+                    watch.keep(SEAT, q, question_id=qid)
+                # Codex draws two before the reply to the third is recorded.
+                self.assertEqual(look("queued", attached=True), "needs you")
+                notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=ids[2:])
+                if extra:
+                    self.assertEqual((look("clipped", clipped), self.posts), ("working", []))
+                    watch.seat_write(SEAT, unasked=None)
+            self.assertEqual((look("clipped", clipped), self.posts), ("needs you", []))
+            self.assertEqual((look("clipped", clipped), self.posts, self.card_event()["question_ids"],
+                              self.card_event()["question_rule"]),
+                             ("needs you", ["🙋 Needs you · " + SEAT], ids[:2], notify.QUEUED_RULE))
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(CodexQueueNavigation(name)
