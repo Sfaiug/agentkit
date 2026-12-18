@@ -55,14 +55,17 @@ class CapacityErrorResult(CapacityResumeOwner):
                 self.assertTrue((target / "result.md").read_bytes().decode().endswith(f"{kept}\n## The maintainer decided\n\nMaintainer closed it\n"))
 
     def test_an_opening_torn_before_its_blank_line_keeps_the_notice_after_it(self):
-        torn = f"{NOT_LIVE}\n## Seat notice\n\nEarlier.\n".replace("\n", "\r\n").encode()
-        target, _ = self.retry_fails("unterminated", torn)
-        head, _, kept = (target / "result.md").read_bytes().decode().partition("\n## Seat notice\n\n")
-        self.assertEqual((head.startswith(NOT_LIVE + "\n\nVERDICT: none\n"), kept), (True, "Earlier.\n"), head)
-        (target / "result.md").write_bytes(torn)
-        handback.save_result(target, notices=("Earlier.", "Later."), opening="# NOT LIVE (2 of 2) - Fix acme")
-        self.assertEqual((target / "result.md").read_bytes().decode(),
-                         "# NOT LIVE (2 of 2) - Fix acme\n\n\n## Seat notice\n\nEarlier.\n\n## Seat notice\n\nLater.\n")
+        for gap, opening in (("", "# NOT LIVE (2 of 2) - Fix acme"), ("\n", NOT_LIVE)):   # torn, then whole with its blank line
+            with self.subTest(gap=gap):
+                saved = f"{NOT_LIVE}{gap}\n## Seat notice\n\nEarlier.\n".replace("\n", "\r\n")
+                target, _ = self.retry_fails(f"opening-{len(gap)}", saved.encode())
+                head, _, kept = (target / "result.md").read_bytes().decode().partition("\n## Seat notice\n\n")
+                self.assertEqual((head.startswith(NOT_LIVE + "\n\nVERDICT: none\n"), kept), (True, "Earlier.\n"), head)
+                (target / "result.md").write_bytes(saved.encode())
+                handback.save_result(target, notices=("Earlier.", "Later."), opening=opening)
+                # a new opening rewrites the file whole; the same one leaves it, CRLF and all, and appends
+                before = saved if opening == NOT_LIVE else f"{opening}\n\n\n## Seat notice\n\nEarlier.\n"
+                self.assertEqual((target / "result.md").read_bytes().decode(), before + "\n## Seat notice\n\nLater.\n")
 
     def test_an_unwritable_result_or_log_still_ends_the_retry_once(self):
         full_out = patch.object(sys, "stdout", type("Full", (io.StringIO,), {"write": lambda *_: (_ for _ in ()).throw(FULL)})())

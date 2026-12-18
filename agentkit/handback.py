@@ -28,7 +28,8 @@ from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts,
 DECISION_MOST = 399     # under 400 characters: one read tells a seat what it decides
 RESULT_NAMES = "launch the fix the result names"
 UNSAID = "The result says why."     # a decision line's why where not even its first sentence fits
-NOTICES = "\n## Seat notice\n\n"     # where result.md's opening and report end and its saved notices begin
+NOTICES = "\n## Seat notice\n\n"     # where result.md's report ends and its saved notices begin
+OPENING_END = re.compile(f"\n\n|(?={re.escape(NOTICES)})")   # its blank line, else the notices a torn opening runs into
 
 
 QUEUED_GRACE = 30               # old launchers did not record the background child's identity
@@ -264,9 +265,9 @@ def save_result(run_dir, text=None, *, notices=(), opening=None):
     with delivery_lock(run_dir):
         raw = _read_result(run_dir)
         saved = _decoded(raw)
-        head, boundary, kept = saved.partition(NOTICES)
-        if opening is not None:      # a torn opening may end right at the notices, without its blank line
-            saved = opening + "\n\n" + head.partition("\n\n")[2] + boundary + kept
+        if opening is not None:
+            saved = opening + "\n\n" + "".join(OPENING_END.split(saved, 1)[1:])
+        _, boundary, kept = saved.partition(NOTICES)
         if text is not None:
             _publish(run_dir / "result.md", raw, text + boundary + kept)
         elif missing := [part for part in map(_as_saved, notices) if part and part not in kept]:
@@ -280,7 +281,7 @@ def result_opening(run_dir, state, cfg=None):
     if state.get("merged"):
         saved = _decoded(_read_result(run_dir))
         if saved.startswith("# NOT LIVE "):
-            return saved.partition(NOTICES)[0].partition("\n\n")[0]
+            return OPENING_END.split(saved, 1)[0]
     outcome = transitions.delivery(state, cfg)
     decided = decision_line(state, run_dir, outcome, save=False, report=True)
     if decided:
