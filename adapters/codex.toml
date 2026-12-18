@@ -338,9 +338,14 @@ error_marks = ["■ ", "• stream error: "]
 when = 'goal stalled|goal mode|/goal'
 key = "/goal resume"
 
+# No `remedy`: Codex has no login inside a seat, and no seat needs reopening.  Measured on Codex
+# 0.179.0 (18 Dec 2026): two running seats stood on `■ Error running remote compact task: Your
+# access token could not be refreshed because your refresh token was revoked. Please log out and
+# sign in again.`; `adapters/codex.sh login again` wrote a new `auth.json` at 10:05; both seats
+# went on in the same process by 10:08, one compacting, one working.  One sign-in from ak (`c`,
+# the subscription, `→ log in again`) serves every seat of that login.
 [auth]
 title = "Codex"
-remedy = "exit Codex, run codex login in the host shell, then reopen the session"
 signatures = [
   "Your access token could not be refreshed. Please log out and sign in again.",
   "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
