@@ -16,6 +16,7 @@ import fcntl
 import io
 import os
 import re
+import select
 import shutil
 import signal
 import struct
@@ -26,6 +27,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from fixtures.akbin import _strays, _wait_gone
 from fixtures.sandbox import Sandbox
 from agentkit import config, motion, notify, orch, statusbar, terminal, themes, update, watch
 from agentkit.guard import commands
@@ -224,8 +226,35 @@ class OnTmux(Sandbox):
         self.env = {**os.environ, "TMUX_TMPDIR": str(self.sockets), "TERM": "xterm-256color"}
         self.env.pop("TMUX", None)
         self.argv = ["tmux", "-S", "agentkit-test"]
-        self.addCleanup(subprocess.run, [*self.argv, "kill-server"], env=self.env,
-                        cwd=self.sockets, capture_output=True)
+        self.addCleanup(self.stop_server)
+
+    def stop_server(self):
+        """Kill the server and wait for it and any background hook jobs it spawned to exit,
+        so nothing writes into this sandbox's STATE while `tmp.cleanup()` removes it."""
+        pid = self.tmux("display-message", "-p", "#{pid}")[1].strip()
+        if pid.isdigit():
+            try:
+                fd = os.pidfd_open(int(pid))
+            except ProcessLookupError:
+                fd = None
+            try:
+                self.tmux("kill-server")
+                if fd is not None:
+                    self.assertTrue(select.select([fd], [], [], 30)[0], "tmux server still up")
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        else:
+            self.tmux("kill-server")
+        # `run-shell -b` hooks (e.g. `ak orch front`) outlive `kill-server` and write to HOME/STATE.
+        while strays := [p for p in _strays(self.root, self.sockets) if p != os.getpid()]:
+            for stray in strays:
+                try:
+                    os.kill(stray, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            for stray in strays:
+                _wait_gone(stray)
 
     def tmux(self, *args, **_kw):
         done = subprocess.run([*self.argv, *args], env=self.env, cwd=self.sockets,
