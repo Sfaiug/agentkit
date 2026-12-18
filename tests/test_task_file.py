@@ -76,7 +76,10 @@ class TaskFile(unittest.TestCase):
                             ("<!--\n~~~markdown\n-->\n" + real, 6),
                             (real.replace("```bash", "Run:```bash"), 4),
                             # only a fence line closes the block, not ``` in a comment
-                            (real.replace("test", "# ends at ```\ntest"), 3)):
+                            (real.replace("test", "# ends at ```\ntest"), 3),
+                            # a list item indents its block, closing line included
+                            (f"## Done when\n1. Run:\n    ```bash\n    test -s out\n    ```\n"
+                             "```text\nout\n```\n", 8)):
             with self.subTest(body):
                 self.assertEqual(task.done_when(body, Path("task.md")), ["test -s out"])
                 self.assertEqual(task.task_words(body), words)
