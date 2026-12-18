@@ -1,6 +1,7 @@
 """One average piece of costly files, identified in the tree the suite tested."""
 
 import errno
+import hashlib
 import os
 import subprocess
 import sys
@@ -8,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import gitcall
-from agentkit.suite_maintenance import expensive
+from agentkit import gitcall, local_objects
+from agentkit.suite_maintenance import _blobs, expensive
 
 
 class CostlyFiles(Sandbox):
@@ -31,6 +32,11 @@ class CostlyFiles(Sandbox):
 
     def row(self, name, seconds):
         return name, self.git("rev-parse", os.fsdecode(f"{self.tree}:{name}".encode())), seconds
+
+    def batch(self, trees, names):
+        digest = (hashlib.sha1 if len(self.tree) == 40 else hashlib.sha256)(b"tree 0\0")
+        with local_objects.reader(self.repo, digest.name) as (git, _):
+            return _blobs(git, digest.hexdigest(), trees, names)
 
     def test_same_spread_in_fewer_or_more_pieces_and_exact_name_breaks_ties(self):
         times = {"b": 3, "d": 2, "c": 2, "B": 3, "z": 4}
@@ -82,9 +88,27 @@ class CostlyFiles(Sandbox):
         self.assertEqual((self.repo / "a/[t].js").read_text(), "staged")
         self.assertFalse((self.repo / ":foo?.sh").exists())
 
+    def test_one_lookup_answers_each_tree_with_its_exact_regular_files(self):
+        names = ["z", "link", ":foo?.sh", "a/[t].js", " caf\xe9\u00a01 "]
+        old = {name: self.row(name, 0)[1] for name in names if name != "link"}
+        self.git("update-index", "--force-remove", "z")
+        (self.repo / "a/[t].js").write_text("new")
+        self.git("add", "a")
+        new = self.git("write-tree")
+        changed = {**old, "a/[t].js": self.git("rev-parse", f"{new}:a/[t].js")}
+        del changed["z"]
+        unrelated = self.git("rev-parse", f"{self.tree}:a")
+        trees = [self.tree, new, unrelated]
+        with patch.object(subprocess, "run", wraps=subprocess.run) as lookup:
+            self.assertEqual(self.batch(trees, names), {self.tree: old, new: changed, unrelated: {}})
+            lookup.assert_called_once()
+        self.assertEqual(self.batch(trees, []), dict.fromkeys(trees, {}))
+
     def test_git_paths_are_utf8_even_with_an_ascii_filesystem_encoding(self):
-        test = "CostlyFiles.test_literal_names_in_the_original_tree_despite_replacements_and_checkout_edits"
-        subprocess.run([sys.executable, __file__, test], check=True, stdout=subprocess.PIPE,
+        tests = [f"CostlyFiles.{name}" for name in (
+            "test_literal_names_in_the_original_tree_despite_replacements_and_checkout_edits",
+            "test_one_lookup_answers_each_tree_with_its_exact_regular_files")]
+        subprocess.run([sys.executable, __file__, *tests], check=True, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"})
 
     def test_files_outside_the_prefix_do_not_replace_unusable_entries(self):
@@ -109,6 +133,40 @@ class CostlyFiles(Sandbox):
         for path, expected in (("a/other", [self.row("z", 3)]), ("a/other/file", None)):
             report = {path: 4, "z": 3}, {"b": (2, 7)}, 14, 2
             self.assertEqual(expensive(self.repo, self.tree, report), expected)
+        with patch.object(subprocess, "run", wraps=subprocess.run) as lookup:
+            self.assertIsNone(self.batch([self.tree], ["a/other", "z"]))
+            lookup.assert_called_once()
+
+    def test_only_a_whole_answer_to_a_well_formed_request_proves_absence(self):
+        width = len(self.tree)
+        empty, a, b = self.git("hash-object", "-t", "tree", "/dev/null"), "a" * width, "b" * width
+        for trees, names in (([a.upper()], []), ([a[:-1]], []), ([a, "b" * (40 if width == 64 else 64)], []),
+                             ([a, a], []), ([a], ["z", "z"]), ([a], ["a", "a/t.js"]), ([a], ["a//t.js"])):
+            with self.subTest(trees=trees, names=names), self.assertRaises(ValueError):
+                _blobs(None, empty, trees, names)
+
+        def head(tree):
+            return f"{empty} {tree}\n".encode()
+
+        def entry(path, mode=b"100644"):
+            return b":000000 %b %b %b A\0%b\0" % (mode, b"0" * width, b"c" * width, path)
+
+        def answer(out, code=0):
+            def git(*args, input):
+                self.assertEqual(input, (head(a) + head(b)).upper())
+                return subprocess.CompletedProcess(args, code, out, b"")
+            return _blobs(git, empty, [a, b], ["z", "link"])
+
+        whole = head(a) + entry(b"z") + entry(b"link", b"120000") + head(b)
+        self.assertEqual(answer(whole), {a: {"z": "c" * width}, b: {}})
+        self.assertIsNone(answer(whole, 1))
+        for out in (whole.upper(), head(a) + entry(b"z") + head(b).upper(), head(a) + entry(b"z"),
+                    head(b) + head(a), whole + head(b), whole + head("d" * width), entry(b"z") + whole,
+                    head(a) + entry(b"Z") + head(b), head(a) + entry(b"z/x") + head(b),
+                    head(a) + entry(b"link", b"120000") * 2 + head(b), head(a) + entry(b"z") * 2 + head(b),
+                    whole.replace(b" A\0", b" M\0"), whole[:-1], head(a) + head(b) + entry(b"z")[:-1]):
+            with self.subTest(out=out):
+                self.assertIsNone(answer(out))
 
     def test_unavailable_evidence_never_fetches_the_tree(self):
         report = {"z": 2}, {}, 2, 2
@@ -120,6 +178,8 @@ class CostlyFiles(Sandbox):
         self.assertIsNone(expensive(self.repo, self.tree, None))
         for tree in (None, "HEAD", self.tree[:12], "--help"):
             self.assertIsNone(expensive(self.repo, tree, report))
+        # Git skips a tree it cannot read without failing.
+        self.assertIsNone(self.batch([self.tree, "f" * len(self.tree)], ["z"]))
         if len(self.tree) == 64:
             self.assertIsNone(expensive(self.repo, self.tree[:40], report))
         for failure in (subprocess.TimeoutExpired("git", 1), OSError(errno.E2BIG, "too many arguments")):
