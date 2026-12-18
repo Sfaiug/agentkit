@@ -319,8 +319,9 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[opt_c])
         self.assertEqual(state(), ([upper], [opt_a]))
 
-        # Plain vs native distinct case stays separate; exact repeats keep the native id even across
-        # a plain publish before Stop, and a mixed batch counts only new questions.
+        # Plain vs native distinct case stays separate (even when standing plain gets an id in the
+        # same batch); exact repeats keep the native id across plain publishes, and mixed batches
+        # count only new questions.
         notify.clear(SEAT)
         asked_before = len(history.owner(0, self.now + 1000))
         low_id, up_id, extra_id = (codex.question_id("call_3", n) for n in range(3))
@@ -335,8 +336,46 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(len(history.owner(0, self.now + 1000)) - asked_before, 3)
         said("Use   README.md?", self.now + 1)
         self.assertEqual(state()[1], [up_id, low_id, extra_id])
-        notify.answered(SEAT, self.now + 2, typed=self.now - 8, replies=[up_id])
+        notify.answered(SEAT, self.now + 2, typed=self.now + 2, replies=[up_id])
         self.assertEqual(state()[1], [low_id, extra_id])
+
+        # Plain variant kept before standing plain gets a native id in the same Stop stays separate.
+        notify.clear(SEAT)
+        said("Use README.md?")
+        self.now += 1
+        watch.keep(SEAT, "Use readme.md?")
+        self.now += 1
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        flush()
+        self.assertEqual(state(), (["Use README.md?", "Use readme.md?"], [up_id]))
+        notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[up_id])
+        self.assertEqual(state(), (["Use readme.md?"], []))
+
+        # Pre-Stop reply before an intervening plain publish and trailing plain after exact native
+        # copies both clear cleanly; plain exact repeat after reopen survives the next Stop.
+        notify.clear(SEAT)
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        said("Use README.md?", self.now + 2)
+        watch.turn_ended(SEAT)
+        self.assertTrue(notify.answered(SEAT, self.now + 4, typed=self.now + 1, replies=[up_id]))
+        self.assertIsNone(notify.last(SEAT))
+        watch.keep(SEAT, "Use README.md?", question_id=low_id)
+        self.now += 1
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        self.now += 1
+        watch.keep(SEAT, "Use README.md?")
+        self.assertTrue(notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[up_id]))
+        flush()
+        self.assertIsNone(notify.last(SEAT))
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        flush()
+        self.now += 5
+        watch.asking_again(SEAT, watch.ASKED_LINE)
+        said("Use README.md?", self.now + 1)
+        self.now += 2
+        watch.keep(SEAT, "Which port?")
+        flush()
+        self.assertEqual(state()[0], ["Use README.md?", "Which port?"])
 
         # Legacy folded records normalize on read (including raw reads); exact keys win first.
         for body, expected in (
