@@ -709,7 +709,19 @@ def _cpu_usec(path, stalled="full"):
     return _usec_read(path, stalled)[0]
 
 
-def _usec_read(path, stalled="full"):
+def _group_bytes(file):
+    """Bytes and the identity of the directory actually read. A link can switch back
+    before the next layout walk, leaving two unrelated counts that look steady."""
+    fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
+    try:
+        info = os.fstat(fd)
+        with open(file.name, "rb", opener=functools.partial(os.open, dir_fd=fd)) as stream:
+            return stream.read(), (info.st_dev, info.st_ino)
+    finally:
+        os.close(fd)
+
+
+def _usec_read(path, stalled="full", identities=None):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
     once, its count below 2**64.  Anything else still reads as it always has, but holds no
@@ -721,13 +733,18 @@ def _usec_read(path, stalled="full"):
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
         # Bytes, so a carriage return cannot pass for the end of a row, decoded as text always was.
-        text = (path if pressure else path / "cpu.stat").read_bytes().decode(
-            locale.getpreferredencoding(False))
+        file = path if pressure else path / "cpu.stat"
+        if identities is None:
+            data, same = file.read_bytes(), True
+        else:
+            data, identity = _group_bytes(file)
+            same = identities[file.parent] == identity
+        text = data.decode(locale.getpreferredencoding(False))
         rows = [line for line in text.splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
         return None, None
-    exact = (len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
+    exact = (same and len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
              and re.fullmatch(name + form, rows[0]))
     return value, int(exact[1]) if exact and int(exact[1]) < 2 ** 64 else None
 
@@ -738,14 +755,14 @@ class _Rates(dict):
     steady = frozenset()
 
 
-def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
+def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window.
 
     Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
     A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
     first_rates = {cgroup: read for cgroup in cgroups
-                   if (read := _usec_read(cgroup))[0] is not None}
+                   if (read := _usec_read(cgroup, identities=identities))[0] is not None}
     rates_start = time.monotonic() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
@@ -753,7 +770,7 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
     if not first_rates and not first_stalls:
         return _Rates(), None
     time.sleep(delay)
-    second_rates = {cgroup: _usec_read(cgroup) for cgroup in first_rates}
+    second_rates = {cgroup: _usec_read(cgroup, identities=identities) for cgroup in first_rates}
     rates_elapsed = time.monotonic() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
     stalls_elapsed = time.monotonic() - stalls_start if first_stalls else 0
@@ -770,7 +787,7 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
     return rates, (max(stalls) if stalls else None)
 
 
-def _cpu_rates(cgroups, delay=0.1):
+def _cpu_rates(cgroups, delay=0.1, identities=None):
     """Each readable cgroup's live CPU use in cores, and each named `cpu.pressure`'s cores'
     worth of standing still for want of one (`_cpu_usec`), from one shared sample window.
 
@@ -780,7 +797,7 @@ def _cpu_rates(cgroups, delay=0.1):
     a delayed wakeup from overestimating.  A cgroup unreadable at either sample is left out,
     and only `steady` ones (`_Rates`) are exact.
     """
-    return _sample_cpu(cgroups, delay=delay)[0]
+    return _sample_cpu(cgroups, delay=delay, identities=identities)[0]
 
 
 def cpu_held_usec(cgroup):
@@ -817,9 +834,17 @@ def command(pid):
 CPU_WEIGHT_MAX = 10000   # the kernel's top cpu.weight
 
 
-def _cpu_weight(cgroup):
+def _cpu_weight(cgroup, weights=None):
     try:
-        return int((cgroup / "cpu.weight").read_text())
+        if weights is None:
+            return int((cgroup / "cpu.weight").read_text())
+        weights[cgroup] = None
+        data, identity = _group_bytes(cgroup / "cpu.weight")
+        text = data.decode(locale.getpreferredencoding(False))
+        value = int(text)
+        if 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
+            weights[cgroup] = value, identity
+        return value     # keep int's permissive reading for existing fields
     except (OSError, ValueError):
         return None
 
@@ -837,23 +862,7 @@ def _building(runs):
     return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
 
 
-def _beside(cgroup_file=None, cgroup_root=None):
-    """This process's top-weight cgroup and its siblings' weights, including unread ones."""
-    own = process_cgroup(cgroup_file=cgroup_file)
-    if not own:
-        return None
-    path = cgroup_path(own, cgroup_root)
-    if _cpu_weight(path) != CPU_WEIGHT_MAX:
-        return None
-    try:
-        siblings = [sibling for sibling in path.parent.iterdir()
-                    if sibling.name != path.name and sibling.is_dir()]
-    except OSError:
-        return None
-    return path, {sibling: _cpu_weight(sibling) for sibling in siblings}
-
-
-def _yielding(beside):
+def _yielding(cgroup_file=None, cgroup_root=None, weights=None):
     """The cgroups that yield the CPU to this process, or None where it takes none from them.
 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
@@ -861,20 +870,29 @@ def _yielding(beside):
     own weight share alike, and nothing outside its parent yields.  None at any lower own
     weight, or where the cgroups cannot be read.
     """
-    if beside is None:
+    own = process_cgroup(cgroup_file=cgroup_file)
+    if not own:
         return None
-    return [scope for scope, weight in beside[1].items()
-            if weight is not None and weight < CPU_WEIGHT_MAX]
+    path = cgroup_path(own, cgroup_root)
+    read = _cpu_weight if weights is None else functools.partial(_cpu_weight, weights=weights)
+    if read(path) != CPU_WEIGHT_MAX:
+        return None
+    try:
+        siblings = [sibling for sibling in path.parent.iterdir()
+                    if sibling.name != path.name and sibling.is_dir()]
+    except OSError:
+        return None
+    return [sibling for sibling in siblings
+            if (weight := read(sibling)) is not None and weight < CPU_WEIGHT_MAX]
 
 
-def _priority_layout(beside, whole, slice_dir, runs):
-    """The same layout at both ends lets one set of siblings stand for the builders and
-    those yielding. A directory recreated under the same name can already count higher."""
-    if beside is None or slice_dir is None:
-        return None
-    caller, weights = beside
-    if any(weight not in range(CPU_WEIGHT_MAX + 1) for weight in weights.values()):
-        return None
+def _priority_layout(cgroup_file, whole, slice_dir, runs):
+    """Those yielding, and the layout in which they are exactly the builders, if known."""
+    weights = {}
+    lower = _yielding(cgroup_file, whole, weights)
+    if lower is None or slice_dir is None or None in weights.values():
+        return lower, None
+    caller = next(iter(weights))     # _yielding checks this one before listing any siblings
     try:
         root = whole.resolve(strict=True)
 
@@ -887,16 +905,16 @@ def _priority_layout(beside, whole, slice_dir, runs):
 
         parent, home = group(slice_dir), group(runs)
         if parent not in home.parents or group(caller).parent != home:
-            return None
+            return lower, None
         identities = {}
-        for path in (root, parent, home, caller, *weights):
-            info = path.lstat()
-            if not stat.S_ISDIR(info.st_mode):
-                return None
+        for path in (whole, slice_dir, runs, *weights):
+            info = path.stat(follow_symlinks=path not in weights)
             identities[path] = info.st_dev, info.st_ino
-        return beside, identities
+            if path in weights and identities[path] != weights[path][1]:
+                return lower, None
+        return lower, (identities, root, parent, home, caller, weights)
     except (OSError, ValueError, RuntimeError):
-        return None
+        return lower, None
 
 
 def _kept_from_rates(rates, slice_dir, lower):
@@ -916,7 +934,7 @@ def kept_cpu(slice_dir, delay=0.1):
     """
     if os.environ.get("AK_HOST_READINGS") and not os.environ.get("AK_CGROUP_ROOT"):
         return None
-    lower = _yielding(_beside()) if slice_dir is not None else None
+    lower = _yielding() if slice_dir is not None else None
     if lower is None:
         return None
     target = Path(slice_dir)
@@ -942,7 +960,7 @@ def cpu_room():
             name = "procs_running"
         wanted = _reading(readings, name)
         return None if wanted is None else (_reading(readings, "cpus", "nproc") or 1) - wanted
-    yielding = _yielding(_beside())
+    yielding = _yielding()
     if yielding is None:
         if not _counts_every_thread():
             return None
@@ -1256,22 +1274,23 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
-        beside = _beside(cgroup_file, cgroup_root) if priority else None
-        lower = _yielding(beside)
-        layout = _priority_layout(beside, whole, slice_dir, cpu_dir)
+        lower = layout = None
+        if priority:
+            lower, layout = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
         if layout is not None:
-            scopes = lower
+            identities, scopes = layout[0], lower
         else:
+            identities = None
             scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
             *(lower or ()), *scopes, *stalls))]
         if pressure_window is not None:
-            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window)
+            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window, identities)
         else:
             try:
-                rates = _cpu_rates(targets)
+                rates = _cpu_rates(targets, 0.1, identities)
             except Exception:
                 rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
@@ -1281,8 +1300,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
         if (layout is not None and set(targets) <= getattr(rates, "steady", set())
-                and layout == _priority_layout(_beside(cgroup_file, cgroup_root),
-                                               whole, slice_dir, cpu_dir)):
+                and layout == _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)[1]):
             shared = cpu_used, max(0.0, rates[slice_dir] - rates[cpu_dir])
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
