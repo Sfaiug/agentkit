@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from test_codex_live_questions import BARE, COMPOSER, CodexLiveQuestions, PANES, SEAT, WORKING
-from agentkit import notify, orch, watch
+from agentkit import config, notify, orch, watch
 from agentkit.harness import codex
 
 BODY = ["• Queued follow-up inputs", "  2 of 3", "  Which shape?", "  › 1. Circle",
@@ -108,6 +108,83 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual(saved("queued"), ids)
             self.assertEqual(saved("counting"), [])     # one drawn of two kept
             self.assertEqual(saved("worked-on"), [])
+
+    def test_answerable_when_clipped(self):
+        clipped, ids, frame = COMPOSER[:4], [codex.question_id("call_1", n) for n in range(5)], [None]
+        self.status, seat = "delivered", {"name": SEAT, "attached": False}
+        prompt = lambda turn: config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "blocks": 0})
+        set_frame = lambda h, rows, after=None: frame.__setitem__(
+            0, (0, f"<height {h}>\n" + "\n".join(rows) + f"\n<height {after or h}>"))
+        look = lambda name, pane=None, **kw: self.looked(name, pane, **kw)[0]
+        reply = lambda qid: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[qid])
+
+        def tmux(*args, **_kw):
+            if args[:2] == ("display-message", "-p") and "#{pane_height}" in args[4]:
+                self.assertEqual((args[3], args[6:11]), ("%7", ("capture-pane", "-p", "-e", "-J", "-t")))
+                return frame[0] or (0, "")
+            return 0, ""
+
+        def state(card=False):
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(watch, "pane_text", side_effect=AssertionError("no capture")):
+                return watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg,
+                                           auth_out={}, gh_out={}, token_out={}, card=card)
+
+        prompt(10000)
+        with patch.object(watch.time, "time", return_value=9900):  # clock rollback at keep time
+            watch.keep(SEAT, "Which size?", question_id=ids[0]), watch.keep(SEAT, "Which shape?", question_id=ids[1])
+        with patch.object(orch, "launch_pane", return_value="%7"), \
+                patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(notify.time, "time", side_effect=lambda: self.now):
+            # Unreadable dimensions never start a hold; confirmed group alerts once while clipped -> full height.
+            self.assertEqual((look("queued"), look("clipped", clipped), look("queued"), self.posts),
+                             ("needs you", "working", "needs you", []))
+            set_frame(4, clipped)
+            self.assertEqual((look("clipped", clipped, attached=True), look("clipped", clipped), self.posts),
+                             ("needs you", "needs you", []))
+            self.assertEqual((look("clipped", clipped), watch.seat_read(SEAT)["state"], self.posts,
+                              self.card_event()["question_ids"], self.card_event()["question_rule"]),
+                             ("needs you", "at_prompt", ["🙋 Needs you · " + SEAT], ids[:2], notify.QUEUED_RULE))
+            # Unreadable refresh, same-turn PostToolUse and restored second frame retain; unseen stays responsive.
+            set_frame(4, clipped, after=34)
+            self.assertEqual(look("clipped", clipped), "needs you")
+            self.fact["event"] = "PostToolUse"
+            set_frame(34, PANES["queued"])
+            self.assertEqual((state()["word"], look("clipped", clipped), watch.seat_read(SEAT)["state"],
+                              watch.unseen(SEAT, "codex", "\n".join(clipped) + "\n"), look("queued"), len(self.posts)),
+                             ("needs you", "needs you", "at_prompt", True, "needs you", 1))
+            # Partial and final answers while clipped release before any fresh look.
+            set_frame(4, clipped)
+            self.assertEqual(look("clipped", clipped), "needs you")
+            reply(ids[0])
+            self.assertEqual((state(card=True)["word"], state(card=True)["question_ids"]), ("needs you", [ids[1]]))
+            reply(ids[1])
+            self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
+            # First card while clipped names remaining ids and is recognized for queue replacement.
+            self.fact["event"] = "UserPromptSubmit"
+            watch.keep(SEAT, "Which port?", question_id=ids[2]), watch.keep(SEAT, "Which host?", question_id=ids[3])
+            self.assertEqual(look("queued"), "needs you")
+            reply(ids[2])
+            self.assertEqual((look("clipped", clipped), len(self.posts), self.card_event()["question_ids"]),
+                             ("needs you", 2, [ids[3]]))
+            reply(ids[3]), watch.keep(SEAT, "Which branch?", question_id=ids[4])
+            self.assertEqual((look("counting"), look("counting"), len(self.posts), self.card_event()["question_ids"]),
+                             ("needs you", "needs you", 3, [ids[4]]))
+            # Stop, Interrupt, normal height (>= 9), later prompt and old records without turn owner release.
+            self.assertEqual(look("clipped", clipped), "needs you")
+            for end in ("Interrupt", "Stop"):
+                self.fact["event"] = end
+                self.assertNotEqual(state()["word"], "needs you", end)
+            self.fact["event"] = "UserPromptSubmit"
+            set_frame(9, COMPOSER)
+            self.assertEqual((look("clipped", COMPOSER), look("counting")), ("working", "needs you"))
+            set_frame(4, clipped)
+            self.assertEqual(look("clipped", clipped), "needs you")
+            prompt(9950)                    # new prompt (even earlier on clock rollback) isolates old id
+            self.assertEqual((state()["word"], look("counting"), look("clipped", clipped)),
+                             ("working", "needs you", "working"))
+            watch.seat_write(SEAT, unasked={"text": "Old?", "questions": [{"text": "Old?", "at": 9950, "id": ids[4]}]})
+            self.assertEqual((look("counting"), look("clipped", clipped)), ("needs you", "working"))
 
 
 def load_tests(loader, tests, pattern):
