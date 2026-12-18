@@ -109,11 +109,12 @@ class CapacityStdout(unittest.TestCase):
         # the note went to its own pipe, in the pipe's encoding
         self.assertNotIn(NOTE, text)
         self.assertIn(NOTE.encode("latin-1"), out)
-        # a reader gone before the first line ends the reading, never the run
+        # a reader gone before the first line ends the reading, never the run, even when what
+        # follows has text its encoding cannot hold
         read, write = os.pipe()
         os.close(read)
         try:
-            text, state, _, work = self.resume("latin-1", stdout=write)
+            text, state, _, work = self.resume("ascii", stdout=write)
         finally:
             os.close(write)
         self.went_to_work(text, state, work)

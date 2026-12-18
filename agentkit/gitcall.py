@@ -1489,8 +1489,10 @@ def say(message):
         print(line, flush=True)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
-        # the run, whose log keeps every line; later prints go nowhere
+        # the run, whose log keeps every line; later prints go nowhere, so nothing they hold
+        # can fail to encode there either
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.stdout.reconfigure(errors="backslashreplace")
     return line
 
 
