@@ -4,7 +4,9 @@ cgroup tree the one patched sleep advances, and an injected clock."""
 
 from collections import Counter
 import math
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -118,6 +120,12 @@ class CounterWindow(unittest.TestCase):
         (scope / "cpu.stat").write_text("usage_usec 5\nusage_usec 6\n")
         (scope / "cpu.pressure").write_text(FULL.format(3))
         self.assertEqual(host.cpu_held_usec(scope), 8.0)
+        # Decoded as text always was: a locale without fullwidth digits leaves this one unread.
+        (scope / "cpu.stat").write_text("usage_usec \uff12\n", encoding="utf-8")
+        check = (f"import sys; sys.path.insert(0, {str(REPO)!r}); from agentkit import host; "
+                 f"sys.exit(host._usec_read(host.Path({str(scope)!r})) != (None, None))")
+        self.assertEqual(subprocess.run([sys.executable, "-c", check], env={
+            **os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"}).returncode, 0)
 
 
 if __name__ == "__main__":

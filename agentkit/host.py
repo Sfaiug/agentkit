@@ -3,6 +3,7 @@ which loads none either."""
 
 import functools
 import json
+import locale
 import math
 import os
 import re
@@ -719,8 +720,9 @@ def _usec_read(path, stalled="full"):
                         rf"avg10={avg} avg60={avg} avg300={avg} total=([0-9]{{1,20}})")
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
-        # Bytes, so a carriage return cannot pass for the end of a row.
-        text = (path if pressure else path / "cpu.stat").read_bytes().decode()
+        # Bytes, so a carriage return cannot pass for the end of a row, decoded as text always was.
+        text = (path if pressure else path / "cpu.stat").read_bytes().decode(
+            locale.getpreferredencoding(False))
         rows = [line for line in text.splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
