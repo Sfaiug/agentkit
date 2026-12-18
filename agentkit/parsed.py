@@ -12,10 +12,44 @@ import os
 import threading
 import time
 
+
+class _CensusLock:
+    """Held by `menu.run_records` across its read and save so sibling threads cannot erase
+    kept entries before the census records them, while the menu's own scan still updates them."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._owner = None
+
+    def acquire(self, *args, **kwargs):
+        if not self._lock.acquire(*args, **kwargs):
+            return False
+        self._owner = threading.get_ident()
+        return True
+
+    def release(self):
+        self._owner = None
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def locked(self):
+        return self._lock.locked()
+
+    def held_by_other(self):
+        owner = self._owner
+        return owner is not None and owner != threading.get_ident()
+
+
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
 _LOCK = threading.Lock()
-CENSUS_LOCK = threading.Lock()   # held by menu.run_records across its read and save
+CENSUS_LOCK = _CensusLock()
 
 
 @dataclass(eq=False, slots=True)
@@ -42,6 +76,11 @@ def _snapshot(key):
     return entry, entry.confirmations if entry is not None else 0
 
 
+def _protected(entry):
+    # A non-None kept entry stays put against sibling threads while a menu census is saving.
+    return entry is not None and entry.value is not None and CENSUS_LOCK.held_by_other()
+
+
 def read(path, parse, *, from_text=None, select=None):
     """Reuse `parse(path)` while its stat is unchanged. With `from_text`, stamp the opened file.
     With `select=(compact, want)`, keep just `compact(value)` for a rejected parse. A compact
@@ -60,7 +99,7 @@ def read(path, parse, *, from_text=None, select=None):
         if before is not None or ruled_out:
             with _LOCK:
                 if (before is not None
-                        and (select is None or not CENSUS_LOCK.locked())
+                        and not _protected(before)
                         and (_KEPT.get(key) is before and before.hint == before_hint
                              if from_text is None
                              else _snapshot(key) == (before, confirmations))):
@@ -84,7 +123,7 @@ def read(path, parse, *, from_text=None, select=None):
                     return found.value
                 if found is not before or before_hint:
                     return value
-            if mature:
+            if mature and not (value is None and _protected(found)):
                 _KEPT[key] = _Entry(stamp, value)
         return value
     with _LOCK:
@@ -140,12 +179,13 @@ def _publish(path, key, seen, stamp, mature, value, into):
 
     def store():
         if into != key:
-            # Only a successful compact publication can retire an untouched, outdated whole,
-            # and never while a menu census is about to save the whole entry it just read.
-            if before is not None and _snapshot(key) == seen[key] and not CENSUS_LOCK.locked():
+            # Only a successful compact publication can retire an untouched, outdated whole.
+            if before is not None and not _protected(before) and _snapshot(key) == seen[key]:
                 del _KEPT[key]
             if _match(_KEPT.get(into), stamp):
                 return
+        elif value is None and _protected(_KEPT.get(key)):
+            return
         _KEPT[into] = _Entry(stamp, value)
 
     with _LOCK:
