@@ -166,6 +166,62 @@ class DeliveryOwnWorktree(unittest.TestCase):
         self.assertFalse((self.inner / ".git/worktrees" / wt2.name / "locked").exists())
         self.assertEqual(self._snapshot(self.outer), before)
 
+    def test_object_store_overrides_and_timed_out_env_probe_stay_in_inner(self):
+        before = self._snapshot(self.outer)
+        pool = self.root / "pool"
+        self._git(self.root, "clone", "-q", "--no-local", str(self.inner), str(pool))
+        (pool / "item").write_text("borrowed\n")
+        self._git(pool, "add", "item")
+        self._git(pool, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+                  "commit", "-qm", "borrowed")
+        requested = self._git(pool, "rev-parse", "HEAD")
+
+        for key in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY"):
+            with self.subTest(override=key):
+                env = {key: str(pool / ".git/objects"),
+                       "GIT_DIR": str(self.outer / ".git"),
+                       "GIT_COMMON_DIR": str(self.outer / ".git")}
+                with patch.dict(os.environ, env):
+                    wt, branch = gitcall.make_worktree(self.inner, key.lower(), key.lower(), requested)
+                self.assertEqual(branch, f"ak/{key.lower()}")
+                self.assertEqual((wt / "item").read_text(), "borrowed\n")
+                self.assertEqual(self._snapshot(self.outer), before)
+
+        self._with_origin(self.outer)
+        self._with_origin(self.inner, "ak/change")
+        before = self._snapshot(self.outer)
+        own_refs = (self.inner / ".git/refs").stat()
+        outer_refs = (self.outer / ".git/refs").stat()
+        real_tool_run, real_flock = gitcall.tool_run, gitcall.fcntl.flock
+        probes, locked = [], []
+
+        def timed_out_probe(cmd, *args, **kwargs):
+            if cmd == ["git", "rev-parse", "--local-env-vars"] and not probes:
+                probes.append(cmd)
+                return None, "", "timed out"
+            return real_tool_run(cmd, *args, **kwargs)
+
+        def record_lock(fd, op):
+            target = os.fstat(fd if isinstance(fd, int) else fd.fileno())
+            if os.path.samestat(target, own_refs):
+                locked.append("inner")
+            elif os.path.samestat(target, outer_refs):
+                locked.append("outer")
+            return real_flock(fd, op)
+
+        env = {"GIT_DIR": str(self.outer / ".git"), "GIT_COMMON_DIR": str(self.outer / ".git")}
+        with patch.dict(os.environ, env), \
+                patch.object(gitcall, "tool_run", side_effect=timed_out_probe), \
+                patch.object(gitcall.fcntl, "flock", side_effect=record_lock):
+            wt, branch = gitcall.make_worktree(self.inner, "run-probe-timeout", "change", "HEAD")
+
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(locked, ["inner"])
+        self.assertEqual(branch, "ak/change-2")
+        self.assertEqual(self._git(wt, "rev-parse", "HEAD"),
+                         self._git(self.inner, "rev-parse", "HEAD"))
+        self.assertEqual(self._snapshot(self.outer), before)
+
     def test_nested_launch_succeeds_only_in_the_named_checkout(self):
         before = self._snapshot(self.outer)
         self._with_origin(self.inner)

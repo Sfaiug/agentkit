@@ -388,18 +388,22 @@ def allowance_reset(cwd):
     return max(spent) if code == 0 and spent else None
 
 
-def project_env(repo, *, keep_config=False):
+def _worktree_env(repo):
+    """Pin git to `repo`'s checkout while keeping caller config and object-store overrides."""
+    # Keep ".." after a symlink for the filesystem to follow just as git -C does.
+    return {"GIT_DIR": str(Path(repo).absolute() / ".git"),
+            "GIT_COMMON_DIR": None, "GIT_WORK_TREE": None, "GIT_IMPLICIT_WORK_TREE": None,
+            "GIT_INDEX_FILE": None, "GIT_PREFIX": None}
+
+
+def project_env(repo):
     """What git's environment changes to work on the checkout at `repo` and nothing else, None
     for a variable it drops (`tool_run`).  GIT_DIR names the checkout's own `.git`, so git looks
     nowhere else: not in a parent directory's repository when that `.git` was moved away or is
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
-    keeps for one repository are dropped, as git drops them entering a submodule; with
-    `keep_config`, the caller's `-c` settings stay."""
+    keeps for one repository are dropped, as git drops them entering a submodule."""
     code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
-    # Keep ".." after a symlink for the filesystem to follow just as git -C does.
-    dropped = [name for name in (out.split() if code == 0 else [])
-               if not (keep_config and name in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"))]
-    return {**dict.fromkeys(dropped), "GIT_DIR": str(Path(repo).absolute() / ".git")}
+    return {**dict.fromkeys(out.split() if code == 0 else []), **_worktree_env(repo)}
 
 
 def agents_text(repo, ref):
@@ -558,7 +562,8 @@ def default_base(repo, log):
     settings stay, as the fetch before this had them: a remote that fetch reached through a
     URL rewrite answers `set-head` too.
     """
-    env = project_env(repo, keep_config=True)
+    env = {name: value for name, value in project_env(repo).items()
+           if name not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")}
     for attempt in (1, 2):
         head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
                    check=False, env=env)
@@ -1290,12 +1295,9 @@ def add_worktree(repo, path, *args, mark=None):
     """(exit code, output) of `git worktree add` making `path`, locked as `MAKING` until git
     has made it and, given `mark`, that file, naming this process as its maker
     (`record.process_owner`), is in the checkout's own git directory."""
-    with repository_lock(repo) as (project, _):
+    with repository_lock(repo):
         no_auto_gc(repo)
-        # Pin worktree commands to `repo` without dropping caller config or object-store overrides.
-        env = {"GIT_DIR": project["GIT_DIR"],
-               "GIT_COMMON_DIR": None, "GIT_WORK_TREE": None, "GIT_IMPLICIT_WORK_TREE": None,
-               "GIT_INDEX_FILE": None, "GIT_PREFIX": None}
+        env = _worktree_env(repo)
         code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,
                             env=env)
         if code == 0:
@@ -1313,9 +1315,7 @@ def make_worktree(repo, run_id, slug, base):
     # unreachable origin cannot hold the run: no `origin`, no network, a credential prompt, a
     # timeout or any other error means the empty set and local-only naming, exactly as before,
     # because naming is not worth failing a run over.
-    # Pin branch lookup and creation to `repo` while keeping caller `-c` settings (such as URL
-    # rewrites for `ls-remote`).
-    env = project_env(repo, keep_config=True)
+    env = _worktree_env(repo)
     taken = set()
     try:
         code, out, _ = tool_run(["git", "-C", str(repo), "ls-remote", "--heads", "origin",
