@@ -283,15 +283,15 @@ def save_result(run_dir, text=None, *, notices=(), opening=None):
             _publish(run_dir / "result.md", raw, saved)
 
 
-def result_opening(run_dir, state, cfg=None, gone=None):
+def result_opening(run_dir, state, cfg=None, way=...):
     """The full decision or today's heading, under the delivery lock so a newer NOT LIVE wins;
-    `gone`, the look its report took at the worktree (`_worktree_gone`), if it took one."""
+    `way`, what `_way_on` told its report, if it asked."""
     if state.get("merged"):
         saved = _decoded(_read_result(run_dir))
         if saved.startswith("# NOT LIVE "):
             return OPENING_END.split(saved, 1)[0]
     outcome = transitions.delivery(state, cfg)
-    decided = decision_line(state, run_dir, outcome, save=False, report=True, gone=gone)
+    decided = decision_line(state, run_dir, outcome, save=False, report=True, way=way)
     if decided:
         return decided
     heading = "BLOCKED" if state.get("state") == "blocked" else outcome
@@ -385,12 +385,14 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
     if state.get("disputes"):
         parts += ["## Disputes", "", *("- " + item.replace("\n", "\n  ") for item in state["disputes"]), ""]
     with delivery_lock(run_dir):
-        # one look at the worktree as the report goes out, for its last line and its opening alike
+        # one look at the worktree and one at the budget as the report goes out, for its last
+        # line and its opening alike: another run of the change can spend rounds in between
         gone = _worktree_gone(state)
-        onward = _way_on(state, run_dir, relaunch, gone)
+        way = _way_on(state, run_dir, gone)
+        onward = f"relaunch: {relaunch}" if gone and relaunch else way
         if onward:
             parts += [onward, ""]
-        save_result(run_dir, result_opening(run_dir, state, cfg, gone) + "\n" + "\n".join(parts))
+        save_result(run_dir, result_opening(run_dir, state, cfg, way) + "\n" + "\n".join(parts))
 
 
 def run_project(state):
@@ -1606,7 +1608,7 @@ def decision(run_dir, state, word, why, move, save=True, report=False):
     return line
 
 
-def decision_line(state, run_dir, outcome=None, save=True, report=False, gone=None):
+def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...):
     """The line an ending its seat decides about is told in, else None: one delivered or stopped on
     purpose leaves nothing to decide, and one going or parked upstream has not ended, but for a provider."""
     outcome = outcome or transitions.delivery(state)
@@ -1615,15 +1617,20 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, gone=No
             or transitions.going(state) and not transitions.exhausted_wait(state)):
         return None
     return decision(run_dir, state, word, handback_reason(state, outcome, whole=True),
-                    next_move(state, run_dir, gone), save, report)
+                    next_move(state, run_dir, way), save, report)
 
 
-def next_move(state, run_dir, gone=None):
-    """The seat's next step from the ending, and its detail the result names too.  Spent reviews say split:
-    the task was too big, not the worker; a block or a failing check, rewrite: more rounds would not pass."""
+def next_move(state, run_dir, way=...):
+    """The seat's next step from the ending, and its detail the result names too, from `way`, what `_way_on`
+    said, else what it says now.  Spent reviews say split: the task was too big, not the worker; a block or
+    a failing check, rewrite: more rounds would not pass.  A budget unread may have rounds left: only a
+    rescoped task is known spent."""
     if transitions.exhausted_wait(state):
         return "wait for the provider", ""
-    named = _way_on(state, run_dir, gone=gone).removeprefix("continue: ") or retry_command(state)
+    way = _way_on(state, run_dir) if way is ... else way
+    if way is None:
+        return ("split the task" if transitions.rescoped(state) else "read the result"), ""
+    named = way.removeprefix("continue: ") or retry_command(state)
     if named:
         return RESULT_NAMES, f", `{named}`"
     if (state.get("state") == "fail" and review_failed(state)
@@ -2214,15 +2221,19 @@ def _worktree_gone(state):
         return False
 
 
-def _way_on(state, run_dir, relaunch=None, gone=None):
-    """The line a report goes on with: `transitions.continue_line` while the worktree stands, else
-    -- nothing left to resume, as a FAIL at its budget already holds -- a stopped run's `relaunch`,
-    if any.  `gone` is a look already taken (`_worktree_gone`), else one is taken now."""
+def _way_on(state, run_dir, gone=None):
+    """The resume a report offers: `transitions.continue_line` while the worktree stands, else ""
+    -- nothing left to resume, as a FAIL at its budget already holds -- and None where the budget
+    it turns on cannot be read, a record from before saved limits on a host whose settings do not
+    load (`record.policy_of`).  `gone` is a look already taken (`_worktree_gone`), else one is taken now."""
     if gone is None:
         gone = _worktree_gone(state)
     if gone:
-        return f"relaunch: {relaunch}" if relaunch else ""
-    return transitions.continue_line(state, run_dir)
+        return ""
+    try:
+        return transitions.continue_line(state, run_dir)
+    except config.Error:
+        return None
 
 
 def record_result(run_dir, state, log=None, cfg=None):
