@@ -388,6 +388,53 @@ class EveryFilePool(unittest.TestCase):
                     self.assertAlmostEqual(readings["cpu_pressure"], 5.0)
                     self.assertAlmostEqual(readings["free_mb"], 2300.0)
 
+    def test_pressure_read_delay_does_not_skew_cpu_quota_or_stalls(self):
+        original_read = Path.read_text
+        for target, delay_on_read, cores, stall_pct, want_pool in (
+                ("cpu.pressure", 2, 2.0, 10.0, 1),
+                ("cpu.pressure", 1, 1.5, 10.0, 20),
+                ("cpu.stat", 2, 1.5, 10.0, 20)):
+            with self.subTest(target=target, delay_on_read=delay_on_read, cores=cores):
+                proc = self.root / f"proc-delay-{target}-{delay_on_read}"
+                cgroups = self.root / f"cgroups-delay-{target}-{delay_on_read}"
+                part = cgroups / "acme.slice"
+                (part / "check.scope").mkdir(parents=True)
+                proc.mkdir()
+                (proc / "meminfo").write_text("MemTotal: 8192000 kB\nMemAvailable: 4710400 kB\n")
+                membership = proc / "cgroup"
+                membership.write_text("0::/acme.slice/check.scope\n")
+                (part / "cpu.max").write_text("200000 100000\n")
+                now, reads = 0.0, 0
+
+                def advance(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def read_text(path, *args, **kwargs):
+                    nonlocal reads
+                    if path == part / target:
+                        reads += 1
+                        if reads == delay_on_read:
+                            advance(0.05)
+                    if path == part / "cpu.stat":
+                        return f"usage_usec {round(cores * now * 1_000_000)}\n"
+                    if path == part / "cpu.pressure":
+                        return f"some avg10=0.00 total={round(stall_pct * now * 10000)}\n"
+                    return original_read(path, *args, **kwargs)
+
+                with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
+                        patch.object(host, "PROC", proc), \
+                        patch.object(host, "cpu_count", return_value=8), \
+                        patch.object(Path, "read_text", read_text), \
+                        patch.object(host.time, "sleep", side_effect=advance), \
+                        patch.object(host.time, "monotonic", side_effect=lambda: now):
+                    readings = host.host_readings(
+                        cgroup_file=membership, cgroup_root=cgroups, slice_dir=part,
+                        pressure_window=0.1, all_limits=True)
+                self.assertAlmostEqual(readings["slice_cpu_used"], cores)
+                self.assertAlmostEqual(readings["cpu_pressure"], stall_pct)
+                self.assertEqual(every_file.pool_limit(readings), want_pool)
+
 
 if __name__ == "__main__":
     unittest.main()

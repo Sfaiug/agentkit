@@ -720,24 +720,29 @@ def _cpu_usec(path, stalled="full"):
 
 
 def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
-    """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window."""
+    """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window.
+
+    Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
+    """
     first_rates = {cgroup: value for cgroup in cgroups if (value := _cpu_usec(cgroup)) is not None}
+    rates_start = time.monotonic() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
+    stalls_start = time.monotonic() if first_stalls else None
     if not first_rates and not first_stalls:
         return {}, None
-    start = time.monotonic()
     time.sleep(delay)
     second_rates = {cgroup: _cpu_usec(cgroup) for cgroup in first_rates}
+    rates_elapsed = time.monotonic() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
-    elapsed = time.monotonic() - start
-    if elapsed <= 0:
-        return {}, None
-    rates = {cgroup: max(0.0, (second_rates[cgroup] - value) / (elapsed * 1000000))
-             for cgroup, value in first_rates.items() if second_rates[cgroup] is not None}
-    stalls = [(second_stalls[path] - value) / (elapsed * 10000)
-              for path, value in first_stalls.items()
-              if second_stalls[path] is not None and second_stalls[path] >= value]
+    stalls_elapsed = time.monotonic() - stalls_start if first_stalls else 0
+    rates = ({cgroup: max(0.0, (second_rates[cgroup] - value) / (rates_elapsed * 1000000))
+              for cgroup, value in first_rates.items() if second_rates[cgroup] is not None}
+             if rates_elapsed > 0 else {})
+    stalls = ([(second_stalls[path] - value) / (stalls_elapsed * 10000)
+               for path, value in first_stalls.items()
+               if second_stalls[path] is not None and second_stalls[path] >= value]
+              if stalls_elapsed > 0 else [])
     return rates, (max(stalls) if stalls else None)
 
 
