@@ -327,6 +327,28 @@ class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
         self.assertEqual((calls, warned), (["read", "PATCH"], [
             f"WARN could not delete the head branch of {URL}: no HTTP status to report"]))
 
+    def test_unicode_whitespace_and_line_separator_branches_keep_their_ls_remote_names(self):
+        with akbin.Home() as home:
+            rig = gitrig.Rig(home)
+            sides = {"repo": repo(node_id="R_acme", clone_url=str(rig.bare))}
+            for branch in ("fix/next\u00a0", "fix/next\u2028task", "fix/next\u2028"):
+                with self.subTest(branch=branch):
+                    sha = rig.branch(branch)
+                    open_pr = answer({**sides, "ref": branch, "sha": sha}, sides, state="open", merged=False)
+                    with patch.object(gitcall, "gh", return_value=(0, json.dumps(open_pr))):
+                        self.assertEqual(deliver.pr_head(rig.path, URL)["head"]["sha"], sha)
+                    current = answer({**sides, "ref": branch, "sha": sha}, sides)
+                    logged = []
+                    with patch.object(gitcall, "gh", return_value=(1, "HTTP 500: server error")):
+                        deliver.delete_head(SimpleNamespace(run_dir=rig.path, log=logged.append), URL, current)
+                    self.assertEqual((rig.head(branch), logged), (
+                        sha, [f"WARN could not delete the head branch of {URL}: HTTP 500"]))
+                    rig.origin("update-ref", "-d", f"refs/heads/{branch}")
+                    logged.clear()
+                    with patch.object(gitcall, "gh", return_value=(1, "HTTP 500: server error")):
+                        deliver.delete_head(SimpleNamespace(run_dir=rig.path, log=logged.append), URL, current)
+                    self.assertEqual(logged, [])
+
 
 if __name__ == "__main__":
     unittest.main()

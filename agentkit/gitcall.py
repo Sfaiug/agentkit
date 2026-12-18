@@ -247,9 +247,10 @@ def git(repo, *args, check=True, env=None):
 
 
 def trimmed(args, out):
-    """git's output without the whitespace around it, a `-z` listing's whole: every byte of
-    one is names, and a first name ` venv` trimmed would read as the junk `venv`."""
-    return out if "-z" in args else out.strip()
+    """git's output without the ASCII whitespace around it, a `-z` listing's whole: every byte
+    of one is names, and a first name ` venv` trimmed would read as the junk `venv`, while
+    Unicode whitespace such as U+00A0 or U+2028 is valid in git ref and path names."""
+    return out if "-z" in args else out.strip(" \t\r\n")
 
 
 def git_out(repo, *args, timeout=None, env=None):
