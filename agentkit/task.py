@@ -27,7 +27,6 @@ OLD_FIX_THE_COMMAND = (
     'run `ak hand-in blocked "<question>"`.')
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
-DONE_WHEN = re.compile(r"^##\s+Done when\s*$(.*?)(?=^##\s|\Z)", re.S | re.M | re.I)
 FENCE = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
 ONCE_MARKER = re.compile(r"#\s*once\s*$")
 # bash's own warning for a heredoc it never closes, from 3.2 (`bash: warning: …`) to 5.2
@@ -77,25 +76,42 @@ def goal_text(body):
     return next(_sections(body, "Goal"), "")
 
 
+def _lines(text):
+    """(offset, line, quoted, opens) per line, quoted inside a fence or HTML comment opened
+    above it, where a heading or command block is an example's text; opens, the marker of
+    the fence or comment an unquoted line opens."""
+    offset, opened = 0, ""
+    for line in text.splitlines(keepends=True):
+        quoted = opened
+        marker = re.match(r" {0,3}(`{3,}|~{3,}|<!--)(.*)", line)
+        if opened == "<!--":
+            if "-->" in line:
+                opened = ""
+        elif opened:
+            if marker and marker[1].startswith(opened) and not marker[2].strip():
+                opened = ""
+        elif marker and not (marker[1] == "<!--" and "-->" in marker[2]
+                             or marker[1][0] == "`" and "`" in marker[2]):
+            opened = marker[1]
+        yield offset, line, bool(quoted), "" if quoted else opened
+        offset += len(line)
+
+
+def _spans(body, heading):
+    """(start, end) of each real `## <heading>` section's text, after its heading line."""
+    start = None
+    for offset, line, quoted, _ in _lines(body):
+        if not quoted and re.match(r"##(?:\s|$)", line):
+            if start is not None:
+                yield start, offset
+            start = (offset + len(line)
+                     if re.fullmatch(rf"##[ \t]+{heading}[ \t]*\n?", line, re.I) else None)
+    if start is not None:
+        yield start, len(body)
+
+
 def _sections(body, heading):
-    lines, found, fence = [], False, ""
-    for line in body.splitlines(keepends=True):
-        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
-            fence = marker[1]
-        elif re.match(r"##[ \t]+", line):
-            if found:
-                yield "".join(lines).strip("\n")
-            found = bool(re.fullmatch(rf"##[ \t]+{heading}[ \t]*\n?", line, re.I))
-            lines = []
-            continue
-        if found:
-            lines.append(line)
-    if found:
-        yield "".join(lines).strip("\n")
+    return (body[start:end].strip("\n") for start, end in _spans(body, heading))
 
 
 def task_files(path):
@@ -117,11 +133,25 @@ def decided(body):
     return lines
 
 
+def _checks(body):
+    """The first real `## Done when`'s command block, as a match on body: False without a
+    block, None without the section.  The block is a backtick fence, so it starts on a line
+    that is unquoted and opens no other fence or comment, which would hold it as an example."""
+    start, end = next(_spans(body, "Done when"), (None, None))
+    if start is None:
+        return None
+    for offset, line, quoted, opens in _lines(body[start:end]):
+        own = not quoted and opens[:1] in ("", "`")
+        block = FENCE.search(body, start + offset, end) if own else None
+        if block and block.start() < start + offset + len(line):
+            return block
+    return False
+
+
 def done_when(body, path):
-    section = DONE_WHEN.search(body)
-    if not section:
+    fence = _checks(body)
+    if fence is None:
         raise config.Error(f"{path}: no `## Done when` section")
-    fence = FENCE.search(section.group(1))
     if not fence:
         raise config.Error(f"{path}: `## Done when` has no ```bash fenced command block")
     cmds = [l.strip() for l in fence.group(1).splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -185,12 +215,8 @@ def task_points(body):
 
 def task_words(body):
     """Words outside the checks block: the fenced done-when commands are not prose."""
-    section = DONE_WHEN.search(body)
-    if section:
-        fence = FENCE.search(section.group(1))
-        if fence:
-            body = body.replace(fence.group(0), "", 1)
-    return len(body.split())
+    block = _checks(body)
+    return len((body[:block.start()] + body[block.end():] if block else body).split())
 
 
 def task_size(body, cmds):
