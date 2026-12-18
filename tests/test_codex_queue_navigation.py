@@ -135,6 +135,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             watch.keep(SEAT, "Which size?", question_id=ids[0]), watch.keep(SEAT, "Which shape?", question_id=ids[1])
         with patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(watch, "hook_facts", side_effect=lambda _n: self.fact), \
                 patch.object(notify.time, "time", side_effect=lambda: self.now):
             # Unreadable dimensions never start a hold; confirmed group alerts once while clipped -> full height.
             self.assertEqual((look("queued"), look("clipped", clipped), look("queued"), self.posts),
@@ -145,17 +146,26 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual((look("clipped", clipped), watch.seat_read(SEAT)["state"], self.posts,
                               self.card_event()["question_ids"], self.card_event()["question_rule"]),
                              ("needs you", "at_prompt", ["🙋 Needs you · " + SEAT], ids[:2], notify.QUEUED_RULE))
-            # Unreadable refresh, same-turn PostToolUse and restored second frame retain; unseen stays responsive.
+            # Unchanged clipped pane stays seen; unreadable refresh, PostToolUse & restored second frame retain.
+            with patch.object(watch, "pane_text", return_value="\n".join(clipped) + "\n"):
+                watch.announce_state(seat, cfg=self.cfg, look=True, looked=True, auth_out={}, gh_out={}, token_out={})
+            self.assertFalse(watch.unseen(SEAT, "codex", "\n".join(clipped) + "\n"))
             set_frame(4, clipped, after=34)
             self.assertEqual(look("clipped", clipped), "needs you")
             self.fact["event"] = "PostToolUse"
             set_frame(34, PANES["queued"])
             self.assertEqual((state()["word"], look("clipped", clipped), watch.seat_read(SEAT)["state"],
-                              watch.unseen(SEAT, "codex", "\n".join(clipped) + "\n"), look("queued"), len(self.posts)),
-                             ("needs you", "needs you", "at_prompt", True, "needs you", 1))
-            # Partial and final answers while clipped release before any fresh look.
+                              look("queued"), len(self.posts)),
+                             ("needs you", "needs you", "at_prompt", "needs you", 1))
+            # Rollout replies narrow and release before answer_written or a fresh look.
             set_frame(4, clipped)
             self.assertEqual(look("clipped", clipped), "needs you")
+            with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "replies": [ids[0]]}]):
+                self.assertEqual((state(card=True)["word"], state(card=True)["question_ids"]), ("needs you", [ids[1]]))
+            with patch.object(notify, "owner_messages", return_value=[
+                {"at": self.now, "replies": [ids[0]]}, {"at": self.now + 1, "replies": [ids[1]]}]):
+                self.assertEqual(state(card=True)["word"], "working")
+            # Partial and final answers while clipped release before any fresh look.
             reply(ids[0])
             self.assertEqual((state(card=True)["word"], state(card=True)["question_ids"]), ("needs you", [ids[1]]))
             reply(ids[1])
@@ -177,6 +187,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 self.assertNotEqual(state()["word"], "needs you", end)
             self.fact["event"] = "UserPromptSubmit"
             set_frame(9, COMPOSER)
+            self.assertTrue(watch.unseen(SEAT, "codex", "\n".join(clipped) + "\n"))
             self.assertEqual((look("clipped", COMPOSER), look("counting")), ("working", "needs you"))
             set_frame(4, clipped)
             self.assertEqual(look("clipped", clipped), "needs you")

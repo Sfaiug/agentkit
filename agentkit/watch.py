@@ -2662,10 +2662,22 @@ def _pane_frame(pane, server):
 
 
 def _turn_questions(name, data=None):
-    """Kept native questions owned by the current prompt (`prompted_at`), in order asked."""
+    """Kept native questions owned by the current prompt (`prompted_at`), not yet replied to."""
     turn = prompted_at(name)
-    return [q for q in questions_kept((seat_read(name) if data is None else data).get("unasked"))
+    kept = [q for q in questions_kept((seat_read(name) if data is None else data).get("unasked"))
             if isinstance(q.get("id"), str) and q["id"] and q.get("prompted_at") == turn]
+    if not kept:
+        return []
+    try:
+        messages = notify.owner_messages(name)
+    except config.Error:
+        messages = ()
+    replied = [(m["at"], m["replies"]) for m in messages
+               if isinstance(m.get("replies"), list) and _stamp(m.get("at")) is not None]
+    latest = {notify.question_key(q["text"]): q["id"] for q in kept}
+    return [q for q in kept if not any(
+        q.get("at", at) < at and (q["id"] in ids or latest[notify.question_key(q["text"])] in ids)
+        for at, ids in replied)]
 
 
 def _clipped_queue(name, harness, session, pane, found, previous):
@@ -4672,6 +4684,8 @@ def unseen(launched, harness, pane):
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
+        if _question_ids(previous.get("clipped_questions")):
+            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous)
     except (config.Error, OSError):
         return False
     reading = word_from(found)
