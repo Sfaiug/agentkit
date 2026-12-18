@@ -9,6 +9,7 @@ import sys
 import termios
 import time
 import tty
+from collections import deque
 from pathlib import Path
 
 # A ceiling on queued bytes per direction, not a throughput limit. A slow reader
@@ -95,6 +96,42 @@ class EscDetector:
         return self.after
 
 
+class _SkipKeys:
+    """Keep only stream positions and the length of a possible paste marker."""
+
+    def __init__(self):
+        self.positions = deque()
+        self.written = self.matched = 0
+        self.paste = False
+
+    def read(self, data, queued):
+        if data == b'\x1d' and not self.paste:
+            self.positions.append(self.written + queued)
+        if not self.matched and 0x1b not in data:
+            return
+        for byte in data:
+            marker = _PASTE_END if self.paste else _PASTE_START
+            self.matched = self.matched + 1 if byte == marker[self.matched] else int(byte == 0x1b)
+            if self.matched == len(marker):
+                self.paste = not self.paste
+                self.matched = 0
+
+    def write(self, fd, data, skip):
+        # Start a new write at each skip so any positive count accepts that key.
+        marked = bool(self.positions) and self.positions[0] == self.written
+        following = 1 if marked else 0
+        if len(self.positions) > following:
+            data = data[:self.positions[following] - self.written]
+        action = skip() if marked and skip is not None else None
+        count = os.write(fd, data)
+        self.written += count
+        if marked and count:
+            self.positions.popleft()
+            if action is not None:
+                action()
+        return count
+
+
 class Relay:
     """`drop_overflow=False` stops reading stdin at a full queue rather than drop what Esc
     detection reads past it. `keep_input=True` keeps queued input and its EOF while the slave
@@ -104,6 +141,7 @@ class Relay:
                  keep_input=False, wake_fd=None):
         self.master, self.stdin, self.stdout = master, stdin, stdout
         self.output = output
+        self.skip = self._skips = None
         self.esc = None if esc_wait is None else EscDetector(esc_wait)
         self.drop_overflow, self.keep_input, self.wake_fd = drop_overflow, keep_input, wake_fd
         self.input_open = self.master_open = self.writable = True
@@ -281,6 +319,10 @@ class Relay:
             elif data:
                 if self.esc:
                     data = self.esc.feed(data, time.monotonic())
+                elif self.skip is not None and not self.keep_input:
+                    if self._skips is None:
+                        self._skips = _SkipKeys()
+                    self._skips.read(data, len(pending))
                 self._cancel() if self.cancelled else self._queue_child(data)
             else:
                 self.input_open = False
@@ -307,7 +349,10 @@ class Relay:
                 if not data:
                     break
                 try:
-                    count = os.write(fd, data)
+                    if fd == self.master and self._skips is not None:
+                        count = self._skips.write(fd, data, self.skip)
+                    else:
+                        count = os.write(fd, data)
                 except BlockingIOError:
                     break
                 except InterruptedError:
