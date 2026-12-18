@@ -78,21 +78,20 @@ def observer(seat, capture, receipt=None):
         except (OSError, config.Error):
             return None
         unasked = (state := watch.seat_read(name)).get("unasked")
-        all_kept = watch.questions_kept(unasked)
-        kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
+        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
         title, clipped = _visible_title(capture()) if kept else (None, False)
         if not title:
             return None
-        matches = {q.get("id") for q in all_kept if _matches_title(q["text"], title)}
-        if len(matches) != 1 or not isinstance((qid := next(iter(matches))), str) or not qid:
+        matches = {q["id"] for q in kept if _matches_title(q["text"], title)}
+        if len(matches) != 1:
             return None
         allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
-        if clipped and qid not in allowed:
+        if clipped and (qid := next(iter(matches))) not in allowed:
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
             allowed |= {q["id"] for q in kept if _call_key(q["id"]) in calls}
-        if qid not in allowed:
+        if (qid := next(iter(matches))) not in allowed:
             return None
         kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
         def save():

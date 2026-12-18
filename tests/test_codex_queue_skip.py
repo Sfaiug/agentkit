@@ -19,8 +19,7 @@ CLIP_INLINE = ["", "  \x1b[38;5;75mWhich shape?\x1b[39m", "  \x1b[1;7m› 1. Cir
 COLLAPSED = ["◦ Working (7s • esc to interrupt)", "• Queued follow-up inputs",
              "  \x1b[2m? \x1b[0;1m\x1b[38;5;75m2 questions\x1b[0m", "    \x1b[1mshift+←\x1b[0;2m to answer\x1b[0m", "› Ask Codex"]
 UNASKED = {"questions": [{"id": q, "text": codex.question_line({"title": t, "options": o})} for q, t, o in (
-    (Q_SHAPE, "Which shape?", ["Circle", "Square", "Other"]),
-    (Q_COLOR, "Which color?", ["Red", "Blue"]), (Q_OTHER, "Which size?", ["Small", "Large"]))]}
+    (Q_SHAPE, "Which shape?", ["Circle", "Square", "Other"]), (Q_COLOR, "Which color?", ["Red", "Blue"]), (Q_OTHER, "Which size?", ["Small", "Large"]))]}
 
 
 class CodexQueueSkip(Sandbox):
@@ -44,8 +43,7 @@ class CodexQueueSkip(Sandbox):
         self.assertIsNotNone(self.observe(SCROLLED))
         rec = config.session_records()[SEAT]
         self.assertEqual((codex.read(rec)["skipped_questions"], codex_skip.skipped(rec, UNASKED),
-                          codex_skip.skipped(rec, {"questions": [UNASKED["questions"][1]]}),
-                          watch.seat_read(SEAT)["unasked"]), ([Q_SHAPE], [Q_SHAPE], [], UNASKED))
+                          codex_skip.skipped(rec, {"questions": [UNASKED["questions"][1]]}), watch.seat_read(SEAT)["unasked"]), ([Q_SHAPE], [Q_SHAPE], [], UNASKED))
         for key, val, rows in (("clipped_questions", [Q_SHAPE, Q_COLOR], CLIP_SPLIT),
                                ("queued_group", {"question_ids": [Q_SHAPE], "drawn": 1}, CLIP_INLINE)):
             self.seat(unasked=UNASKED, **{key: val})
@@ -57,20 +55,25 @@ class CodexQueueSkip(Sandbox):
             self.assertIsNone(self.observe(bad))
         self.assertIsNotNone(self.observe([" ", "  \x1b[38;5;75mWhich color?", "\x1b[39m  \x1b[1;7m› 1. Red ", "\x1b[0m "]))
         self.assertEqual(codex_skip.skipped(rec, UNASKED), [Q_SHAPE, Q_COLOR])
+        for bad_id in (None, "", ["request_user_input_async", "call-old", 0], {"call": "old"}):
+            mixed = {"questions": [{"text": "Which shape?", **({} if bad_id is None else {"id": bad_id})}, UNASKED["questions"][0]]}
+            self.seat(unasked=mixed, clipped_questions=[Q_SHAPE])
+            self.assertEqual((bool(self.observe(CLIP_SPLIT)), codex_skip.skipped(rec, mixed)), (True, [Q_SHAPE]))
 
     def test_literal_options_negatives_rename_lost_claim_and_lock(self):
         q_opt = codex.question_id("call-3", 0)
-        for title, opts_list in (("Use Options: fast", ["Yes", "No"]), ("Which shape?", ["Circle · Oval", "Square"]),
-                                 ("Which shape?", ["Circle · 2. Oval", "Square"])):
+        for title, opts_list in (("Which shape?", ["Circle · Oval", "Square"]), ("Which shape?", ["Circle · 2. Oval", "Square"]),
+                                 ("Use Options: fast", ["Yes", "No"])):
             opts = {"questions": [{"id": q_opt, "text": codex.question_line({"title": title, "options": opts_list})}]}
             self.seat(unasked=opts, queued_questions=[q_opt])
-            self.assertIsNotNone(self.observe([*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", *FULL[3:]]))
-            self.assertEqual(codex_skip.skipped(config.session_records()[SEAT], opts), [q_opt])
+            self.assertEqual((bool(self.observe([*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", *FULL[3:]])),
+                              codex_skip.skipped(config.session_records()[SEAT], opts)), (True, [q_opt]))
         for bad in (COLLAPSED, None, [*FULL[:2], "  \x1b[38;5;75mUse\x1b[39m   ", *FULL[3:]],
                     ["• Queued follow-up inputs", "  Use Options: fast", "  › 1. Yes", "  enter submit   ^] skip   shift+→ main prompt"]):
             self.assertIsNone(self.observe(bad))
         dup = {"questions": [{"id": Q_SHAPE, "text": "Which shape?"}, {"id": Q_COLOR, "text": "Which shape?"}]}
-        for raw, rows in ((json.dumps({"unasked": dup, "queued_questions": [Q_SHAPE]}), FULL),
+        for raw, rows in ((json.dumps({"unasked": dup, "queued_questions": [Q_SHAPE, Q_COLOR]}), FULL),
+                          (json.dumps({"unasked": dup, "queued_questions": [Q_SHAPE]}), FULL),
                           (json.dumps({"unasked": dup, "clipped_questions": [Q_SHAPE]}), CLIP_SPLIT), ("{corrupt", FULL)):
             config.seat_state_path(SEAT).write_text(raw)
             self.assertIsNone(self.observe(rows))
@@ -81,18 +84,18 @@ class CodexQueueSkip(Sandbox):
             self.assertIsNotNone(self.observe(FULL))
         self.assertEqual(codex_skip.skipped(config.session_records()["beta"], UNASKED), [])
         self.assertIsNotNone(pending := self.observe(FULL, run=False))
-        self.assertIsNotNone(self.observe(FULL))
-        self.assertEqual(codex_skip.skipped(config.session_records()["beta"], UNASKED), [Q_SHAPE])
-        self.receipt.unlink()
-        os.mkfifo(self.receipt)    # FIFO receipt must not block clipped read or action write
-        self.seat("beta", unasked=UNASKED)
-        self.assertIsNone(self.observe(CLIP_SPLIT))
-        pending()
+        self.assertEqual((bool(self.observe(FULL)), codex_skip.skipped(config.session_records()["beta"], UNASKED)), (True, [Q_SHAPE]))
+        new_receipt = codex.prepare("beta", self.root, None)    # lost claim: old receipt still exists
+        self.assertIsNone(self.observe(FULL, receipt=self.receipt))
         self.receipt.unlink()
         pending()
         self.assertFalse(self.receipt.exists())
-        codex.prepare("beta", self.root, None)    # lost claim: new launch receipt owns the seat
-        self.assertIsNone(self.observe(FULL, receipt=self.receipt))
+        self.assertIsNotNone(live := self.observe(FULL, receipt=new_receipt, run=False))
+        new_receipt.unlink()
+        os.mkfifo(new_receipt)    # FIFO receipt must not block clipped read or action write
+        self.seat("beta", unasked=UNASKED)
+        self.assertIsNone(self.observe(CLIP_SPLIT, receipt=new_receipt))
+        live()
 
 
 if __name__ == "__main__":
