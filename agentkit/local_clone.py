@@ -25,7 +25,8 @@ def identity(repo, *, create=False):
                 fresh.flush()
                 with suppress(FileExistsError):
                     os.link(fresh.name, mark)
-        with os.fdopen(os.open(mark, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        with open(mark, "rb", opener=lambda path, flags: os.open(
+                path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as file:
             if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 value = file.read(33)
                 if re.fullmatch(rb"[0-9a-f]{32}", value):
