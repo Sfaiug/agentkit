@@ -32,8 +32,7 @@ class SharedDemandAdmission(unittest.TestCase):
                      (self.proc / "loadavg", "0.00 0.00 0.00 1/100 1\n"), (self.root / "cgroup", "0::/agentkit.slice/agentkit-runs.slice/lander.scope\n"),
                      (self.proc / "meminfo", "MemTotal: 67108864 kB\nMemAvailable: 67108864 kB\n")):
             p.write_text(t)
-        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items() if k not in ("AK_HOST_READINGS", "AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_MAX_RUNS")}
-                                     | {"HOME": str(self.root / "home"), "AK_CGROUP_ROOT": str(self.cgroups), "AK_CGROUP_FILE": str(self.root / "cgroup")}, clear=True))
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items() if k not in ("AK_HOST_READINGS", "AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_MAX_RUNS")} | {"HOME": str(self.root / "home"), "AK_CGROUP_ROOT": str(self.cgroups), "AK_CGROUP_FILE": str(self.root / "cgroup")}, clear=True))
         real_open = os.open
         def nonblocking(path, flags, *a, **kw):
             if isinstance(path, (str, bytes, os.PathLike)) and (p := Path(os.fsdecode(path))).is_relative_to(self.root) and p.is_fifo() and not flags & os.O_NONBLOCK:
@@ -43,12 +42,10 @@ class SharedDemandAdmission(unittest.TestCase):
             self.enterContext(patch(name, functools.partial(open, opener=nonblocking)))
         self.cpus, self.affinity, self.cost, self.now, self.samples, self.clock = 20, set(range(64)), COST, 1000.0, 0, 100.0
         for obj, attr, val in (
-                (os, "open", nonblocking), *((config, n, self.root / n.lower()) for n in ("HOME", "RUNS", "STATE")),
-                (host, "PROC", self.proc), (host, "cpu_count", lambda: self.cpus), (os, "sched_getaffinity", lambda _p=0: self.affinity),
-                (orch, "slice_cgroup", lambda: self.slice_dir), (orch, "run_slice_cgroup", lambda: self.runs_dir),
-                (gate, "suite_cost", lambda *_: (None, *self.cost)), (gate.time, "time", lambda: self.now),
-                (host.time, "monotonic", lambda: self.clock), (host.time, "sleep", self._advance),
-                *((record, fn, lambda *_a, **_k: self.fail("archive scan")) for fn in ("runs_now", "runs", "run_dirs"))):
+                (os, "open", nonblocking), *((config, n, self.root / n.lower()) for n in ("HOME", "RUNS", "STATE")), (host, "PROC", self.proc),
+                (host, "cpu_count", lambda: self.cpus), (os, "sched_getaffinity", lambda _p=0: self.affinity), (orch, "slice_cgroup", lambda: self.slice_dir),
+                (orch, "run_slice_cgroup", lambda: self.runs_dir), (gate, "suite_cost", lambda *_: (None, *self.cost)), (gate.time, "time", lambda: self.now),
+                (host.time, "monotonic", lambda: self.clock), (host.time, "sleep", self._advance), *((record, fn, lambda *_a, **_k: self.fail("archive scan")) for fn in ("runs_now", "runs", "run_dirs"))):
             self.enterContext(patch.object(obj, attr, val))
         self.set_rates()
 
@@ -173,33 +170,33 @@ class SharedDemandAdmission(unittest.TestCase):
                *({"at": old, "since": old - 1, "queued_at": old - 2, "queue": ["r1", t]} for t in (long_name, q.name, None)),
                *({"run_depth": v} for v in (1, True, 0.0)), *({"queued_at": v} for v in (None, 0, True, "900", 1600)), *({"pid": v} for v in (None, 0, -1, True, "123", 2**31, 2**40)),
                *({"pid": p, "process_identity": i} for p, i in ((pid, "bad"), (pid, {}), (pid, {**me, "boot": "other"}), (pid, {**me, "ticks": 8}), (99999, me))))
-        with patch.object(host, "process_identity", side_effect=lambda p: me if live[0] and p == pid else None):
+        real_stat, tail = os.stat, config.RUNS / "r2"
+        no_follow = lambda p, *a, **kw: (_ for _ in ()).throw(AssertionError(p)) if isinstance(p, (str, os.PathLike)) and os.fspath(p) == str(tail) and kw.get("follow_symlinks", True) else real_stat(p, *a, **kw)
+        with patch.object(host, "process_identity", side_effect=lambda p: me if live[0] and p == pid else None), patch.object(os, "stat", side_effect=no_follow):
             for setup in (lambda: q.unlink(missing_ok=True), *(lambda kw=kw: self.write_waiter(**kw) for kw in bad),
-                          lambda: (self.write_waiter(), q.write_text(q.read_text().replace('"queue":', '"queue": [], "queue":'))),
-                          lambda: (self.write_waiter(), rj.write_text(rj.read_text().replace('"state":', '"state": "stopped", "state":'))),
+                          *(lambda p=p, o=o, n=n: (self.write_waiter(), p.write_text(p.read_text().replace(o, n))) for p, o, n in ((q, '"queue":', '"queue": [], "queue":'), (rj, '"state":', '"state": "stopped", "state":'))),
                           *(lambda t=t: q.write_text(t) for t in ("{", '{"at": Infinity, "running": 1, "queue": ["r1"], "since": 900}', '{"at": 1000, "running": 1, "queue": "r1", "since": 900}')),
                           *(lambda p=p, k=k: (self.write_waiter(), p.unlink(), p.symlink_to(target) if k == "s" else os.mkfifo(p)) for p in (rj, q) for k in ("s", "f")),
-                          lambda: (self.write_waiter(), shutil.rmtree(config.RUNS / "r1"), (config.RUNS / "r1").symlink_to(self.root, target_is_directory=True))):
+                          lambda: (self.write_waiter(queue=["r1", "r2"]), tail.unlink(missing_ok=True), tail.symlink_to(self.root, target_is_directory=True)),
+                          lambda: (tail.unlink(missing_ok=True), self.write_waiter(), shutil.rmtree(config.RUNS / "r1"), (config.RUNS / "r1").symlink_to(self.root, target_is_directory=True))):
                 self.assertEqual((setup(), self.slots())[1], 20)
             orig, rw = config.read_regular, lambda p, d: ((t := p.with_suffix(".tmp")).write_text(json.dumps(json.loads(p.read_text()) | d)), t.replace(p))
-            head_muts = (*(lambda d=d: rw(rj, d) for d in ({"state": "running", "slot_waiting": False}, {"state": "passed"},
-                         {"queued_at": 950.0}, {"run_id": "other"}, {"slot_waiting": 1})), rj.unlink, lambda: rj.write_text("{"),
-                         lambda: (rj.unlink(), rj.symlink_to(target)), lambda: (rj.unlink(), os.mkfifo(rj)))
+            head_muts = (*(lambda d=d: rw(rj, d) for d in ({"state": "running", "slot_waiting": False}, {"state": "passed"}, {"queued_at": 950.0}, {"run_id": "other"}, {"slot_waiting": 1})),
+                         rj.unlink, lambda: rj.write_text("{"), lambda: (rj.unlink(), rj.symlink_to(target)), lambda: (rj.unlink(), os.mkfifo(rj)))
             for when, n, act, wkw in (
                     *((q, 1, lambda nq=nq: rw(q, {"queue": nq}), {}) for nq in ([], ["r2"])),
                     *((w, n, act, {}) for w, n in ((rj, 1), (q, 2)) for act in head_muts),
                     *((w, 2, lambda: rw(q, {"queue": [], "running": 2}), {}) for w in (q, rj)),
                     (q, 2, lambda: setattr(self, "now", self.now + 0.25), {"at": exp + 0.125, "since": exp, "queued_at": exp}),
                     (q, 2, lambda: live.__setitem__(0, False), {"pid": pid, "process_identity": me})):
-                self.now, live[0], seen = 1000.0, True, 0
+                self.now, live[0], seen = 1000.0, True, [0]
                 self.write_waiter(**wkw)
-                def mutate(path, *a, when=when, n=n, act=act):
-                    nonlocal seen
-                    if (data := orig(path, *a)) is not None and path == when and (seen := seen + 1) == n:
+                def mutate(path, *a, when=when, n=n, act=act, seen=seen):
+                    if (data := orig(path, *a)) is not None and path == when and (seen.__setitem__(0, seen[0] + 1) or seen[0] == n):
                         act()
                     return data
                 with patch.object(config, "read_regular", side_effect=mutate):
-                    self.assertEqual((self.slots(), seen >= n), (20, True))
+                    self.assertEqual((self.slots(), seen[0] >= n), (20, True))
             self.now, live[0] = 1000.0, True
             self.assertEqual([self.write_waiter(**ok) or self.slots() for ok in (
                 {"drop": ("run_depth",)}, {"run_depth": None}, {"pid": 12345}, {"pid": pid, "process_identity": me})], [9, 9, 9, 9])

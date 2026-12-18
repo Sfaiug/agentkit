@@ -1377,9 +1377,10 @@ def _first_waiting_queued_at(now):
     `run.json` consistently mark a waiting top-level run; None otherwise."""
     def stamp(path, parent=False):
         try:
-            st, pst = os.lstat(path), os.lstat(path.parent) if parent else None
+            pst = os.lstat(path.parent) if parent else None
+            st = os.lstat(path) if pst is None or stat.S_ISDIR(pst.st_mode) else None
             return (((pst.st_dev, pst.st_ino) if pst else None, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-                    if stat.S_ISREG(st.st_mode) and (pst is None or stat.S_ISDIR(pst.st_mode)) else None)
+                    if st is not None and stat.S_ISREG(st.st_mode) else None)
         except OSError:
             return None
     def read_dict(path, parent=False):
@@ -1398,9 +1399,11 @@ def _first_waiting_queued_at(now):
         name_max = 255
     def safe(s):
         try:
-            return (isinstance(s, str) and bool(s) and not s.startswith(".")
-                    and not any(c in s for c in "/\\\0") and len(s.encode()) <= name_max and len(os.fsencode(s)) <= name_max
-                    and (not (p := config.RUNS / s).exists() and not p.is_symlink() or stat.S_ISDIR(os.lstat(p).st_mode)))
+            return (isinstance(s, str) and bool(s) and not s.startswith(".") and not any(c in s for c in "/\\\0")
+                    and len(s.encode()) <= name_max and len(os.fsencode(s)) <= name_max
+                    and stat.S_ISDIR(os.lstat(config.RUNS / s).st_mode))
+        except FileNotFoundError:
+            return True
         except (OSError, UnicodeEncodeError, ValueError):
             return False
     at, since, queue, running = (qsnap[2].get(k) for k in ("at", "since", "queue", "running"))
@@ -1411,8 +1414,7 @@ def _first_waiting_queued_at(now):
         return None
     if (rsnap := read_dict(rpath := config.RUNS / queue[0] / "run.json", True)) is None:
         return None
-    state = rsnap[2]
-    depth, queued_at, has_pid, pid, ident = state.get("run_depth", 0), state.get("queued_at"), "pid" in state, state.get("pid"), state.get("process_identity")
+    depth, queued_at, has_pid, pid, ident = (state := rsnap[2]).get("run_depth", 0), state.get("queued_at"), "pid" in state, state.get("pid"), state.get("process_identity")
     if (state.get("run_id") != queue[0] or (depth is not None and (type(depth) is not int or depth != 0))
             or state.get("state") != "queued" or state.get("slot_waiting") is not True
             or not (run_record.finite_number(queued_at) and 0 < queued_at <= at)
