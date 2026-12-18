@@ -132,6 +132,39 @@ class SharedReserve(unittest.TestCase):
                         self.assertEqual(len(sibling.slots) if sibling else 0, 0 if shared else 4)
                         self.assertEqual(gate.places(*COST), 0)
 
+    def test_memory_and_pressure_changes_during_cpu_sampling(self):
+        main = self.root / "ak.slice"
+        runs, scope = main / "runs.slice", main / "runs.slice/check.scope"
+        scope.mkdir(parents=True)
+        membership = self.root / "cgroup"
+        for path, text in ((membership, "0::/ak.slice/runs.slice/check.scope\n"),
+                           (main / "memory.max", str(4500 * 1024**2)),
+                           (main / "memory.current", "0"), (runs / "cpu.stat", "usage_usec 0\n"),
+                           (scope / "cpu.weight", "10000\n")):
+            path.write_text(text)
+        os.environ.update(AK_CGROUP_FILE=str(membership), AK_CGROUP_ROOT=str(self.root))
+        def set_mem(free, pressure):
+            (self.root / "meminfo").write_text(f"MemTotal: 5120000 kB\nMemAvailable: {free * 1024} kB\n")
+            (main / "memory.pressure").write_text(
+                f"some avg10={pressure}.00 avg60={pressure}.00 avg300=0.00 total=0\n")
+        for obj, name, value in ((host, "PROC", self.root), (host, "cpu_count", lambda: 16),
+                                 (host, "_check_cpu_limit", lambda *_: None),
+                                 (orch, "slice_cgroup", lambda: main),
+                                 (orch, "run_slice_cgroup", lambda: runs)):
+            self.enterContext(patch.object(obj, name, value))
+        for (free, pressure, want), window in product(((2130, 0, 2), (5000, 11, 1)), (1, 2)):
+            set_mem(5000, 0)
+            seen = []
+            with self.subTest(free=free, pressure=pressure, window=window), patch.object(
+                    host.time, "sleep", lambda _, w=window, f=free, p=pressure, s=seen: (
+                        s.append(None), set_mem(f, p) if len(s) == w else None)):
+                with self.request() as hold:
+                    self.assertEqual(len(hold.slots), want)
+                if window == 1:
+                    set_mem(5000, 0)
+                    seen.clear()
+                    self.assertFalse(gate.fits_whole(SUITE, self.root))
+
     def test_explicit_reserve_even_without_total_and_config_mid_edit(self):
         self.assertEqual(config.min_free_mb(0), 3072)
         self.assertEqual(gate.resource_limits({"free_mb": 2130})[0], 3072)
