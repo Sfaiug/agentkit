@@ -899,10 +899,16 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual((notify._read_event(ev_summary["id"])["status"], len(self.posts)),
                          ("delivered", before + 1))
 
-        _ids, _ev_bad = queue_stop("damaged_json")
+        with patch.object(notify.secrets, "token_hex", return_value="a" * 32):
+            _ids, ev_bad = queue_stop("damaged_json")
         raw = json.loads(notice_path.read_text())
         notice_path.write_text(json.dumps({"kind": raw["kind"], "time": raw["time"],
                                            "question_ids": raw["question_ids"]}))
+        self.assertLess(ev_bad["id"], notify._page_id("build"))
+        self.assertEqual(notify.page("build", "Check build", "Build is waiting", happened=True), 1)
+        retry()
+        self.assertEqual(notify._read_event(ev_bad["id"])["status"], "pending")
+        self.assertTrue(notify.paged("build"))
         with patch.object(watch, "hook_facts", return_value=self.fact), \
                 patch.object(watch, "pane_text", return_value="\n".join(PANES["worked-on"]) + "\n"):
             self.assertEqual(watch.announce_state(live, cfg=self.cfg, look=True,
