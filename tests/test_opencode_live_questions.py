@@ -14,6 +14,9 @@ FIX = REPO / "tests/fixtures"
 WORKING = (FIX / "opencode-working-pane.txt").read_text(encoding="utf-8")
 PROMPT = (FIX / "opencode-prompt-pane.txt").read_text(encoding="utf-8")
 CLIPPED = "  ┃  Questions\n  ┃\n  ┃  3. Use ╹▀▀▀ as the left edge.\n"
+QUESTION = ("  ┃\n  ┃  Questions\n  ┃\n  ┃  Which color?\n"
+            "  ┃  1. Red   Choose Red\n  ┃  2. Blue  Choose Blue\n  ┃\n"
+            "  ┃  ↑↓ select  enter confirm  esc dismiss\n  ╹" + "▀" * 40 + "\n")
 QUOTED_DRAFT = ("  ┃\n  ┃  Questions\n  ┃  3. Use ╹▀▀▀ as the left edge.\n  ┃\n"
                 "  ┃  Build auto · mimo-v2.6-pro MiMo · high\n  ╹" + "▀" * 40 + "\n")
 SCHEMA = ("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER);"
@@ -224,20 +227,20 @@ class OpencodeLiveQuestions(Sandbox):
         want = [json.dumps(["sqlite", SESSION, "call_acme"]), 10_005.0]
         self.write_hook("UserPromptSubmit", at=10_000.0)
         self.write_db(OPEN)
-        self.assertEqual((self.look(CLIPPED)["word"], "current_question" in watch.seat_read(SEAT)), ("needs you", False))
+        self.assertEqual((self.look(QUESTION)["word"], "current_question" in watch.seat_read(SEAT)), ("needs you", False))
         with patch.object(watch, "seat_fact", wraps=watch.seat_fact) as reads:
             self.assertEqual(("current_question" in state(False), reads.call_count, state(True).get("current_question"), reads.call_count), (False, 0, want, 1))
         self.assertEqual((self.look(finished, looked=True)["word"], "current_question" in state(False), state(True).get("current_question")), ("needs you", False, want))
-        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        self.assertEqual(self.look(QUESTION)["word"], "needs you")
         for part, ms in ((tool_part("running", 10_005_000, "Which size?"), 10_005_000), (tool_part("running", 10_006_000, "Which color?"), 10_006_000),
                          (tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]}), 10_005_000)):
             put(part, ms)
             self.assertEqual(((got := state(True))["word"], "current_question" in got), ("needs you", False))
         put({k: v for k, v in tool_part().items() if k != "id"})
-        self.assertEqual((self.look(CLIPPED)["word"], "current_question" in state(True)), ("needs you", False))
+        self.assertEqual((self.look(QUESTION)["word"], "current_question" in state(True)), ("needs you", False))
         self.write_db(OPEN)
         forms.write_text(json.dumps({SESSION: [{"id": "frm_1", "text": "Which color?", "at": 10_005.0}]}))
-        for pane in (CLIPPED, finished):
+        for pane in (QUESTION, finished):
             self.assertEqual((self.look(pane, looked=pane == finished)["word"], "current_question" in state(True)), ("needs you", False))
         forms.unlink()
         put(tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]}))
