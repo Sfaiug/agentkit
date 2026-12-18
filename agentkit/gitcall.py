@@ -388,6 +388,14 @@ def allowance_reset(cwd):
     return max(spent) if code == 0 and spent else None
 
 
+def _worktree_env(repo):
+    """Pin git to `repo`'s checkout while keeping caller config and object-store overrides."""
+    # Keep ".." after a symlink for the filesystem to follow just as git -C does.
+    return {"GIT_DIR": str(Path(repo).absolute() / ".git"),
+            "GIT_COMMON_DIR": None, "GIT_WORK_TREE": None, "GIT_IMPLICIT_WORK_TREE": None,
+            "GIT_INDEX_FILE": None, "GIT_PREFIX": None}
+
+
 def project_env(repo):
     """What git's environment changes to work on the checkout at `repo` and nothing else, None
     for a variable it drops (`tool_run`).  GIT_DIR names the checkout's own `.git`, so git looks
@@ -395,9 +403,7 @@ def project_env(repo):
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
     keeps for one repository are dropped, as git drops them entering a submodule."""
     code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
-    # Keep ".." after a symlink for the filesystem to follow just as git -C does.
-    return {**dict.fromkeys(out.split() if code == 0 else []),
-            "GIT_DIR": str(Path(repo).absolute() / ".git")}
+    return {**dict.fromkeys(out.split() if code == 0 else []), **_worktree_env(repo)}
 
 
 def agents_text(repo, ref):
@@ -1289,12 +1295,9 @@ def add_worktree(repo, path, *args, mark=None):
     """(exit code, output) of `git worktree add` making `path`, locked as `MAKING` until git
     has made it and, given `mark`, that file, naming this process as its maker
     (`record.process_owner`), is in the checkout's own git directory."""
-    with repository_lock(repo) as (project, _):
+    with repository_lock(repo):
         no_auto_gc(repo)
-        # Pin worktree commands to `repo` without dropping caller config or object-store overrides.
-        env = {"GIT_DIR": project["GIT_DIR"],
-               "GIT_COMMON_DIR": None, "GIT_WORK_TREE": None, "GIT_IMPLICIT_WORK_TREE": None,
-               "GIT_INDEX_FILE": None, "GIT_PREFIX": None}
+        env = _worktree_env(repo)
         code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,
                             env=env)
         if code == 0:
@@ -1312,10 +1315,11 @@ def make_worktree(repo, run_id, slug, base):
     # unreachable origin cannot hold the run: no `origin`, no network, a credential prompt, a
     # timeout or any other error means the empty set and local-only naming, exactly as before,
     # because naming is not worth failing a run over.
+    env = _worktree_env(repo)
     taken = set()
     try:
         code, out, _ = tool_run(["git", "-C", str(repo), "ls-remote", "--heads", "origin",
-                                 f"refs/heads/ak/{slug}*"], timeout=60)
+                                 f"refs/heads/ak/{slug}*"], timeout=60, env=env)
         if code == 0:
             for line in out.splitlines():
                 _, _, ref = line.partition("\t")
@@ -1328,7 +1332,7 @@ def make_worktree(repo, run_id, slug, base):
     # One run names a branch at a time, the repository's `refs` locked from the look to the
     # branch made: two runs of one title started together would both find a name free, and the
     # second fail to make it.  Its checkout comes after, so a slow one holds no other run.
-    refs = os.open(common_dir(repo) / "refs", os.O_RDONLY | os.O_DIRECTORY)
+    refs = os.open(common_dir(repo, env=env) / "refs", os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(refs, fcntl.LOCK_EX)
         # A name a run's record holds stays that run's once its branch is gone: an ending takes
@@ -1337,10 +1341,10 @@ def make_worktree(repo, run_id, slug, base):
         taken |= run_record.branches(repo)
         branch, suffix = f"ak/{slug}", 1
         while branch in taken or git(repo, "rev-parse", "--verify", "--quiet",
-                                     f"refs/heads/{branch}", check=False):
+                                     f"refs/heads/{branch}", check=False, env=env):
             suffix += 1
             branch = f"ak/{slug}-{suffix}"
-        git(repo, "branch", branch, base)
+        git(repo, "branch", branch, base, env=env)
     finally:
         os.close(refs)
     wt = config.WT / run_id
