@@ -96,6 +96,10 @@ def main():
             # a copy the standby would take over from.
             raise config.Error(f"this machine is a client of {alias} and has no runs: "
                                f"they are on {alias}")
+        if sub == "run" and (run_dir := os.environ.get(config.RUN_DIR_ENV)):
+            # a detached run's own log, before it can say a word there, each time it enters ak
+            from agentkit import gitcall
+            gitcall.log_in_utf8(Path(run_dir))
         if sub in ("run", "hand-in"):
             from agentkit import versions
             versions.dispatch(argv)
