@@ -217,6 +217,9 @@ class RetainedBranchNames(unittest.TestCase):
         corrupt = config.RUNS / "corrupt"
         corrupt.mkdir()
         (corrupt / "run.json").write_bytes(b"\xff\xfe")
+        # a branch that is no name, read compact or kept whole, reserves none and stops no other
+        self.receipt("listed", ["ak/fix-api-2"])
+        record.read_state(self.receipt("keyed", {"name": "ak/fix-api-3"}).parent, shared=True)
         self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
 
     def test_a_record_kept_whole_answers_for_itself_only_while_unchanged(self):
