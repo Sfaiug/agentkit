@@ -61,11 +61,12 @@ def tell(state, log):
                 or held - last["held"] < FLOOR * 1e6 * (now - last["at"])):
             continue
         # A streak goes on from one reading's time and count together: one saved with a time
-        # alone (before 18 Nov 2026) starts over, as a count read later would say less was held.
+        # alone (before 18 Nov 2026) starts over, as a count read later would say less was held,
+        # and owes its first line afresh, as one told of it measured nothing.
         going = _saved(last, "since", "since_held")
         seen.update(since=last["since"] if going else last["at"],
                     since_held=last["since_held"] if going else last["held"],
-                    told=last.get("told"), ticks=host.cpu_ticks(scope))
+                    told=last.get("told") if going else None, ticks=host.cpu_ticks(scope))
         if going and (seen["told"] is None or now - seen["told"] >= AGAIN):
             seen["told"] = now
             # a start is read in whole ticks, rounded down: one born in the reading's own tick

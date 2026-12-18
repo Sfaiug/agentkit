@@ -282,7 +282,7 @@ class FiniteCpuCounter(unittest.TestCase):
         for key in ("at", "held", "since", "since_held"):
             for idx, bad in enumerate((math.nan, math.inf, -math.inf), 1):
                 scope = seats / f"agentkit-seat-acme-{key}-{idx}111aaaa.scope"
-                scopes[scope], readings[scope.name] = key, dict(saved, **{key: bad})
+                scopes[scope], readings[scope.name] = key, dict(saved, told=280, **{key: bad})
         for scope in scopes:
             write_stat(scope, 100_000_000)
             write_pressure(scope / "cpu.pressure")
@@ -306,7 +306,8 @@ class FiniteCpuCounter(unittest.TestCase):
             if key in ("at", "held"):
                 self.assertEqual(seen, {"at": 460, "held": 100_000_000.0}, scope.name)
             elif key != "acme-steady":
-                self.assertEqual((seen["since"], seen["since_held"]), (280, 0), scope.name)
+                self.assertEqual((seen["since"], seen["since_held"], seen["told"]), (280, 0, None),
+                                 scope.name)
 
 
 if __name__ == "__main__":
