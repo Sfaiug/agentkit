@@ -289,7 +289,7 @@ class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
 
     def test_delete_head_uses_pr_host_and_declines_uncertain_identity_or_unsupported_format(self):
         for host, pinned in (("github.com", "github.com"), ("github.com.", "github.com"),
-                             ("git.acme.test:443", "git.acme.test"), ("git.acme.test.", "git.acme.test")):
+                             ("git.acme.test:443", "git.acme.test"), ("git.acme.test.", "git.acme.test.")):
             pr_url, side = f"https://{host}/{SLUG}/pull/1", {"repo": repo(host=host, node_id="R_host")}
             calls, logged = [], []
             with patch.object(gitcall, "gh", side_effect=lambda _, *a, **k: (calls.append((a, k)) or (0, DELETED_OK))), \

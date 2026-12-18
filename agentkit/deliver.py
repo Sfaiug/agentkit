@@ -764,8 +764,8 @@ def _delete_target(url, current):
     try:
         parts = pr_parts(url) if sendable(url) else None
         web = urlsplit(url) if parts else None
-        host = web.hostname.removesuffix(".") if web and web.hostname and web.port in (None, 443) else None
-        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p) for p in host.split(".")):
+        host = web.hostname if web and web.port in (None, 443) else None
+        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p) for p in host.removesuffix(".").split(".")):
             return None
         head, base = current["head"], current["base"]
         head_repo, base_repo = head["repo"], base["repo"]
@@ -782,7 +782,7 @@ def _delete_target(url, current):
             or not isinstance(sha, str) or not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", sha)):
         return None
     # Pin --hostname even for github.com so GH_HOST cannot redirect the destructive mutation.
-    return ("api", "--hostname", host), repo_id, ref, sha, head_repo.get("clone_url")
+    return ("api", "--hostname", "github.com" if host == "github.com." else host), repo_id, ref, sha, head_repo.get("clone_url")
 
 
 def _deleted_ref(rc, out):
