@@ -26,13 +26,15 @@ def window(checkout, checkpoint, tip, limit):
         return None
     count = min(limit, CEILING) + 1     # one beyond, to tell a longer line from an exact one
     try:
-        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256") as (git, matches_format):
+        # Git reads no parent of a shallow checkpoint, so the walk ends there however far history
+        # goes. A shallow repository also reads no commit-graph, which could stand in for a
+        # commit object that is gone.
+        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256",
+                                  [checkpoint]) as (git, matches_format):
             # Alternates can lend a checkout another format's objects, so the IDs cannot name it.
             if not matches_format():
                 return None
-            # The checkout's commit-graph could stand in for a commit object that is gone.
-            out = git("-c", "core.commitGraph=false", "log", "--first-parent",
-                      f"--max-count={count}", "--format=%H %T", tip, "--")
+            out = git("log", "--first-parent", f"--max-count={count}", "--format=%H %T", tip, "--")
     except subprocess.TimeoutExpired as exc:
         raise gitcall.Stopped(f"reading the history of {tip} stopped in {checkout}") from exc
     except (OSError, ValueError):

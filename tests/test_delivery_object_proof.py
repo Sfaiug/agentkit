@@ -162,13 +162,16 @@ class ObjectProof(Sandbox):
         with patch.object(verification_history, "CEILING", 2):
             self.assertEqual([w("base", "tip", 10**9), w("main1", "tip", 10**9)], [None, line[1:]])
         if other := self.build_repo("repo-sha256", "sha256"):
-            at, config = other["repo"], other["repo"] / ".git/config"
+            at = other["repo"]
             # Alternates lend this SHA-256 checkout the SHA-1 store's objects, which are still not its history.
             (at / ".git/objects/info/alternates").write_text(f"{repo / '.git/objects'}\n")
             self.assertEqual([c for c, _ in w(other["base"], other["tip"], at=at)], [other[k] for k in ("main1", "merged", "tip")])
             self.assertEqual([w("base", "tip", at=at), w("tip", "tip", 1, at=at)], [None, None])
-            config.write_text(config.read_text().replace("sha256", "future"))
-            self.assertIsNone(w(other["base"], other["tip"], at=at))
+        config = (repo / ".git/config").read_text()
+        for value, want in (("sha1", line), ("future", None), ('" sha1 "', None), ('"sha1\\n"', None), ("future\n\tobjectFormat = sha1", None)):
+            (repo / ".git/config").write_text(f"{config}[extensions]\n\tobjectFormat = {value}\n")
+            self.assertEqual(w("base", "tip"), want, value)
+        (repo / ".git/config").write_text(config)
         real, out = shutil.which("git"), "".join(f"{c} {t}\n" for c, t in reversed(line))
         shim = lambda code: self.shim(f"#!{sys.executable}\nimport os, sys, time\nif 'log' in sys.argv:\n    {code}\n"
                                       f"os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n")
@@ -183,6 +186,9 @@ class ObjectProof(Sandbox):
         git(self.root, "clone", "-q", "--depth=2", "--branch=tip-tag", repo.as_uri(), str(shallow))
         self.assertEqual([w("merged", "tip", 5, at=shallow), w("merged", "merged", 1, at=shallow), w("main1", "tip", 5, at=shallow)],
                          [line[2:], [], None])
+        # Fetching tip with --depth=1 records it as shallow too, though merged is present: that record never cuts the walk.
+        (shallow / ".git/shallow").write_text(f"{fx['merged']}\n{tip}\n")
+        self.assertEqual(w("merged", "tip", 1, at=shallow), line[2:])
         # Neither the checkout's commit-graph, replace refs, grafts nor its place on disk decide the history.
         git(repo, "commit-graph", "write", "--reachable")
         git(repo, "replace", "--graft", tip, fx["base"], env=gitcall.STAMP)

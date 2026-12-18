@@ -1,8 +1,8 @@
 """Read local Git objects even on Git versions that ignore GIT_NO_LAZY_FETCH.
 
 A private bare repository borrows only the checkout's object store (including its
-alternates) and shallow boundary. With no inherited configuration, refs or remotes,
-Git has no promisor to ask for a missing object.
+alternates). With no inherited configuration, refs or remotes, Git has no promisor
+to ask for a missing object.
 """
 
 from collections.abc import Iterable, Mapping
@@ -37,7 +37,7 @@ def _valid_head(head):
 
 
 @contextmanager
-def reader(checkout, algorithm):
+def reader(checkout, algorithm, shallow=()):
     checkout = retention.resolved_directory(checkout)
     common = retention.common_directory(checkout)
     # HEAD belongs to the individual worktree, even when refs and objects are shared.
@@ -54,10 +54,10 @@ def reader(checkout, algorithm):
         (repo / "refs").mkdir()
         (repo / "objects/info").mkdir(parents=True)
         (repo / "objects/info/alternates").write_bytes(path + b"\n")
-        # A shallow checkout lacks the parents its boundary commits name. Git's record of
-        # that boundary only ever cuts history short, so a walk ends there instead of failing.
-        if retention.present(common / "shallow"):
-            (repo / "shallow").write_bytes(retention.read_bytes(common / "shallow"))
+        # Git reads none of a shallow commit's parents, so a walk ends there even where they
+        # are absent. Even an empty file would make Git treat every read as shallow.
+        if shallow:
+            (repo / "shallow").write_text("".join(f"{oid}\n" for oid in shallow))
         if algorithm == "sha256":
             (repo / "config").write_bytes(b"[core]\nrepositoryformatversion = 1\n"
                                           b"[extensions]\nobjectformat = sha256\n")
@@ -75,8 +75,9 @@ def reader(checkout, algorithm):
         def matches_format():
             # Read the format as data, without loading the checkout's settings or includes.
             result = git("config", "--file", str(common / "config"), "--no-includes",
-                         "--default", "sha1", "--get", "extensions.objectFormat")
-            return not result.returncode and result.stdout.strip() == algorithm.encode()
+                         "--get-all", "extensions.objectFormat")
+            # Git refuses a checkout holding any value but a format's exact name; none is SHA-1.
+            return {0: result.stdout, 1: b"sha1\n"}.get(result.returncode) == f"{algorithm}\n".encode()
 
         yield git, matches_format
 
