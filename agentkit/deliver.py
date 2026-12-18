@@ -761,20 +761,29 @@ def delete_head(lp, url, current):
     --delete-branch` would: in the PR's own repository, never a fork's.  ak's own call, not
     that flag: gh exits 1 on a merge that went through whenever its delete fails, and then
     nothing says the merge call made the merge.  A branch already gone, as GitHub's own
-    delete on merge leaves it, is no failure; a failed delete leaves the branch."""
+    delete on merge leaves it, is no failure; a failed delete leaves the branch.
+
+    The warning names at most the HTTP status of gh's refusal, never its words, which can
+    carry anything a provider says."""
     try:
         head = current["head"]
         api, owner, repo, _ = pr_parts(url)
         rc, out = gitcall.gh(lp.run_dir, *api, "-X", "DELETE",
                              f"repos/{owner}/{repo}/git/refs/heads/{quote(head['ref'], safe='')}",
                              once=True)
-        if rc != 0:
-            # whether it is gone is git's answer, never the words of GitHub's refusal
-            read, tip, _ = remote_tip(lp.run_dir, head["repo"]["clone_url"], f"refs/heads/{head['ref']}")
-            if read != 0 or tip:
-                raise config.Error(out[-400:] or "gh timed out")
-    except (OSError, config.Error) as exc:     # a stopped gh or git too
-        lp.log(f"WARN could not delete the head branch of {url}: {exc}")
+        if rc == 0:
+            return
+        # whether it is gone is git's answer, never the words of GitHub's refusal
+        read, tip, _ = remote_tip(lp.run_dir, head["repo"]["clone_url"], f"refs/heads/{head['ref']}")
+        if read == 0 and not tip:
+            return
+        # gh's terminal `(HTTP 500)`, else a leading `HTTP 500:`; a timeout has neither
+        status = rc is not None and (re.search(r"\(HTTP ([45][0-9][0-9])\)\Z", out)
+                                     or re.match(r"HTTP ([45][0-9][0-9])(?::|\Z)", out))
+    except (OSError, config.Error):     # a stopped gh or git too
+        status = None
+    lp.log(f"WARN could not delete the head branch of {url}: "
+           f"{'HTTP ' + status[1] if status else 'no HTTP status to report'}")
 
 
 def say_how_to_revert(lp, url, method, current):
