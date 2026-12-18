@@ -238,7 +238,7 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                      answer({"repo": repo(clone_url=repo()["clone_url"] + "\0")}, state="open"),
                      {**answer(), "head": DELIVERY}, {**answer(), "base": "main"}, answer({"repo": SLUG}, state="open")):
             with patch.object(gitcall, "gh", return_value=(0, json.dumps(read))), \
-                    patch.object(gitcall, "git_out", side_effect=AssertionError("called git")):
+                    patch.object(gitcall, "tool_run", side_effect=AssertionError("called git")):
                 self.assertRaises(config.Error, deliver.pr_head, Path("run"), URL)
                 self.assertFalse(deliver.merged_anyway(lp, URL, "origin/main", 1, "HTTP 502"))
         with patch.object(gitcall, "git_out", side_effect=AssertionError("called git")):
