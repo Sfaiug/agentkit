@@ -546,9 +546,13 @@ def _gates_admit(state, readings, is_first, running=0):
     # Overlapping starts must also leave the physical reserve after the next run's peak,
     # or a burst admitted against stale readings spends the reserve before any run grows.
     if (running and starting[0] > 0 and peak is not None and minimum and minimum > 0
-            and free is not None and free - starting[0] - peak < minimum):
-        return _held(state, f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
-                     f"a run needs {host._g(peak)} G above {host._g(minimum)} G reserve", "memory")
+            and free is not None):
+        needed = starting[0] + peak + minimum
+        # Fractional reserves (20% of RAM) and summed peaks round in binary float at equality.
+        if free < needed and not math.isclose(free, needed, rel_tol=1e-12):
+            return _held(state, f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
+                         f"a run needs {host._g(peak)} G above {host._g(minimum)} G reserve",
+                         "memory")
     if peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
         # Named with the readings behind it, rather than the count sentence nothing waits on.
         # The kind stays whatever gate (if any) actually delayed this wait.

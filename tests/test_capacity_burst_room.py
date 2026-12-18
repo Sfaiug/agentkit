@@ -142,6 +142,20 @@ class CapacityBurstRoom(Sandbox):
         self.assertTrue(self.claim("s2", {**small, "free_mb": 1338.4})[0])
         for name in ("s1", "s2"):
             self.finish(name)
+        # Fractional equality where float subtraction rounds under the 409.6 MiB reserve.
+        for label, peak, free, count in (("pair", 500, 1409.6, 2), ("quad", 204.8, 1228.8, 4)):
+            history.path().unlink()
+            self.measured(peak)
+            names = [f"{label}-{n}" for n in range(count + 1)]
+            for index, name in enumerate(names):
+                self.queued(name, NOW + index)
+            for name in names[:-2]:
+                self.assertTrue(self.claim(name, {**small, "free_mb": free})[0], name)
+            self.assertFalse(self.claim(names[-2], {**small, "free_mb": free - 0.001})[0])
+            self.assertTrue(self.claim(names[-2], {**small, "free_mb": free})[0])
+            self.assertFalse(self.claim(names[-1], {**small, "free_mb": free})[0])
+            for name in names:
+                self.finish(name)
         # Large 64 GiB VM (reserve 13107.2, peak 4096).
         history.path().unlink()
         self.measured(4096)
