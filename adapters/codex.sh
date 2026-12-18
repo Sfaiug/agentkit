@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Codex CLI adapter.  run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id]
-#                     usage        -> ChatGPT plan, meters and credits left, as JSON
+#                     usage        -> ChatGPT plan, meters and credits left, as JSON; a 401/403
+#                                  lets codex renew once (`codex debug models`), recording a
+#                                  still-refused token's digest in $REFUSED (cleared on 200)
 #                     reset-status -> usage-limit resets available, with the weekly meter, as JSON
 #                     reset        -> spend one usage-limit reset, and print the meter it left
 #                     interactive <model> <effort> [session-id [new]] -> the TUI command line,
@@ -9,12 +11,12 @@
 #                                  has no flag for one, so a Codex seat is given no id at all
 #                     install      -> npm i -g @openai/codex, unless codex is already here
 #                     login [again] -> the device-code login, unless already logged in; `again`
-#                                  signs in afresh over a login that still stands
-#                     logout       -> `codex logout` of this login alone; 0 at once where an
-#                                  account's home holds none
-#                     forget       -> a named account's own files removed, its Codex home: a
-#                                  link in it goes, never what it leads to; the usual login is
-#                                  refused
+#                                  or a recorded refusal signs in afresh over a login that stands
+#                     logout       -> `codex logout` of this login alone and its refusal; 0 at
+#                                  once where an account's home holds no login
+#                     forget       -> a named account's own files removed, its Codex home and
+#                                  refusal: a link in it goes, never what it leads to; the usual
+#                                  login is refused
 #                     login-end    -> {"email","ends","plan"}: whose the login is, and the ChatGPT
 #                                  plan its id token names; `ends` is null, since Codex writes
 #                                  down no day its login ends
@@ -22,9 +24,10 @@
 #                                  with HOME=<home> reads it, and the epoch second it lapses, if
 #                                  it does; `own` puts a named account's where a turn naming that
 #                                  account reads it
-#                     auth [seat]  -> 0 when a turn can authenticate, 1 and one line why;
-#                                  `seat` is the same login here, and is accepted and ignored;
-#                                  a yes ends `; logged in as <email>` where the login says
+#                     auth [seat]  -> 0 when a turn can authenticate, 1 and one line why,
+#                                  including a refusal `usage` wrote to $REFUSED; `seat` is the
+#                                  same login here, and is accepted and ignored; a yes ends
+#                                  `; logged in as <email>` where the login says
 #                     hooks        -> says where this harness's hooks come from; writes nothing
 #                     models       -> one `id<TAB>label<TAB>efforts` line per model it runs:
 #                                  `codex debug models`; 1 where that fails
@@ -48,9 +51,15 @@ OWN_RULES_OFF="-c project_doc_max_bytes=0"
 # subscription, or read its meters as this one's.  A seat on an account hands its Codex home
 # to everything it starts, so a call that names no account drops one for the same reason.
 case ${CODEX_HOME:-} in "$HOME"/.codex-*) unset CODEX_HOME ;; esac
+# The access token ChatGPT refused even after codex's own renewal, written down by `usage` as
+# its SHA-256 digest -- never the token itself -- and read by `auth` and `login`: that token is
+# a logout until auth.json holds another or /usage answers 200.  The digest is of the very token
+# that was sent, so a login saved while the request was out is never taken for it.
+REFUSED="$HOME/.agentkit/state/codex-refused"
 ACCOUNT=${AGENTKIT_ACCOUNT:-}
 if [ -n "$ACCOUNT" ]; then
   export CODEX_HOME="$HOME/.codex-$ACCOUNT"
+  REFUSED="$REFUSED-$ACCOUNT"
   unset OPENAI_API_KEY CODEX_API_KEY
 fi
 # The login every verb reads is the one a turn reads: its Codex home's, one the user set included
@@ -86,6 +95,16 @@ who() {
   email=$(claim '["email"]') && [ -n "$email" ] && printf '; logged in as %s' "$email"
 }
 
+# The access token auth.json currently holds, and whether $REFUSED holds its (or $1's) digest.
+tokenof() { jq -r '.tokens.access_token? // .access_token? | strings | select(length > 0)' "$AUTH" 2>/dev/null || true; }
+digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+refused() {
+  local rec tok=${1:-}
+  rec=$(cat -- "$REFUSED" 2>/dev/null || true); [ -n "$rec" ] || return 1
+  [ -n "$tok" ] || tok=$(tokenof)
+  [ -n "$tok" ] && [ "$rec" = "$(printf '%s' "$tok" | digest)" ]
+}
+
 # jq is the tool most likely to be missing, so build the error object with printf
 err() { local m=${1//\\/}; m=${m//\"/\'}
         printf '{"provider":"openai","meters":[],"error":"unknown: %s"}\n' "$m"; exit 0; }
@@ -94,13 +113,17 @@ err() { local m=${1//\\/}; m=${m//\"/\'}
 jerr() { local m=${1//\\/}; m=${m//\"/\'}
          printf '{"error":"%s"}\n' "$m"; exit 1; }
 # The ChatGPT token stays out of the process table and out of everything printed here: it is
-# written to a 0600 file curl reads with `-H @`.  Sets $HF; 1 = no file, 2 = no token in it.
+# written to a 0600 file curl reads with `-H @`.  Sets $HF and $TOK (the exact token written);
+# 1 = no file, 2 = no token in $AUTH.
 mkhdr() {
   mkdir -p -- "$TMPD" && chmod 700 "$TMPD" 2>/dev/null   # BSD chmod has no -- option
   HF=$(mktemp "$TMPD/.hdr.XXXXXX") || return 1
   chmod 600 "$HF"
-  jq -r '"Authorization: Bearer \(.tokens.access_token)","chatgpt-account-id: \(.tokens.account_id)"' \
+  jq -er '(.tokens.access_token? // .access_token? | strings | select(length > 0)) as $t
+    | "Authorization: Bearer \($t)", "chatgpt-account-id: \(.tokens.account_id?)"' \
       "$AUTH" >"$HF" 2>/dev/null || { rm -f -- "$HF"; return 2; }
+  IFS= read -r TOK <"$HF"
+  TOK=${TOK#Authorization: Bearer }
 }
 # One GET, as "<body>\n<http code>"; the caller decides what a non-200 means for its own output
 get() { curl -s -m 10 -w $'\n%{http_code}' "$1" -H @"$HF" 2>/dev/null; }
@@ -198,15 +221,35 @@ usage)
   command -v jq >/dev/null && command -v curl >/dev/null || err "jq and curl are required"
   [ -r "$AUTH" ] || err "no $AUTH; run 'codex login' once"
   trap 'rm -f -- "${HF:-}"' EXIT HUP INT TERM   # an interrupt must not leave the token on disk
-  mkhdr; rc=$?
-  case $rc in 1) err "cannot create header file in $TMPD" ;;
-              2) err "$AUTH has no tokens.access_token/account_id" ;; esac
-  body=$(get "$API/usage")
-  rc=$?
-  rm -f -- "$HF"
-  code=${body##*$'\n'}; body=${body%$'\n'*}
+  ask() {
+    mkhdr; rc=$?
+    case $rc in 1) err "cannot create header file in $TMPD" ;;
+                2) err "$AUTH has no tokens.access_token/account_id" ;; esac
+    body=$(get "$API/usage")
+    rc=$?
+    rm -f -- "$HF"
+    code=${body##*$'\n'}; body=${body%$'\n'*}
+  }
+  ask
+  # A 401/403 may be a lapsed access token codex has not refreshed yet.  Let codex renew once
+  # (`codex debug models`, the cheapest renewing command; never write auth.json here) and ask
+  # once more.  When ChatGPT refuses that token too, record its digest in $REFUSED so `auth`
+  # answers no and `login` signs in afresh; a token already on record is not renewed again.
+  case "$code" in 401|403)
+    if ! refused "$TOK" && program codex; then
+      set -- debug models
+      [ -z "$ACCOUNT" ] || set -- -c "$STORE" "$@"
+      codex "$@" </dev/null >/dev/null 2>&1
+      [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
+      ask
+      case "$code" in 401|403)
+        mkdir -p -- "${REFUSED%/*}" && printf '%s' "$TOK" | digest >"$REFUSED" ;;
+      esac
+    fi ;;
+  esac
   [ "$code" = 200 ] || err "HTTP ${code:-000} from chatgpt.com/backend-api/wham/usage$(expired "$code")"
   [ "$rc" -eq 0 ] || err "curl exit $rc from chatgpt.com/backend-api/wham/usage"
+  rm -f -- "$REFUSED"
   jq -c '{provider:"openai", error:null, meters:[
       {name:"primary_window",   w:.rate_limit.primary_window},
       {name:"secondary_window", w:.rate_limit.secondary_window} ]
@@ -293,6 +336,7 @@ install)
   npm i -g @openai/codex ;;
 login)
   program codex || { echo "codex.sh login: codex is not installed" >&2; exit 2; }
+  [ "${1:-}" = again ] || { refused && set -- again; }   # a refused login signs in afresh as `again` does
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
     stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
     if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then
@@ -308,7 +352,7 @@ login)
     [ -s "$stage/auth.json" ] || exit 1
     python3 -I "$stage_py" check-jwt codex "$stage/auth.json" tokens.id_token email || exit 1
     if [ -n "$ACCOUNT" ]; then home || exit 2; fi
-    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH"
+    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" && rm -f -- "$REFUSED"
     exit $?
   fi
   if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then echo "codex: already logged in"; exit 0; fi
@@ -321,15 +365,20 @@ login)
   if [ -n "$ACCOUNT" ]; then home || exit 2; set -- -c "$STORE"; fi
   [ -z "$aside" ] || { mv -f -- "$AUTH" "$aside" || exit 1
     trap 'if [ -s "$AUTH" ]; then rm -f -- "$aside"; else mv -f -- "$aside" "$AUTH"; fi' EXIT; }
-  codex "$@" login --device-auth && { [ -z "$ACCOUNT" ] || [ -s "$AUTH" ]; } ;;
+  codex "$@" login --device-auth && { [ -z "$ACCOUNT" ] || [ -s "$AUTH" ]; }
+  rc=$?; [ "$rc" -eq 0 ] && [ -s "$AUTH" ] && rm -f -- "$REFUSED"; exit $rc ;;
 logout)
   # an account's login is always its auth.json (STORE); the usual one may be the Keychain's
   set --
-  if [ -n "$ACCOUNT" ]; then [ -e "$AUTH" ] || exit 0; set -- -c "$STORE"; fi
-  codex "$@" logout ;;
+  if [ -n "$ACCOUNT" ]; then
+    [ -e "$AUTH" ] || { rm -f -- "$REFUSED"; exit 0; }
+    set -- -c "$STORE"
+  fi
+  codex "$@" logout || exit $?
+  rm -f -- "$REFUSED" ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "codex.sh forget: the usual login is never forgotten" >&2; exit 2; }
-  rm -rf -- "$CODEX_HOME" ;;
+  rm -rf -- "$CODEX_HOME" "$REFUSED" ;;
 login-end)
   # Codex renews its access token with a refresh token that names no end: a login that dies
   # shows only once `auth` says so
@@ -371,9 +420,11 @@ auth)
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; exit 2; }
   # The key itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
-  jq -e '.tokens.access_token // .access_token | strings | select(length > 0)' "$AUTH" \
-      >/dev/null 2>&1 || {
+  tok=$(tokenof); [ -n "$tok" ] || {
     echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; exit 1; }
+  # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
+  # in auth.json is judged below as today.
+  refused "$tok" && { echo "codex: ChatGPT refused the login in $AUTH; run \`codex login\`" >&2; exit 1; }
   # auth.json records an expiry only on some plans; where it records none at all, its presence
   # is the whole answer -- a refresh that fails says so on the seat's screen and in a turn's
   # stderr.  One it records but nobody can read is not the same thing, and is a `no`.
