@@ -56,10 +56,13 @@ class ClosedRuns(Sandbox):
         self.hint = config.STATE / closed_runs.HINT
         self.cold, self.parses = self.read()
 
-    def read(self, **kw):
-        """`pending(SINCE)`, and how many times JSON was parsed for it."""
+    def read(self, *, remember=False):
+        """The pending runs and how many times JSON was parsed for them."""
         with patch.object(json, "loads", wraps=json.loads) as loads:
-            return closed_runs.pending(SINCE, **kw), loads.call_count
+            runs, save = closed_runs.pending(SINCE)
+            if remember:
+                save()
+            return runs, loads.call_count
 
     def fresh(self, *names):
         return [(config.RUNS / name, record.read_state(config.RUNS / name))
@@ -80,7 +83,7 @@ class ClosedRuns(Sandbox):
     def test_a_remembered_past_is_read_without_parsing_it(self):
         self.assertEqual(self.cold, self.fresh())
         self.assertEqual(self.parses, PAST + len(KEPT) + 2)       # torn and listed
-        self.assertEqual(closed_runs.pending(float("nan")),       # nothing is before it
+        self.assertEqual(closed_runs.pending(float("nan"))[0],    # nothing is before it
                          self.fresh(*(f"past-{n:03}" for n in range(PAST))))
         self.assertFalse(self.hint.exists())                      # a default read writes nothing
         with patch.object(orch, "replace_file", wraps=orch.replace_file) as replaced:

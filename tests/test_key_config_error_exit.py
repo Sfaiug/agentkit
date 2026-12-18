@@ -23,6 +23,7 @@ BASE = ('[defaults]\norchestrator = "beta"\nworkers = ["beta"]\n\n'
         '[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\n'
         'provider = "acme"\n\n[providers.acme]\nmode = "subscription"\n')
 MODELS = BASE[BASE.index("[models.beta]"):]
+SETTLED = {"state": "pass", "reported": True, "started_at": 1.0, "finished_at": 2.0}
 TASK = "# Fix the parser\n\nMake it accept an empty file.\n\n## Done when\n\nIt does.\n"
 # Each command that reads the config, given everything else it needs to start working.
 COMMANDS = (("usage", "--json"), ("models", "--json"), ("doctor",),
@@ -114,8 +115,7 @@ class ConfigErrorExit(unittest.TestCase):
                 with self.subTest(past=past, existing=existing), Home() as home:
                     cfg = home.write(".agentkit/config.toml", "unfinished = [")
                     if past:
-                        home.write(".agentkit/runs/past/run.json", {
-                            "state": "pass", "reported": True, "started_at": 1.0, "finished_at": 2.0})
+                        home.write(".agentkit/runs/past/run.json", SETTLED)
                     if existing:
                         home.write(".agentkit/state/closed-runs.json", "{")
                     before = home.tree()
@@ -125,6 +125,18 @@ class ConfigErrorExit(unittest.TestCase):
                     self.assertEqual(done.err.count("\n"), 1, done.err)
                     self.assertNotIn("Traceback", done.err)
                     self.assertEqual(home.tree(), before)
+
+    def test_doctor_preserves_the_hint_when_an_adapter_is_invalid(self):
+        with Home() as home:
+            home.write(".agentkit/state/closed-runs.json", "{}")
+            home.write(".agentkit/runs/past/run.json", SETTLED)
+            bad = home.write("adapters/acme.toml", "[launch]\nseat_env = 2\n")
+            before = home.tree()
+            done = home.ak("doctor", env={"AGENTKIT_ADAPTER_DIR": str(bad.parent)})
+            self.assertEqual(done.code, 2, done.err)
+            self.assertEqual(done.err,
+                             "ak doctor: adapter acme: [launch] seat_env must list variable names\n")
+            self.assertEqual(home.tree(), before)
 
     def test_a_file_that_is_not_toml_is_one_line_after_the_file(self):
         def one_line(prefix, err):

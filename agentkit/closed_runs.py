@@ -50,11 +50,10 @@ def _load_hint(path, names):
     return {}, None
 
 
-def pending(since, *, remember=False):
-    """Every run's (directory, record) as a fresh read of its run.json gives it, in
-    `record.run_dirs` order, but for those settled that started before `since`; a record that
-    cannot be read or parsed is skipped.  `remember` replaces the hint with what this read
-    settled, when its entries differ; without it nothing is written."""
+def pending(since):
+    """Return (runs, remember). Runs are readable (directory, record) pairs in
+    `record.run_dirs` order, except settled runs started before `since`. Call remember()
+    after the diagnostic succeeds to replace the hint if its entries changed."""
     dirs = record.run_dirs()
     hint, held = _load_hint(path := config.STATE / HINT, {d.name for d in dirs})
     found, settled = [], {}
@@ -78,9 +77,13 @@ def pending(since, *, remember=False):
                 found.append((directory, state))
         if entry is not None:
             settled[directory.name] = entry
-    # compared as JSON written alike: a start of 1000.0 equals 1000, yet digests otherwise
-    with suppress(OSError):
-        if (remember and (settled or held is not None or path.exists() or path.is_symlink())
-                and hashlib.sha256(kept := json.dumps(settled, sort_keys=True).encode()).digest() != held):
-            orch.replace_file(path, kept)
-    return found
+
+    def remember():
+        # Compare as JSON written alike: a start of 1000.0 equals 1000, yet digests otherwise.
+        with suppress(OSError):
+            if settled or held is not None or path.exists() or path.is_symlink():
+                kept = json.dumps(settled, sort_keys=True).encode()
+                if hashlib.sha256(kept).digest() != held:
+                    orch.replace_file(path, kept)
+
+    return found, remember

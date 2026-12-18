@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, orch, watch
+from agentkit import closed_runs, config, orch, watch
 
 
 def _toml_value(value):
@@ -51,6 +51,18 @@ class DoctorListings(Sandbox):
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(watch.doctor([]), 0)
         return out.getvalue().splitlines()
+
+    def test_machine_listing_uses_the_config_from_before_the_receipt_scan(self):
+        path = config.HOME / config.CONFIG_NAME
+        path.write_text("[machines.acme]\n")
+        pending = closed_runs.pending
+
+        def edit_during_scan(*args, **kwargs):
+            path.write_text("unfinished = [")
+            return pending(*args, **kwargs)
+
+        with patch.object(closed_runs, "pending", side_effect=edit_during_scan):
+            self.assertIn("machine  acme: new · never answered", self.doctor())
 
     def test_identical_models_and_roles_share_one_lookup_and_next_doctor_rereads(self):
         self.manifest("acme", '[effort]\nlevels = ["low"]\n')
