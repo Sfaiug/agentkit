@@ -625,7 +625,7 @@ def answered(session, at, typed=None, replies=None):
         # the needs you he answered has its card retired now, before a retry can take this lock
         card = _card_read(session)
         if not previous:
-            if card.get("word") == "needs you":
+            if card.get("word") == "needs you" and not _queue_card_open(session, card):
                 if at > card["since"]:
                     _retire(card)
                 _card_write(session, {**card, "answered_at": at})
@@ -633,7 +633,7 @@ def answered(session, at, typed=None, replies=None):
         previous["answered_at"] = at
         if not resolved(previous):
             return
-        if at > card.get("since", math.inf):
+        if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
         waited(session, previous, at)
         record(session, previous["kind"], previous["text"],
@@ -947,9 +947,10 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         # its episode ends here, as an answer's does, so a question asked before the next
         # tick gets a card of its own (`needs_transition`)
         card = _card_read(session)
-        _retire(card)
-        if card.get("word") == "needs you":
-            _card_write(session, {**card, "answered_at": time.time()})
+        if not _queue_card_open(session, card):
+            _retire(card)
+            if card.get("word") == "needs you":
+                _card_write(session, {**card, "answered_at": time.time()})
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
                seen=True)
@@ -1287,6 +1288,19 @@ def _queue_asked(session, event):
         [q["id"] for q in kept] + notice_question_ids(notice))
 
 
+def _queue_card_open(session, card, *, notice=None):
+    """Whether `card` holds a confirmed queue event with an id still in `unasked` or `notice`."""
+    if card.get("word") != "needs you" or not isinstance(card.get("episode"), str) or not card["episode"]:
+        return False
+    event = _read_event(_card_key(card["episode"]))
+    ids = event.get("question_ids") if isinstance(event, dict) else None
+    return bool(isinstance(ids, list) and event.get("kind") == "needs"
+                and event.get("status") in ("pending", "blocked", "delivered")
+                and event.get("question_rule") == QUEUED_RULE
+                and not {q for q in ids if isinstance(q, str) and q}.isdisjoint(
+                    [*_pending_question_ids(session), *notice_question_ids(notice)]))
+
+
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
@@ -1549,7 +1563,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
     # A newer notice carries the answer to the one it replaced (`shaped`).
     answered_at = max(card.get("answered_at") or 0, declared.get("earlier_answer_at") or 0,
                       (declared.get("answered_at") or 0) if resolved(declared) else 0)
-    answered_here = answered_at > card["since"]
+    answered_here = answered_at > card["since"] and not _queue_card_open(session, card, notice=declared)
     asked = (declared.get("kind") == "needs" and declared.get("watcher") is not True
              and not resolved(declared))
     # A card that is out stays as it went: input there is him looking, at a dialog as at a

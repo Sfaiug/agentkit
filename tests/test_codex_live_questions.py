@@ -709,6 +709,71 @@ class CodexLiveQuestions(Sandbox):
             keep_only(("Which port?", id2), ("Which host?", id3))
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (10, 9, True)))
 
+    def test_pending_survives(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+
+        def queue_pair(call, status="pending"):
+            old, new = codex.question_id(f"old_{call}", 0), codex.question_id(f"new_{call}", 0)
+            watch.keep(SEAT, "Unrelated?", question_id=old)
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                notify.ask_kept(SEAT)
+            watch.keep(SEAT, "Question?", question_id=new)
+            self.status = status
+            self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+            ev = self.card_event()
+            self.assertEqual((ev["status"], ev["question_ids"]), (status, [new]))
+            return old, new, ev
+
+        def retry(sink=None):
+            self.status, self.now = "delivered", self.now + 100000
+            with patch.dict(os.environ, {notify.SINK_ENV: sink} if sink else {}):
+                notify.retry_pending(log=lambda _: None)
+
+        # Unrelated Stop resolution (pending, blocked, selective clear, and Stop handoff).
+        reply = lambda *ids: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=list(ids))
+        card = lambda: (self.card_event()["id"], self.card_event()["status"], len(self.posts))
+        for n, (status, pass_before, sink, handoff, resolve) in enumerate((
+            ("pending", True, None, False, lambda o: reply(o)),
+            ("blocked", False, "http://127.0.0.1/fixed", False, lambda o: reply(o)),
+            ("pending", True, None, False, lambda _o: notify.clear(SEAT, notice="Unrelated?")),
+            ("pending", False, None, False, lambda _o: notify.clear(SEAT, prefix="Unrelated?")),
+            ("pending", True, None, True, lambda o: reply(o)),
+            ("pending", False, None, True, lambda o: reply(o)),
+        ), 1):
+            old, new, ev = queue_pair(n, status)
+            resolve(old)
+            self.assertEqual((notify._read_event(ev["id"])["status"], notify.last(SEAT)), (status, None))
+            before = len(self.posts)
+            step = lambda: (self.fact.update(event="Stop", at=self.now + 1) or self.looked("idle", pane=COMPOSER)[0]
+                            if handoff else self.looked("counting")[0])
+            if pass_before:
+                self.assertEqual((step(), card()), ("needs you", (ev["id"], status, before)))
+            retry(sink)
+            self.assertEqual(card(), (ev["id"], "delivered", before + 1))
+            self.assertEqual((step(), card()), ("needs you", (ev["id"], "delivered", before + 1)))
+            if handoff:
+                self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), [new])
+            self.fact["event"] = "UserPromptSubmit"
+            notify.clear(SEAT), self.assertEqual(self.looked("worked-on")[0], "working")
+
+        # Real final reply, complete settlement, Stop-handoff reply, and leaving needs you retire normally.
+        for n, settle in enumerate((
+            lambda o, q: reply(o, q), lambda _o, _q: notify.clear(SEAT),
+            lambda o, q: (reply(o), self.fact.update(event="Stop", at=self.now + 1),
+                          self.looked("idle", pane=COMPOSER), reply(q)),
+            lambda o, _q: (reply(o), self.assertEqual(self.looked("worked-on")[0], "working")),
+        ), 7):
+            old, new, ev = queue_pair(n)
+            before = len(self.posts)
+            settle(old, new)
+            self.assertEqual(notify._read_event(ev["id"])["status"], "disabled")
+            retry()
+            self.assertEqual(len(self.posts), before)
+            self.fact["event"] = "UserPromptSubmit"
+            notify.clear(SEAT), self.assertEqual(self.looked("worked-on")[0], "working")
+
 
 if __name__ == "__main__":
     unittest.main()
