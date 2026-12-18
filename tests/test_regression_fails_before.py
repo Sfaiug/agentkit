@@ -696,6 +696,14 @@ class RegressionFailsBefore(unittest.TestCase):
                 self.assertIn(line, deliver.pr_body(state))
                 if expected_proof == "proven":
                     self.assertIsNone(state["base_proof_note"])
+        lp = self.loop(["false"])
+        lp.state["reviewers"] = []
+        ok, log = run.verify_work(lp)
+        self.assertFalse(ok)
+        with patch.object(roundloop.gitcall, "commit_identity",
+                          side_effect=AssertionError("read HEAD on failed no-review gate")):
+            self.assertEqual(roundloop.review(lp, "", ok, log), "FAIL")
+        self.assertIsNone(record.read_state(self.directory)["review"]["reviewed_head_sha"])
 
     def test_a_rejected_moved_checkout_never_records_base_proof(self):
         (self.wt / "keep.txt").write_text("update an unrelated file\n")

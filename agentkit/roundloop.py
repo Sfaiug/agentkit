@@ -1295,17 +1295,15 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
             return lp.scratch or (
                 validation == gitcall.commit_identity(lp.wt)
                 and gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0)
-        checkout_ok = verified()
-        ok = ok and checkout_ok
+        ok = ok and verified()
         if ok and action:
             why = action()
-            checkout_ok = verified()
-            ok = ok and checkout_ok
+            ok = verified()
             if ok:
                 record_base_proof(lp, why, base=base, head=head)
         verdict = "PASS" if ok else "FAIL"
         # Kept across clean rebases, final_check and message-only amends, which copy `review`.
-        reviewed_head = {} if lp.scratch else {"reviewed_head_sha": head if checkout_ok else None}
+        reviewed_head = {} if lp.scratch else {"reviewed_head_sha": head if ok else None}
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
                                 "verdict": verdict, "returncode": 0, "done_when": ok,
