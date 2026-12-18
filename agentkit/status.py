@@ -564,6 +564,15 @@ def _continue_line(state, directory):
         return ""
 
 
+def _recovery_line(state, run_id):
+    """Why a run needs recovery, and the bare resume that gives it, except at its round budget:
+    `cmd_resume` carries that on only with the `--rounds` its `continue_line` names."""
+    reason = transitions.recovery_reason(state)
+    if transitions.failed_at_budget(state):
+        return reason
+    return f"{reason}; ak run resume {run_id} offers recovery"
+
+
 def status_details(directory, state, providers=None, cfg=None, index=None, owed="",
                    *, tolerate_config_error=False):
     """The lines indented under one status row: result, record, workspace,
@@ -600,12 +609,11 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     if state.get("slot_stall"):
         lines.append(f"  {state['slot_stall']}")
     if transitions.needs_recovery(state):
-        reason = transitions.recovery_reason(state)
         wait = staffing.waiting(state, providers=providers, cfg=cfg)
         # a run sitting out a provider window resumes itself: the lines say
         # what it waits for, never that the owner should reach for its number
-        lines.append(f"  {reason}; {wait}" if wait else
-                     f"  {reason}; ak run resume {directory.name} offers recovery")
+        lines.append(f"  {transitions.recovery_reason(state)}; {wait}" if wait else
+                     f"  {_recovery_line(state, directory.name)}")
     note = blocked_note(state, status_state_word(state, index, bool(owed)))
     if note:
         from . import terminal
@@ -849,7 +857,7 @@ def cmd_status(argv):
             if stalled:
                 line += f"  {stalled}"
             if transitions.needs_recovery(state):
-                line += f"  {transitions.recovery_reason(state)}; ak run resume {d.name} offers recovery"
+                line += f"  {_recovery_line(state, d.name)}"
             if state.get("state") == "blocked":
                 line += f"  blocked: {' '.join((state.get('error') or '').split())}"
             if state.get("pr"):
