@@ -1845,30 +1845,90 @@ def get(run_id):
         return None
 
 
+def _utf8_ids(run_ids):
+    return tuple(run for run in run_ids if isinstance(run, str)
+                 and not any(0xD800 <= ord(ch) <= 0xDFFF for ch in run))
+
+
+def _task_files(db, run_ids):
+    ids = _utf8_ids(run_ids)
+    if not ids:
+        return
+    limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    # Read the stored bytes before SQLite can turn malformed UTF-16 into another path.
+    encoding = db.execute("PRAGMA encoding").fetchone()[0]
+    for start in range(0, len(ids), limit):
+        batch = ids[start:start + limit]
+        for run, raw in db.execute(
+                "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
+                "WHERE typeof(task_files)='text' "
+                f"AND run_id IN ({','.join('?' * len(batch))})", batch):
+            try:
+                paths = json.loads(raw.decode(encoding))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(paths, list) and all(
+                    isinstance(p, str) and p and "\0" not in p for p in paths):
+                yield run, paths
+
+
 def task_files(run_ids):
     """Each available build-side path list for the selected runs."""
-    ids = tuple(run_ids)
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             db.execute("BEGIN")  # One snapshot even when the selection needs several queries.
-            limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
-            # Read the stored bytes before SQLite can turn malformed UTF-16 into another path.
-            encoding = db.execute("PRAGMA encoding").fetchone()[0]
-            for start in range(0, len(ids), limit):
-                batch = ids[start:start + limit]
-                for run, raw in db.execute(
-                        "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
-                        "WHERE typeof(task_files)='text' "
-                        f"AND run_id IN ({','.join('?' * len(batch))})", batch):
-                    try:
-                        paths = json.loads(raw.decode(encoding))
-                    except (ValueError, RecursionError):
-                        continue
-                    if isinstance(paths, list) and all(
-                            isinstance(p, str) and p and "\0" not in p for p in paths):
-                        yield run, paths
+            yield from _task_files(db, run_ids)
     except (OSError, sqlite3.Error):
         return
+
+
+def _proven_live(db, run_ids, now):
+    """Each selected run's `(merge_sha, proven_live_at)` from an open snapshot `db`."""
+    from . import delivery_latency
+    ids = _utf8_ids(run_ids)
+    if not ids or not (live := delivery_latency.proven(db)):
+        return {}
+    # `:now` uses one variable slot, leaving `limit - 1` for run IDs per batch.
+    step = max(1, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
+    found = {}
+    for start in range(0, len(ids), step):
+        batch = ids[start:start + step]
+        holders = ",".join(f":r{i}" for i in range(len(batch)))
+        params = {f"r{i}": run for i, run in enumerate(batch)}
+        params["now"] = now
+        # LIMIT keeps SQLite from evaluating `live` twice; filtering `live IS NOT NULL`
+        # keeps rows with undecodable `merge_sha` out of Python (PROVEN requires ASCII hex).
+        for run, sha, at in db.execute(
+                "SELECT run_id, merge_sha, live FROM ("
+                f"SELECT attempts.run_id, attempts.merge_sha, {live} AS live "
+                f"FROM runs AS attempts WHERE attempts.run_id IN ({holders}) LIMIT -1 OFFSET 0"
+                ") WHERE live IS NOT NULL", params):
+            found[run] = (sha, at)
+    return found
+
+
+def run_evidence(live_ids, file_ids=(), now=None):
+    """Read proven live `(merge_sha, time)` and build-side `task_files` in one read-only snapshot."""
+    live_ids, file_ids = _utf8_ids(live_ids), _utf8_ids(file_ids)
+    if not live_ids and not file_ids:
+        return {}, {}
+    live, files = {}, {}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            db.execute("BEGIN")
+            if live_ids:
+                try:
+                    live = _proven_live(db, live_ids, time.time() if now is None else now)
+                except sqlite3.Error:
+                    pass
+            if file_ids:
+                try:
+                    files = dict(_task_files(db, file_ids))
+                except sqlite3.Error:
+                    pass
+    except (OSError, sqlite3.Error):
+        pass
+    return live, files
 
 
 def running():

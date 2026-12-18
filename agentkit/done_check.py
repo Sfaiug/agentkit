@@ -53,8 +53,11 @@ ASK = """\
   just basenames. In plan.md, `~` means home and `#` marks the root commit.
   Compare `merge_sha` with the possibly abbreviated `done` commit. Only checks that passed
   on the same commit of the same project show the work was verified together.
-  `live_at` is when ak confirmed the run live, in Unix seconds. A merge alone cannot prove
-  a change is live. An unknown `live_at` proves neither success nor failure.
+  `live_at` is the reported live receipt from `run.json` in Unix seconds; `verified_live_at`
+  is when a passing health check in history verified that run and exact `merge_sha` live, or
+  `unknown` without matching evidence. A merge alone cannot prove a change is live. An
+  unknown time proves neither success nor failure, and deployment health alone does not
+  establish a requested user journey.
 - overlap.jsonl: one shared path and its runs per line, within a repository across distinct
   PRs and merge commits. History's `task_files` lists are partial build-side observations.
   They can come from an earlier head, even before a rebase, and differ from what merged.
@@ -354,19 +357,31 @@ def run_field(value):
     return value
 
 
-def overlaps(runs):
-    """Each listed run shares the path with a different PR at a different merge commit."""
+def _merge_sha(state):
+    if state.get("merged") is not True:
+        return None
+    sha = (record.merge_sha(state) or "").lower()
+    return sha if sha.strip("0") and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else None
+
+
+def _overlap_runs(runs):
     merged = {}
     for run, state in runs.items():
         key = transitions.pr_key(state.get("pr"))
-        sha = (record.merge_sha(state) or "").lower()
-        if (state.get("merged") is True and key and sha.strip("0")
-                and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)):
+        if key and (sha := _merge_sha(state)):
             merged[run] = ("/".join(key[:2]), key[2], sha)
+    return merged
+
+
+def overlaps(runs, *, task_files=None):
+    """Each listed run shares the path with a different PR at a different merge commit."""
+    merged = _overlap_runs(runs)
     if len(merged) < 2:
         return ""
     shared = {}
-    for run, paths in history.task_files(merged):
+    rows = history.task_files(merged) if task_files is None else (
+        (run, task_files[run]) for run in merged if run in task_files)
+    for run, paths in rows:
         repo, pr, sha = merged[run]
         for path in paths:
             shared.setdefault((repo, path), {})[run] = (pr, sha)
@@ -421,23 +436,33 @@ def gaps(cfg, name, launch):
             # the run or the seat holds no time, nothing proves that, so the run stays.
             created = launch.get("created") if isinstance(launch, dict) else None
             dated = type(created) in (int, float)
-            runs = {}
+            included, runs = [], {}
             for directory, state in record.runs():
                 launched = transitions.launched_at(state)
                 if (transitions.launched_session(state) == name
                         and not (dated and launched is not None and launched < created)):
+                    included.append((directory, state))
                     runs[directory.name] = state
-                    task = directory / "task.md"
-                    files[f"runs/{directory.name}.md"] = (
-                        f"title: {state.get('title')}\nstate: {state.get('state')}\n"
-                        f"project: {run_field(record.text(state, 'project', 'repo'))}\n"
-                        f"plan_line: {run_field(record.text(state, 'plan_line'))}\n"
-                        f"merged: {'yes' if state.get('merged') else 'no'}\n"
-                        f"merge_sha: {run_field(record.merge_sha(state))}\n"
-                        f"live_at: {state.get('live_at') or 'unknown'}\n"
-                        f"PR: {state.get('pr') or 'none'}\n\n"
-                        + (task.read_text(errors="replace") if task.is_file() else ""))
-            files["overlap.jsonl"] = overlaps(runs)
+            merged = {run: sha for run, state in runs.items() if (sha := _merge_sha(state))}
+            overlap_ids = _overlap_runs(runs)
+            proven, task_files = history.run_evidence(
+                merged, overlap_ids if len(overlap_ids) >= 2 else (), now=time.time())
+            for directory, state in included:
+                run = directory.name
+                task = directory / "task.md"
+                hit = proven.get(run)
+                verified = hit[1] if hit and hit[0].lower() == merged.get(run) else None
+                files[f"runs/{run}.md"] = (
+                    f"title: {state.get('title')}\nstate: {state.get('state')}\n"
+                    f"project: {run_field(record.text(state, 'project', 'repo'))}\n"
+                    f"plan_line: {run_field(record.text(state, 'plan_line'))}\n"
+                    f"merged: {'yes' if state.get('merged') else 'no'}\n"
+                    f"merge_sha: {run_field(record.merge_sha(state))}\n"
+                    f"live_at: {state.get('live_at') or 'unknown'}\n"
+                    f"verified_live_at: {'unknown' if verified is None else verified}\n"
+                    f"PR: {state.get('pr') or 'none'}\n\n"
+                    + (task.read_text(errors="replace") if task.is_file() else ""))
+            files["overlap.jsonl"] = overlaps(runs, task_files=task_files)
             for relative, text in files.items():
                 (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
                 (workspace / relative).write_bytes(text if isinstance(text, bytes)
