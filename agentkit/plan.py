@@ -475,6 +475,38 @@ def fails(tree, cmd, env):
             raise interrupted
 
 
+# a check naming one test by a plain path relative to its checkout: a tool run on that path
+# alone, or a leading guard on it, whatever runs after its ` && `
+_TEST_PATH = r"\w[\w.-]*(?:/\w[\w.-]*)+"
+NAMED_TEST = re.compile(rf"test -[ef] ({_TEST_PATH})(?: && .+)?|\w[\w.+-]* ({_TEST_PATH})",
+                        re.ASCII)
+# fixed words: what the check named was seen only as missing, never as new
+NEW_TEST = ("This check's checkout lacked its test path. If the test is new, consider ak plan "
+            "check with a temporary behavior probe, or extend existing coverage. Keep all "
+            "required protection.")
+
+
+def lacks(tree, check):
+    """Whether the checkout `tree`, as it is (sparse or whole), lacks the test `check` names
+    (`NAMED_TEST`, `prompts.test_named`), by lstat from its top down: a missing step lacks
+    it; a link, a parent that is no directory or a step nothing can look at leaves it unknown."""
+    from . import prompts       # here, not at the top: it imports this module
+    found = NAMED_TEST.fullmatch(check)
+    if not (found and prompts.test_named(path := found[1] or found[2])):
+        return False
+    at = tree
+    for part in path.split("/"):
+        try:
+            if not stat.S_ISDIR(os.lstat(at).st_mode):
+                return False
+            os.lstat(at := at / part)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+    return False
+
+
 @contextmanager
 def focused_check(repo, check):
     with default_branch(repo) as (commit, env, checkout):
@@ -802,9 +834,11 @@ def compose(what, proof, where, stamp, base):
     return f"- [ ] {what} · {proof} · {where} · written {stamp}" + (f" on {base}" if base else "")
 
 
-def add(name, what, check, repo=None):
+def add(name, what, check, repo=None, advise=False):
     """Append an open line to the seat's plan, on the project `repo` or the seat's own, or keep
-    the open line that already holds this check in this project, the seat's own."""
+    the open line that already holds this check in this project, the seat's own.  With
+    `advise`, as `ak plan add` prints it: a new open line whose check named a test its checkout
+    lacked just before the check ran (`lacks`) comes with `NEW_TEST` under it."""
     what = " ".join(what.split())
     if not what or "·" in what:
         raise config.Error("an outcome is plain words without `·`")
@@ -815,6 +849,7 @@ def add(name, what, check, repo=None):
     retire.vet_check(repo, check)
     passed = None
     with focused_check(repo, check) as (base, env, checkout), checkout() as tree:
+        lacked = advise and lacks(tree, check)
         failing, found = fails(tree, check, env), root(tree)
     if not failing:
         # The owner, 26 Oct 2026: in a turn whose own ssh reached the live host, work done
@@ -844,7 +879,7 @@ def add(name, what, check, repo=None):
         stamp = time.strftime(STAMP, time.localtime(time.time()))
         line = ticked(compose(what, proof, where, stamp, base), passed)
         write(current, [*text, line])
-    return line
+    return f"{line}\n{NEW_TEST}" if lacked and failing else line
 
 
 def ticked(line, commit):
@@ -972,7 +1007,7 @@ def main(argv):
                     raise config.Error(f"{repo} is not a git checkout")
             except (OSError, RuntimeError) as exc:
                 raise config.Error(f"{raw}: {exc}") from None
-        print(add(name, argv[1], options["--check"], repo=repo))
+        print(add(name, argv[1], options["--check"], repo=repo, advise=True))
         return 0
     if argv[0] == "check" and len(argv) == 3 and argv[1].isdigit():
         print(recheck(name, int(argv[1]), argv[2]))
