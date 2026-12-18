@@ -282,11 +282,12 @@ class FlakyRerun(unittest.TestCase):
 
     def test_a_round_s_go_red_by_what_its_tree_lacks_alone_is_no_flake(self):
         # A round's check (`chosen`) handed `live` and `gone`, a part its tree lacks: each first
-        # go names `gone` as not there and failed, then ends as its case does; the re-run, handed
-        # `live` alone, passes.  Only one naming no other failure and passing all else its tree
-        # holds is no flake.
+        # go names `gone` as not there and failed, then ends as its case does; the last re-run,
+        # handed `live` alone, passes.  Only one naming no other failure and passing all else its
+        # tree holds is no flake.
         for end, flakes in (('grep -vx gone "$AK_ONLY" >"$AK_RAN"; exit 1', 0),
-                            ('echo live >"$AK_RAN"; kill -TERM $$', 1),    # dead by a signal
+                            ('echo live >"$AK_RAN"; test -s runs.txt && exit 1; echo >runs.txt; '
+                             'kill -TERM $$', 1),                          # dead by a signal once
                             ("exit 0", 1),                                 # `live` never named run
                             # `live` handed whole and red by a part of it
                             ('grep -vx gone "$AK_ONLY" >"$AK_RAN"; echo live::case >>"$AK_FAILED"; '
@@ -325,17 +326,22 @@ class FlakyRerun(unittest.TestCase):
                                       limit=30, absent=["gone"])
         self.assertIs(ok, False, text)
 
-    def test_an_interrupted_chosen_go_naming_no_failure_hands_its_re_run_all_its_tests(self):
-        # A round's check whose first go a signal, the shell or its suite's pace stopped, naming
-        # no failed test, named what it reached, not what its tree lacks: its re-run is handed
-        # `live` and `gone` again, in order, and decides.  Only that re-run, run to its end,
+    def test_an_interrupted_chosen_go_hands_its_re_run_all_its_tests_and_failed_parts_it_ran(self):
+        # A round's check whose first go a signal, the shell or its suite's pace stopped named
+        # what it reached, not what its tree lacks: its re-run is handed `live` and `gone` again,
+        # in order, then each part of them it named failed and showed ran (`live::case` inside
+        # `live` run, `live::group` around a part run; never by a sibling or a file around it),
+        # which that re-run must name as run too, and decides.  Only that re-run, run to its end,
         # passing all else and naming no other failure, tells what the tree lacks; the rest then
         # goes once more and decides, and where none is left the check is neither pass nor fail.
-        # A test any of these goes named as run, or one with a part so named, is never gone.  No
-        # interruption makes a test flaky.
+        # A test any of these goes named as run or showed ran failing, or one with a part so
+        # named, is never gone; a failure inside a handed test run, named as not there too, could
+        # be either, so it is red.  No interruption makes a test flaky.
         q, goes, both = shlex.quote, self.root / "goes.txt", ["live", "gone"]
         first, ran = 'echo live >"$AK_RAN"; echo gone >"$AK_NOT_THERE"', 'cp "$AK_ONLY" "$AK_RAN"'
         failing = f'{ran}; echo gone >"$AK_FAILED"; exit 1'
+        named, part = f'{ran}; echo gone >"$AK_FAILED"', 'echo live >"$AK_RAN"; echo live::case'
+        needs = f'{ran}; grep -qx live "$AK_ONLY" || exit 0; echo gone >"$AK_FAILED"; exit 1'
         vanished = 'printf "live\\ngone\\n" >"$AK_NOT_THERE"; exit 1'
         half_vanished = 'echo gone >>"$AK_RAN"; echo live >"$AK_NOT_THERE"; exit 1'
 
@@ -344,7 +350,7 @@ class FlakyRerun(unittest.TestCase):
             return ('grep -vx gone "$AK_ONLY" >"$AK_RAN"\nif grep -qx gone "$AK_ONLY"; then '
                     f'{replay}echo gone >>"$AK_NOT_THERE"; exit 1; fi\n{clean}')
 
-        def run(early, then, cut, heavy=False):
+        def run(early, then, cut, heavy=False, only=both):
             goes.write_text("")
             (self.root / "suite.sh").write_text(
                 f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
@@ -353,12 +359,12 @@ class FlakyRerun(unittest.TestCase):
             with patch.object(gate, "quiet_window", return_value=2):
                 ok, text = gate.run_done_when(
                     ["exec bash suite.sh"], self.root, self.run_dir / "donewhen.log", set(),
-                    limit=30, heavy=heavy, shard="1/1", only=both, flaky=flaky, exits=exits,
+                    limit=30, heavy=heavy, shard="1/1", only=only, flaky=flaky, exits=exits,
                     chosen=True)
             return ok, exits, [line.split() for line in goes.read_text().splitlines()], flaky
 
         for cut, code in (("exit 143", 143), ("kill -TERM $$", -signal.SIGTERM)):
-            for early, then, answer, later, after in (
+            for early, then, answer, later, after, *parts in (
                     (first, ran, True, [0], []),
                     (first, failing, False, [1], []),
                     (first, f'{first}; echo live >"$AK_FAILED"; exit 1', False, [1], []),
@@ -385,13 +391,38 @@ class FlakyRerun(unittest.TestCase):
                     (first, removed('echo live::group::case >>"$AK_RAN"; ',
                                     'echo live::group >"$AK_NOT_THERE"'), False, [1, 0],
                      [["live"]]),
-                    (first, f"{ran}; {cut}", False, [code], [])):
+                    (first, f"{ran}; {cut}", False, [code], []),
+                    # `gone` failing only after `live`, its setup, is no flake run alone
+                    (named, needs, False, [1], []),
+                    (named, f"{ran}; {cut}", False, [code], []),
+                    ('echo live >"$AK_RAN"; echo gone >"$AK_FAILED"', removed(), True, [1, 0],
+                     [["live"]]),
+                    (f'{part} >"$AK_FAILED"', ran, True, [0], [], "live::case"),
+                    (f'{part} >"$AK_FAILED"', 'grep -vx live::case "$AK_ONLY" >"$AK_RAN"', False,
+                     [0], [], "live::case"),
+                    (f'{part} >"$AK_FAILED"', removed(), True, [1, 0], [["live", "live::case"]],
+                     "live::case"),
+                    ('echo live::group::case >"$AK_RAN"; echo live::group >"$AK_FAILED"', ran, True,
+                     [0], [], "live::group"),
+                    (f'{part} | tee "$AK_NOT_THERE" >"$AK_FAILED"', 'grep -vx live::case "$AK_ONLY" '
+                     '>"$AK_RAN"; echo live::case | tee "$AK_NOT_THERE" >"$AK_FAILED"', False, [0],
+                     [], "live::case"),
+                    ("", f'{ran}; echo live::case | tee "$AK_NOT_THERE" >"$AK_FAILED"', False, [0],
+                     []),
+                    (first, f'{ran}; echo live::case >"$AK_FAILED"', False, [0], [])):
                 with self.subTest(cut=cut, early=early, then=then):
                     self.assertEqual(run(early, then, cut), (
-                        answer, [[code, *later]], [both, both, *after], []))
+                        answer, [[code, *later]], [both, both + parts, *after], []))
         # stopped at its suite's pace, its re-run going on the rest of the silence limit
-        self.assertEqual(run(first, failing, "echo hung; sleep 30", heavy=True),
-                         (False, [[None, 1]], [both, both], []))
+        for early, then in ((first, failing), (named, needs)):
+            self.assertEqual(run(early, then, "echo hung; sleep 30", heavy=True),
+                             (False, [[None, 1]], [both, both], []))
+        # a file named as run around a test it names as not there shows no run of that test
+        gone = 'echo file::gone | tee "$AK_NOT_THERE" >"$AK_FAILED"'
+        self.assertEqual(run(f'echo file >"$AK_RAN"; {gone}', f'echo live >"$AK_RAN"; grep -qx '
+                             f'file::gone "$AK_ONLY" || exit 0; {gone}; exit 1', "exit 143",
+                             only=["live", "file::gone"]),
+                         (True, [[143, 1, 0]], [["live", "file::gone"]] * 2 + [["live"]], []))
 
     def test_a_red_chosen_go_runs_again_just_the_tests_it_named_failed(self):
         # A red chosen go hands its second go only the handed tests (or parts of them) it named
@@ -435,14 +466,14 @@ class FlakyRerun(unittest.TestCase):
             'grep -qx b "$AK_ONLY" && { echo b >"$AK_FAILED"; exit 1; }')
         self.assertEqual((ok, handed), (False, [["a", "b"], ["a", "b"]]))
         # Failed parts named in AK_NOT_THERE are left out, of the re-run and of the flaky tests,
-        # falling back to the whole set if none remain; any positive exit (128 included) after
-        # running every handed test still narrows.
+        # falling back to the whole set if none remain; an interrupted go (128) hands all again
+        # and makes no test flaky.
         for names, code, second in ((["a::gone"], 1, ["a", "b", "c"]), (["a::gone", "b"], 1, ["b"]),
                                     (["a::gone", "a::real"], 1, ["a::real"]),
                                     (["a::gone", "a::real", "b"], 1, ["a::real", "b"]),
                                     (["a::gone", "a::gone::sub"], 1, ["a::gone::sub"]),
                                     (["a::gone", "a::gone#sub"], 1, ["a::gone#sub"]),
-                                    (["a"], 128, ["a"])):
+                                    (["a"], 128, ["a", "b", "c"])):
             with self.subTest(names=names, code=code):
                 ok, text, flaky, handed = run(
                     f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
@@ -452,7 +483,8 @@ class FlakyRerun(unittest.TestCase):
                 expected = [["a", "b", "c"], second] + ([["a", "b", "c"]]
                                                         if second != ["a", "b", "c"] else [])
                 self.assertEqual((ok, handed), (True, expected), text)
-                self.assertEqual(flaky, [name for name in names if name != "a::gone"], text)
+                self.assertEqual(flaky, [name for name in names if code == 1 and name != "a::gone"],
+                                 text)
 
     def test_a_red_chosen_go_that_stopped_early_runs_again_its_failed_and_unrun_tests(self):
         # A red chosen go that stopped before `c`, as a runner stopping at its first failure
