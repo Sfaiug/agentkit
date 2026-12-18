@@ -1443,21 +1443,30 @@ def _first_waiting_queued_at(now):
 
 def _shared_cpu_free(readings, effective, landing_since):
     """Additional measured CPU headroom for high-priority landing-line checks while lower-weight
-    runs stall and a fresh waiter holds first place, or None to keep existing admission."""
+    runs stall with a fresh waiter in first place, or without one when checks use CPU, builds wait
+    longer than they run, and total demand exceeds 90% of effective CPU. None keeps existing
+    admission."""
     nonneg = ("kept_cpu", "slice_cpu_used", "building_cpu_used", "seats_cpu_used", "outside_cpu_used")
     v = {k: readings.get(k) for k in (*nonneg, "building_cpu_waited", "slice_cpu_quota")}
     pos = (landing_since, effective, host._reading(readings, "cpus", "nproc"), v["building_cpu_waited"],
            *((v["slice_cpu_quota"],) if v["slice_cpu_quota"] is not None else ()))
     if (not (all(run_record.finite_number(x) and x > 0 for x in pos)
              and all(run_record.finite_number(v[k]) and v[k] >= 0 for k in nonneg))
-            or landing_since > (now := time.time()) or (queued_at := _first_waiting_queued_at(now)) is None):
+            or landing_since > (now := time.time())):
         return None
-    check_age, run_age = now - landing_since, now - queued_at
-    share = check_age / (check_age + run_age) if check_age + run_age > 0 else 0.5
-    check_base = min(0.70, max(0.20, 0.90 * share)) * effective
+    other = v["building_cpu_used"] + v["building_cpu_waited"] + v["seats_cpu_used"]
+    cap = 0.90 * effective
+    if (queued_at := _first_waiting_queued_at(now)) is not None:
+        check_age, run_age = now - landing_since, now - queued_at
+        share = check_age / (check_age + run_age) if check_age + run_age > 0 else 0.5
+        check_base = min(0.70, max(0.20, 0.90 * share)) * effective
+    elif (v["kept_cpu"] > 0 and v["building_cpu_waited"] > v["building_cpu_used"]
+          and (demand := v["kept_cpu"] + other) > cap and not math.isclose(demand, cap, rel_tol=1e-12)):
+        check_base = 0.70 * effective
+    else:
+        return None
     # Lend any unused part of the lower-weight share and subtract actual check use once.
-    return (check_base + max(0.0, 0.90 * effective - check_base
-            - (v["building_cpu_used"] + v["building_cpu_waited"] + v["seats_cpu_used"])) - v["kept_cpu"])
+    return check_base + max(0.0, cap - check_base - other) - v["kept_cpu"]
 
 
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
