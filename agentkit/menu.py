@@ -5932,9 +5932,9 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent):
     ends soon or has ended (`ends`, login_notes' as drawn), where it can sign in afresh (sign_in,
     config.signs_in_again), `spend a reset` while it holds one (config_spend_reset, telling
     `on_spent`) -- where its reading names kinds, `spend a Fable reset` for each it can spend
-    now, in its order -- and `remove` (config_remove_provider).  A login the tick finds logged
-    out with no end recorded is told by its alert alone: that record is its harness's, which can
-    carry several subscriptions."""
+    now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
+    `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
+    `ends` whether or not an end was recorded."""
     name, label, prov, account = row
     # its label as usage_cells has it, which config_spend_reset reads its week back by
     picked = (name, account, label)

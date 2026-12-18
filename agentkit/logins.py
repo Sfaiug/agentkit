@@ -6,14 +6,17 @@ which only a new login brings it back; null where the harness writes no such day
 `plan` (the plan it pays for, in the provider's own words; null where the login cannot tell).
 The answers are kept in `state/logins.json` as {provider: {account: {email, ends, plan,
 checked_at}}}, for every screen and reminder that warns before a login ends or says whose it
-is, with `replaced_at` where a login replaced the one before it (`_answered`).  The tick asks
-each one at
-most once an hour, answered or not, since a login's end moves only when somebody logs in
+is, with `replaced_at` where a login replaced the one before it (`_answered`) and `out_since`
+from when its harness's `auth seat` verb first refused it (`_auth`).  The tick asks `login-end`
+at most once an hour, answered or not, since a login's end moves only when somebody logs in
 again; but one whose meter is amber (`ending`) every time it runs, so a new login made
-elsewhere shows on the ak screen at the next tick.  One made again on the ak screen is asked
-as it finishes (`renewed`), so its meter is grey as the screen comes back.  The tick and the
-ak screen ask and write one at a time (`_alone`): an ask that waited for the other's write
-came after it, so nothing either keeps is older than what it replaces, and nothing merges.
+elsewhere shows on the ak screen at the next tick.  It asks `auth seat` every time it runs,
+since that verb makes no network call; a refusal keeps `out_since` until `auth seat` says yes
+or `renewed` runs, and `ending` reads it as ended whether `ends` is null or still ahead.  One
+made again on the ak screen is asked as it finishes (`renewed`), so its meter is grey as the
+screen comes back.  The tick and the ak screen ask and write one at a time (`_alone`): an ask
+that waited for the other's write came after it, so nothing either keeps is older than what it
+replaces, and nothing merges.
 """
 
 from contextlib import contextmanager
@@ -24,7 +27,7 @@ import signal
 import subprocess
 import time
 
-from . import config, notify
+from . import config, notify, worker
 
 ASK_EVERY = 3600    # seconds after an ask before the tick asks again
 ASK_TIMEOUT = 20    # the verb reads files on this machine; one that hangs answers nothing
@@ -38,8 +41,9 @@ def path():
 
 def read():
     """{provider: {account: {email, ends, plan, checked_at}}}: email, ends and plan as last
-    answered (absent until one is), checked_at when last asked, and `_answered`'s replaced_at
-    and known where it keeps them; {} when nothing can be read."""
+    answered (absent until one is), checked_at when last asked, `out_since` when `auth seat`
+    first refused it, and `_answered`'s replaced_at and known where it keeps them; {} when
+    nothing can be read."""
     return _read_for_update() or {}
 
 
@@ -115,10 +119,24 @@ def harness(cfg, provider):
     return next(iter(config.provider_harnesses(cfg, provider)), None)
 
 
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _auth(login, ok, now):
+    """Keep when `auth seat` first refused `login` (`out_since`), until it says yes; None
+    changes nothing."""
+    if ok is False:
+        return login if _number(login.get("out_since")) else {**login, "out_since": now}
+    if ok is True and "out_since" in login:
+        return {key: value for key, value in login.items() if key != "out_since"}
+    return login
+
+
 def refresh(cfg, now=None):
-    """Ask every subscription the config lists that was last asked ASK_EVERY ago or more, or
-    whose login ends within WARN_WITHIN or has ended, and keep what they said; returns what
-    is kept.
+    """Ask every subscription the config lists whose `login-end` was last asked ASK_EVERY ago
+    or more, or whose login ends within WARN_WITHIN or has ended, and ask every listed
+    subscription's `auth seat` on every run, keeping what they said; returns what is kept.
 
     An adapter that answers nothing, or a provider no harness names, leaves its last answer
     standing, so a briefly unrunnable one neither raises a warning nor lifts one.  A
@@ -135,11 +153,14 @@ def refresh(cfg, now=None):
             for account in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]:
                 last = _kept(old, provider, account)
                 checked = last.get("checked_at")
-                fresh = (isinstance(checked, (int, float)) and 0 <= now - checked < ASK_EVERY
+                fresh = (_number(checked) and 0 <= now - checked < ASK_EVERY
                          and not ending(last, now))
                 # the clock read once each ask answered: asks before it took their time
-                kept.setdefault(provider, {})[account] = last if fresh else _answered(
+                login = last if fresh else _answered(
                     last, asker and _ask(asker, account), now, time.time())
+                ok = (worker.auth_ok(asker, seat=True, account=account, provider=provider)[0]
+                      if asker else None)
+                kept.setdefault(provider, {})[account] = _auth(login, ok, now)
         if kept != old:
             config._write_json(path(), kept)
     return kept
@@ -147,20 +168,25 @@ def refresh(cfg, now=None):
 
 def renewed(cfg, provider, account, now=None):
     """Ask `provider`'s `account` login, just made or made again in ak, when it ends, and keep
-    the answer with the rest; one that answers nothing changes nothing, being amber still, which
-    the tick asks every time it runs."""
+    the answer with the rest, clearing any standing `out_since`; one that answers nothing and
+    had none changes nothing, being amber still if its end was near, which the tick asks every
+    time it runs."""
     asker = harness(cfg, provider)
     with _alone():
         answer = asker and _ask(asker, account)
         at = time.time()    # as it answered, before a read that can take its time
+        kept = _read_for_update()
+        if kept is None:
+            return
+        last = _kept(kept, provider, account)
         if answer:
-            kept = _read_for_update()
-            if kept is None:
-                return
-            kept[provider] = {**_accounts(kept, provider), account: _answered(
-                _kept(kept, provider, account), answer, time.time() if now is None else now, at,
-                renewed=True)}
-            config._write_json(path(), kept)
+            login = _answered(last, answer, time.time() if now is None else now, at, renewed=True)
+        elif "out_since" in last:
+            login = _auth(last, True, at)
+        else:
+            return
+        kept[provider] = {**_accounts(kept, provider), account: login}
+        config._write_json(path(), kept)
 
 
 def _answered(last, answer, now, at, renewed=False):
@@ -186,6 +212,8 @@ def _answered(last, answer, now, at, renewed=False):
     known = {} if new else {key: value for key, value in named.items() if key not in told}
     login = {**last, **answer, "checked_at": now}
     login.pop("known", None)
+    if renewed:
+        login.pop("out_since", None)
     return {**login, **({"replaced_at": at} if replaced else {}),
             **({"known": known} if known else {})}
 
@@ -236,10 +264,17 @@ def remind(cfg, now=None):
 
 def ending(login, now, within=WARN_WITHIN):
     """When `login`, one of `read`'s, ends -- `ends Mon 26 Oct 04:47 (in 2 days)`, or `ended
-    Mon 26 Oct 04:47` -- while that is `within` seconds away or past; None for one further
-    off or with no end written down."""
-    ends = login.get("ends") if isinstance(login, dict) else None
-    if not isinstance(ends, (int, float)) or ends - now > within:
+    Mon 26 Oct 04:47` -- while that is `within` seconds away or past, or since its harness's
+    `auth seat` refused it (`out_since`); None for one further off or with no end written
+    down."""
+    if not isinstance(login, dict):
+        return None
+    ends = login.get("ends")
+    out = login.get("out_since")
+    if _number(out):
+        ended = min(ends, out) if _number(ends) and ends <= now else out
+        return f"ended {time.strftime('%a %d %b %H:%M', time.localtime(ended))}"
+    if not _number(ends) or ends - now > within:
         return None
     at = time.strftime("%a %d %b %H:%M", time.localtime(ends))
     days = (date.fromtimestamp(ends) - date.fromtimestamp(now)).days
