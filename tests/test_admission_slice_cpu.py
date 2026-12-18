@@ -11,6 +11,7 @@ cgroup tree. The real machine's load, pressure and cgroups are never read.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -106,6 +107,89 @@ class AdmissionSliceCpu(unittest.TestCase):
         self.assertIsNone(host._slice_pressure(slice_dir, "cpu"))
         (slice_dir / "cpu.pressure").write_text("some avg10=banana\n")
         self.assertIsNone(host._slice_pressure(slice_dir, "cpu"))
+
+    def test_pressure_through_a_link_reads_and_an_unreadable_one_is_none(self):
+        # A blocking open would wait forever for a FIFO writer.
+        subprocess.run([sys.executable, __file__, "AdmissionSliceCpu.check_pressure_counters"],
+                       check=True, timeout=10)
+
+    def check_pressure_counters(self):
+        for encoding in ("utf-8", "ISO-8859-1"):
+            with self.subTest(encoding=encoding), \
+                    patch.object(host.locale, "getpreferredencoding", return_value=encoding):
+                self.check_counter_files(self.root / encoding, encoding)
+
+    def check_counter_files(self, direct, encoding):
+        linked = direct / "agentkit.slice"
+        linked.mkdir(parents=True)
+        pressure, stat = direct / "cpu.pressure", direct / "cpu.stat"
+        body = (b"some avg10=1.00 avg60=2.00 avg300=3.00 total=7\n"
+                b"full avg10=0.00 avg60=0.00 avg300=0.00 total=4\n")
+        usage = b"usage_usec 12\n"
+        pressure.write_bytes(body)
+        stat.write_bytes(usage)
+        for name in ("cpu.pressure", "cpu.stat"):
+            (linked / name).symlink_to(f"../subdir/../{name}")
+        # The kernel still needs subdir to resolve '..'.
+        self.assertIsNone(host._slice_pressure(linked, "cpu"))
+        self.assertIsNone(host._pressure_total(linked / "cpu.pressure"))
+        self.assertIsNone(host._cpu_usec(linked / "cpu.pressure"))
+        self.assertIsNone(host.cpu_held_usec(linked))
+        (direct / "subdir").mkdir()
+
+        def check(*, average=None, total=None, full=None, some=None, used=None, held=None):
+            for group in (direct, linked):
+                path = group / "cpu.pressure"
+                self.assertEqual(host._slice_pressure(group, "cpu"), average, group)
+                self.assertEqual(host._pressure_total(path), total, group)
+                self.assertEqual(host._cpu_usec(path), full, group)
+                self.assertEqual(host._cpu_usec(path, "some"), some, group)
+                self.assertEqual(host._cpu_usec(group), used, group)
+                self.assertEqual(host.cpu_held_usec(group), held, group)
+
+        def verified(full, used):
+            for group in (direct, linked):
+                info = group.stat()
+                identities = {group: (info.st_dev, info.st_ino)}
+                for path, value in ((group / "cpu.pressure", full), (group, used)):
+                    exact = value if group == direct else None
+                    self.assertEqual(host._usec_read(path, identities=identities), (value, exact))
+                    self.assertEqual(host._usec_read(path, identities={}), (value, None))
+
+        check(average=2, total=7, full=4, some=7, used=12, held=19)
+        verified(4, 12)
+        self.assertIsNone(host._read_cgroup_file(None, linked / "cpu.pressure"))
+        # Only the ordinary group readings accept 0xff in a Latin-1 locale.
+        latin = encoding == "ISO-8859-1"
+        pressure.write_bytes(body + b"\xff")
+        if latin:
+            check(full=4, some=7, used=12, held=19)
+        else:
+            check(used=12, held=12)
+        verified(None, 12)
+        pressure.unlink()
+        check(used=12, held=12)
+        os.mkfifo(pressure)
+        check(used=12, held=12)
+        verified(None, 12)
+
+        pressure.unlink()
+        pressure.write_bytes(body)
+        stat.write_bytes(usage + b"\xff")
+        check(average=2, total=7, full=4, some=7,
+              used=12 if latin else None, held=19 if latin else None)
+        verified(4, None)
+        stat.unlink()
+        os.mkfifo(stat)
+        check(average=2, total=7, full=4, some=7)
+        verified(4, None)
+        for group in (direct, linked):
+            self.assertIsNone(host._slice_cpu_stat(group))
+            self.assertIsNone(host._slice_cpu_stat(group, priority=True))
+        pressure.unlink()
+        os.mkfifo(pressure)
+        check()
+        verified(None, None)
 
     def test_slice_stat_exposes_counters(self):
         slice_dir = self.root / "agentkit.slice"

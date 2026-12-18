@@ -469,22 +469,19 @@ def _slice_pressure(slice_dir, resource):
     """The cgroup's `some` stalls for a resource (`_pressure_avg`), or None where nothing answers."""
     if slice_dir is None:
         return None
-    try:
-        return _pressure_avg((slice_dir / f"{resource}.pressure").read_text())
-    except OSError:
-        return None
+    return _pressure_avg(_read_counter(slice_dir / f"{resource}.pressure") or "")
 
 
 def _pressure_total(path):
     """Cumulative `some` CPU stall microseconds from a PSI file, or None where unread."""
     total = None
     try:
-        for line in path.read_text().splitlines():
+        for line in (_read_counter(path) or "").splitlines():
             if line.startswith("some "):
                 for field in line.split():
                     if field.startswith("total="):
                         total = int(field.split("=", 1)[1])
-    except (OSError, ValueError):
+    except ValueError:
         return None
     return total
 
@@ -509,7 +506,7 @@ def _slice_cpu_stat(slice_dir, priority=False):
         text, _ = _group_text(slice_dir / "cpu.stat", priority)
         if text is None:
             return None
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         return None
     counters = {}
     for line in text.splitlines():
@@ -556,15 +553,15 @@ def _parse_cpuset_effective(text):
     return total
 
 
-def _read_cgroup_file(dir_fd, name):
-    """Read a regular control file under `dir_fd` without following links."""
+def _read_regular(name, dir_fd, flags, encoding):
+    """Open without waiting for a FIFO writer, then check the descriptor we read."""
     fd = -1
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+        fd = os.open(name, os.O_RDONLY | flags | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
                      dir_fd=dir_fd)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        with os.fdopen(fd, "r", encoding="utf-8", errors="strict", newline="") as file:
+        with os.fdopen(fd, "r", encoding=encoding, newline="") as file:
             fd = -1
             return file.read()
     except (OSError, UnicodeDecodeError):
@@ -572,6 +569,15 @@ def _read_cgroup_file(dir_fd, name):
     finally:
         if fd >= 0:
             os.close(fd)
+
+
+def _read_cgroup_file(dir_fd, name):
+    """Read a direct control file under `dir_fd` without following links."""
+    return _read_regular(name, dir_fd, os.O_NOFOLLOW, "utf-8")
+
+
+def _read_counter(path, encoding="utf-8"):
+    return _read_regular(path, None, 0, encoding)
 
 
 def _slice_cpu_quota(cgroup):
@@ -714,9 +720,9 @@ def _cpu_usec(path, stalled="full"):
 def _group_text(file, verify):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
     if not verify:
-        return file.read_bytes().decode(locale.getpreferredencoding(False)), None
+        return _read_counter(file, locale.getpreferredencoding(False)), None
     if file.is_symlink():
-        return _read_cgroup_file(None, os.path.realpath(file, strict=True)), None
+        return _read_counter(file), None
     fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
     try:
         info = os.fstat(fd)
@@ -738,7 +744,8 @@ def _usec_read(path, stalled="full", identities=None):
     try:
         file = path if pressure else path / "cpu.stat"
         text, identity = _group_text(file, identities is not None)
-        same = identities is None or identities.get(file.parent) == identity
+        same = identities is None or (identity is not None
+                                      and identities.get(file.parent) == identity)
         rows = [line for line in (text or "").splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
