@@ -258,6 +258,35 @@ class CodexLiveQuestions(Sandbox):
         kept(8)                         # that card came from the chat, not from a queue
         look(7), look(7)
 
+    def test_case_sensitive_queue(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        first, second = (codex.question_id("call_1", n) for n in range(2))
+        watch.keep(SEAT, "Use README.md?", question_id=first)
+        watch.keep(SEAT, "Use readme.md?", question_id=second)
+        self.status = "pending"
+        self.looked("queued"), self.looked("queued")
+        event = self.card_event()
+        self.assertEqual(event["status"], "pending")
+        self.assertEqual(event["question_ids"], [first, second])
+
+        notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[second])
+        self.assertEqual(notify._pending_question_ids(SEAT), [first])
+        self.assertEqual(self.looked("counting")[0], "needs you")
+        self.status = "delivered"
+        self.now += 100000
+        notify.retry_pending(log=lambda _: None)
+        self.assertEqual(notify._read_event(event["id"])["status"], "delivered")
+
+    def test_case_sensitive_options(self):
+        first, copy, latest = (codex.question_id("call_1", n) for n in range(3))
+        text = codex.question_line({"title": "Which file?", "options": ["readme.md", "Other"]})
+        watch.keep(SEAT, text.replace("readme.md", "README.md"), question_id=first)
+        watch.keep(SEAT, text.replace(" · ", " ·\n"), question_id=copy)
+        watch.keep(SEAT, text, question_id=latest)
+        notify.answered(SEAT, self.now + 1, replies=[latest])
+        self.assertEqual(notify._pending_question_ids(SEAT), [first])
+
     def test_queued_retry_after_reply(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
