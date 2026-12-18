@@ -1496,8 +1496,8 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint):
 def dones(since, until):
     """The dones in the inclusive range as `(at, began, live, answered)`, from one snapshot.
     `live` is the last of its runs' moments verified live by `until` (`delivery_latency.PROVEN`)
-    once every run has a known ending by `until`, at least one passed and every pass is verified.
-    Otherwise it is None, as in a history keeping no done runs, merges or probes.
+    once every run has ended (`record.ENDED`) by `until`, at least one passed and every pass is
+    verified.  Otherwise it is None, as in a history keeping no done runs, merges or probes.
     `answered` sums that conversation's answered waits between began and done, zero
     with none, None before owner rows named conversations. None where the database cannot answer."""
     from . import delivery_latency
@@ -1511,8 +1511,9 @@ def dones(since, until):
                 # merges or probes
                 proven = (connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone()
                           and delivery_latency.proven(connection))
+                ended = ", ".join(f"'{state}'" for state in record.ENDED)
                 # each attempt proven once, as the LIMIT keeps SQLite from copying `live` into both its uses
-                lives = (f"SELECT conversation, at, CASE WHEN SUM(finished_at <= :now AND final_state <> '{UNKNOWN}' "
+                lives = (f"SELECT conversation, at, CASE WHEN SUM(finished_at <= :now AND final_state IN ({ended}) "
                          "AND (final_state <> 'pass' OR live IS NOT NULL)) = COUNT(*) THEN MAX(live) END AS live "
                          f"FROM (SELECT conversation, at, final_state, finished_at, {proven} AS live "
                          "FROM done_runs LEFT JOIN runs AS attempts USING (run_id) "

@@ -1,8 +1,8 @@
 """An intent is live once each run its seat started for it, from the owner's first message to
 the done, has ended and each that passed is verified live as the approval clock verifies it
-(`delivery_latency.PROVEN`): the last of them.  It is not live while one runs or ends only after
-the moment asked, while one that passed is not verified (no merge yet, or no passing `health`
-probe of that run and merge after its finish) or where none passed.  The board shows the median
+(`delivery_latency.PROVEN`): the last of them.  It is not live while one runs, is parked, or ends
+only after the moment asked, while one that passed is not verified (no merge yet, or no passing
+`health` probe of that run and merge after its finish) or where none passed.  The board shows the median
 hours from the owner's first message to live beside those to done, and the weekly loss reads them
 right after.
 
@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, menu, notify, orch, scoreboard, terminal, transitions
+from agentkit import config, history, menu, notify, orch, record, scoreboard, terminal, transitions
 
 NOW = 1_800_000_000
 HOUR = 3600
@@ -78,7 +78,7 @@ class IntentLive(Sandbox):
 
     def test_live_is_the_last_of_its_passed_runs_once_each_has_ended(self):
         self.assertIsNone(self.live())                                   # both still run
-        history.finish_run("r1", final_state="failed", finished_at=NOW - 7 * HOUR)
+        history.finish_run("r1", final_state="fail", finished_at=NOW - 7 * HOUR)
         history.finish_run("r2", final_state="pass", finished_at=NOW - 6 * HOUR)
         self.assertIsNone(self.live())                                   # passed, not live yet
         history.update_run("r2", live_at=NOW - 5 * HOUR, merge_sha=MERGE)
@@ -123,22 +123,40 @@ class IntentLive(Sandbox):
             db.execute("DELETE FROM runs WHERE run_id = 'r2'")      # nor a row
         self.assertIsNone(self.live())
 
+    def test_a_parked_or_unfinished_run_keeps_the_intent_from_counting_as_live(self):
+        self.proven("r1", NOW - 7 * HOUR, NOW - 6 * HOUR)
+        for state, fields in (("waiting", {"waiting_on": {"ref": "origin/main"}}),
+                              ("waiting_login", {"waiting_for": "claude"}),
+                              ("exhausted", {"quota_dry": True}),
+                              ("stalled", {}),
+                              ("interrupted", {}),
+                              ("queued", {}),
+                              ("running", {})):
+            with self.subTest(state=state):
+                history.finish_run("r2", **transitions.history_ending(
+                    {"state": state, "finished_at": NOW - 5 * HOUR, **fields}))
+                self.assertIsNone(self.live())
+        for state in (state for state in record.ENDED if state != "pass"):
+            with self.subTest(ended=state):
+                history.finish_run("r2", final_state=state, finished_at=NOW - 5 * HOUR)
+                self.assertEqual(self.live(), NOW - 6 * HOUR)
+
     def test_a_run_ending_after_the_moment_asked_keeps_the_intent_from_counting_as_live(self):
         self.proven("r1", NOW - 7 * HOUR, NOW - 6 * HOUR)
-        history.finish_run("r2", final_state="failed", finished_at=NOW + HOUR)
+        history.finish_run("r2", final_state="fail", finished_at=NOW + HOUR)
         self.assertIsNone(self.live())
         self.assertEqual(history.dones(0, NOW + HOUR)[0][2], NOW - 6 * HOUR)
 
     def test_an_intent_none_of_whose_runs_passed_is_not_live(self):
         for run in ("r1", "r2"):
-            history.finish_run(run, final_state="failed", finished_at=NOW - 7 * HOUR)
+            history.finish_run(run, final_state="fail", finished_at=NOW - 7 * HOUR)
         history.update_run("r1", live_at=NOW - 6 * HOUR, merge_sha=MERGE)    # merged, then erred finishing
         self.probe("r1", NOW - 7 * HOUR, NOW - 6 * HOUR)
         self.assertIsNone(self.live())
 
     def test_a_history_from_before_done_runs_merges_or_probes_keeps_its_dones(self):
         self.proven("r1", NOW - 7 * HOUR, NOW - 6 * HOUR)
-        history.finish_run("r2", final_state="failed", finished_at=NOW - 7 * HOUR)
+        history.finish_run("r2", final_state="fail", finished_at=NOW - 7 * HOUR)
         for change, live in (("DROP INDEX checks_run_id", NOW - 6 * HOUR),     # read before a write indexes
                              ("ALTER TABLE checks RENAME TO probes", None),
                              ("ALTER TABLE probes RENAME TO checks", NOW - 6 * HOUR),
