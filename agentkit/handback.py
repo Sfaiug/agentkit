@@ -385,13 +385,12 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
     if state.get("disputes"):
         parts += ["## Disputes", "", *("- " + item.replace("\n", "\n  ") for item in state["disputes"]), ""]
     with delivery_lock(run_dir):
-        # one look at the worktree and one at the budget as the report goes out, for its last
-        # line and its opening alike: another run of the change can spend rounds in between
         gone = _worktree_gone(state)
         way = _way_on(state, run_dir, gone)
-        onward = f"relaunch: {relaunch}" if gone and relaunch else way
-        if onward:
-            parts += [onward, ""]
+        if gone and relaunch:
+            parts += [f"relaunch: {relaunch}", ""]
+        elif way and not _at_budget(state):
+            parts += [way, ""]
         save_result(run_dir, result_opening(run_dir, state, cfg, way) + "\n" + "\n".join(parts))
 
 
@@ -1580,16 +1579,21 @@ def decision_reason(run_dir, state, why):
     return " ".join("; ".join(dict.fromkeys(parts)).split())
 
 
-def decision(run_dir, state, word, why, move, save=True, report=False):
+def decision(run_dir, state, word, why, move, save=True, report=False, current=""):
     """`run <id> <WORD> (<round> of <budget>): <why> Next: <move>. Result: <path>` within DECISION_MOST and
     a typed line's bound (`watch.too_long`): `why` in whole sentences, the move's detail dropped first, then
     UNSAID for `why`, else refused as `seat_notice` refuses.  A line cut short saves its whole, an older
-    result maybe lacking it; without `save` the caller handles persistence. `report` returns its uncut opening."""
+    result maybe lacking it; without `save` the caller handles persistence. `report` returns its uncut opening.
+    A changing next step (`current`) lives only in that opening, never in an appended notice."""
     rounds = ("(no review)" if run_record.no_review(state) else
               f"({run_record.round_shown(state)} of {state.get('rounds') or 0})")
-    if report:
-        return (f"# {word} {rounds} — {state.get('title') or run_dir.name}\n"
-                f"Why: {decision_reason(run_dir, state, why)}\nNext: {''.join(move)}")
+    if report or save:
+        opening = (f"# {word} {rounds} — {state.get('title') or run_dir.name}\n"
+                   f"Why: {decision_reason(run_dir, state, why)}\nNext: {current or ''.join(move)}")
+        if current:
+            opening += "\nOnly the advice above is current."
+        if report:
+            return opening
     from . import watch  # here, not at the top: it reaches run
     most = min(DECISION_MOST, watch.longest())
     head = f"run {run_dir.name} {word} {rounds}:"
@@ -1604,8 +1608,8 @@ def decision(run_dir, state, word, why, move, save=True, report=False):
     else:
         raise config.Error(f"run {run_dir.name}'s decision line has no room for a reason in {most:,} characters")
     if save:
-        save_result(run_dir, opening=decision(run_dir, state, word, why, move, save=False, report=True),
-                    notices=(whole, followup_report(state)) if line != whole else ())
+        save_result(run_dir, opening=opening,
+                    notices=(whole, followup_report(state)) if line != whole and not current else ())
     return line
 
 
@@ -1617,25 +1621,34 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...
     if (word.startswith(("PASS", "DONE")) or transitions.delivered(state) or state.get("state") in ("waiting", "stopped")
             or transitions.going(state) and not transitions.exhausted_wait(state)):
         return None
-    return decision(run_dir, state, word, handback_reason(state, outcome, whole=True),
-                    next_move(state, run_dir, way), save, report)
+    if way is ...:
+        way = _way_on(state, run_dir)
+    move = next_move(state, way)
+    # A sibling can spend rounds. On refresh even a split can supersede an old resume footer.
+    current = ""
+    if _at_budget(state) and (way or not report):
+        current = f"{move[0]}\n{way}" if way else "".join(move)
+    return decision(run_dir, state, word, handback_reason(state, outcome, whole=True), move, save, report, current)
 
 
-def next_move(state, run_dir, way=...):
-    """The seat's next step from the ending, and its detail the result names too, from `way`, what `_way_on`
-    said, else what it says now.  Spent reviews say split: the task was too big, not the worker; a block or
+def _at_budget(state):
+    return (state.get("state") == "fail"
+            and len(state.get("round_summaries") or []) >= (state.get("rounds") or 0) > 0)
+
+
+def next_move(state, way):
+    """The seat's next step from the ending and its detail, from `way`, what `_way_on` said.
+    Spent reviews say split: the task was too big, not the worker; a block or
     a failing check, rewrite: more rounds would not pass.  A budget unread may have rounds left: only a
     rescoped task is known spent."""
     if transitions.exhausted_wait(state):
         return "wait for the provider", ""
-    way = _way_on(state, run_dir) if way is ... else way
     if way is None:
         return ("split the task" if transitions.rescoped(state) else "read the result"), ""
     named = way.removeprefix("continue: ") or retry_command(state)
     if named:
         return RESULT_NAMES, f", `{named}`"
-    if (state.get("state") == "fail" and review_failed(state)
-            and len(state.get("round_summaries") or []) >= (state.get("rounds") or 0) > 0):
+    if _at_budget(state) and review_failed(state):
         return "split the task", ""
     if state.get("state") == "blocked":
         # A sibling can spend the last round while this notice waits for its seat.

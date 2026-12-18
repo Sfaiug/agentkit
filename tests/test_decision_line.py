@@ -129,6 +129,43 @@ class DecisionLine(Sandbox):
         handback.record_result(directory, {**state, "worktree": None}, cfg=self.cfg)
         self.assertIn("\n## Seat notice\n\nSaved delivery details.", (directory / "result.md").read_text())
 
+    def test_review_resume_footer_tracks_decision(self):
+        directory, state = self.ending("acme-budget", spent=1, state="fail", verdict="FAIL",
+            findings=FINDING, review_records=[CLAIM, {"kind": "done"}])
+        state["rounds"] = 1
+        result = directory / "result.md"
+        command = "ak run resume acme-budget --rounds 3"
+        old = f"continue: {command}"
+        with patch.object(gitcall, "git", return_value="(fixture diff)"), \
+                patch.object(transitions, "lineage_cap", return_value=3):
+            run.write_result(directory, state, [])
+            line = handback.decision_line(state, directory)   # the long claim cuts the seat message short
+        self.assertIn(f"Next: {handback.RESULT_NAMES}, `{command}`.", line)
+        self.assertNotIn("\n", line)
+        text = result.read_text()
+        opening, _, body = text.partition("\n\n")
+        self.assertEqual(opening.splitlines()[2:4], [f"Next: {handback.RESULT_NAMES}", old])
+        self.assertEqual(text.count("ak run resume"), 1)
+
+        # A finding ending in the command, an old footer and a notice quoting the old result.
+        history = body.rstrip() + f"\n{old}\n\n{old}\n"
+        result.write_text(opening + "\n\n" + history)
+        quote = history.split("(fixture diff)\n")[1]
+        handback.save_result(directory, notices=(quote,))
+        evidence = result.read_bytes().partition(b"\n\n")[2]
+        for cap, step in ((4, handback.RESULT_NAMES), (1, "split the task"),
+                          (config.Error("unreadable"), "read the result"), (4, handback.RESULT_NAMES)):
+            with patch.object(transitions, "lineage_cap", side_effect=[cap]) as read:
+                handback.decision_line(state, directory)
+            read.assert_called_once()
+            top, _, kept = result.read_bytes().partition(b"\n\n")
+            self.assertEqual(kept, evidence)
+            lines = top.decode().splitlines()
+            self.assertEqual(lines[2], f"Next: {step}")
+            self.assertEqual(lines[-1], "Only the advice above is current.")
+            self.assertEqual([line for line in lines if "ak run resume" in line],
+                             ["continue: ak run resume acme-budget --rounds 4"] if cap == 4 else [])
+
     def test_quoted_seat_notice_survives_rebuild(self):
         directory, state = self.ending("acme-quote", spent=1, state="fail", verdict="FAIL",
             findings=FINDING, review_records=[CLAIM, {"kind": "done"}])

@@ -320,8 +320,9 @@ sys.exit(1)
     def test_v5l_a_fail_at_the_budget_prints_how_to_continue_and_a_merged_run_does_not(self):
         directory, state = self.exhausted_run()
         wanted = f"continue: ak run resume {directory.name} --rounds 3"
-        self.assertTrue((directory / "result.md").read_text().rstrip().endswith(wanted),
-                        (directory / "result.md").read_text()[-400:])
+        text = (directory / "result.md").read_text()
+        self.assertIn(wanted, text.partition("\n\n")[0].splitlines())
+        self.assertEqual(text.count("ak run resume"), 1)
         self.assertIn(wanted, self.status(directory.name))
         # the mark a failed resume leaves offers no bare resume, which the budget refuses
         record.save_state(directory, {**record.read_state(directory), "recovery_pending": True})

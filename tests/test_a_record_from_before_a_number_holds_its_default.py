@@ -2,7 +2,6 @@
 says now (`record.policy_of`): one keeping its numbers keeps those it has, and one from before
 records kept any stays on the host's for the numbers there were then."""
 
-from itertools import count
 import os
 from pathlib import Path
 import sys
@@ -53,8 +52,7 @@ class OldRecord(unittest.TestCase):
                                  "blocking findings, at or past rescope_findings = 6: rescope the task.")
 
     def test_failed_review_report_without_host_budget(self):
-        # a FAIL at its budget keeps its whole report, offering no resume it cannot count, and
-        # one count serves its opening and its last line, however the change's spending moves
+        # A FAIL at its budget keeps its whole report, offering no resume it cannot count.
         claim = {"kind": "finding", "path": "parse.py", "line": 12, "what": "The parser drops the last row.",
                  "why": "Rows go missing.", "evidence": {"quote": "rows[:-1]"}}
         with Home() as home:
@@ -80,11 +78,13 @@ class OldRecord(unittest.TestCase):
                     self.assertIn(kept, text)
                 self.assertNotIn("ak run resume", text)
                 self.assertEqual(text.partition(handback.NOTICES)[2], "Saved notice.\n")
-                with patch.object(transitions, "lineage_cap", side_effect=count(4)):
+                with patch.object(transitions, "lineage_cap", side_effect=[4]) as cap:
                     handback.write_result(run_dir, state, [])
+                cap.assert_called_once()
                 text = (run_dir / "result.md").read_text()
-                self.assertIn(f"\nNext: {handback.RESULT_NAMES}, `ak run resume acme-old --rounds 4`\n", text)
-                self.assertIn("\ncontinue: ak run resume acme-old --rounds 4\n", text)
+                self.assertEqual(text.partition("\n\n")[0].splitlines()[2:4],
+                                 [f"Next: {handback.RESULT_NAMES}", "continue: ak run resume acme-old --rounds 4"])
+                self.assertEqual(text.count("ak run resume"), 1)
 
 
 if __name__ == "__main__":
