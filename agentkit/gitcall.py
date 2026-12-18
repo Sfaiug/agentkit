@@ -326,7 +326,8 @@ STOPS = {"rebase": ("rebase-merge", "rebase-apply"), "merge": ("MERGE_HEAD",),
 
 def in_progress(wt, *hows):
     """Is a `git <how>` of `hows` still sitting in the worktree, unfinished?"""
-    own = git_dir(wt, env=project_env(wt))
+    # A worker's workspace can be below the checkout root. Let git find it from -C.
+    own = git_dir(wt, env={**project_env(wt), "GIT_DIR": None})
     return any((own / name).exists() for how in hows for name in STOPS[how])
 
 

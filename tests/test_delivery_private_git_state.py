@@ -16,11 +16,13 @@ class PrivateGitState(unittest.TestCase):
     def test_only_the_conflicted_worktree_is_stopped_until_abort(self):
         home = self.enterContext(Home())
         self.enterContext(patch.dict(os.environ, home.env, clear=True))
-        repo = Rig(home, files={"item": "base\n"})
-        repo.branch("fix", {"item": "fix\n"}, push=False)
-        repo.commit({"item": "main\n"}, push=False)
+        repo = Rig(home, files={"src/item": "base\n"})
+        repo.branch("fix", {"src/item": "fix\n"}, push=False)
+        repo.commit({"src/item": "main\n"}, push=False)
         linked = home.root / "linked"
         repo.git("worktree", "add", str(linked), "fix")
+        alias = home.root / "alias"
+        alias.symlink_to(linked / "src")
         for how in ("merge", "cherry-pick", "rebase"):
             with self.subTest(how=how):
                 result = home.run("git", how, "main", cwd=linked)
@@ -29,7 +31,9 @@ class PrivateGitState(unittest.TestCase):
                 try:
                     with patch.dict(os.environ, GIT_DIR=str(repo.path / ".git")):
                         self.assertTrue(gitcall.in_progress(linked, how))
-                        self.assertTrue(machine_turn._stopped(linked))
+                        for workspace in (linked, linked / "src", alias / ".."):
+                            with self.subTest(workspace=workspace):
+                                self.assertTrue(machine_turn._stopped(workspace))
                     with patch.dict(os.environ, GIT_DIR=str(linked / ".git")):
                         self.assertFalse(machine_turn._stopped(repo.path))
                         with self.assertRaises(config.Error):
