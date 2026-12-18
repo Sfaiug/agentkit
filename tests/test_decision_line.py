@@ -166,6 +166,25 @@ class DecisionLine(Sandbox):
             self.assertEqual([line for line in lines if "ak run resume" in line],
                              ["continue: ak run resume acme-budget --rounds 4"] if cap == 4 else [])
 
+    def test_compact_budget_handback_keeps_followups_when_the_report_lags_the_record(self):
+        directory, state = self.ending("acme-late", state="fail", verdict="FAIL",
+            review_records=[CLAIM, {"kind": "done"}])
+        result = directory / "result.md"
+        followup = "export.py:8 - The exporter strips the header."
+        state.update(followups=[followup], policy={"review_rounds": 4})
+        for body in (result.read_text().partition("\n\n")[2], ""):
+            with self.subTest(previous_report=bool(body)):
+                if not body:
+                    result.unlink()
+                line = handback.handback_line(state, directory)
+                self.assertLess(len(line), 400)
+                text = result.read_text()
+                self.assertIn(body, text)
+                self.assertEqual(text.count(followup), 1)
+                self.assertEqual(text.count("ak run resume"), 1)
+                handback.handback_line(state, directory)
+                self.assertEqual(result.read_text(), text)
+
     def test_quoted_seat_notice_survives_rebuild(self):
         directory, state = self.ending("acme-quote", spent=1, state="fail", verdict="FAIL",
             findings=FINDING, review_records=[CLAIM, {"kind": "done"}])

@@ -1609,7 +1609,7 @@ def decision(run_dir, state, word, why, move, save=True, report=False, current="
         raise config.Error(f"run {run_dir.name}'s decision line has no room for a reason in {most:,} characters")
     if save:
         save_result(run_dir, opening=opening,
-                    notices=(whole, followup_report(state)) if line != whole and not current else ())
+                    notices=("" if current else whole, followup_report(state)) if line != whole else ())
     return line
 
 
