@@ -55,11 +55,7 @@ def tell(state, log):
         # tick and read at the next does the same once, and its seat may hear a line for
         # nothing: the owner accepted that (19 Nov 2026), three fixes having failed review on 21
         # points, each drawing more than the last, for a case only a review built.
-        last = before.get(scope.name) or {}
-        # A watcher before 18 Dec 2026 saved nonfinite counts (`host.cpu_held_usec`), against
-        # which a difference measures nothing: one is no reading, so the next starts afresh.
-        if any(isinstance(value, float) and not math.isfinite(value) for value in last.values()):
-            last = {}
+        last = _counted(before.get(scope.name) or {})
         seen = state["seat_cores"][scope.name] = {"at": now, "held": held}
         if ("held" not in last or now <= last["at"]
                 or held - last["held"] < FLOOR * 1e6 * (now - last["at"])):
@@ -80,6 +76,18 @@ def tell(state, log):
             busiest = max(spent, key=spent.get, default="").split(" ")[0]
             _tell(front.seat_now(launched), busiest and host.command(busiest),
                   held - seen["since_held"], now - seen["since"], log)
+
+
+def _counted(saved):
+    """What of a saved reading counts.  A watcher before 18 Dec 2026 saved nonfinite counts
+    (`host.cpu_held_usec`), from which a difference measures nothing: a reading holding one
+    counts for nothing, and a streak holding one is over, with the line it earned, while the
+    interval its reading closes still counts."""
+    def finite(*keys):
+        return all(math.isfinite(saved[key]) for key in keys if key in saved)
+    if not finite("at", "held"):
+        return {}
+    return saved if finite("since", "since_held") else {"at": saved["at"], "held": saved["held"]}
 
 
 def holding(state):

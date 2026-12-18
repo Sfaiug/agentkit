@@ -278,11 +278,15 @@ class FiniteCpuCounter(unittest.TestCase):
         seats, clock = self.root / "seats", self.root / "cores-clock"
         steady = seats / "agentkit-seat-acme-steady-0000aaaa.scope"
         saved = {"at": 280, "held": 0, "since": 100, "since_held": 0, "told": None, "ticks": {}}
-        scopes, readings = {steady: "acme-steady"}, {steady.name: saved}
+        told = dict(saved, told=280)
+        legacy = seats / "agentkit-seat-acme-legacy-0000bbbb.scope"
+        scopes = {steady: "acme-steady", legacy: "acme-legacy"}
+        readings = {steady.name: saved, legacy.name: dict(told)}
+        del readings[legacy.name]["since_held"]
         for key in ("at", "held", "since", "since_held"):
             for idx, bad in enumerate((math.nan, math.inf, -math.inf), 1):
                 scope = seats / f"agentkit-seat-acme-{key}-{idx}111aaaa.scope"
-                scopes[scope], readings[scope.name] = f"acme-{key}", dict(saved, **{key: bad})
+                scopes[scope], readings[scope.name] = f"acme-{key}", dict(told, **{key: bad})
         for scope in scopes:
             write_stat(scope, 100_000_000)
             write_pressure(scope / "cpu.pressure")
@@ -301,9 +305,14 @@ class FiniteCpuCounter(unittest.TestCase):
             cores.tell(state, lambda _line: None)
 
         self.assertEqual(owed, ["acme-steady"])
-        for scope in scopes.keys() - {steady}:
-            self.assertEqual(state["seat_cores"][scope.name], {"at": 460, "held": 100_000_000.0},
-                             scope.name)
+        for scope, name in scopes.items():
+            seen = state["seat_cores"][scope.name]
+            if name in ("acme-at", "acme-held"):
+                self.assertEqual(seen, {"at": 460, "held": 100_000_000.0}, scope.name)
+            elif name != "acme-steady":
+                # a streak saved before 18 Nov 2026 keeps the line it earned
+                self.assertEqual((seen["since"], seen["since_held"], seen["told"]),
+                                 (280, 0, 280 if name == "acme-legacy" else None), scope.name)
 
 
 if __name__ == "__main__":
