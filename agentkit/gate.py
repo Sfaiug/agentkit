@@ -1379,24 +1379,25 @@ def _first_waiting_queued_at(now):
         try:
             if (check_parent and path.parent.is_symlink()) or path.is_symlink():
                 return None
-            data = json.loads(config.read_regular(path).decode(),
-                              parse_constant=int, object_pairs_hook=waiter._strict)
-            return data if isinstance(data, dict) else None
+            raw = config.read_regular(path)
+            data = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict)
+            return (raw, data) if isinstance(data, dict) else None
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             return None
     qpath = config.RUNS / ".slots.queue"
-    if (saved := read_dict(qpath)) is None:
+    if (qsnap := read_dict(qpath)) is None:
         return None
-    at, since, queue, running = (saved.get(k) for k in ("at", "since", "queue", "running"))
+    at, since, queue, running = (qsnap[1].get(k) for k in ("at", "since", "queue", "running"))
     safe = lambda s: isinstance(s, str) and bool(s) and s not in (".", "..") and not any(c in s for c in "/\\\0")
     if (not (run_record.finite_number(at) and run_record.finite_number(since) and 0 < since <= at <= now
              and type(running) is int and running >= 0 and isinstance(queue, list) and queue
              and all(safe(item) for item in queue) and len(set(queue)) == len(queue))
             or now - at >= waiter.stale_after(len(queue) - 1, SLOT_POLL) + 3 * SLOT_POLL):
         return None
-    run_id = queue[0]
-    if (state := read_dict(config.RUNS / run_id / "run.json", check_parent=True)) is None:
+    run_id, rpath = queue[0], config.RUNS / queue[0] / "run.json"
+    if (rsnap := read_dict(rpath, check_parent=True)) is None:
         return None
+    state = rsnap[1]
     depth, queued_at = state.get("run_depth", 0), state.get("queued_at")
     has_pid, pid, ident = "pid" in state, state.get("pid"), state.get("process_identity")
     if (state.get("run_id") != run_id or (depth is not None and (type(depth) is not int or depth != 0))
@@ -1411,9 +1412,8 @@ def _first_waiting_queued_at(now):
             or not isinstance(cur := host.process_identity(pid), dict)
             or cur.get("boot") != ident["boot"] or cur.get("ticks") != ident["ticks"]):
         return None
-    # Re-confirm `.slots.queue` after reading `run.json`: claim_slot removes the first run
-    # from `.slots.queue` before saving its running receipt.
-    return float(queued_at) if read_dict(qpath) == saved else None
+    # Re-confirm `.slots.queue` and the head receipt so neither changed across the decision.
+    return float(queued_at) if read_dict(qpath) == qsnap and read_dict(rpath, check_parent=True) == rsnap else None
 
 
 def _shared_cpu_free(readings, effective, landing_since):
