@@ -782,8 +782,14 @@ def continue_line(state, run_dir=None):
         # up to the change's budget across its runs and no further: past it, or with its last
         # round at its `rescope_findings` (`rescoped`), the task is split or redesigned instead
         cap = lineage_cap(state, run_dir or config.RUNS / state["run_id"])
-        return (f"continue: ak run resume {state['run_id']} --rounds {cap}"
-                if state["rounds"] < cap and not rescoped(state) else "")
+        if state["rounds"] >= cap or rescoped(state):
+            return ""
+        try:
+            rounds = str(cap)
+        except ValueError:
+            # --rounds takes only decimal digits. If the cap needs hex, offer one more round.
+            rounds = str(len(state["round_summaries"]) + 1)
+        return f"continue: ak run resume {state['run_id']} --rounds {rounds}"
     if failed_in_integration(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"
     if judged_in_integration(state, run_dir):
