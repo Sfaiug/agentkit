@@ -106,7 +106,7 @@ class OneRun(unittest.TestCase):
             runs = home.path / ".agentkit/runs"
             valid_config = (home.path / ".agentkit/config.toml").read_text()
 
-            def failed_review(slug, *, policy=None):
+            def failed_review(slug, *, policy=None, **extra):
                 run_id = f"20261020-0900-{slug}"
                 finished = time.time() - 600
                 worktree = home.path / ".agentkit/wt" / run_id
@@ -118,15 +118,24 @@ class OneRun(unittest.TestCase):
                     "state": "fail", "verdict": "FAIL", "rounds": 1,
                     "round_summaries": [{"round": 1, "verdict": "FAIL", "finding_count": 1}],
                     "worktree": str(worktree), "tree_stopped": [None, None],
-                    "started_at": finished - 1800, "finished_at": finished, **fields})
+                    "started_at": finished - 1800, "finished_at": finished, **fields, **extra})
                 return run_id
 
             cases = [
                 (failed_review("saved-table", policy={"review_rounds": 3}), False, True),
                 (failed_review("saved-plain", policy={"review_rounds": 3}), True, True),
                 (failed_review("legacy-table"), False, False),
-                (failed_review("legacy-plain"), True, False),
+                (failed_review("legacy-plain",
+                               error="https://github.com/acme/killed-jobs/pull/7 is closed, not open"),
+                 True, False),
             ]
+            no_review = failed_review(
+                "checks-only", policy={"review_rounds": 0}, reviewer=None, round_summaries=[],
+                review={"no_review": True, "verdict": "FAIL", "returncode": 0, "done_when": False})
+            no_review_file = runs / no_review / "run.json"
+            no_review_data = json.loads(no_review_file.read_text())
+            no_review_data.pop("tree_stopped", None)
+            no_review_file.write_text(json.dumps(no_review_data))
             home.write(".agentkit/config.toml", "workers = [\n")
 
             for run_id, plain, has_saved in cases:
@@ -171,6 +180,11 @@ class OneRun(unittest.TestCase):
             ordinary = home.ak("run", "status")
             self.assertEqual((ordinary.code, ordinary.out), (2, ""))
             self.assertIn("config.toml", ordinary.err)
+
+            skipped = home.ak("run", "status", no_review)
+            self.assertEqual((skipped.code, skipped.out), (2, ""))
+            self.assertIn("config.toml", skipped.err)
+            self.assertNotIn("tree_stopped", json.loads(no_review_file.read_text()))
 
             home.write(".agentkit/config.toml", valid_config)
             listed = home.ak("run", "status")

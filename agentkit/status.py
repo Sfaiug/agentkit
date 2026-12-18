@@ -540,8 +540,11 @@ def _completed_failed_review(state):
         return False
     if not run_record.finite_number(state.get("finished_at")):
         return False
-    err = " ".join((state.get("error") or "").split()).lower()
-    return "killed" not in err and "memory cap" not in err
+    review = state.get("review")
+    if run_record.no_review(state) or (isinstance(review, dict) and review.get("no_review")):
+        return False
+    err = " ".join((state.get("error") or "").split())
+    return not err.startswith("killed: memory cap")
 
 
 def _host_header():
