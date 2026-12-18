@@ -1264,7 +1264,8 @@ class _GateHold:
 
 
 def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
-                        job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=(), check=False):
+                        job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=(), check=False,
+                        landing_since=None):
     """Running suites plus how many more the live headroom fits; at least one.
 
     The runs slice's idle cores over one suite's 0.7, and free memory over 0.4 GB,
@@ -1291,7 +1292,8 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
         running = len(others)
     if readings is None:
         readings = _run_readings(check=unit or check)
-    more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check)
+    more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check,
+                 landing_since=landing_since)
     return 1 if more is None else max(1, running + more)
 
 
@@ -1370,7 +1372,86 @@ def _shared_memory(readings):
     return room, whole
 
 
-def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None):
+def _first_waiting_queued_at(now):
+    """`queued_at` of the fresh `first_in_line` run when `.slots.queue` and its regular
+    `run.json` consistently mark a waiting top-level run; None otherwise."""
+    def stamp(path, parent=False):
+        try:
+            pst = os.lstat(path.parent) if parent else None
+            st = os.lstat(path) if pst is None or stat.S_ISDIR(pst.st_mode) else None
+            return (((pst.st_dev, pst.st_ino) if pst else None, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+                    if st is not None and stat.S_ISREG(st.st_mode) else None)
+        except OSError:
+            return None
+    def read_dict(path, parent=False):
+        try:
+            before = stamp(path, parent)
+            raw = None if before is None else config.read_regular(path)
+            data = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict) if raw is not None and stamp(path, parent) == before else None
+            return (before, raw, data) if isinstance(data, dict) else None
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+            return None
+    if (qsnap := read_dict(qpath := config.RUNS / ".slots.queue")) is None:
+        return None
+    try:
+        name_max = max(0, os.pathconf(config.RUNS, "PC_NAME_MAX")) or 255
+    except (OSError, ValueError, AttributeError):
+        name_max = 255
+    def safe(s):
+        try:
+            return (isinstance(s, str) and bool(s) and not s.startswith(".") and not any(c in s for c in "/\\\0")
+                    and len(s.encode()) <= name_max and len(os.fsencode(s)) <= name_max
+                    and stat.S_ISDIR(os.lstat(config.RUNS / s).st_mode))
+        except FileNotFoundError:
+            return True
+        except (OSError, UnicodeEncodeError, ValueError):
+            return False
+    at, since, queue, running = (qsnap[2].get(k) for k in ("at", "since", "queue", "running"))
+    if (not (run_record.finite_number(at) and run_record.finite_number(since) and 0 < since <= at <= now
+             and type(running) is int and running >= 0 and isinstance(queue, list) and queue
+             and all(safe(item) for item in queue) and len(set(queue)) == len(queue))
+            or now - at >= (stale := waiter.stale_after(len(queue) - 1, SLOT_POLL) + 3 * SLOT_POLL)):
+        return None
+    if (rsnap := read_dict(rpath := config.RUNS / queue[0] / "run.json", True)) is None:
+        return None
+    depth, queued_at, has_pid, pid, ident = (state := rsnap[2]).get("run_depth", 0), state.get("queued_at"), "pid" in state, state.get("pid"), state.get("process_identity")
+    if (state.get("run_id") != queue[0] or (depth is not None and (type(depth) is not int or depth != 0))
+            or state.get("state") != "queued" or state.get("slot_waiting") is not True
+            or not (run_record.finite_number(queued_at) and 0 < queued_at <= at)
+            or (not has_pid and ident is not None)
+            or (has_pid and (type(pid) is not int or not 0 < pid < 2**31))
+            or (ident is not None and not (isinstance(ident, dict) and isinstance(ident.get("boot"), str)
+                and ident["boot"] and type(ident.get("ticks")) is int and ident["ticks"] >= 0))):
+        return None
+    # Re-confirm `.slots.queue` and the head receipt, then live owner, stamps and freshness.
+    return (float(queued_at) if read_dict(qpath) == qsnap and read_dict(rpath, True) == rsnap
+            and (ident is None or (isinstance(cur := host.process_identity(pid), dict)
+                 and cur.get("boot") == ident["boot"] and cur.get("ticks") == ident["ticks"]))
+            and stamp(qpath) == qsnap[0] and stamp(rpath, True) == rsnap[0]
+            and run_record.finite_number(now2 := time.time()) and at <= now2 and now2 - at < stale else None)
+
+
+def _shared_cpu_free(readings, effective, landing_since):
+    """Additional measured CPU headroom for high-priority landing-line checks while lower-weight
+    runs stall and a fresh waiter holds first place, or None to keep existing admission."""
+    nonneg = ("kept_cpu", "slice_cpu_used", "building_cpu_used", "seats_cpu_used", "outside_cpu_used")
+    v = {k: readings.get(k) for k in (*nonneg, "building_cpu_waited", "slice_cpu_quota")}
+    pos = (landing_since, effective, host._reading(readings, "cpus", "nproc"), v["building_cpu_waited"],
+           *((v["slice_cpu_quota"],) if v["slice_cpu_quota"] is not None else ()))
+    if (not (all(run_record.finite_number(x) and x > 0 for x in pos)
+             and all(run_record.finite_number(v[k]) and v[k] >= 0 for k in nonneg))
+            or landing_since > (now := time.time()) or (queued_at := _first_waiting_queued_at(now)) is None):
+        return None
+    check_age, run_age = now - landing_since, now - queued_at
+    share = check_age / (check_age + run_age) if check_age + run_age > 0 else 0.5
+    check_base = min(0.70, max(0.20, 0.90 * share)) * effective
+    # Lend any unused part of the lower-weight share and subtract actual check use once.
+    return (check_base + max(0.0, 0.90 * effective - check_base
+            - (v["building_cpu_used"] + v["building_cpu_waited"] + v["seats_cpu_used"])) - v["kept_cpu"])
+
+
+def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
+          landing_since=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers."""
     if _memory_pressure_reason(readings)[0]:
@@ -1385,6 +1466,8 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
         if outside is not None and cpus is not None:
             cpu_quota = min(cpu_quota, cpus - outside)
         cpu_free = cpu_quota - used if used is not None else float(cpu_quota)
+        if landing_since is not None and (shared := _shared_cpu_free(readings, cpu_quota, landing_since)) is not None:
+            cpu_free = min(cpu_free, shared)
         cpu_whole = cpu_quota
     else:
         load = host._reading(readings, "load", "load1", "load_1m")
@@ -1461,6 +1544,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     # the line's checker marks no member's record: a check with only a context is the line's own
     line = is_landing and not run_dir
     landing_since = _first_landing_wait(run_dir) if run_dir else record.get("since")
+    if line and not (run_record.finite_number(landing_since) and landing_since > 0):
+        landing_since = None
     self_id = run_dir.name if run_dir else record.get("run_id")
     if not repo or os.environ.get("AK_MAX_RUNS") == "0":
         return None
@@ -1515,7 +1600,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             others.append(_held_cost(fh.name))
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
-                        readings, held - idle, *cost, unit=pieces, others=others, check=True)
+                        readings, held - idle, *cost, unit=pieces, others=others, check=True,
+                        **({"landing_since": landing_since} if line and landing_since is not None else {}))
                     while len(slots) < new_limit:
                         slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
                     candidates = []
