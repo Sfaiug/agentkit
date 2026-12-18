@@ -323,6 +323,12 @@ sys.exit(1)
         self.assertTrue((directory / "result.md").read_text().rstrip().endswith(wanted),
                         (directory / "result.md").read_text()[-400:])
         self.assertIn(wanted, self.status(directory.name))
+        # the mark a failed resume leaves offers no bare resume, which the budget refuses
+        record.save_state(directory, {**record.read_state(directory), "recovery_pending": True})
+        for view in ((), ("--plain",)):
+            shown = self.status(directory.name, *view)
+            self.assertIn(wanted, shown)
+            self.assertNotIn(f"ak run resume {directory.name} offers recovery", shown)
         merged = config.RUNS / "20260101-1000-merged"
         merged.mkdir()
         record.save_state(merged, {**state, "run_id": merged.name, "state": "pass", "verdict": "PASS",
@@ -560,6 +566,7 @@ sys.exit(1)
         self.assertEqual(len(self.calls()), spent)
         self.assertEqual(record.read_state(directory)["state"], "fail")
         self.assertNotIn("continue: ak run resume", (directory / "result.md").read_text())
+        self.assertNotIn(f"ak run resume {directory.name}", self.status(directory.name, "--plain"))
 
     # --- a review finished on a resume buys no extra round ------------------
 
