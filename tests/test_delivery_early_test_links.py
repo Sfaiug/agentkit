@@ -127,6 +127,10 @@ class EarlyTestLinks(LiveRuns):
         unspelled = str(self.root / "acme\udcff")
         self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
         self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
+        # An origin names the delivery lock, never the project whose history is read.
+        self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
+        self.assertEqual(self.chosen(times, repo=str(projects["escaped"])),
+                         (LINE, ["other.py", "escaped_recent.py", "escaped_older.py"]))
 
     def test_escaped_checkout_without_origin_shares_utf8_lock_for_target_reds(self):
         self.edit(self.wt, "other.py", 1, "edited test", commit=True)
