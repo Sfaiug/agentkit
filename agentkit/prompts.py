@@ -128,7 +128,7 @@ def _reviewed_head(state):
     shas = {key: commit_sha(val) for key, val in raw.items()}
     if any(raw[key] is not None and not shas[key] for key in raw):
         return None
-    if shas["reviewed_head_sha"]:
+    if "reviewed_head_sha" in review:
         return shas["reviewed_head_sha"]
     head, passed, rebased = shas["head_sha"], shas["passed_head_sha"], shas["rebased_from"]
     if rebased:

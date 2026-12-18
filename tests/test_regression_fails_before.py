@@ -810,6 +810,28 @@ class RegressionFailsBefore(unittest.TestCase):
                 handback.write_result(self.directory, {**state2, "worktree": str(self.wt)}, cmd)
                 self.assertIn(line, (self.directory / "result.md").read_text().splitlines())
 
+                # A later checkout move rejected after verification must not credit that checkout.
+                run.git(self.wt, "reset", "--hard", "-q", head1)
+                lp3 = self.loop(cmd, state=state1)
+                lp3.rnd = 2
+                lp3.round_dir.mkdir(exist_ok=True)
+                ok3, log3 = run.verify_work(lp3)
+                self.assertTrue(ok3, log3)
+                (self.wt / "tests/check.py").write_text(
+                    "from broken import first\nassert first([]) is None and first([9]) == 9\n")
+                self.commit("Move after verification")
+                with patch.object(run.turns, "call_retrying", side_effect=submitting(
+                        (0, "VERDICT: PASS", None, False))):
+                    self.assertEqual(roundloop.review(lp3, "", ok3, log3, record=False), "FAIL")
+                moved_state = record.read_state(self.directory)
+                self.assertIsNone(moved_state["review"]["reviewed_head_sha"])
+                moved_line = prompts.base_proof_line(moved_state)
+                self.assertIn(head1[:12], moved_line)
+                self.assertIn(self.base[:12], moved_line)
+                self.assertNotIn("passes with this change", moved_line)
+                handback.write_result(self.directory, {**moved_state, "worktree": str(self.wt)}, cmd)
+                self.assertIn(moved_line, (self.directory / "result.md").read_text().splitlines())
+
     def test_rebased_delivery_matches_passed_head_and_keeps_earlier_credit_distinct(self):
         proven = "base proof: a check fails on the old code and passes with this change"
         check = "python3 -B -c \"from broken import first; assert first([]) is None\""
