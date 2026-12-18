@@ -190,7 +190,8 @@ class MemoryGate(unittest.TestCase):
             def fake_sleep(delay):
                 (cgroup / "cpu.stat").write_text("usage_usec 1000000\n")
             with patch.object(run.time, "sleep", side_effect=fake_sleep), \
-                    patch.object(run.time, "monotonic", side_effect=[100.0, 101.0]):
+                    patch.object(run.time, "monotonic_ns",
+                                 side_effect=[100_000_000_000, 101_000_000_000]):
                 self.assertAlmostEqual(host._cpu_rates([cgroup], delay=0.1)[cgroup], 1.0)
 
 

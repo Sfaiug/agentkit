@@ -773,17 +773,18 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     """
     first_rates = {cgroup: read for cgroup in cgroups
                    if (read := _usec_read(cgroup, identities=identities))[0] is not None}
-    rates_start = time.monotonic() if first_rates else None
+    # Subtract integer nanoseconds before converting to seconds so long uptimes keep subsecond precision.
+    rates_start = time.monotonic_ns() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
-    stalls_start = time.monotonic() if first_stalls else None
+    stalls_start = time.monotonic_ns() if first_stalls else None
     if not first_rates and not first_stalls:
         return _Rates(), None
     time.sleep(delay)
     second_rates = {cgroup: _usec_read(cgroup, identities=identities) for cgroup in first_rates}
-    rates_elapsed = time.monotonic() - rates_start if first_rates else 0
+    rates_elapsed = (time.monotonic_ns() - rates_start) / 1_000_000_000 if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
-    stalls_elapsed = time.monotonic() - stalls_start if first_stalls else 0
+    stalls_elapsed = (time.monotonic_ns() - stalls_start) / 1_000_000_000 if first_stalls else 0
     rates = _Rates()
     if rates_elapsed > 0 and math.isfinite(rates_elapsed):
         for cgroup, (value, _) in first_rates.items():

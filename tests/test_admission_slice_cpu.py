@@ -234,7 +234,8 @@ class AdmissionSliceCpu(unittest.TestCase):
                     patch.object(host, "PROC", self.root / "no-proc"), \
                     patch.object(host.time, "sleep",
                                  side_effect=lambda _: sample(later, gone if second else None)), \
-                    patch.object(host.time, "monotonic", side_effect=[100.0, 101.0]):
+                    patch.object(host.time, "monotonic_ns",
+                                 side_effect=[100_000_000_000, 101_000_000_000]):
                 readings = host.host_readings(cgroup_file=self.root / "no-cgroup",
                                               cgroup_root=root, slice_dir=parent, cpu_dir=runs)
             return readings["building_cpu_used"], readings["building_cpu_waited"]

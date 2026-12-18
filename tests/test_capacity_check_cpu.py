@@ -219,7 +219,8 @@ class CheckCpuCeiling(unittest.TestCase):
                         self.write(path, "cpu.stat", f"usage_usec {prev + round(3.8 * delay * 1_000_000)}\n")
                     clock[0] += delay
                 with patch.object(host.time, "sleep", side_effect=advance), \
-                        patch.object(host.time, "monotonic", side_effect=lambda: clock[0]):
+                        patch.object(host.time, "monotonic_ns",
+                                     side_effect=lambda: round(clock[0] * 1_000_000_000)):
                     self.assertEqual(ask(), 0)
                 self.assertAlmostEqual(clock[0], 0.1)
 

@@ -72,10 +72,10 @@ class FiniteCpuCounter(unittest.TestCase):
         return proc, cg, parent, runs, run_ok, run_bad, membership
 
     def _sample_host(self, proc, cg, parent, runs, membership, advance, *,
-                     pressure_window=None, ticks=(100.0, 101.0)):
+                     pressure_window=None, ticks=(100_000_000_000, 101_000_000_000)):
         with patch.object(host, "PROC", proc), patch.object(host, "cpu_count", return_value=8), \
                 patch.object(host.time, "sleep", side_effect=advance), \
-                patch.object(host.time, "monotonic", side_effect=list(ticks)):
+                patch.object(host.time, "monotonic_ns", side_effect=list(ticks)):
             return host.host_readings(
                 cgroup_file=membership, cgroup_root=cg, slice_dir=parent, cpu_dir=runs,
                 pressure_window=pressure_window)
@@ -96,7 +96,8 @@ class FiniteCpuCounter(unittest.TestCase):
 
                 readings = self._sample_host(
                     proc, cg, parent, runs, membership, advance,
-                    pressure_window=0.1, ticks=(100.0, 100.0, 101.0, 101.0))
+                    pressure_window=0.1,
+                    ticks=(100_000_000_000, 100_000_000_000, 101_000_000_000, 101_000_000_000))
                 self.assertEqual((readings["building_cpu_used"], readings["building_cpu_waited"],
                                   readings["slice_cpu_used"], readings["outside_cpu_used"],
                                   readings["free_mb"], readings["cpu_pressure"]),
@@ -111,7 +112,8 @@ class FiniteCpuCounter(unittest.TestCase):
                         patch.object(orch, "slice_cgroup", return_value=parent), \
                         patch.object(orch, "run_slice_cgroup", return_value=runs), \
                         patch.object(host.time, "sleep", side_effect=advance), \
-                        patch.object(host.time, "monotonic", side_effect=[100.0, 101.0]), \
+                        patch.object(host.time, "monotonic_ns",
+                                     side_effect=[100_000_000_000, 101_000_000_000]), \
                         patch.object(gate.time, "time", return_value=1_800_000_000.0):
                     self.assertTrue(gate.claim_slot(state, 1), state)
                 self.assertEqual((state["state"], "slot_wait_kind" in state), ("running", False))
@@ -173,7 +175,8 @@ class FiniteCpuCounter(unittest.TestCase):
             write_pressure(peer_bad, some=BIG)
 
         with patch.object(host.time, "sleep", side_effect=step), \
-                patch.object(host.time, "monotonic", side_effect=[10.0, 10.0, 11.0, 11.0]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 10_000_000_000, 11_000_000_000, 11_000_000_000]):
             rates, stalled = host._sample_cpu(
                 [exact, legacy, bad_start, bad_end, bad_full / "cpu.pressure"],
                 [peer_ok, peer_bad], delay=0.1)
@@ -184,7 +187,7 @@ class FiniteCpuCounter(unittest.TestCase):
         # reset across extreme values still reads as 0.0 (unsteady) and keeps a peer CPU hold.
         write_stat(exact, 0)
         with patch.object(host.time, "sleep", side_effect=lambda _: write_stat(exact, 10 ** 15)), \
-                patch.object(host.time, "monotonic", side_effect=[0.0, 1e-320]):
+                patch.object(host.time, "monotonic_ns", side_effect=[0.0, 1e-311]):
             rates = host._cpu_rates([exact], delay=0.1)
         self.assertEqual((rates, rates.steady), ({}, set()))
         for before, after in ((("1e308", 0), ("-1e308", 0)), ((0, "1e308"), (0, "-1e308"))):
