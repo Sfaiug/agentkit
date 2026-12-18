@@ -622,6 +622,7 @@ class Rule(unittest.TestCase):
         check_url = self._loopback_script([
             b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}',
             b'HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+            b'NOT-HTTP\r\n\r\n',
         ])
         # 1. Loading commands plus disabled/invalid-URL notify paths never loads the HTTP client,
         #    and the first real post + errors/timeouts work in that same fresh interpreter.
@@ -676,15 +677,28 @@ for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
 """)
         # 2. A fresh interpreter's first HTTP call can be notify.check(), including errors/timeouts.
         self._fresh_python(f"""
-import os, urllib.error
+from contextlib import redirect_stderr
+import io, os, urllib.error
 from agentkit import notify
 HEAVY = ("urllib.request", "http.client", "ssl")
 must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {check_url!r}
 must(notify.check() == 0)
 must(notify.check() == 1)
+err = io.StringIO()
+with redirect_stderr(err):
+    must(notify.check() == 1)
+must(err.getvalue().splitlines() == ["notify: fail (no response: BadStatusLine)"], err.getvalue())
+os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "http://127.0.0.1:1/api/webhooks/7/acme-secret token"
+err = io.StringIO()
+with redirect_stderr(err):
+    must(notify.check() == 1)
+must("acme-secret" not in err.getvalue(), err.getvalue())
+must(err.getvalue().splitlines() == ["notify: fail (no response: InvalidURL)"], err.getvalue())
+os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {check_url!r}
+from http.client import IncompleteRead
 from unittest.mock import patch
-for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
+for exc in (TimeoutError("slow"), urllib.error.URLError("down"), IncompleteRead(b"x", 10)):
     with patch("urllib.request.urlopen", side_effect=exc):
         must(notify.check() == 1)
 """)

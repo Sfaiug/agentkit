@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -244,6 +245,42 @@ class V5AE(unittest.TestCase):
         self.assertIn("tabs       2 open (cap 12; a tab idle 60 min is closed by ak watch)",
                       body)
 
+    def test_v5ae_status_reports_malformed_http_reply_as_unreachable(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        srv.settimeout(5)
+        port = srv.getsockname()[1]
+
+        def serve():
+            try:
+                for _ in range(2):
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.settimeout(5)
+                        conn.recv(4096)
+                        conn.sendall(b"NOT-HTTP\r\n\r\n")
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(srv.close)
+        url = f"http://127.0.0.1:{port}"
+        installed = dict.fromkeys(browser.UNITS, "active (running)")
+        with patch.object(browser, "CDP", url), \
+                patch.object(browser, "desktop_tools", return_value=(None, None)), \
+                patch.object(browser, "novnc_url", return_value=None):
+            for states, expected in ((None, 0), (installed, 1)):
+                out = io.StringIO()
+                with patch.object(browser, "unit_states", return_value=states), \
+                        patch.object(browser, "mcp_active", return_value=True), \
+                        redirect_stdout(out):
+                    self.assertEqual(browser.status([]), expected)
+                self.assertIn(f"cdp        {url} unreachable (BadStatusLine)",
+                              out.getvalue().splitlines())
+
 
     def test_v5ae_tick_calls_tidy_once_skips_dry_run_and_stays_offline(self):
         # The tick must stay offline here: it runs only its tidy, and no command or tmux
@@ -308,8 +345,10 @@ try:
     raise RuntimeError("expected 404")
 except urllib.error.HTTPError as exc:
     must(exc.code == 404)
+from http.client import BadStatusLine, IncompleteRead
 from unittest.mock import patch
-for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
+for exc in (TimeoutError("slow"), urllib.error.URLError("down"),
+            BadStatusLine("NOT-HTTP"), IncompleteRead(b"x", 10)):
     with patch("urllib.request.urlopen", side_effect=exc):
         for call in (lambda: browser.cdp("/json/version"), lambda: browser.close_tab("B")):
             try:
