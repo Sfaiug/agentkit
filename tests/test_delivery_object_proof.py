@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_delivery_local_objects import git
-from agentkit import gitcall, local_objects
+from agentkit import gitcall, local_objects, verification_history
 
 
 def write_loose(repo, kind, body, force=None):
@@ -147,6 +147,41 @@ class ObjectProof(Sandbox):
             with self.subTest(cond=cond, out=out, err=err, rc=rc), self.shim(
                     py_shim(cond, f"    sys.stdout.write({out!r}); sys.stderr.write({err!r}); raise SystemExit({rc})")):
                 self.assertEqual(prove(repo, tip, {side: {blob}}), set())
+
+    def test_window_is_the_first_parent_line_git_reports_up_to_the_exact_tip(self):
+        fx, repo, tip = self.fx, self.fx["repo"], self.fx["tip"]
+        line = [(fx[k], git(repo, "rev-parse", f"{fx[k]}^{{tree}}")) for k in ("main1", "merged", "tip")]
+        w = lambda since, to, limit=3, at=repo: verification_history.window(at, fx.get(since, since), fx.get(to, to), limit)
+        self.assertEqual([w("base", "tip"), w("main1", "tip", 2), w("merged", "tip", 1), w("tip", "tip", 1)], [line, line[1:], line[2:], []])
+        for since, to, limit in (("side", "tip", 9), ("other", "tip", 9), ("tip", "merged", 9), ("base", "tip", 2), ("base", "tip", 0),
+                                 ("tip", "tip", 0), ("merged", "tip", True), ("merged", "tip", 1.0), ("base", "tip", "3"), ("base", "tip", -1),
+                                 ("tip", "tag", 1), ("tag", "tip", 9), ("tree", "tree", 1), ("tip", tip.upper(), 1), (tip.upper(), "tip", 1),
+                                 ("tip", tip[:-1], 1), ("0" * 40, "tip", 9), ("f" * 40, "f" * 40, 1), ("f" * 64, "f" * 64, 1), (None, "tip", 1)):
+            with self.subTest(since=since, to=to, limit=limit):
+                self.assertIsNone(w(since, to, limit))
+        with patch.object(verification_history, "CEILING", 2):
+            self.assertEqual([w("base", "tip", 10**9), w("main1", "tip", 10**9)], [None, line[1:]])
+        if other := self.build_repo("repo-sha256", "sha256"):
+            self.assertEqual([c for c, _ in w(other["base"], other["tip"], at=other["repo"])], [other[k] for k in ("main1", "merged", "tip")])
+            self.assertIsNone(w("base", "tip", at=other["repo"]))
+        real, out = shutil.which("git"), "".join(f"{c} {t}\n" for c, t in reversed(line))
+        shim = lambda code: self.shim(f"#!{sys.executable}\nimport os, sys, time\nif 'log' in sys.argv:\n    {code}\n"
+                                      f"os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n")
+        for stdout, err, rc, want in ((out, "", 0, line[1:]), (out, "warning: x\n", 0, None), (out, "", 1, None),
+                                      (out + out, "", 0, None), (out.replace(" ", "  ", 1), "", 0, None)):
+            with self.subTest(stdout=stdout, err=err, rc=rc), shim(f"print(end={stdout!r}); print(end={err!r}, file=sys.stderr); sys.exit({rc})"):
+                self.assertEqual(w("main1", "tip", 2), want)
+        with shim("time.sleep(60)"), patch.object(gitcall, "local_cap", return_value=1), self.assertRaises(gitcall.Stopped):
+            w("main1", "tip", 2)
+        # Neither the checkout's commit-graph, replace refs, grafts nor its place on disk decide the history.
+        git(repo, "commit-graph", "write", "--reachable")
+        git(repo, "replace", "--graft", tip, fx["base"], env=gitcall.STAMP)
+        (repo / ".git/info/grafts").write_text(f"{fx['merged']} {fx['side']}\n")
+        moved = repo.rename(self.root / "moved")
+        with patch.dict(os.environ, GIT_GRAFT_FILE=str(moved / ".git/info/grafts")):
+            self.assertEqual([w("base", "tip", at=moved), w("base", "tip")], [line, None])
+        (moved / ".git/objects" / fx["main1"][:2] / fx["main1"][2:]).unlink()
+        self.assertIsNone(w("base", "tip", at=moved))
 
 
 if __name__ == "__main__":
