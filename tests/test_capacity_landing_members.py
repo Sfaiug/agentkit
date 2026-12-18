@@ -232,6 +232,34 @@ class LandingMembers(Selection):
                     self.assertEqual(opened, [])
             menu._RUN_RECORDS.close()
 
+    def test_menu_own_scan_caches_non_object_replacement_and_evicts_missing_uncensused_receipts(self):
+        for incremental in (False, True):
+            with self.subTest(rest_may_lag=incremental), patch.object(menu, "_RUN_RECORDS", None):
+                (config.STATE / menu.RUN_RECORDS).unlink(missing_ok=True)
+                parsed._KEPT.clear()
+                for entry in list(config.RUNS.iterdir()):
+                    shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+                for name in ("nonobject", "missing"):
+                    (config.RUNS / name).mkdir()
+                try:
+                    self.assertEqual(menu.run_records(rest_may_lag=incremental), [])
+                    _, broken = self.receipt("nonobject", state="running")
+                    _, missing = self.receipt("missing", state="running")
+                    self.assertEqual(len(record.runs()), 2)
+
+                    self.receipt("nonobject", raw="[]")
+                    missing.unlink()
+
+                    self.assertEqual(menu.run_records(rest_may_lag=incremental), [])
+                    with patch.object(record, "_parsed", wraps=record._parsed) as parsed_calls:
+                        self.assertEqual(menu.run_records(rest_may_lag=incremental), [])
+                        self.assertEqual(menu.run_records(rest_may_lag=incremental), [])
+                    self.assertEqual(parsed_calls.call_count, 0)
+                    self.assertIsNone(parsed.kept(missing, record._state))
+                finally:
+                    if menu._RUN_RECORDS is not None:
+                        menu._RUN_RECORDS.close()
+
     def test_a_busy_lander_skips_the_scan_and_the_next_start_retries(self):
         self.receipt("ready", state="waiting", waiting_on=self.wait(1))
         with self.lock.open("a") as lock, self.on_stat() as checked, parses() as opened:
