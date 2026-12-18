@@ -336,12 +336,12 @@ class FlakyRerun(unittest.TestCase):
         q, goes, both = shlex.quote, self.root / "goes.txt", ["live", "gone"]
         first, ran = 'echo live >"$AK_RAN"; echo gone >"$AK_NOT_THERE"', 'cp "$AK_ONLY" "$AK_RAN"'
         failing = f'{ran}; echo gone >"$AK_FAILED"; exit 1'
-        vanished = 'printf "live\\ngone\\n" >"$AK_NOT_THERE"; exit 1'
+        vanished = 'echo gone >>"$AK_RAN"; echo live >"$AK_NOT_THERE"; exit 1'
 
         def removed(replay="", clean=""):
             # `gone` handed is not there, its go red; `clean` runs on a go not handed it
             return ('grep -vx gone "$AK_ONLY" >"$AK_RAN"\nif grep -qx gone "$AK_ONLY"; then '
-                    f'{replay}echo gone >"$AK_NOT_THERE"; exit 1; fi\n{clean}')
+                    f'{replay}echo gone >>"$AK_NOT_THERE"; exit 1; fi\n{clean}')
 
         def run(early, then, cut, heavy=False):
             goes.write_text("")
@@ -366,12 +366,17 @@ class FlakyRerun(unittest.TestCase):
                      [1], []),
                     (first, removed('echo live::case | tee -a "$AK_RAN" >"$AK_FAILED"; '), False,
                      [1], []),
+                    (first, removed('echo gone::case | tee "$AK_NOT_THERE" >"$AK_FAILED"; '),
+                     True, [1, 0], [["live"]]),
                     ("", 'cp "$AK_ONLY" "$AK_NOT_THERE"; exit 1', None, [1], []),
+                    ("", 'cp "$AK_ONLY" "$AK_NOT_THERE"; echo live::case | tee -a "$AK_NOT_THERE" '
+                         '>"$AK_FAILED"; exit 1', None, [1], []),
                     ("", 'cp "$AK_ONLY" "$AK_NOT_THERE"; echo cleanup | tee "$AK_RAN" '
                          '>"$AK_FAILED"; exit 1', False, [1], []),
                     (first, vanished, False, [1], []),
                     ('echo live::case >"$AK_RAN"', vanished, False, [1], []),
-                    ("", f'echo live >"$AK_RAN"; {vanished}', False, [1], []),
+                    ("", 'echo live >"$AK_RAN"; printf "live\\ngone\\n" >"$AK_NOT_THERE"; exit 1',
+                     False, [1], []),
                     ("", f'echo live::case >"$AK_RAN"; {vanished}', False, [1], []),
                     ('echo live::case >"$AK_RAN"',
                      removed(clean='echo live::case >"$AK_NOT_THERE"'), False, [1, 0], [["live"]]),

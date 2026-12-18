@@ -3450,9 +3450,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     continue
                 if replayed is not None:
                     replayed += seen
-                    if held and set(failures) <= set(held):
-                        # the first go to tell what its tree lacks, naming no other failure: the
-                        # rest goes once more, and never again, as each of those ran here
+                    if held and set(failures) <= set(missing):
+                        # the first go to tell what its tree lacks, naming failed only what is not
+                        # there: the rest goes once more, and never again, as each of those ran here
                         handed = [test for test in only if test not in held]
                         how += f", lacking {' '.join(held)}"
                         if handed:
