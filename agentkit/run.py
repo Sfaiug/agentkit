@@ -1936,10 +1936,34 @@ def _resume_child_dir(argv):
                        and not receipt.is_symlink() and receipt.is_file()) else None
 
 
+class _UnreadableResume(config.Error):
+    """Initial locked reread refused a gone or damaged receipt: no error transition or cleanup."""
+
+
+def _readable_last_round(state, *, allow_bad_row=False):
+    """Whether the final saved review row, if any, can be checked by `rescope`."""
+    summaries = state.get("round_summaries")
+    if summaries is None or summaries == []:
+        return True
+    if not isinstance(summaries, list) or not isinstance(last := summaries[-1], dict):
+        return allow_bad_row
+    return "rescope" in last or "finding_count" not in last or run_record.finite_number(last["finding_count"])
+
+
+def _readable_resume_state(state, *, allow_bad_row=False):
+    """Whether the fields read right after `resume_run`'s initial recovery lock are usable."""
+    if not isinstance(state, dict) or not run_record.text(state, "state"):
+        return False
+    if (identity := state.get("process_identity")) is not None and not isinstance(identity, dict):
+        return False
+    return _readable_last_round(state, allow_bad_row=allow_bad_row)
+
+
 def _valid_resume_receipt(state):
     """Whether handoff state and receipt fields read by error handling and reporting are valid."""
     ok = lambda ks, t: all((v := state.get(k)) is None or isinstance(v, t) for k in ks)
-    if (((lp := state.get("launch_pending")) is not None and lp is not False)
+    if (not _readable_resume_state(state)
+            or ((lp := state.get("launch_pending")) is not None and lp is not False)
             or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check", "done_when_failure"), dict)
             or not ok(("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "findings_file",
                        "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
@@ -2001,6 +2025,8 @@ def cmd_resume(argv):
         return 2
     try:
         return resume_run(argv)
+    except _UnreadableResume as exc:
+        raise config.Error(str(exc)) from None
     except Exception as exc:
         if starved(exc):
             end_starved(exc, say)   # what its launch wrote stands, a loop that died
@@ -2053,7 +2079,7 @@ def resume_run(argv):
         raise config.Error("usage: ak run resume <runid> [--rounds N] [--bg]")
     run_id, n_rounds = parsed
     config.ensure_dirs()
-    run_dir = config.RUNS / run_id
+    run_dir, gone = config.RUNS / run_id, f"no resumable run: {run_id} (looked in {config.RUNS})"
     state = run_record.read_state(run_dir) if (run_dir / "run.json").exists() else None
     # whatever its --rounds and before anything the host may lack, its worktree cleaned or not:
     # the task is what changes; asked again below of what a loop ending meanwhile left
@@ -2063,7 +2089,8 @@ def resume_run(argv):
     if refusal:
         raise config.Error(refusal)
     if state is None:
-        raise config.Error(f"no resumable run: {run_id} (looked in {config.RUNS})")
+        raise config.Error(gone)
+    rounds_ok = _readable_last_round(state)
     try:
         box.check()
     except config.Error as exc:
@@ -2073,8 +2100,16 @@ def resume_run(argv):
         raise
     # spawn_bg has already handed this queued receipt to this particular child. Ordinary
     # invocations must never adopt another process's launch, even with an inherited variable.
-    with run_record.recovery_lock(run_dir):
-        state = run_record.read_state(run_dir)
+    try:
+        with run_record.recovery_lock(run_dir):
+            state = run_record.read_state(run_dir)
+    except FileNotFoundError:
+        state = None    # collected since the first look
+    # Collected, gone, or damaged in the fields read next; a non-fail receipt whose round row was
+    # already bad before keeps its existing error path.
+    if not _readable_resume_state(
+            state, allow_bad_row=not rounds_ok and isinstance(state, dict) and state.get("state") != "fail"):
+        raise _UnreadableResume(gone)
     # The lander's verdict authorizes the member to take back its own record.
     if landing_line(state) and not any(key in state["waiting_on"] for key in ("land", "fix")):
         raise config.Error(f"{run_id} is in line to land; only the lander moves it")
