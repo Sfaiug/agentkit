@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -19,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.akbin import AK, Home
-from agentkit import config, record
+from agentkit import config, gitcall, record
 
 TASK = "---\nrepo: none\nrounds: 1\n---\n# Acme fix\n\n## Done when\n```bash\ntest -f done\n```\n"
 NOTE = "waiting for a slot · limit full (1 running) · 1 ahead\n"
@@ -124,6 +125,15 @@ class CapacityStdout(unittest.TestCase):
                 finally:
                     os.close(write)
                 self.went_to_work(text, state, work)
+
+    def test_only_output_going_nowhere_escapes(self):
+        # what someone reads keeps its handler: a path it cannot hold fails, never names no file
+        with open(os.devnull, "w", encoding="ascii") as nowhere, \
+                tempfile.TemporaryFile("w", encoding="ascii") as read:
+            for stream in (nowhere, read):
+                gitcall.discarded(stream)
+            nowhere.write(NOTE)
+            self.assertRaises(UnicodeEncodeError, read.write, NOTE)
 
 
 if __name__ == "__main__":

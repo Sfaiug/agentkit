@@ -1472,37 +1472,25 @@ def log_is_stdout(run_dir, stream="stdout"):
 
 
 def run_streams(run_dir):
-    """A run's standard streams never end the run over a character: each keeps the handler it was
-    given, as UTF-8 mode's gives a path's bytes back as they are, and escapes what that handler
-    cannot write -- a terminal may take ASCII alone, and the /dev/null a closed reader left
-    (`say`) is the stream of every ak the run enters again.  Those that are the run's log
-    (`run_dir`, where given) write UTF-8 into the same file, as the log is read back
-    (`gate.wait_for_slot`), whatever the terminal that launched the run handed down.  Set on the
-    streams, not in the environment every tool of the run inherits."""
+    """A run's standard streams that are its log (`run_dir`, where given) write UTF-8 into the
+    same file, as the log is read back (`gate.wait_for_slot`), whatever encoding the terminal that
+    launched the run handed down, and escape what is no text; any other that goes nowhere is
+    `discarded`.  Set on the streams, not in the environment every tool of the run inherits."""
     for name in ("stdout", "stderr"):
-        stream = getattr(sys, name)
-        if stream is None:          # none where it started closed: print() drops what it gets
-            continue
         if run_dir and log_is_stdout(Path(run_dir), name):
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+            getattr(sys, name).reconfigure(encoding="utf-8", errors="backslashreplace")
         else:
-            stream.reconfigure(errors=_or_escaped(stream.errors))
+            discarded(getattr(sys, name))
 
 
-def _or_escaped(errors):
-    """The name of a handler that is `errors` for each character it writes and escapes the rest."""
-    given = codecs.lookup_error(errors)
-
-    def handle(exc):
-        # one character at a time, so a path's byte beside a character the encoding lacks stays
-        # the byte it was
-        one = UnicodeEncodeError(exc.encoding, exc.object, exc.start, exc.start + 1, exc.reason)
-        try:
-            return given(one)
-        except UnicodeEncodeError:
-            return codecs.backslashreplace_errors(one)
-    codecs.register_error(f"{errors}-or-escaped", handle)
-    return f"{errors}-or-escaped"
+def discarded(stream):
+    """`stream`, where it is /dev/null, escapes what its encoding cannot hold: nobody reads it, so
+    nothing printed there may end the run.  A closed reader leaves stdout there (`say`) for every
+    ak the run enters again.  A stream someone reads keeps its encoding and handler, so a reader
+    gets what was printed or a failure, never a path that names no file."""
+    with suppress(AttributeError, OSError, ValueError):     # none, or no descriptor
+        if os.path.samestat(os.fstat(stream.fileno()), os.stat(os.devnull)):
+            stream.reconfigure(errors="backslashreplace")
 
 
 def say(message):
@@ -1515,6 +1503,7 @@ def say(message):
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
         # the run, whose log keeps every line; later prints go nowhere
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        discarded(sys.stdout)
     return line
 
 
