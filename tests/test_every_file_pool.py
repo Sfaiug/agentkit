@@ -435,6 +435,59 @@ class EveryFilePool(unittest.TestCase):
                 self.assertAlmostEqual(readings["cpu_pressure"], stall_pct)
                 self.assertEqual(every_file.pool_limit(readings), want_pool)
 
+    def test_oversized_psi_total_leaves_cpu_pressure_unknown_and_keeps_other_readings(self):
+        proc, group = self.root / "proc-big", self.root / "acme.slice"
+        proc.mkdir()
+        group.mkdir()
+        (proc / "meminfo").write_text("MemTotal: 8192000 kB\nMemAvailable: 4096000 kB\n")
+        membership = proc / "cgroup"
+        membership.write_text("0::/acme.slice\n")
+        (group / "cpu.stat").write_text("usage_usec 0\n")
+        pressure = group / "cpu.pressure"
+        pressure.write_text("some avg10=0.00 total=0\n")
+
+        def advance(_):
+            (group / "cpu.stat").write_text("usage_usec 2000000\n")
+            pressure.write_text("some avg10=0.00 total=1" + "0" * 400 + "\n")
+
+        with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
+                patch.object(host, "PROC", proc), \
+                patch.object(host.time, "sleep", side_effect=advance), \
+                patch.object(host.time, "monotonic", side_effect=[10, 10, 11, 11]):
+            readings = host.host_readings(cgroup_file=membership, cgroup_root=self.root,
+                                          slice_dir=group, pressure_window=0.1)
+        self.assertIsNone(readings["cpu_pressure"])
+        self.assertAlmostEqual(readings["slice_cpu_used"], 2.0)
+        self.assertAlmostEqual(readings["free_mb"], 4000.0)
+
+        # A valid sibling pressure source still answers when another turns oversized.
+        system = proc / "pressure/cpu"
+        self.pressure_file(system, 100000)
+        pressure.write_text("some avg10=0.00 total=0\n")
+
+        def advance_mixed(_):
+            self.pressure_file(system, 150000)
+            pressure.write_text("some avg10=0.00 total=1" + "0" * 400 + "\n")
+
+        with patch.object(host.time, "sleep", side_effect=advance_mixed), \
+                patch.object(host.time, "monotonic", side_effect=[10, 11]):
+            self.assertAlmostEqual(host._cpu_pressure({system, pressure}, 0.1), 5.0)
+
+        # Only unsigned 64-bit PSI totals parse; overflowed or non-finite rates are skipped.
+        pressure.write_text(f"some avg10=0.00 total={2 ** 64 - 1}\n")
+        self.assertEqual(host._pressure_total(pressure), 2 ** 64 - 1)
+        for bad in (-1, 2 ** 64, 10 ** 400):
+            pressure.write_text(f"some avg10=0.00 total={bad}\n")
+            self.assertIsNone(host._pressure_total(pressure))
+        with patch.object(host, "_pressure_total", side_effect=[0, 10 ** 400]), \
+                patch.object(host.time, "sleep"), \
+                patch.object(host.time, "monotonic", side_effect=[10, 11]):
+            self.assertIsNone(host._cpu_pressure({pressure}, 0.1))
+        with patch.object(host, "_pressure_total", side_effect=[0, 10 ** 15]), \
+                patch.object(host.time, "sleep"), \
+                patch.object(host.time, "monotonic", side_effect=[0.0, 1e-320]):
+            self.assertIsNone(host._cpu_pressure({pressure}, 0.1))
+
 
 if __name__ == "__main__":
     unittest.main()
