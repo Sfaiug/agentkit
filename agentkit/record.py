@@ -546,13 +546,13 @@ def unwritten(directory):
     is there.  Raises `BlockingIOError`, never waiting, while a writer holds the directory
     (`_write_lock`), as it does from before it starts its temporary to the replace that makes the
     record.  A temporary left with the directory free stopped before that replace: no record, and
-    not among the names.  One that is no readable file no writer left, and gives None."""
+    not among the names.  One that is no readable file of one name no writer left: None."""
     fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
         names = set(os.listdir(directory))
         temp = _RUN_TEMP in names and os.stat(_RUN_TEMP, dir_fd=directory, follow_symlinks=False)
         if "run.json" in names or temp and not (
-                stat.S_ISREG(temp.st_mode)
+                stat.S_ISREG(temp.st_mode) and temp.st_nlink == 1
                 and os.access(_RUN_TEMP, os.R_OK, dir_fd=directory, follow_symlinks=False)):
             return None
         return names - {_RUN_TEMP}

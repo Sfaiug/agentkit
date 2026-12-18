@@ -338,6 +338,9 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
                 lambda d: (d / "task.md").unlink() or (d / "task.md").symlink_to(
                     "../fixture/run.json"),
                 lambda d: (d / "task.md").chmod(0),
+                lambda d: os.link(d / "task.md", d.with_suffix(".md")),
+                lambda d: os.link(d / "log.txt", d.with_suffix(".txt")),
+                lambda d: os.link(self.run_dir / "run.json", d / "run.tmp"),
                 lambda d: (d / "regression").chmod(0o300),
                 lambda d: (d / "run.tmp").touch(0),
                 lambda d: os.utime(d, (0, time.time() - gc.RUN_DIR_AGE - 1)),
@@ -355,6 +358,9 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         config.RUNS.chmod(0o750)
         self.assertIsNone(self.read(key, good.name))
         config.RUNS.chmod(0o700)
+        (self.root / "linked").symlink_to(self.root)     # a link above the runs folder
+        with patch.object(config, "RUNS", self.root / "linked" / "runs"):
+            self.assertIsNone(self.read(key, good.name))
         with closing(history._connect()) as db:
             db.execute("BEGIN")     # a snapshot older than a history row written since
             self.assertIsNone(care_release.classify(db, key, good.name, time.time()))

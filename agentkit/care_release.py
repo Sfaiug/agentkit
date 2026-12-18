@@ -12,7 +12,7 @@ import re
 import sqlite3
 import stat
 
-from . import config, gc, record
+from . import config, gc, record, retention
 
 # What the launch stages before its child's first record, each by its kind and whether it holds
 # anything: the task, the log nobody wrote to yet and the folder its regression test goes in.
@@ -25,8 +25,9 @@ def classify(db, key, child, now):
 
     For a caller holding `watch.state_lock`, so no launch writes meanwhile, at the wall time
     `now`.  A history `db` inside a transaction may read an older history, so it gives None.  The
-    staging is a folder of the private runs folder, reached through no link, and no older than
-    the collector keeps a run (`gc.RUN_DIR_AGE`).  This only reads.
+    staging is a folder of the private runs folder, reached through no link, each file of it
+    by one name alone, and no older than the collector keeps a run (`gc.RUN_DIR_AGE`).  This only
+    reads.
     """
     if not _named(key, child) or db.in_transaction:
         return None
@@ -36,7 +37,7 @@ def classify(db, key, child, now):
             return None
         with _opened(config.RUNS) as (runs, top), _opened(child, runs) as (directory, found):
             return "unused" if (
-                top.st_uid == os.getuid() and not top.st_mode & 0o077
+                retention.safe(config.RUNS) and not top.st_mode & 0o077
                 and now - gc.RUN_DIR_AGE <= found.st_mtime <= now
                 and record.unwritten(directory) == _STAGED.keys()
                 and all(_staged(directory, name) for name in _STAGED)) else None
@@ -62,7 +63,7 @@ def _staged(directory, name):
     if kind == stat.S_IFDIR:
         with _opened(name, directory) as (inner, _):
             return bool(os.listdir(inner)) == full
-    return (bool(info.st_size) == full
+    return (bool(info.st_size) == full and info.st_nlink == 1
             and os.access(name, os.R_OK, dir_fd=directory, follow_symlinks=False))
 
 
