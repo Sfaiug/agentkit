@@ -121,16 +121,17 @@ class EarlyTestLinks(LiveRuns):
             self.landed(f"{name}-recent", f"{name}_recent.py", at=BEFORE, repo=repo)
             self.landed(f"{name}-older", f"{name}_older.py", repo=repo)
             times.update({f"{name}_recent.py": 1, f"{name}_older.py": 1})
-        for name in ("escaped", "root"):
-            self.assertEqual(self.chosen(times, repo=str(projects[name])),
-                             (LINE, ["other.py", f"{name}_recent.py", f"{name}_older.py"]))
         unspelled = str(self.root / "acme\udcff")
-        self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
-        self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
         # An origin names the delivery lock, never the project whose history is read.
-        self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
-        self.assertEqual(self.chosen(times, repo=str(projects["escaped"])),
-                         (LINE, ["other.py", "escaped_recent.py", "escaped_older.py"]))
+        for origin in (None, "https://example.invalid/acme.git"):
+            if origin:
+                self.git(self.repo, "remote", "add", "origin", origin)
+            with self.subTest(origin=origin):
+                for name in ("escaped", "root"):
+                    self.assertEqual(self.chosen(times, repo=str(projects[name])),
+                                     (LINE, ["other.py", f"{name}_recent.py", f"{name}_older.py"]))
+                self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
+                self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
 
     def test_escaped_checkout_without_origin_shares_utf8_lock_for_target_reds(self):
         self.edit(self.wt, "other.py", 1, "edited test", commit=True)
