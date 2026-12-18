@@ -48,9 +48,10 @@ class PullRequests(unittest.TestCase):
         self.assertEqual(view, {"number": 1, "body": "Fixes the api.\n", "headRefOid": self.sha,
                                 "mergeStateStatus": "CLEAN", "state": "OPEN"})
         self.assertEqual(self.call("pr", "view", url, "--json", "url", "-q", ".url"), url + "\n")
-        self.assertEqual(json.loads(self.call("api", "repos/acme/widgets/pulls/1"))["head"],
-                         {"ref": "fix-api", "sha": self.sha, "repo": {
-                             "full_name": "acme/widgets", "clone_url": str(self.rig.bare)}})
+        head = json.loads(self.call("api", "repos/acme/widgets/pulls/1"))["head"]
+        self.assertEqual((head["ref"], head["sha"], head["repo"]["full_name"], head["repo"]["clone_url"]),
+                         ("fix-api", self.sha, "acme/widgets", str(self.rig.bare)))
+        self.assertTrue(head["repo"]["node_id"].startswith("R_"))
 
     def test_unsupported_pr_api_writes_are_refused_without_changing_state(self):
         self.gh.open_pr(self.rig, "fix-api")
@@ -108,6 +109,27 @@ class PullRequests(unittest.TestCase):
         self.assertEqual(json.loads(self.call("pr", "view", "1", "--json", "state,mergeCommit")),
                          {"state": "MERGED", "mergeCommit": {"oid": self.rig.head()}})
         self.assertIn("is merged", self.call("pr", "merge", url, "--merge", code=1))
+
+    def test_graphql_update_refs_deletes_only_at_the_matching_oid(self):
+        self.gh.open_pr(self.rig, "fix-api")
+        repo_id = json.loads(self.call("api", "repos/acme/widgets/pulls/1"))["head"]["repo"]["node_id"]
+        mutation = ("mutation($repositoryId:ID!,$name:GitRefname!,$beforeOid:GitObjectID!,$afterOid:GitObjectID!){"
+                    "updateRefs(input:{repositoryId:$repositoryId,refUpdates:[{name:$name,beforeOid:$beforeOid,"
+                    "afterOid:$afterOid}]}){clientMutationId}}")
+        ask = lambda q, ref, *extra, code=0: self.call(
+            "api", "graphql", "-f", f"query={q}", "-f", f"repositoryId={repo_id}",
+            "-f", f"name=refs/heads/{ref}", *extra, "-f", f"afterOid={'0' * 40}", code=code)
+        self.assertTrue(json.loads(ask(mutation, "fix-api", "-f", f"beforeOid={'a' * 40}")).get("errors"))
+        ask(mutation.replace(",beforeOid:$beforeOid", ""), "fix-api", "-f", f"beforeOid={self.sha}", code=1)
+        self.assertEqual(self.rig.head("fix-api"), self.sha)
+        self.assertEqual(json.loads(ask(mutation, "fix-api", "-f", f"beforeOid={self.sha}")),
+                         {"data": {"updateRefs": {"clientMutationId": None}}})
+        self.assertEqual(self.rig.branches(), ["main"])
+        self.assertTrue(json.loads(ask(mutation, "fix-api", "-f", f"beforeOid={self.sha}")).get("errors"))
+        self.rig.branch("fix-uncond", {"api.py": "x = 3\n"})
+        uncond = mutation.replace(",$beforeOid:GitObjectID!", "").replace(",beforeOid:$beforeOid", "")
+        self.assertEqual(json.loads(ask(uncond, "fix-uncond")), {"data": {"updateRefs": {"clientMutationId": None}}})
+        self.assertEqual(self.rig.branches(), ["main"])
 
     def test_a_required_check_holds_the_merge_until_it_passes(self):
         url = self.gh.open_pr(self.rig, "fix-api")

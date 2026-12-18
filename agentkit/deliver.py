@@ -37,6 +37,10 @@ CLASSIC_CHECKS_QUERY = (
     "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){"
     "ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks "
     "requiredStatusChecks{context app{databaseId}}}}}}")
+DELETE_HEAD_MUTATION = (
+    "mutation($repositoryId:ID!,$name:GitRefname!,$beforeOid:GitObjectID!,$afterOid:GitObjectID!){"
+    "updateRefs(input:{repositoryId:$repositoryId,"
+    "refUpdates:[{name:$name,beforeOid:$beforeOid,afterOid:$afterOid}]}){clientMutationId}}")
 
 
 def push(lp):
@@ -756,32 +760,78 @@ def merged(lp, url, method, upstream, current=None):
     return True
 
 
+def _delete_target(url, current):
+    try:
+        parts = pr_parts(url) if sendable(url) else None
+        web = urlsplit(url) if parts else None
+        host = web.hostname if web and web.port in (None, 443) else None
+        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p) for p in host.removesuffix(".").split(".")):
+            return None
+        head, base = current["head"], current["base"]
+        head_repo, base_repo = head["repo"], base["repo"]
+        if not all(isinstance(x, dict) for x in (head, base, head_repo, base_repo)):
+            return None
+        repo_id, ref, sha, slug = head_repo["node_id"], head["ref"], head["sha"], f"{parts[1]}/{parts[2]}".lower()
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (not isinstance(repo_id, str) or repo_id != base_repo.get("node_id")
+            or not re.fullmatch(r"[A-Za-z0-9_][\w+/=-]*", repo_id, re.ASCII)
+            or any("full_name" in r and (not isinstance(r["full_name"], str) or r["full_name"].lower() != slug)
+                   for r in (head_repo, base_repo))
+            or not _head_ref(ref) or ref == "HEAD" or ref.startswith("-") or ref == base.get("ref")
+            or not isinstance(sha, str) or not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", sha)):
+        return None
+    # Pin --hostname even for github.com so GH_HOST cannot redirect the destructive mutation.
+    return ("api", "--hostname", "github.com" if host == "github.com." else host), repo_id, ref, sha, head_repo.get("clone_url")
+
+
+def _deleted_ref(rc, out):
+    try:
+        body = json.loads(out) if rc == 0 and isinstance(out, str) else None
+    except ValueError:
+        return False
+    updated = (body["data"].get("updateRefs") if isinstance(body, dict) and "errors" not in body
+               and isinstance(body.get("data"), dict) else None)
+    return (isinstance(updated, dict) and "clientMutationId" in updated
+            and (updated["clientMutationId"] is None or isinstance(updated["clientMutationId"], str)))
+
+
 def delete_head(lp, url, current):
-    """Delete the head branch of the merged PR `current` where `gh pr merge
-    --delete-branch` would: in the PR's own repository, never a fork's.  ak's own call, not
-    that flag: gh exits 1 on a merge that went through whenever its delete fails, and then
-    nothing says the merge call made the merge.  A branch already gone, as GitHub's own
-    delete on merge leaves it, is no failure; a failed delete leaves the branch.
+    """Delete the head branch of the merged PR `current` atomically at its confirmed SHA,
+    in the PR's own repository only, never a fork's and never a branch advanced since merge.
+    ak's own call, not `gh pr merge --delete-branch`: gh exits 1 on a merge that went through
+    whenever its delete fails, and then nothing says the merge call made the merge.  A branch
+    already gone, as GitHub's own delete on merge leaves it, is no failure; a failed or
+    refused delete leaves the branch.
 
     The warning names at most the HTTP status of gh's refusal, never its words, which can
     carry anything a provider says."""
-    try:
-        head = current["head"]
-        api, owner, repo, _ = pr_parts(url)
-        rc, out = gitcall.gh(lp.run_dir, *api, "-X", "DELETE",
-                             f"repos/{owner}/{repo}/git/refs/heads/{quote(head['ref'], safe='')}",
-                             once=True)
-        if rc == 0:
-            return
-        # whether it is gone is git's answer, never the words of GitHub's refusal
-        read, tip, _ = remote_tip(lp.run_dir, head["repo"]["clone_url"], f"refs/heads/{head['ref']}")
-        if read == 0 and not tip:
-            return
-        # gh's terminal `(HTTP 500)`, else a leading `HTTP 500:`; a timeout has neither
-        status = rc is not None and (re.search(r"\(HTTP ([45][0-9][0-9])\)\Z", out)
-                                     or re.match(r"HTTP ([45][0-9][0-9])(?::|\Z)", out))
-    except (OSError, config.Error):     # a stopped gh or git too
-        status = None
+    status = None
+    target = _delete_target(url, current)
+    if target is not None:
+        api, repo_id, ref, sha, clone_url = target
+        try:
+            rc, out = gitcall.gh(
+                lp.run_dir, *api, "graphql",
+                "-f", f"query={DELETE_HEAD_MUTATION}",
+                "-f", f"repositoryId={repo_id}",
+                "-f", f"name=refs/heads/{ref}",
+                "-f", f"beforeOid={sha}",
+                "-f", f"afterOid={'0' * 40}",
+                once=True)
+            if _deleted_ref(rc, out):
+                return
+            # whether it is gone is git's answer, never the words of GitHub's refusal
+            if sendable(clone_url) and clone_url:
+                read, tip, _ = remote_tip(lp.run_dir, clone_url, f"refs/heads/{ref}")
+                if read == 0 and not tip:
+                    return
+            # gh's terminal `(HTTP 500)`, else a leading `HTTP 500:`; a timeout or exit 0 has neither
+            status = bool(rc) and isinstance(out, str) and (
+                re.search(r"\(HTTP ([45][0-9][0-9])\)\Z", out)
+                or re.match(r"HTTP ([45][0-9][0-9])(?::|\Z)", out))
+        except (OSError, config.Error):     # a stopped gh or git too
+            status = None
     lp.log(f"WARN could not delete the head branch of {url}: "
            f"{'HTTP ' + status[1] if status else 'no HTTP status to report'}")
 
