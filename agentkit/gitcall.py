@@ -1462,12 +1462,23 @@ def run_child_env():
     return env
 
 
-def log_is_stdout(run_dir):
-    """Detached wakes already write the log; following it would feed it back into itself."""
+def log_is_stdout(run_dir, stream="stdout"):
+    """Whether the standard `stream` is the run's log: detached wakes already write the log;
+    following it would feed it back into itself."""
     try:
-        return os.path.samefile(run_dir / "log.txt", sys.stdout.fileno())
+        return os.path.samefile(run_dir / "log.txt", getattr(sys, stream).fileno())
     except (AttributeError, OSError, ValueError):
         return False
+
+
+def log_in_utf8(run_dir):
+    """The standard streams that are the run's log write UTF-8 into the same file, as the log is
+    read back (`gate.wait_for_slot`), whatever encoding the terminal that launched the run handed
+    down, and escape what is no text.  Set on the streams, not in the environment every tool of
+    the run inherits; any other stream keeps the encoding it was given."""
+    for stream in ("stdout", "stderr"):
+        if log_is_stdout(run_dir, stream):
+            getattr(sys, stream).reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def say(message):
