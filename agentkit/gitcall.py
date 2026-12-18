@@ -231,19 +231,19 @@ STAMP = {"GIT_AUTHOR_NAME": "ak", "GIT_AUTHOR_EMAIL": "ak@localhost",
          "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
 
 
-def git(repo, *args, check=True, env=None):
-    """The command's stdout (`trimmed`), raising on failure unless `check` is off.
+def git(repo, *args, check=True, env=None, decode=None):
+    """The command's stdout, trimmed by default or exactly as `decode` reads it from bytes.
 
     `check=False` tolerates a git that said no, never one that never answered: a timeout, or a
     prompt it was refused, is not an empty result, and reading it as one is how a run loses the
     thing it was about to do.
     """
-    code, out, err = tool_run(["git", "-C", str(repo), *args], env=env)
+    code, out, err = tool_run(["git", "-C", str(repo), *args], env=env, decode=decode)
     halted = stopped(code, err)
     if (check or halted) and code != 0:
         raise (Stopped if halted else config.Error)(
             f"git {' '.join(args)} failed in {repo}: {err.strip()}")
-    return trimmed(args, out)
+    return out if decode else trimmed(args, out)
 
 
 def trimmed(args, out):
@@ -1171,9 +1171,8 @@ def exclude_junk(wt, log):
     the sweep looked -- before any model call, so nothing is wasted by stopping here.
     """
     try:
-        path = Path(git(wt, "rev-parse", "--git-path", "info/exclude"))
-        if not path.is_absolute():
-            path = Path(wt) / path
+        named = git(wt, "rev-parse", "--git-path", "info/exclude", decode=os.fsdecode)
+        path = Path(wt) / named.removesuffix("\n")
         text = path.read_text(errors="replace") if path.exists() else ""
         missing = [pat for pat in JUNK if pat not in text.splitlines()]
         if not missing:
