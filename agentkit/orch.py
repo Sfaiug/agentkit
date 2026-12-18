@@ -5063,15 +5063,6 @@ def prompt_workers(cfg):
     return [picked] if isinstance(picked, str) else picked
 
 
-def spent_note(cfg, name, providers):
-    """`spent · resets Fri 14:00` for a model with nothing left to spend, else ""."""
-    meter = usage.spent_meter(cfg, name, providers)
-    if meter is None:
-        return ""
-    when = usage.reset_when(meter)
-    return f"spent · resets {when}" if when else "spent"
-
-
 ROLE_HEADS = ("orch", "builds", "reviews")
 
 
@@ -5872,28 +5863,6 @@ def unhanded(path, before):
             replace_file(path, before)
     except OSError:
         pass       # its rulebook is rewritten on the next launch from whatever is there
-
-
-def default_crew(cfg, providers, default):
-    """What a new seat starts from: `default` orchestrating, and for builders and reviewers the
-    group's marked models (`[defaults]`) that are left, in marked order -- offered by config.toml,
-    with an installed harness (`config.harness_present`) and not used up (`spent_note`).  A group
-    with none left keeps every marked model, as marked; a group `[defaults]` leaves empty stays
-    empty: with no executor the orchestrator builds everything, with no reviewer a change lands on
-    its checks.  Nothing else enters: not the orchestrator, not the other group, not a model
-    nobody marked."""
-    base = cfg["defaults"]
-    marked = {"workers": base["workers"], "reviewers": base.get("reviewers", base["workers"])}
-    offered = set(config.offered(cfg))
-    names = {name for group in marked.values() for name in group if name in offered}
-    live = versions.live()
-    present = {h for h in {cfg["models"][name]["harness"] for name in names}
-               if config.harness_present(h, live)}
-    left = {name for name in names
-            if cfg["models"][name]["harness"] in present and not spent_note(cfg, name, providers)}
-    return {"orchestrator": default,
-            **{role: [name for name in group if name in left] or list(group)
-               for role, group in marked.items()}}
 
 
 def worker_names(cfg, raw):

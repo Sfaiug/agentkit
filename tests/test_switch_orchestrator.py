@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures import pane
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, run, stop, terminal, watch
+from agentkit import config, menu, orch, run, stop, terminal, usage, watch
 from agentkit import record as run_record
 from agentkit.harness import codex as codex_plugin
 
@@ -300,7 +300,7 @@ class Switch(Sandbox):
         spent = {"openai": {"meters": [{"name": "weekly_all", "used": 100,
                                         "resets_at": time.time() + 86400,
                                         "window_secs": 604800}]}}
-        self.assertTrue(orch.spent_note(self.cfg, "astra", spent))
+        self.assertTrue(usage.spent_meter(self.cfg, "astra", spent))
         selected = self.selected()
         self.assertEqual(menu.session_mark(self.cfg, "fix-api", selected, "astra", 0, spent), "")
         self.assertEqual(config.load_session(self.cfg, "fix-api")["orchestrator"], "astra")

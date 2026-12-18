@@ -2813,15 +2813,20 @@ def new_session(cfg, dry_run, keyboard=None, found=None):
 def born(found):
     """What `n` makes on a terminal, wherever the highlight is: a seat born last under `UNFILED`,
     which its runs or its orchestrator file it under once it knows the job
-    (`orch.file_projectless`, `ak orch project`), with the last creation's executors and
-    reviewers (`orch.default_crew`), named as typed (`born_key`), else the free character's name
+    (`orch.file_projectless`, `ak orch project`), with `[defaults]`'s marked executors and
+    reviewers as they are, named as typed (`born_key`), else the free character's name
     it opens with (`orch.character_name`) until its orchestrator names it.  Off the listing in
     hand and the usage cache, so the row is up on the next frame; Back where Esc ends a slow
     read."""
     cfg = config.load()           # the last creation's [defaults], whichever process made it
     providers = waited(lambda: usage.collect(cfg), "new session", doing=LEFT)
     default, reason = orch.choose(cfg, providers)
-    selected = orch.default_crew(cfg, providers, default)
+    # Creating the seat saves these marks back to [defaults]. Enter uses only the readings,
+    # so a barred reviewer and one with a missing program can pass here. The run checks
+    # installation at launch and staffing.pair_refusal explains why neither can review.
+    defaults = cfg["defaults"]
+    selected = {"orchestrator": default, "workers": list(defaults["workers"]),
+                "reviewers": list(role_choices.reviewers(defaults))}
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
@@ -7630,7 +7635,7 @@ def defaults_mark(cfg, selected, model, column):
     """Act on one of new seats' marks, `selected` being [defaults] (orch.role_mark): saved at
     once (defaults_saved) and into `cfg` and `selected`, no open seat changing.  What to say
     under the rows, or ""."""
-    # a new seat's crew is read as it is made (orch.default_crew), so no meter refuses one now
+    # a new seat takes `[defaults]` as marked (`born`), so no meter refuses one now
     changed, note = orch.role_mark(cfg, selected, model, column, {})
     if note or changed == selected:
         return note

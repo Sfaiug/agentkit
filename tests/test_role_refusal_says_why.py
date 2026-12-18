@@ -143,10 +143,17 @@ class RoleRefusalSaysWhy(Sandbox):
                 legacy = {**good, "reviewers": ["alpha", "beta"]}
                 after, note = orch.role_mark(self.cfg, legacy, "alpha", 1, {})
                 self.assertEqual((note, after["workers"]), ("", []))
-                # With its marked reviewer uninstalled, a new seat keeps its mark rather than picking an unmarked model.
-                self.cfg["defaults"]["reviewers"] = ["gamma"]
-                with patch.object(config, "harness_present", side_effect=lambda h, *a, **kw: h != "cobalt"):
-                    self.assertEqual(orch.default_crew(self.cfg, {}, "alpha")["reviewers"], ["gamma"])
+
+    def test_new_row_keeps_its_only_reviewer_and_says_why_it_cannot_run(self):
+        self.cfg["defaults"]["reviewers"] = ["gamma"]
+        down = usage.Readings({})
+        down.harnesses = {"cobalt": "cobalt is not installed"}
+        with patch.object(config, "load", return_value=self.cfg), \
+                patch.object(usage, "collect", return_value=down), \
+                patch.object(orch, "held_names", set):
+            row = menu.born([])
+        self.assertEqual(row["selected"]["reviewers"], ["gamma"])
+        self.assertEqual(menu.born_refusal(row), "Gamma Three cannot review: Cobalt Runner is not installed")
 
     def test_role_refusal_names_stuck_model_and_reason(self):
         down = usage.Readings({})

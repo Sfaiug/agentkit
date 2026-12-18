@@ -184,9 +184,11 @@ class ExecutorsOptional(Sandbox):
         self.cfg["defaults"] = {"orchestrator": "opus", "workers": [], "reviewers": ["astra"]}
         config._fall_back(self.cfg["defaults"], list(self.cfg["models"]))
         self.assertEqual(self.cfg["defaults"]["workers"], [])
-        with patch.object(config, "harness_present", return_value=True), \
-                patch.object(orch, "spent_note", return_value=""):
-            chosen = orch.default_crew(self.cfg, {}, "opus")
+        with patch.object(config, "load", return_value=self.cfg), \
+                patch.object(usage, "collect", return_value=usage.Readings({})), \
+                patch.object(orch, "choose", return_value=("opus", "default")), \
+                patch.object(orch, "held_names", set):
+            chosen = menu.born([])["selected"]
         self.assertEqual(chosen, {"orchestrator": "opus", "workers": [], "reviewers": ["astra"]})
 
 
