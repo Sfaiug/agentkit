@@ -598,8 +598,6 @@ def _matching_lines(name, checks, repo):
         return place(name, project)
 
     def common(path):
-        # Follow symlinks before project_env's abspath collapses any following "..".
-        path = Path(path).resolve(strict=True)
         return gitcall.common_dir(path, env=gitcall.project_env(path))
 
     def belongs(path):

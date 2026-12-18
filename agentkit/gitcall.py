@@ -395,8 +395,9 @@ def project_env(repo):
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
     keeps for one repository are dropped, as git drops them entering a submodule."""
     code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
+    # Keep ".." after a symlink for the filesystem to follow just as git -C does.
     return {**dict.fromkeys(out.split() if code == 0 else []),
-            "GIT_DIR": os.path.join(os.path.abspath(repo), ".git")}
+            "GIT_DIR": str(Path(repo).absolute() / ".git")}
 
 
 def agents_text(repo, ref):
@@ -1284,10 +1285,10 @@ def add_worktree(repo, path, *args, mark=None):
     """(exit code, output) of `git worktree add` making `path`, locked as `MAKING` until git
     has made it and, given `mark`, that file, naming this process as its maker
     (`record.process_owner`), is in the checkout's own git directory."""
-    with repository_lock(repo):
+    with repository_lock(repo) as (project, _):
         no_auto_gc(repo)
         # Pin worktree commands to `repo` without dropping caller config or object-store overrides.
-        env = {"GIT_DIR": os.path.join(os.path.abspath(repo), ".git"),
+        env = {"GIT_DIR": project["GIT_DIR"],
                "GIT_COMMON_DIR": None, "GIT_WORK_TREE": None, "GIT_IMPLICIT_WORK_TREE": None,
                "GIT_INDEX_FILE": None, "GIT_PREFIX": None}
         code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,

@@ -1,10 +1,14 @@
 """Default branches requested for shadow verification, never evidence of coverage or freshness."""
 
+import hashlib
+import io
 import json
 import re
 import time
 
 from . import config, gitcall, orch, record
+
+WINDOW = 1 << 16  # enough for a path or ref even with every byte JSON-escaped
 
 
 def _request(repo, env, previous):
@@ -29,18 +33,51 @@ def _request(repo, env, previous):
         return {"target": target, "tip": tip, "noticed": noticed}
 
 
+def _previous(path, wanted):
+    """Bound a single entry, never the number of checkouts a previous pass could have seen."""
+    decoder, digest, kept = json.JSONDecoder(), hashlib.sha256(), {}
+    with config.open_regular(path) as raw, io.TextIOWrapper(raw, "utf-8", newline="") as stream:
+        text, pos, eof = "", 0, False
+
+        def take(token):
+            nonlocal text, pos, eof
+            if not eof and len(text) - pos < WINDOW:
+                more = stream.read(WINDOW)
+                eof = len(more) < WINDOW
+                digest.update(more.encode())
+                text, pos = text[pos:] + more, 0
+            pos = json.decoder.WHITESPACE.match(text, pos).end()
+            if text.startswith(token, pos):
+                pos = json.decoder.WHITESPACE.match(text, pos + len(token)).end()
+                return True
+            return False
+
+        if not take("{"):
+            raise ValueError
+        if not take("}"):
+            while True:
+                key, pos = decoder.raw_decode(text, pos)
+                if not isinstance(key, str) or not take(":"):
+                    raise ValueError
+                row, pos = decoder.raw_decode(text, pos)
+                if key in wanted:
+                    kept[key] = row
+                if take("}"):
+                    break
+                if not take(","):
+                    raise ValueError
+        if pos != len(text) or stream.read(1):
+            raise ValueError
+    return digest.digest(), kept
+
+
 def publish(fetched):
     """Replace the last pass as a whole so gaps break continuity, even on a partial fetch."""
     path = config.STATE / "verification.json"
     try:
-        # A corrupt file must not exhaust the tick's memory or count as a valid prefix.
-        limit = max(4 << 20, len(fetched) * 4096)
-        raw = config.read_regular(path, limit + 1)
-        previous = json.loads(raw) if len(raw) <= limit else {}
+        digest, previous = _previous(path, set(map(str, fetched)))
     except (OSError, ValueError, RecursionError, MemoryError):
-        raw, previous = b"", {}
-    if not isinstance(previous, dict):
-        previous = {}
+        digest, previous = None, {}
 
     requests = {}
     for repo, env in fetched.items():
@@ -54,7 +91,7 @@ def publish(fetched):
 
     try:
         data = json.dumps(requests, sort_keys=True).encode()
-        if data != raw:
+        if hashlib.sha256(data).digest() != digest:
             path.parent.mkdir(parents=True, exist_ok=True)
             orch.replace_file(path, data)
     except record.StopRequested:

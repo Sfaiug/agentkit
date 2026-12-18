@@ -116,15 +116,18 @@ class ProjectFetch(Sandbox):
 
     def test_shadow_reads_the_git_directory_and_configuration_used_by_fetch(self):
         links, target = self.root / "links", self.root / "target"
-        up, _ = self.make_repo("acme", links / "acme", update="Changed.\n", branch="trunk")
-        self.make_repo("other", target / "acme")
+        self.make_repo("other", links / "acme", update="Other.\n", branch="release")
+        up, _ = self.make_repo("acme", target / "acme", update="Changed.\n", branch="trunk")
         (target / "deep").mkdir()
         (links / "link").symlink_to(target / "deep")
         alias = links / "link" / ".." / "acme"
         self.seats(seat=alias)
         tip = self.git(up, "rev-parse", "HEAD")
         (self.root / ".gitconfig").write_text("[malformed\n")
-        self.assertEqual(self.run_fetch(1, patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull)), {alias})
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull):
+            self.assertEqual(self.run_fetch(1), {alias})
+            self.assertEqual(self.git(alias, "rev-parse", config.RULES_REF), tip)
+            self.assertEqual(self.git(links / "acme", "symbolic-ref", config.RULES_REF), "refs/remotes/origin/main")
         self.assertEqual(json.loads(self.shadow.read_bytes()), {
             str(alias): {"target": "origin/trunk", "tip": tip, "noticed": 10000}})
 
@@ -189,24 +192,23 @@ class ProjectFetch(Sandbox):
         with self.assertRaises(record.StopRequested):
             self.run_fetch(1, patch.object(orch, "replace_file", side_effect=record.StopRequested))
 
-    def test_oversized_snapshot_is_replaced_without_masking_failed_fetch(self):
-        _, repo = self.make_repo("acme")
-        up, bad = self.make_repo("acme-other")
-        up.rename(self.root / "offline")
-        with self.shadow.open("wb") as file:
-            file.truncate(16 << 20)
-        read, sizes = config.read_regular, []
-
-        def measured(path, most=-1):
-            data = read(path, most)
-            if path == self.shadow:
-                sizes.append(len(data))
-            return data
-
-        with patch.object(config, "read_regular", measured), self.assertRaisesRegex(config.Error, bad.name):
+    def test_unchanged_notice_survives_a_large_drop_in_fetched_projects(self):
+        up, repo = self.make_repo("acme")
+        offline, bad = self.make_repo("acme-other")
+        offline.rename(self.root / "offline")
+        row = {"target": "origin/main", "tip": self.git(up, "rev-parse", "HEAD"), "noticed": 1234}
+        archived = {f"/archive/{i}/{'a' * 200}": row for i in range(15000)}
+        self.shadow.write_bytes(json.dumps({**archived, str(repo): row}, sort_keys=True).encode())
+        with self.assertRaisesRegex(config.Error, bad.name):
             self.run_fetch(1)
-        self.assertLess(sum(sizes), 16 << 20)
-        self.assertEqual(list(json.loads(self.shadow.read_bytes())), [str(repo)])
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): row})
+
+        # A corrupt tail invalidates even a complete, matching entry at the start.
+        with self.shadow.open("ab") as file:
+            file.truncate(16 << 20)
+        with self.assertRaisesRegex(config.Error, bad.name):
+            self.run_fetch(1)
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): dict(row, noticed=10000)})
 
     def test_serial_fallbacks_thread_failure_emfile_interrupt_and_bound(self):
         _, repo_a = self.make_repo("acme-a")
