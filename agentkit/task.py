@@ -27,7 +27,6 @@ OLD_FIX_THE_COMMAND = (
     'run `ak hand-in blocked "<question>"`.')
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
-DONE_WHEN = re.compile(r"^##\s+Done when\s*$(.*?)(?=^##\s|\Z)", re.S | re.M | re.I)
 FENCE = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
 ONCE_MARKER = re.compile(r"#\s*once\s*$")
 # bash's own warning for a heredoc it never closes, from 3.2 (`bash: warning: …`) to 5.2
@@ -118,10 +117,11 @@ def decided(body):
 
 
 def done_when(body, path):
-    section = DONE_WHEN.search(body)
-    if not section:
+    # the first real heading: one inside a fenced example is the Goal's text, not its checks
+    section = next(_sections(body, "Done when"), None)
+    if section is None:
         raise config.Error(f"{path}: no `## Done when` section")
-    fence = FENCE.search(section.group(1))
+    fence = FENCE.search(section)
     if not fence:
         raise config.Error(f"{path}: `## Done when` has no ```bash fenced command block")
     cmds = [l.strip() for l in fence.group(1).splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -185,12 +185,8 @@ def task_points(body):
 
 def task_words(body):
     """Words outside the checks block: the fenced done-when commands are not prose."""
-    section = DONE_WHEN.search(body)
-    if section:
-        fence = FENCE.search(section.group(1))
-        if fence:
-            body = body.replace(fence.group(0), "", 1)
-    return len(body.split())
+    fence = FENCE.search(next(_sections(body, "Done when"), ""))
+    return len(body.split()) - (len(fence[0].split()) if fence else 0)
 
 
 def task_size(body, cmds):

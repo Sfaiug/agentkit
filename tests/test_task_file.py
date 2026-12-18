@@ -65,6 +65,19 @@ class TaskFile(unittest.TestCase):
         self.assertEqual(task.done_when_groups(body, Path("task.md")),
                          (['echo "# once"', "echo '# once'"], ["cmd-a", "cmd-b"]))
 
+    def test_done_when_ignores_example_heading(self):
+        # a README example in the Goal shows a Done when of its own: prose, never the checks
+        example = "~~~markdown\n## Done when\n```bash\ntrue\n```\n~~~"
+        for body, checks, words in ((self.body(), ["true"], 11),
+                                    (self.body(example, ["test -s out"]), ["test -s out"], 17)):
+            with self.subTest(checks):
+                self.assertEqual(task.done_when(body, Path("task.md")), checks)
+                self.assertEqual(task.task_words(body), words)
+        alone = f"# Fix the api\n\n## Goal\n{example}\n"
+        with self.assertRaisesRegex(config.Error, "no `## Done when` section"):
+            task.done_when(alone, Path("task.md"))
+        self.assertEqual(task.task_words(alone), 14)
+
     def test_a_round_budget_over_the_rule_is_refused(self):
         self.assertIn("over the budget: 3 rounds", task.rounds_refusal(4, "--rounds", 3))
         self.assertIsNone(task.rounds_refusal(3, "--rounds", 3))
