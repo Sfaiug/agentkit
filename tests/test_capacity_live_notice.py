@@ -47,12 +47,21 @@ class LiveNotice(Sandbox):
         put("spent", "exhausted", "idle")
         record.branches("widget")    # warm just the compact fields
 
-    def check_reads(self, opened):
+    def check_reads(self, opened, *, cold=False):
         expected = ["dry", "line", "other", "previous", "retry", "spent"]
         whole = sorted(p.parent.name for p in config.RUNS.glob("*/run.json")
                        if parsed.kept(p, record._state))
         self.assertEqual(whole, expected)
-        self.assertCountEqual(opened, expected)
+        self.assertCountEqual(opened, [d.name for d in record.run_dirs()] if cold else expected)
+
+    def test_cold_archive_opens_once_and_stays_compact(self):
+        for records in (None, watch.Census()):
+            parsed._KEPT.clear()
+            with parses() as opened:
+                self.assertFalse(wakes("acme", records))
+                with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL):
+                    self.assertFalse(wakes("web", records))
+            self.check_reads(opened, cold=True)
 
     def test_direct_asks_reuse_wholes_and_recheck_retry_admission(self):
         with parses() as opened:
@@ -69,6 +78,16 @@ class LiveNotice(Sandbox):
                 with patch.object(time, "time", return_value=9990 + 86400):
                     self.assertTrue(wakes("acme", records))
         self.check_reads(opened)
+
+    def test_requeued_error_still_counts_when_its_old_retry_window_expires(self):
+        census = watch.Census()
+        expires = 9990 + 86400
+        with patch.object(time, "time", return_value=expires - 1):
+            self.assertFalse(wakes("acme", census))
+        put("retry", "queued")
+        with patch.object(time, "time", return_value=expires), parses() as opened:
+            self.assertFalse(wakes("acme", census))
+            self.assertEqual(opened, ["retry"])
 
     def test_six_asks_share_one_census_and_see_an_ending_before_refresh(self):
         census = watch.Census()
@@ -89,11 +108,15 @@ class LiveNotice(Sandbox):
             put("retry", "pass")
             put("new", "queued")
             self.assertTrue(wakes("acme", census))
+            path = config.RUNS / "retry" / "run.json"
+            self.assertIsNone(parsed.kept(path, record._state))
+            self.assertEqual(parsed.kept(path, record._named)[1]["state"], "pass")
+            self.assertTrue(wakes("acme", census))
             self.assertEqual((scans.call_count, opened), (1, ["retry"]))
             with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL):
                 self.assertEqual(list(pool.map(ask, seats)), expected)
             self.assertEqual((scans.call_count, opened), (2, ["retry", "new"]))
-            self.assertIsNone(parsed.kept(config.RUNS / "retry" / "run.json", record._state))
+            self.assertIsNone(parsed.kept(path, record._state))
 
     def test_supplied_records_and_the_pass_snapshot_win_over_disk(self):
         with parses() as opened:
@@ -101,15 +124,18 @@ class LiveNotice(Sandbox):
             self.assertFalse(wakes("idle", [(None, {"run_id": "peer", "session": "idle",
                                                     "state": "running"})]))
         self.assertEqual(opened, [])
-        with look.one_look():
+        with look.one_look(), patch.object(record, "run_dirs", wraps=record.run_dirs) as scans:
             record.runs()
             put("retry", "pass")
+            put("finished", "running")
+            put("new", "running")
             self.assertFalse(wakes("acme"))
             census = watch.Census()
             self.assertTrue(wakes("acme", census))
-            put("new", "running")
+            self.assertEqual(scans.call_count, 1)
             with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL):
                 self.assertFalse(wakes("acme", census))
+            self.assertEqual(scans.call_count, 2)
 
 
 if __name__ == "__main__":

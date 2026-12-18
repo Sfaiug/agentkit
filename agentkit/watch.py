@@ -9909,16 +9909,23 @@ class Census:
     only tells its seat sooner."""
 
     def __init__(self):
-        self.lock, self.at, self.records = threading.Lock(), -math.inf, []
+        self.lock, self.at, self.records = threading.Lock(), None, []
+
+    def _read(self):
+        select = run_record.matching_or_snapshot if self.at is None else run_record.matching
+        # Keep only the directory of a going run. Even if its old retry window expires
+        # before the next ask, the run on disk may already be queued again.
+        return [(directory, None if transitions.going(state) else state)
+                for directory, state in select(transitions.may_be_going)]
 
     def __iter__(self):
         with self.lock:
             now = time.time()
-            if not 0 <= now - self.at < LIVE_INTERVAL:      # a clock set back reads again too
-                self.at, self.records = now, list(run_record.matching(transitions.may_be_going))
+            if self.at is None or not 0 <= now - self.at < LIVE_INTERVAL:  # clock set back too
+                self.at, self.records = now, self._read()
             records = self.records
         for directory, state in records:
-            if transitions.going(state):
+            if state is None or transitions.going(state):
                 state = run_record.read_matching(directory, transitions.may_be_going)
             if state is not None:
                 yield directory, state

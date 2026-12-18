@@ -289,8 +289,10 @@ def matching(want, *, exclude=None):
 
 
 def matching_or_snapshot(want):
-    """For readers that check matches themselves, share the pass's whole snapshot when present."""
-    return runs() if look.passing() else matching(want)
+    """Like `matching`, selecting from the shared snapshot in a pass."""
+    if look.passing():
+        return ((directory, state) for directory, state in runs() if want(state))
+    return matching(want)
 
 
 def unended():
