@@ -1,14 +1,20 @@
 """A file earns a review by repeated suite cost or by consistently missing the delivery deadline."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from fractions import Fraction
 import hashlib
+from itertools import count
 import json
+import os
 import sqlite3
+import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 from test_delivery_slow_evidence import A, B, CMD, COLUMN, REPO, T1, T2, T3, T4, UNICODE, head, slow
-from agentkit import batch_replay, delivery_latency, landing_history, suite_maintenance
+from agentkit import batch_replay, care_claim, delivery_latency, landing_history, suite_maintenance
 
 
 def key(path=UNICODE, blob=A):
@@ -44,6 +50,123 @@ class MaintenanceChoice(unittest.TestCase):
 
     def offer(self, tree=T2, until=100, member="work", asked=()):
         return suite_maintenance.offer(self.db, "main", REPO, CMD, tree, until, member, asked)
+
+    def claim(self, child, prior=None, line="main", request=None, ticket=None):
+        """Request on the line's newest decision as read now, unless given an older ticket."""
+        ticket = ticket or care_claim.ticket(self.db, line)
+        return care_claim.reserve(self.db, line, ticket, REPO, request or key(), child, prior)
+
+    def claims(self, *keys):
+        return care_claim.held(self.db, REPO), *(care_claim.asked(self.db, k) for k in keys)
+
+    def test_one_request_per_measured_close_and_per_repository_kept_once_complete(self):
+        self.passes(T1, T2, T3)
+        self.db.execute("UPDATE landing_decisions SET line='side' WHERE rowid=3")
+        self.db.commit()
+        old = care_claim.ticket(self.db, "main")
+        self.assertEqual(old, (2, "main", "leader", T2, head(T2), '["base", "leader", "work"]', 2,
+                               "check", 1.0, 2.0, "pass", 0, 3, slow({UNICODE: (A, 600.0)}, total=100000.0)))
+        self.assertEqual(self.claims(key()), (None, None))
+        self.db.execute("INSERT INTO landing_decisions (line, decision) VALUES ('main', 'hold')")
+        self.assertFalse(self.claim("theirs", ticket=old))
+        self.assertTrue(self.db.in_transaction)
+        self.db.commit()
+        self.assertFalse(self.claim("late", ticket=old))
+        self.db.execute("DELETE FROM landing_decisions WHERE decision='hold'")
+        self.db.commit()
+        self.assertFalse(self.claim("side", line="side", ticket=old))
+        for change in ("decision='hold'", "outcome='fail'", "maintenance=NULL"):
+            self.db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=2")
+            self.db.commit()
+            self.assertFalse(self.claim("unmeasured"))
+            self.db.execute("UPDATE landing_decisions SET decision='check', outcome='pass', maintenance=? "
+                            "WHERE rowid=2", old[-1:])
+        self.db.commit()
+        self.assertNotIn("care_key", {c[1] for c in self.db.execute("PRAGMA table_info(landing_decisions)")})
+        self.assertTrue(self.claim("staged", ticket=old))
+        self.assertEqual(self.claims(key()), ((key(), "staged"), "staged"))
+        self.assertFalse(care_claim.reserve(self.db, "main", old, "fedcba987654", "k2", "other"))
+        for prior in (None, (key(), "gone", "unused"), ("k2", "staged", "complete")):
+            self.assertFalse(self.claim("side", prior, "side", "k2"))
+        self.assertTrue(self.claim("child", (key(), "staged", "unused")))
+        self.assertTrue(self.claim("side", (key(), "child", "complete"), "side", "k2"))
+        self.assertEqual(self.claims(key(), "k2"), (("k2", "side"), "child", "side"))
+        self.add(T4, {UNICODE: (A, 600.0)})
+        self.db.commit()
+        prior = ("k2", "side", "unused")
+        self.assertFalse(self.claim("fresh", prior))
+        self.assertFalse(self.claim("child", prior, request="k3"))
+        self.assertTrue(self.claim("side", prior, request="k2"))
+        self.assertEqual(self.claims(key(), "k2"), (("k2", "side"), "child", "side"))
+
+    def test_an_interrupted_request_or_first_migration_changes_nothing(self):
+        self.passes(T1, T2)
+        ticket = care_claim.ticket(self.db, "main")
+        state = lambda: [self.db.execute(f"SELECT * FROM {t}").fetchall()
+                         for t in ("landing_decisions", "sqlite_master")]
+        for child, prior in (("staged", None), ("child", (key(), "staged", "unused"))):
+            for stop in count(1):
+                before, ticks = state(), count(1)
+                # Only steps in the request's own transaction stop it, the commit's included.
+                self.db.set_progress_handler(lambda: self.db.in_transaction and next(ticks) == stop, 1)
+                claimed = self.claim(child, prior, ticket=ticket)
+                self.db.set_progress_handler(None, 0)
+                if claimed:
+                    break
+                self.assertEqual((state(), self.db.in_transaction), (before, False))
+            self.assertGreater(stop, 50)
+            self.assertEqual(care_claim.held(self.db, REPO), (key(), child))
+
+    def test_unrelated_landings_cost_a_request_no_scan(self):
+        self.passes(T1, T2)
+        self.assertTrue(self.claim("a"))
+        self.db.execute("ANALYZE")
+        self.db.executemany("INSERT INTO landing_decisions (line, decision) VALUES (?, ?)",
+                            [("other", "check"), ("main", "probe"), ("main", "narrow"), ("other", "hold")] * 10000)
+        self.db.commit()
+        # A scan takes a step per landing; a whole request took about 320 (SQLite 3.46).
+        self.db.set_progress_handler(lambda: 1, 1000)
+        self.assertTrue(self.claim("b", (key(), "a", "unused")))
+
+    def test_a_missing_index_takes_no_claim_and_reads_cannot_tell(self):
+        self.passes(T1, T2)
+        self.assertTrue(self.claim("a"))
+        ticket = care_claim.ticket(self.db, "main")
+        self.db.execute("DROP INDEX ak_landing_batch_replay")
+        self.assertRaises(sqlite3.OperationalError, care_claim.ticket, self.db, "main")
+        self.assertFalse(self.claim("b", (key(), "a", "unused"), ticket=ticket))
+        self.db.execute(landing_history._REPLAY_INDEX)
+        for index in ("ak_care_child", "ak_care_key", "ak_care_repository"):
+            self.db.execute(f"DROP INDEX {index}")
+            self.assertFalse(self.claim("b", (key(), "a", "unused")))
+        self.assertRaises(sqlite3.OperationalError, care_claim.held, self.db, REPO)
+        self.assertRaises(sqlite3.OperationalError, care_claim.asked, self.db, key())
+
+    def test_competing_requests_take_one_claim_and_none_waits_for_a_writer(self):
+        self.passes(T1, T2)
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "history.db")
+        self.db.execute("VACUUM INTO ?", (path,))
+        # As every ak writer opens history.db; this one keeps its WAL open throughout.
+        self.enterContext(closing(sqlite3.connect(path))).execute("PRAGMA journal_mode=WAL")
+        ticket, children = care_claim.ticket(self.db, "main"), [f"child-{i}" for i in range(12)]
+        start = threading.Barrier(len(children))
+
+        def request(child, prior=None):
+            with closing(sqlite3.connect(path, timeout=600)) as db:
+                return care_claim.reserve(db, "main", ticket, REPO, key(), child, prior), db.in_transaction
+
+        with ThreadPoolExecutor(len(children)) as pool:
+            outcomes = list(pool.map(lambda child: (start.wait(), request(child))[1], children))
+        winner, = (child for child, (claimed, _) in zip(children, outcomes) if claimed)
+        with closing(sqlite3.connect(path, check_same_thread=False)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            # A request that waited would get in once this writer gave up, and claim.
+            later = threading.Timer(120, writer.rollback)
+            later.start()
+            outcomes.append(request("waited", (key(), winner, "unused")))
+            later.cancel()
+            self.assertEqual((outcomes.count((False, False)), care_claim.held(writer, REPO)),
+                             (12, (key(), winner)))
 
     def test_earned_still_looks_back_across_failures_and_unfinished_checks(self):
         for tree in (T1, T2, T3):
