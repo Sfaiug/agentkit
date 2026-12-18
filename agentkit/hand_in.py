@@ -150,7 +150,16 @@ def item_text(row):
     if row.get("conceded"):
         text += "\nConceded: " + row["conceded"]
     # the text begins with its path, a leading space of which names another file
-    return text.rstrip()
+    text = text.rstrip()
+    base = evidence.get("base")
+    same = "[captured output identical to the commit's above]"
+    if base and base["output"] == evidence["output"] and len(same) < len(base["output"]):
+        # a trace read twice costs the fixer a read and pushes other evidence out of the kept
+        # tail; the base keeps its own exit, as equal excerpts are not one failure.  Measured
+        # whole, as an output ending the item shows without its trailing whitespace
+        referenced = {**evidence, "base": {**base, "output": same}}
+        return min(text, item_text({**row, "evidence": referenced}), key=len)
+    return text
 
 
 @dataclass
