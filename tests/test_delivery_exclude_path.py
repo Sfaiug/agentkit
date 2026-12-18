@@ -67,6 +67,8 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
             (b"*.pyc\r*.swp\n", ("a.pyc", "a.swp"), b"*.pyc\r*.swp\n#"),
             (b"local.env\r\n*.pyc\r\n", ("local.env", "a.pyc", "a.swp"),
              b"local.env\r\n*.pyc\r\n#"),
+            (b"\xef\xbb\xbf*.swp\n!fixtures/**\n", ("fixtures/.record.swp",),
+             b"\xef\xbb\xbf*.swp\n!fixtures/**\n#"),
         )
         for existing, ignored, prefix in cases:
             with self.subTest(existing=existing):

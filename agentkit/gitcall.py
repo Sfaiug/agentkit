@@ -1176,8 +1176,7 @@ def exclude_junk(wt, log):
         raw = path.read_bytes() if path.exists() else b""
         # Git splits exclude rules on LF only and trims one CR per line; text mode's universal
         # newlines turn a lone CR into LF, dropping the separator and misreading embedded CRs.
-        lines = {line.removesuffix(b"\r")
-                 for line in raw.removeprefix(codecs.BOM_UTF8).split(b"\n")}
+        lines = {line.removesuffix(b"\r") for line in raw.split(b"\n")}
         missing = [pat for pat in JUNK if pat.encode() not in lines]
         if not missing:
             return
