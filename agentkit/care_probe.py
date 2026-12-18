@@ -26,19 +26,23 @@ def capture(run_dir, commands):
     The command exits 125, running nothing, for whatever bash's default grammar refuses, and
     otherwise is bash running the bytes with `regression.sh` as $0.
     """
-    path = Path(run_dir) / turns.REGRESSION
+    # The spelling checked is the one opened: `run/` or `run/.` would follow a linked run.
+    run_dir = Path(run_dir)
+    path = run_dir / turns.REGRESSION
     if not path.is_absolute() or commands != [f"bash {shlex.quote(str(path))}"]:
         return None
     try:
         data = _read(run_dir)
         if data is None or not 0 < len(data) <= LIMIT or "\0" in data.decode():
             return None
-    except (OSError, UnicodeDecodeError):
+    except (OSError, ValueError):     # ValueError: a NUL or unencodable path, or bytes not UTF-8
         return None
     # Every byte in octal: a single line in which no word of the check, AK_SHARD say, appears.
-    # Positional, not a variable the environment could have exported to the check.
+    # Positional, not a variable the environment could have exported to the check. Unexported,
+    # what bash reads at start (options, posix mode, a file to source) leaves its default grammar.
     value = "".join(f"\\{byte:03o}" for byte in data)
-    return (f"set -- $'{value}'; bash --noprofile --norc -n -c \"$1\" || exit 125; "
+    return (f"set -- $'{value}'; export -n BASH_ENV BASHOPTS POSIXLY_CORRECT SHELLOPTS; "
+            "bash --noprofile --norc -n -c \"$1\" || exit 125; "
             "exec bash --noprofile --norc -c \"$1\" regression.sh", hashlib.sha256(data).hexdigest())
 
 

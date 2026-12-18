@@ -250,14 +250,20 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertEqual(call(), 0)
 
     def test_a_captured_check_bash_cannot_parse_runs_nothing(self):
-        source = b"touch ran\nexit 1\nfi\n"
+        source = b"touch ran\nexit 1\necho +(fixture)\n"
         self.script.write_bytes(source)
         self.assertEqual(subprocess.run(["bash", str(self.script)], cwd=self.wt).returncode, 1)
         (self.wt / "ran").unlink()
         command, _ = self.captured(source)
-        self.assertEqual(subprocess.run(["bash", "-c", command], cwd=self.wt,
-                                        capture_output=True).returncode, 125)
-        self.assertFalse((self.wt / "ran").exists())
+        function, _ = self.captured(b"probe-result() { return 7; }\nprobe-result\n")
+        (self.root / "posix").write_text("set -o posix\n")
+        # whatever the environment tells bash at start, the grammar checked and run is its default
+        for env in ({}, {"BASHOPTS": "extglob"}, {"SHELLOPTS": "posix"}, {"POSIXLY_CORRECT": "1"},
+                    {"BASH_ENV": str(self.root / "posix")}):
+            call = lambda cmd: subprocess.run(["bash", "-c", cmd], cwd=self.wt, capture_output=True,
+                                              env={**os.environ, **env}).returncode
+            self.assertEqual((call(command), (self.wt / "ran").exists(), call(function)),
+                             (125, False, 7), env)
 
     def test_only_a_bounded_regular_check_from_the_run_down_is_captured(self):
         every = self.loop().every
@@ -279,7 +285,10 @@ class RegressionFailsBefore(unittest.TestCase):
         os.chdir(self.root)
         refused(Path(self.directory.name))
         (self.root / "linked run").symlink_to(self.directory)
-        refused(self.root / "linked run")
+        for spelling in ("", "/", "/."):
+            refused(f"{self.root / 'linked run'}{spelling}")
+        refused(f"{self.directory}\0")
+        refused(f"{self.directory}\ud800")
         elsewhere = self.root / "elsewhere"
         shutil.copytree(self.script.parent, elsewhere)
         self.script.unlink()
