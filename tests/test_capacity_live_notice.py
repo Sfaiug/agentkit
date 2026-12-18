@@ -106,17 +106,20 @@ class LiveNotice(Sandbox):
             self.check_reads(opened)
             opened.clear()
             put("retry", "pass")
+            put("other", "pass", "api")
             put("new", "queued")
             self.assertTrue(wakes("acme", census))
-            path = config.RUNS / "retry" / "run.json"
-            self.assertIsNone(parsed.kept(path, record._state))
-            self.assertEqual(parsed.kept(path, record._named)[1]["state"], "pass")
-            self.assertTrue(wakes("acme", census))
-            self.assertEqual((scans.call_count, opened), (1, ["retry"]))
+            for name in ("other", "retry"):
+                path = config.RUNS / name / "run.json"
+                self.assertIsNone(parsed.kept(path, record._state))
+                self.assertEqual(parsed.kept(path, record._named)[1]["state"], "pass")
+            self.assertTrue(wakes("api", census))
+            self.assertEqual((scans.call_count, opened), (1, ["other", "retry"]))
             with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL):
-                self.assertEqual(list(pool.map(ask, seats)), expected)
-            self.assertEqual((scans.call_count, opened), (2, ["retry", "new"]))
-            self.assertIsNone(parsed.kept(path, record._state))
+                self.assertEqual(list(pool.map(ask, seats)), [False, False, True, False, True, False])
+            self.assertEqual((scans.call_count, opened), (2, ["other", "retry", "new"]))
+            for name in ("other", "retry"):
+                self.assertIsNone(parsed.kept(config.RUNS / name / "run.json", record._state))
 
     def test_supplied_records_and_the_pass_snapshot_win_over_disk(self):
         with parses() as opened:
