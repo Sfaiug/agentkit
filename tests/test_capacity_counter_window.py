@@ -87,7 +87,8 @@ class CounterWindow(unittest.TestCase):
         groups = self.tree(CASES, 0)
         sleep = Mock(side_effect=lambda _: self.tree(CASES, 1))
         with patch.object(host.time, "sleep", sleep), \
-                patch.object(host.time, "monotonic", side_effect=[10, 12]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 12_000_000_000]):
             rates = host._cpu_rates(list(groups), delay=0.1)
         sleep.assert_called_once_with(0.1)
         # One read of each counter at each end, and none after an unread first.
@@ -108,7 +109,8 @@ class CounterWindow(unittest.TestCase):
             host_pressure.write_text(FULL.format(stalls))
         advance(0, 100000)
         with patch.object(host.time, "sleep", side_effect=lambda _: advance(2000000, 300000)), \
-                patch.object(host.time, "monotonic", side_effect=[10, 11, 12, 15]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 11_000_000_000, 12_000_000_000, 15_000_000_000]):
             rates, stalled = host._sample_cpu([scope], [host_pressure], 0.1)
         self.assertEqual((rates, rates.steady, stalled), ({scope: 1.0}, {scope}, 5.0))
         with patch.object(host.time, "sleep") as sleep:

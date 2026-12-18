@@ -113,14 +113,14 @@ class SharedReserve(unittest.TestCase):
         for free, pressure, rate, want in ((2130, 0, 0, 2), (5000, 11, 0, 1), (5000, 0, 3, 1)):
             set_mem(5000)
             [c.write_text("usage_usec 0\n") for c in counters]
-            clock, sleeps = [0.0], []
+            clock, sleeps = [0], []
             def sleep(sec, f=free, p=pressure, r=rate):
                 sleeps.append(sec)
-                clock[0] += sec
+                clock[0] += round(sec * 1_000_000_000)
                 set_mem(f, p)
-                [c.write_text(f"usage_usec {int(r * clock[0] * 1_000_000)}\n") for c in counters]
+                [c.write_text(f"usage_usec {round(r * clock[0] / 1_000)}\n") for c in counters]
             with self.subTest(free=free, pressure=pressure, rate=rate), \
-                    patch.object(host.time, "sleep", sleep), patch.object(host.time, "monotonic", lambda: clock[0]):
+                    patch.object(host.time, "sleep", sleep), patch.object(host.time, "monotonic_ns", lambda: clock[0]):
                 with self.request() as hold:
                     self.assertEqual((len(hold.slots), len(sleeps)), (want, 1))
                 set_mem(5000)

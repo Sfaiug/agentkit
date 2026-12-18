@@ -40,17 +40,17 @@ class SharedDemandAdmission(unittest.TestCase):
             return real_open(path, flags, *a, **kw)
         for name in ("builtins.open", "io.open"):
             self.enterContext(patch(name, functools.partial(open, opener=nonblocking)))
-        self.cpus, self.affinity, self.cost, self.now, self.samples, self.clock = 20, set(range(64)), COST, 1000.0, 0, 100.0
+        self.cpus, self.affinity, self.cost, self.now, self.samples, self.clock = 20, set(range(64)), COST, 1000.0, 0, 100_000_000_000
         for obj, attr, val in (
                 (os, "open", nonblocking), *((config, n, self.root / n.lower()) for n in ("HOME", "RUNS", "STATE")), (host, "PROC", self.proc),
                 (host, "cpu_count", lambda: self.cpus), (os, "sched_getaffinity", lambda _p=0: self.affinity), (orch, "slice_cgroup", lambda: self.slice_dir),
                 (orch, "run_slice_cgroup", lambda: self.runs_dir), (gate, "suite_cost", lambda *_: (None, *self.cost)), (gate.time, "time", lambda: self.now),
-                (host.time, "monotonic", lambda: self.clock), (host.time, "sleep", self._advance), *((record, fn, lambda *_a, **_k: self.fail("archive scan")) for fn in ("runs_now", "runs", "run_dirs"))):
+                (host.time, "monotonic_ns", lambda: self.clock), (host.time, "sleep", self._advance), *((record, fn, lambda *_a, **_k: self.fail("archive scan")) for fn in ("runs_now", "runs", "run_dirs"))):
             self.enterContext(patch.object(obj, attr, val))
         self.set_rates()
 
     def _advance(self, delay=0.0):
-        self.samples, self.clock = self.samples + bool(delay), self.clock + delay
+        self.samples, self.clock = self.samples + bool(delay), self.clock + round(delay * 1_000_000_000)
         for path, rate in self.rates.items():
             self.totals[path] += rate * delay * 1e6
             (path if path.name == "cpu.pressure" else path / "cpu.stat").write_text(
@@ -202,6 +202,49 @@ class SharedDemandAdmission(unittest.TestCase):
                 {"drop": ("run_depth",)}, {"run_depth": None}, {"pid": 12345}, {"pid": pid, "process_identity": me})], [9, 9, 9, 9])
         (self.worker_dir / "cpu.weight").write_text("40\n")
         self.assertEqual(self.slots(), 14)
+
+    def test_subsecond_grants_at_long_uptime(self):
+        uptime_ns, interval_us = 200 * 86_400 * 1_000_000_000, 100_500
+        interval_ns = interval_us * 1_000
+        self.write_waiter()
+        cases = (
+            ("unopposed-20", False, 20, None, None, dict(check=11, run=0, wait=0), "check", 9),
+            ("outside-24", False, 24, None, None, dict(check=11, run=0, wait=0, outside=4), "outside", 9),
+            ("outside-1024", False, 1024, None, None, dict(check=11, run=0, wait=0, outside=1004), "outside", 9),
+            ("quota-slice", False, 32, self.slice_dir, "2000000 100000\n", dict(check=11, run=0, wait=0), "check", 9),
+            ("quota-runs-1024", False, 1024, self.runs_dir, "2000000 100000\n", dict(check=11, run=0, wait=0), "check", 9),
+            ("priority-20", True, 20, None, None, dict(check=5, run=6, wait=4), "check", 4),
+            ("priority-lend", True, 20, None, None, dict(check=4, run=2, wait=1, seats=1), "check", 10),
+            ("priority-outside", True, 24, None, None, dict(check=5, run=6, wait=4, outside=4), "outside", 4),
+            ("priority-quota", True, 32, self.slice_dir, "2000000 100000\n", dict(check=5, run=6, wait=4), "check", 4),
+        )
+        for label, landing, cpus, quota_dir, quota_text, rates, bump, want in cases:
+            for extra in (0, 1):
+                with self.subTest(label=label, extra_usec=extra):
+                    self.cpus, self.cost, self.samples, self.clock = cpus, COST, 0, uptime_ns
+                    for d in (self.slice_dir, self.runs_dir):
+                        (d / "cpu.max").unlink(missing_ok=True)
+                    if quota_dir is not None:
+                        (quota_dir / "cpu.max").write_text(quota_text)
+                    self.set_rates(**rates)
+                    bumped = {self.cgroups} if bump == "outside" else {
+                        self.worker_dir, self.runs_dir, self.slice_dir, self.cgroups}
+
+                    def advance(_delay, bumped=bumped, extra=extra):
+                        self.samples += 1
+                        self.clock += interval_ns
+                        for path, rate in self.rates.items():
+                            total = int(rate) * interval_us + (extra if path in bumped else 0)
+                            (path if path.name == "cpu.pressure" else path / "cpu.stat").write_text(
+                                f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                                f"full avg10=0.00 avg60=0.00 avg300=0.00 total={total}\n"
+                                if path.name == "cpu.pressure" else f"usage_usec {total}\n")
+
+                    with ExitStack() as stack:
+                        stack.enter_context(patch.object(host.time, "sleep", advance))
+                        if not landing:
+                            stack.enter_context(patch.object(gate, "_gate_waiter_before", return_value=False))
+                        self.assertEqual((self.slots(landing=landing), self.samples), (want - extra, 1))
 
 
 if __name__ == "__main__":

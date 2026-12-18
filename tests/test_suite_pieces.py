@@ -168,7 +168,7 @@ class SuitePieces(unittest.TestCase):
         root = self.root / "cgroup"
         whole = root / "agentkit.slice"
         parent = whole / "agentkit-runs.slice"
-        clock, used = [100.0], {}
+        clock, used = [100_000_000_000], {}
         for name, (weight, cores) in busy.items():
             (parent / name).mkdir(parents=True)
             (parent / name / "cpu.weight").write_text(f"{weight}\n")
@@ -178,7 +178,7 @@ class SuitePieces(unittest.TestCase):
             for path, total in totals.items():
                 (path / "cpu.stat").write_text(f"usage_usec {total:.0f}\n")
         def sleep(delay):
-            clock[0] += delay
+            clock[0] += round(delay * 1_000_000_000)
             for path, cores in used.items():
                 totals[path] += cores * delay * 1e6
             totals[parent] += sum(used.values()) * delay * 1e6
@@ -192,7 +192,7 @@ class SuitePieces(unittest.TestCase):
         self.stack.enter_context(patch.object(orch, "slice_cgroup", return_value=whole))
         self.stack.enter_context(patch.object(orch, "run_slice_cgroup", return_value=parent))
         self.stack.enter_context(patch.object(host.time, "sleep", side_effect=sleep))
-        self.stack.enter_context(patch.object(host.time, "monotonic", side_effect=lambda: clock[0]))
+        self.stack.enter_context(patch.object(host.time, "monotonic_ns", side_effect=lambda: clock[0]))
         return whole, parent
 
     def test_only_lower_weighted_siblings_use_is_free_to_the_top_weight(self):

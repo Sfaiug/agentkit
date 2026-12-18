@@ -29,7 +29,7 @@ class PrioritySample(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.root)}, clear=True))
         for target, name, value in (
                 (host, "PROC", self.root), (host, "cpu_count", lambda: 20),
-                (config, "HOME", self.root), (host.time, "monotonic", lambda: self.clock)):
+                (config, "HOME", self.root), (host.time, "monotonic_ns", lambda: self.clock)):
             self.enterContext(patch.object(target, name, value))
         self.tree()
 
@@ -53,7 +53,7 @@ class PrioritySample(unittest.TestCase):
 
     def sample(self, during=None, **kw):
         def advance(delay):
-            self.clock = delay
+            self.clock = round(delay * 1_000_000_000)
             for path, cores in self.rates.items():
                 total = 1000000 + round(cores * delay * 1000000)
                 if path.name in ("cpu", "cpu.pressure"):
@@ -158,7 +158,7 @@ class PrioritySample(unittest.TestCase):
             if self.clock:
                 point(self.cg)
             return self.clock
-        with patch.object(host.time, "monotonic", elapsed):
+        with patch.object(host.time, "monotonic_ns", elapsed):
             self.assertEqual(self.facts(during=lambda: point(foreign), **paths), (None, None))
 
         # Even the inodes stay the same when the tree moves with the link.

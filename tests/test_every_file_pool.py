@@ -265,7 +265,8 @@ class EveryFilePool(unittest.TestCase):
             self.pressure_file(scope, 240000)
 
         with patch.object(host.time, "sleep", side_effect=advance), \
-                patch.object(host.time, "monotonic", side_effect=[10, 10.2]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 10_200_000_000]):
             # Wakeup took twice the requested window; the busiest group's current rate wins.
             self.assertAlmostEqual(host._cpu_pressure({system, scope}, 0.1), 20)
 
@@ -273,10 +274,12 @@ class EveryFilePool(unittest.TestCase):
         path = self.root / "cpu"
         self.pressure_file(path, 100000)
         with patch.object(host.time, "sleep"), \
-                patch.object(host.time, "monotonic", side_effect=[10, 10.1]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 10_100_000_000]):
             self.assertEqual(host._cpu_pressure({path}, 0.1), 0)
         with patch.object(host.time, "sleep", side_effect=lambda _: self.pressure_file(path, 1)), \
-                patch.object(host.time, "monotonic", side_effect=[10, 10.1]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 10_100_000_000]):
             self.assertIsNone(host._cpu_pressure({path}, 0.1))
         path.write_text("some total=broken\n")
         self.assertIsNone(host._cpu_pressure({path}, 0.1))
@@ -310,7 +313,8 @@ class EveryFilePool(unittest.TestCase):
         with patch.object(host, "PROC", proc), patch.object(host, "cpu_count", return_value=8), \
                 patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                 patch.object(host.time, "sleep", side_effect=advance), \
-                patch.object(host.time, "monotonic", side_effect=[10, 10.1]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 10_100_000_000]):
             readings = host.host_readings(cgroup_file=membership, cgroup_root=cgroups,
                                           slice_dir=scope.parent, pressure_window=0.1,
                                           all_limits=True)
@@ -374,7 +378,8 @@ class EveryFilePool(unittest.TestCase):
                         patch.object(host, "PROC", proc), \
                         patch.object(host, "cpu_count", return_value=8), \
                         patch.object(host.time, "sleep", side_effect=sleep), \
-                        patch.object(host.time, "monotonic", side_effect=lambda: elapsed):
+                        patch.object(host.time, "monotonic_ns",
+                                     side_effect=lambda: round(elapsed * 1_000_000_000)):
                     readings = host.host_readings(
                         cgroup_file=member, cgroup_root=cgroups,
                         slice_dir=None if case == "no_slice" else part,
@@ -427,7 +432,8 @@ class EveryFilePool(unittest.TestCase):
                         patch.object(host, "cpu_count", return_value=8), \
                         patch.object(host, "_read_counter", read_counter), \
                         patch.object(host.time, "sleep", side_effect=advance), \
-                        patch.object(host.time, "monotonic", side_effect=lambda: now):
+                        patch.object(host.time, "monotonic_ns",
+                                     side_effect=lambda: round(now * 1_000_000_000)):
                     readings = host.host_readings(
                         cgroup_file=membership, cgroup_root=cgroups, slice_dir=part,
                         pressure_window=0.1, all_limits=True)
@@ -453,7 +459,8 @@ class EveryFilePool(unittest.TestCase):
         with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                 patch.object(host, "PROC", proc), \
                 patch.object(host.time, "sleep", side_effect=advance), \
-                patch.object(host.time, "monotonic", side_effect=[10, 10, 11, 11]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 10_000_000_000, 11_000_000_000, 11_000_000_000]):
             readings = host.host_readings(cgroup_file=membership, cgroup_root=self.root,
                                           slice_dir=group, pressure_window=0.1)
         self.assertIsNone(readings["cpu_pressure"])
@@ -470,7 +477,8 @@ class EveryFilePool(unittest.TestCase):
             pressure.write_text("some avg10=0.00 total=1" + "0" * 400 + "\n")
 
         with patch.object(host.time, "sleep", side_effect=advance_mixed), \
-                patch.object(host.time, "monotonic", side_effect=[10, 11]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 11_000_000_000]):
             self.assertAlmostEqual(host._cpu_pressure({system, pressure}, 0.1), 5.0)
 
         # Only unsigned 64-bit PSI totals parse; overflowed or non-finite rates are skipped.
@@ -481,11 +489,12 @@ class EveryFilePool(unittest.TestCase):
             self.assertIsNone(host._pressure_total(pressure))
         with patch.object(host, "_pressure_total", side_effect=[0, 10 ** 400]), \
                 patch.object(host.time, "sleep"), \
-                patch.object(host.time, "monotonic", side_effect=[10, 11]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=[10_000_000_000, 11_000_000_000]):
             self.assertIsNone(host._cpu_pressure({pressure}, 0.1))
         with patch.object(host, "_pressure_total", side_effect=[0, 10 ** 15]), \
                 patch.object(host.time, "sleep"), \
-                patch.object(host.time, "monotonic", side_effect=[0.0, 1e-320]):
+                patch.object(host.time, "monotonic_ns", side_effect=[0.0, 1e-311]):
             self.assertIsNone(host._cpu_pressure({pressure}, 0.1))
 
 

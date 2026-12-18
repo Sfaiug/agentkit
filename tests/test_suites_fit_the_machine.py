@@ -154,7 +154,7 @@ class SuitesFitTheMachine(unittest.TestCase):
                 for directory in (root, part):
                     (directory / "cpu.stat").write_text("usage_usec 0\n")
                 clock = Clock(sleep)
-                clock.monotonic = iter([100.0, 101.0]).__next__
+                clock.monotonic_ns = iter([100_000_000_000, 101_000_000_000]).__next__
                 with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                         patch.object(host, "time", clock), patch.object(host, "PROC", proc), \
                         patch.object(host, "cpu_count", return_value=8):
