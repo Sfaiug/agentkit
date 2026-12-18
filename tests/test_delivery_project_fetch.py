@@ -203,11 +203,21 @@ class ProjectFetch(Sandbox):
             self.run_fetch(1)
         self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): row})
 
-        # A corrupt tail invalidates even a complete, matching entry at the start.
-        with self.shadow.open("ab") as file:
-            file.truncate(16 << 20)
-        with self.assertRaisesRegex(config.Error, bad.name):
-            self.run_fetch(1)
+        # A corrupt tail invalidates the matching entry without reading the whole file.
+        with self.shadow.open("r+b", buffering=0) as file:
+            size = file.truncate(16 << 20)
+            open_regular = config.open_regular
+
+            def measured(path):
+                # The duplicate shares its offset even after the reader closes it.
+                if path == self.shadow:
+                    return os.fdopen(os.dup(file.fileno()), "rb")
+                return open_regular(path)
+
+            with patch.object(config, "open_regular", measured), self.assertRaisesRegex(config.Error, bad.name):
+                self.run_fetch(1)
+            self.assertGreater(file.tell(), 0)
+            self.assertLess(file.tell(), size)
         self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): dict(row, noticed=10000)})
 
     def test_serial_fallbacks_thread_failure_emfile_interrupt_and_bound(self):
