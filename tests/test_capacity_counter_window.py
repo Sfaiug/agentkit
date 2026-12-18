@@ -41,6 +41,10 @@ CASES = [
     ("cpu.pressure", FULL.format(0), FULL.format(2000000), 1.0, True),
     ("cpu.stat", STAT.format(TOP), STAT.format(TOP), 0.0, True),
     ("cpu.stat", STAT.format(TOP), STAT.format(TOP - 1), 0.0, False),     # equal only as floats
+    ("cpu.stat", STAT.format(2 ** 53), STAT.format(2 ** 53 + 1), 1 / 2_000_000, True),
+    ("cpu.stat", STAT.format(TOP - 1), STAT.format(TOP), 1 / 2_000_000, True),
+    ("cpu.pressure", FULL.format(2 ** 53), FULL.format(2 ** 53 + 1), 1 / 2_000_000, True),
+    ("cpu.stat", f"usage_usec {2 ** 53}\r\n", f"usage_usec {2 ** 53 + 1}\r\n", 1 / 2_000_000, False),
     ("cpu.stat", STAT.format(4000000), STAT.format(0), 0.0, False),       # reset: no use, as ever
     ("cpu.pressure", FULL.format(4000000), FULL.format(0), 0.0, False),
     ("cpu.stat", STAT.format(TOP + 1), STAT.format(TOP + 1), 0.0, False),
