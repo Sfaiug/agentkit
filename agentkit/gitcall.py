@@ -1173,15 +1173,18 @@ def exclude_junk(wt, log):
     try:
         named = git(wt, "rev-parse", "--git-path", "info/exclude", decode=os.fsdecode)
         path = Path(wt) / named.removesuffix("\n")
-        text = path.read_text(errors="replace") if path.exists() else ""
-        missing = [pat for pat in JUNK if pat not in text.splitlines()]
+        raw = path.read_bytes() if path.exists() else b""
+        # Git splits exclude rules on LF only and trims one CR per line; text mode's universal
+        # newlines turn a lone CR into LF, dropping the separator and misreading embedded CRs.
+        lines = {line.removesuffix(b"\r") for line in raw.split(b"\n")}
+        missing = [pat for pat in JUNK if pat.encode() not in lines]
         if not missing:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as fh:
-            fh.write(("" if not text or text.endswith("\n") else "\n")
-                     + "# agentkit: build junk a run must never commit\n"
-                     + "".join(f"{pat}\n" for pat in missing))
+        with path.open("ab") as fh:
+            fh.write((b"" if not raw or raw.endswith(b"\n") else b"\n")
+                     + b"# agentkit: build junk a run must never commit\n"
+                     + b"".join(f"{pat}\n".encode() for pat in missing))
     except Stopped:
         # a git that stopped is not a git that said no: it takes the same path as every other
         # stopped tool -- `exhausted`, remedy in log and result, resumable -- never `error`
