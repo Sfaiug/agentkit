@@ -28,7 +28,8 @@ from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts,
 DECISION_MOST = 399     # under 400 characters: one read tells a seat what it decides
 RESULT_NAMES = "launch the fix the result names"
 UNSAID = "The result says why."     # a decision line's why where not even its first sentence fits
-NOTICES = "\n## Seat notice\n\n"     # where result.md's report ends and its saved notices begin
+NOTICE_HEADING = "## Seat notice"
+NOTICES = f"\n{NOTICE_HEADING}\n\n"     # where result.md's report ends and its saved notices begin
 OPENING_END = re.compile(f"\n\n|(?={re.escape(NOTICES)})")   # its blank line, else the notices a torn opening runs into
 
 
@@ -256,6 +257,12 @@ def _publish(result, raw, text, added=""):
         orch.replace_file(result, _as_saved(text + added).encode())
 
 
+def _report_text(text):
+    """Only appended notices may mark the boundary, even when a report quotes one.
+    A final newline can meet the next notice's leading newline to make a blank line."""
+    return re.sub(rf"^{NOTICE_HEADING}(?=\n$)", rf"\\{NOTICE_HEADING}", _as_saved(text), flags=re.M)
+
+
 def save_result(run_dir, text=None, *, notices=(), opening=None):
     """Publish a report or save its full notices without a rebuild losing them.
 
@@ -266,10 +273,10 @@ def save_result(run_dir, text=None, *, notices=(), opening=None):
         raw = _read_result(run_dir)
         saved = _decoded(raw)
         if opening is not None:
-            saved = opening + "\n\n" + "".join(OPENING_END.split(saved, 1)[1:])
+            saved = _report_text(opening + "\n\n") + "".join(OPENING_END.split(saved, 1)[1:])
         _, boundary, kept = saved.partition(NOTICES)
         if text is not None:
-            _publish(run_dir / "result.md", raw, text + boundary + kept)
+            _publish(run_dir / "result.md", raw, _report_text(text) + boundary + kept)
         elif missing := [part for part in map(_as_saved, notices) if part and part not in kept]:
             _publish(run_dir / "result.md", raw, saved, NOTICES + "\n\n".join(missing) + "\n")
         elif opening is not None:
