@@ -27,7 +27,9 @@ OLD_FIX_THE_COMMAND = (
     'run `ak hand-in blocked "<question>"`.')
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
-FENCE = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
+# A command or comment may hold ```, so only a line of backticks closes the block, at any
+# indentation: Markdown's limit depends on the list item around the block, which ak never parses.
+FENCE = re.compile(r"```(?:bash|sh)?\n(.*?)^[ \t]*`{3,}[ \t]*$", re.S | re.M)
 ONCE_MARKER = re.compile(r"#\s*once\s*$")
 # bash's own warning for a heredoc it never closes, from 3.2 (`bash: warning: …`) to 5.2
 # (`bash: line 1: warning: …`)
