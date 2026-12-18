@@ -10633,16 +10633,16 @@ def doctor(argv):
     tick, hung = tick_health()
     print(f"tick  {tick}", flush=True)
     from . import closed_runs
+    cfg = config.load()
     now = time.time()
-    recent = closed_runs.pending(now - 86400, remember=True)
+    recent, remember = closed_runs.pending(now - 86400)
     runs, stuck = runs_health(recent, now)
     print(f"runs  {runs}", flush=True)
     print(f"gates  {gates_health(recent)}", flush=True)
     from . import night_review
     print(night_review.doctor_line(), flush=True)
     from . import machines
-    cfg = config.load()
-    print("\n".join(f"machine  {machine}" for machine in machines.known()), flush=True)
+    print("\n".join(f"machine  {machine}" for machine in machines.known(cfg)), flush=True)
     wrong, catalogs = [], {}
 
     def listing(harness):
@@ -10660,6 +10660,7 @@ def doctor(argv):
                 wrong.append(f"{key}  {name}: {entry.get('model')} takes {' '.join(takes)}, "
                              f"not {entry.get(key)}")
     print("\n".join(wrong) or "effort  every model takes the effort it is set to", flush=True)
+    remember()
     return 1 if hung or stuck else 0
 
 

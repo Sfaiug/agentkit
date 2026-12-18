@@ -144,10 +144,10 @@ def hours(name, until, count):
                           home=name == HERE)
 
 
-def known():
+def known(cfg=None):
     """Every machine ak may use, this one first, as the ticks found it: each listed, so the
     tick asks each what it is."""
-    names, record = [HERE, *_listed()], _record()
+    names, record = [HERE, *_listed(cfg)], _record()
     return [Machine(name, record.get(name, {}).get("checks", []),
                     record.get(name, {}).get("said")) for name in dict.fromkeys(names) if name]
 
