@@ -67,7 +67,7 @@ def child():
 
     with ExitStack() as stack, redirect_stdout(output), redirect_stderr(errors):
         stack.enter_context(patch.object(notify.time, "time", return_value=args.get("now", 10000)))
-        stack.enter_context(patch.object(notify.urllib.request, "urlopen", side_effect=http))
+        stack.enter_context(patch("urllib.request.urlopen", side_effect=http))
         stack.enter_context(patch.object(orch, "sessions", return_value=[]))
         if args.get("persist_error"):
             stack.enter_context(patch.object(notify, "_write_event", side_effect=OSError("disk full")))

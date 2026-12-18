@@ -41,11 +41,8 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -260,6 +257,14 @@ def webhook_url(url, message_id=None):
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
+def _check_url(url):
+    """Reject a missing host or malformed port before loading the HTTP client."""
+    parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError("webhook has no host")
+    parts.port   # reject malformed port numbers before treating them as an outage
+
+
 def post(payload, files, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
     result = receipt if receipt is not None else {}
@@ -272,14 +277,18 @@ def post(payload, files, message, receipt=None):
         result.update(status="blocked", error="webhook is not an http(s) URL")
         print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
         return 1
-    body, ctype = json.dumps(payload).encode(), "application/json"
-    target = url
     try:
-        parts = urlsplit(url)
-        if not parts.hostname:
-            raise ValueError("webhook has no host")
-        parts.port   # reject malformed port numbers before treating them as an outage
+        _check_url(url)
         target = webhook_url(url) if receipt is not None else url
+    except ValueError as exc:
+        result.update(status="blocked", error=type(exc).__name__)
+        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    # Load the HTTP client only when a post goes out; short-lived commands pay none.
+    from http.client import HTTPException
+    import urllib.request
+    body, ctype = json.dumps(payload).encode(), "application/json"
+    try:
         req = urllib.request.Request(target, data=body,
                                      headers={"Content-Type": ctype, "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -339,6 +348,8 @@ def pinged(user_id):
 
 def retry_after(exc):
     """Discord's seconds, or HTTP's seconds/date header, bounded like our own backoff."""
+    from email.utils import parsedate_to_datetime
+    from http.client import HTTPException
     delay = 0
     value = exc.headers.get("Retry-After", "") if exc.headers else ""
     try:
@@ -1968,6 +1979,13 @@ def check():
         # failed check like any other, and the caller has to tell those two apart
         print("notify: fail (the configured webhook is not an http(s) URL)", file=sys.stderr)
         return 1
+    try:
+        _check_url(url)
+    except ValueError as exc:
+        # Exception text can quote a malformed port or host slice that _scrub() does not match.
+        print(f"notify: fail (no response: {type(exc).__name__})", file=sys.stderr)
+        return 1
+    import urllib.request
     try:
         # inside the try: Request() itself rejects a URL urlopen would never reach, and that is
         # a failed check like any other, not a traceback

@@ -375,8 +375,8 @@ class ClosedSeat(Sandbox):
         self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
         self.stack.enter_context(patch.object(browser, "close_tab"))
         self.edits, self.held = [], False
-        self.stack.enter_context(patch.object(notify.urllib.request, "urlopen",
-                                              side_effect=self.discord))
+        self.stack.enter_context(patch("urllib.request.urlopen",
+                                       side_effect=self.discord))
         self.stack.enter_context(patch.object(watch, "state_lock",
                                               lambda real=watch.state_lock: self.lock(real)))
         config.save_session(self.cfg, "atoll", self.cfg["defaults"]["orchestrator"],

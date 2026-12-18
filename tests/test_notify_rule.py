@@ -12,8 +12,10 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -71,8 +73,8 @@ class Rule(unittest.TestCase):
         self.requests = []          # (url, payload) of every HTTP request that was attempted
         self.tmux = []              # every tmux command the watcher ran
         self.log = []
-        self.stack.enter_context(patch.object(notify.urllib.request, "urlopen",
-                                              side_effect=self.urlopen))
+        self.stack.enter_context(patch("urllib.request.urlopen",
+                                       side_effect=self.urlopen))
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux_out))
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[]))
         self.out = self.stack.enter_context(redirect_stdout(io.StringIO()))
@@ -380,8 +382,8 @@ class Rule(unittest.TestCase):
 
     def test_v5d_a_queued_test_notification_never_reaches_the_owner_later(self):
         with patch.dict(os.environ, {notify.SINK_ENV: SINK}), \
-                patch.object(notify.urllib.request, "urlopen",
-                             side_effect=TimeoutError("the sink is down")):
+                patch("urllib.request.urlopen",
+                      side_effect=TimeoutError("the sink is down")):
             self.assertEqual(notify.shaped("needs", "May I merge?", session="seat"), 0)
         event = json.loads(next(notify.outbox().glob("*.json")).read_text())
         self.assertEqual((event["status"], event["sink"]), ("pending", True))
@@ -393,7 +395,7 @@ class Rule(unittest.TestCase):
         self.assertIn(f"queued under {notify.SINK_ENV}", self.err.getvalue())
 
     def test_v5d_a_notification_queued_before_any_marker_is_the_owners(self):
-        with patch.object(notify.urllib.request, "urlopen", side_effect=TimeoutError("down")):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("down")):
             self.assertEqual(notify.shaped("needs", "May I merge?", session="seat"), 0)
         path = next(notify.outbox().glob("*.json"))
         event = json.loads(path.read_text())
@@ -410,7 +412,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text())["status"], "delivered")
 
     def test_v5d_a_queued_notification_of_the_owners_is_not_drained_into_a_sink(self):
-        with patch.object(notify.urllib.request, "urlopen", side_effect=TimeoutError("down")):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("down")):
             self.assertEqual(notify.shaped("needs", "May I merge?", session="seat"), 0)
         event = json.loads(next(notify.outbox().glob("*.json")).read_text())
         self.assertEqual((event["status"], event["sink"]), ("pending", False))
@@ -555,6 +557,147 @@ class Rule(unittest.TestCase):
         self.assertTrue(self.requests[0][0].startswith(WEBHOOK.split("?")[0]),
                         self.requests[0][0])
         self.assertEqual(record.read_state(run_dir)["recovery_notified"], "needs")
+
+    def _loopback_script(self, responses):
+        """A loopback TCP server answering each connection with the next scripted bytes."""
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        srv.settimeout(5)
+        port = srv.getsockname()[1]
+
+        def serve():
+            try:
+                for reply in responses:
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.settimeout(5)
+                        buf = b""
+                        while b"\r\n\r\n" not in buf:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                break
+                            buf += chunk
+                        head, _, body = buf.partition(b"\r\n\r\n")
+                        length = 0
+                        for line in head.splitlines():
+                            if line.lower().startswith(b"content-length:"):
+                                length = int(line.split(b":", 1)[1].strip())
+                        while len(body) < length:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                break
+                            body += chunk
+                        conn.sendall(reply)
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(srv.close)
+        return f"http://127.0.0.1:{port}/hook"
+
+    def _fresh_python(self, code):
+        # Drop proxy and Python env vars and pass -E -S so host proxies or PYTHONOPTIMIZE
+        # cannot divert loopback fakes or strip checks in the child.
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        env.update(HOME=str(self.root), AK_NOTIFY_SINK="", AGENTKIT_DISCORD_WEBHOOK="",
+                   no_proxy="*", NO_PROXY="*")
+        prelude = (f"import sys\nsys.path.insert(0, {str(REPO)!r})\n"
+                   "def must(ok, msg=''):\n    if not ok:\n        raise RuntimeError(msg)\n")
+        proc = subprocess.run([sys.executable, "-E", "-S", "-c", prelude + code],
+                              cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc
+
+    def test_v5d_commands_and_inactive_notify_defer_http_client(self):
+        post_url = self._loopback_script([
+            b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 13\r\n\r\n{"id":"1234"}',
+            (b'HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n'
+             b'Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: 20\r\n\r\n'
+             b'{"retry_after": 120}'),
+            b'NOT-HTTP\r\n\r\n',
+        ])
+        check_url = self._loopback_script([
+            b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}',
+            b'HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+        ])
+        # 1. Loading commands plus disabled/invalid-URL notify paths never loads the HTTP client,
+        #    and the first real post + errors/timeouts work in that same fresh interpreter.
+        self._fresh_python(f"""
+from contextlib import redirect_stderr
+import io, os, urllib.error
+from agentkit import browser, config, notify, orch, run, usage, watch
+HEAVY = ("urllib.request", "http.client", "ssl")
+must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
+os.environ["AK_NOTIFY_SINK"] = "off"
+receipt = {{}}
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 0 and receipt["status"] == "disabled")
+os.environ["AK_NOTIFY_SINK"] = ""
+os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "ftp://acme.invalid/hook"
+receipt = {{}}
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1 and receipt["status"] == "blocked")
+must(notify.check() == 1)
+for bad in ("http:///hook", "http://127.0.0.1:acme-secret-port/hook", "http://[::1/hook"):
+    os.environ["AGENTKIT_DISCORD_WEBHOOK"] = bad
+    receipt = {{}}
+    err = io.StringIO()
+    with redirect_stderr(err):
+        must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
+             and receipt == {{"status": "blocked", "error": "ValueError"}}, (bad, receipt))
+        must(notify.check() == 1, bad)
+    must("acme-secret-port" not in err.getvalue(), err.getvalue())
+os.environ["AGENTKIT_DISCORD_WEBHOOK"] = ""
+try:
+    notify.check()
+    raise RuntimeError("expected config.Error")
+except config.Error:
+    pass
+must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
+os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {post_url!r}
+receipt = {{}}
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 0)
+must(receipt["status"] == "delivered" and receipt["message_id"] == "1234")
+must("urllib.request" in sys.modules)
+receipt = {{}}
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+must(receipt["status"] == "pending" and receipt["error"] == "HTTP 429")
+must(receipt["retry_after"] == 120)
+receipt = {{}}
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+must(receipt["status"] == "pending" and receipt["error"] == "BadStatusLine")
+from unittest.mock import patch
+for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
+    with patch("urllib.request.urlopen", side_effect=exc):
+        receipt = {{}}
+        must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+        must(receipt["status"] == "pending")
+""")
+        # 2. A fresh interpreter's first HTTP call can be notify.check(), including errors/timeouts.
+        self._fresh_python(f"""
+import os, urllib.error
+from agentkit import notify
+HEAVY = ("urllib.request", "http.client", "ssl")
+must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
+os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {check_url!r}
+must(notify.check() == 0)
+must(notify.check() == 1)
+from unittest.mock import patch
+for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
+    with patch("urllib.request.urlopen", side_effect=exc):
+        must(notify.check() == 1)
+""")
+        # 3. retry_after() works standalone in a fresh interpreter before any HTTP call.
+        self._fresh_python("""
+from agentkit import notify
+must("http.client" not in sys.modules and "email" not in sys.modules)
+class Fake429:
+    headers = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
+    def read(self):
+        raise OSError("closed")
+must(notify.retry_after(Fake429()) == notify.RETRY_BACKOFF[0])
+""")
 
 
 if __name__ == "__main__":

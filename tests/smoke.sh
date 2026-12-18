@@ -571,8 +571,8 @@ class SessionState(unittest.TestCase):
         self.stack.enter_context(patch.object(watch, "gh_json", return_value=(None, "offline")))
         # No command, network request or actual attach may escape this fixture.
         self.stack.enter_context(patch.object(subprocess, "run", side_effect=AssertionError("subprocess")))
-        self.stack.enter_context(patch.object(notify.urllib.request, "urlopen",
-                                             side_effect=AssertionError("network")))
+        self.stack.enter_context(patch("urllib.request.urlopen",
+                                       side_effect=AssertionError("network")))
         self.notice("needs", "May I merge?")
 
     def tmux(self, *args, **kwargs):
@@ -903,7 +903,7 @@ class SessionState(unittest.TestCase):
         self.notice("needs", "May I merge?")
         self.assertEqual(len(list(notify.outbox().glob("*.json"))), 1)
         with patch.object(notify, "_secret", return_value="https://discord.example/hook?thread_id=42"), \
-                patch.object(notify.urllib.request, "urlopen") as request:
+                patch("urllib.request.urlopen") as request:
             self.open()
             self.tick()
             request.assert_not_called()

@@ -62,7 +62,7 @@ class SeatlessStallTold(unittest.TestCase):
         stack.enter_context(patch.object(run_record, "process_active", return_value=False))
         stack.enter_context(patch.object(notify, "RETRY_BACKOFF", (0,)))
         self.posts, self.refuse, self.logs = [], 0, []
-        stack.enter_context(patch.object(notify.urllib.request, "urlopen", side_effect=self.post))
+        stack.enter_context(patch("urllib.request.urlopen", side_effect=self.post))
         self.run_dir = config.RUNS / RUN
         self.run_dir.mkdir(parents=True)
         (self.run_dir / "task.md").write_text(TASK)

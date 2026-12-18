@@ -60,8 +60,8 @@ class WorkerPaneNoSeat(unittest.TestCase):
             return read_bytes(path)
 
         self.stack.enter_context(patch.object(Path, "read_bytes", read))
-        self.http = self.stack.enter_context(patch.object(
-            notify.urllib.request, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(b"{}")))
+        self.http = self.stack.enter_context(patch(
+            "urllib.request.urlopen", side_effect=lambda *a, **kw: io.BytesIO(b"{}")))
         orch._PROCESSES.clear()
         self.addCleanup(orch._PROCESSES.clear)
 
