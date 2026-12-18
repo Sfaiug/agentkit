@@ -190,7 +190,7 @@ def chosen(lp):
     # History knows a project by the name its writer records, none for a folder with no UTF-8
     # spelling: such a one reads no history, never the rows of another recorded without a name.
     repo, since = history._repo_name(lp.state["repo"]), decided_at - WINDOW
-    reds, piece, _ = history.test_audit(repo, since) if repo else ({}, None, 0)
+    reds, piece, _ = history.test_audit(repo, since) if repo is not None else ({}, None, 0)
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
@@ -259,7 +259,8 @@ def chosen(lp):
     known = timed | red_files | _files(reds)
     paths = {new for new, old in origins.items() if new not in known and old not in known}
     paths.difference_update(edited.values())
-    past = landing_history.past_edits(repo, paths, since - WINDOW, since) if repo else {}
+    past = (landing_history.past_edits(repo, paths, since - WINDOW, since)
+            if repo is not None else {})
     # Don't replace a chosen case with its file. Only runner names split at ::, since
     # a renamed test's literal Git path can also contain ::.
     covered = set(tests) | _files(taken)

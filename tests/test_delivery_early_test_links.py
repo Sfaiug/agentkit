@@ -112,16 +112,18 @@ class EarlyTestLinks(LiveRuns):
         # An ordinary origin names the delivery lock, so only the history read meets the folder.
         self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
         self.edit(self.wt, "other.py", 1, "edited test", commit=True)
-        # `acmé` as the C locale decodes it, then a folder with no UTF-8 spelling, whose writer
-        # records no name, and the spelling a lossy decode would give it.
+        # `acmé` as the C locale decodes it and the root, recorded as the empty name, then a
+        # folder with no UTF-8 spelling, whose writer records no name, and a lossy decode of it.
         escaped = str(self.root / "acmé".encode().decode("ascii", "surrogateescape"))
-        for run, repo in (("escaped", escaped), ("unnamed", self.root / "beta\udcff"),
-                          ("replaced", self.root / "acme\ufffd")):
+        unnamed, replaced = self.root / "beta\udcff", self.root / "acme\ufffd"
+        for run, repo in (("escaped", escaped), ("root", "/"), ("unnamed", unnamed),
+                          ("replaced", replaced)):
             self.landed(f"{run}-recent", "recent.py", at=BEFORE, repo=repo)
             self.landed(f"{run}-older", "extra.py", repo=repo)
         times = {"other.py": 1, "recent.py": 1, "extra.py": 1, "limit.py": 3}
-        self.assertEqual(self.chosen(times, repo=escaped),
-                         (LINE, ["other.py", "recent.py", "extra.py"]))
+        for repo in (escaped, "/"):
+            self.assertEqual(self.chosen(times, repo=repo),
+                             (LINE, ["other.py", "recent.py", "extra.py"]))
         unspelled = str(self.root / "acme\udcff")
         self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
         self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
