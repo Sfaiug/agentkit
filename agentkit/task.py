@@ -76,25 +76,40 @@ def goal_text(body):
     return next(_sections(body, "Goal"), "")
 
 
+def _lines(text):
+    """(offset, line, quoted) per line, quoted inside a fence or HTML comment opened above it:
+    a heading or command block there is an example's text, not the task's."""
+    offset, opened = 0, ""
+    for line in text.splitlines(keepends=True):
+        yield offset, line, bool(opened)
+        offset += len(line)
+        marker = re.match(r" {0,3}(`{3,}|~{3,}|<!--)(.*)", line)
+        if opened == "<!--":
+            if "-->" in line:
+                opened = ""
+        elif opened:
+            if marker and marker[1].startswith(opened) and not marker[2].strip():
+                opened = ""
+        elif marker and not (marker[1] == "<!--" and "-->" in marker[2]
+                             or marker[1][0] == "`" and "`" in marker[2]):
+            opened = marker[1]
+
+
+def _spans(body, heading):
+    """(start, end) of each real `## <heading>` section's text, after its heading line."""
+    start = None
+    for offset, line, quoted in _lines(body):
+        if not quoted and re.match(r"##(?:\s|$)", line):
+            if start is not None:
+                yield start, offset
+            start = (offset + len(line)
+                     if re.fullmatch(rf"##[ \t]+{heading}[ \t]*\n?", line, re.I) else None)
+    if start is not None:
+        yield start, len(body)
+
+
 def _sections(body, heading):
-    lines, found, fence = [], False, ""
-    for line in body.splitlines(keepends=True):
-        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
-            fence = marker[1]
-        elif re.match(r"##[ \t]+", line):
-            if found:
-                yield "".join(lines).strip("\n")
-            found = bool(re.fullmatch(rf"##[ \t]+{heading}[ \t]*\n?", line, re.I))
-            lines = []
-            continue
-        if found:
-            lines.append(line)
-    if found:
-        yield "".join(lines).strip("\n")
+    return (body[start:end].strip("\n") for start, end in _spans(body, heading))
 
 
 def task_files(path):
@@ -116,12 +131,23 @@ def decided(body):
     return lines
 
 
+def _checks(body):
+    """The first real `## Done when`'s command block, the first one starting on an unquoted
+    line, as a match on body: False without a block, None without the section."""
+    start, end = next(_spans(body, "Done when"), (None, None))
+    if start is None:
+        return None
+    for offset, line, quoted in _lines(body[start:end]):
+        block = None if quoted else FENCE.search(body, start + offset, end)
+        if block and block.start() < start + offset + len(line):
+            return block
+    return False
+
+
 def done_when(body, path):
-    # the first real heading: one inside a fenced example is the Goal's text, not its checks
-    section = next(_sections(body, "Done when"), None)
-    if section is None:
+    fence = _checks(body)
+    if fence is None:
         raise config.Error(f"{path}: no `## Done when` section")
-    fence = FENCE.search(section)
     if not fence:
         raise config.Error(f"{path}: `## Done when` has no ```bash fenced command block")
     cmds = [l.strip() for l in fence.group(1).splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -185,8 +211,8 @@ def task_points(body):
 
 def task_words(body):
     """Words outside the checks block: the fenced done-when commands are not prose."""
-    fence = FENCE.search(next(_sections(body, "Done when"), ""))
-    return len(body.split()) - (len(fence[0].split()) if fence else 0)
+    block = _checks(body)
+    return len((body[:block.start()] + body[block.end():] if block else body).split())
 
 
 def task_size(body, cmds):

@@ -66,17 +66,25 @@ class TaskFile(unittest.TestCase):
                          (['echo "# once"', "echo '# once'"], ["cmd-a", "cmd-b"]))
 
     def test_done_when_ignores_example_heading(self):
-        # a README example in the Goal shows a Done when of its own: prose, never the checks
+        # a README example shows a Done when of its own: prose, never the task's checks
         example = "~~~markdown\n## Done when\n```bash\ntrue\n```\n~~~"
-        for body, checks, words in ((self.body(), ["true"], 11),
-                                    (self.body(example, ["test -s out"]), ["test -s out"], 17)):
-            with self.subTest(checks):
-                self.assertEqual(task.done_when(body, Path("task.md")), checks)
+        real = "## Done when\n```bash\ntest -s out\n```\n"
+        for body, words in ((self.body(cmds=["test -s out"]), 11),
+                            (self.body(example, ["test -s out"]), 17),
+                            (f"## Done when\n{example}\n```bash\ntest -s out\n```\n", 11),
+                            # a comment's fence marker opens no fence
+                            ("<!--\n~~~markdown\n-->\n" + real, 6),
+                            (real.replace("```bash", "Run:```bash"), 4)):
+            with self.subTest(body):
+                self.assertEqual(task.done_when(body, Path("task.md")), ["test -s out"])
                 self.assertEqual(task.task_words(body), words)
-        alone = f"# Fix the api\n\n## Goal\n{example}\n"
-        with self.assertRaisesRegex(config.Error, "no `## Done when` section"):
-            task.done_when(alone, Path("task.md"))
-        self.assertEqual(task.task_words(alone), 14)
+        for body, error in ((f"## Goal\n{example}\n", "no `## Done when` section"),
+                            (f"## Done when\n{example}\n", "no ```bash"),
+                            ("## Done when\n##\n```bash\ntrue\n```\n", "no ```bash")):
+            with self.subTest(body):
+                with self.assertRaisesRegex(config.Error, error):
+                    task.done_when(body, Path("task.md"))
+                self.assertEqual(task.task_words(body), len(body.split()))
 
     def test_a_round_budget_over_the_rule_is_refused(self):
         self.assertIn("over the budget: 3 rounds", task.rounds_refusal(4, "--rounds", 3))
