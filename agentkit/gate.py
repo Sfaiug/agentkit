@@ -123,9 +123,10 @@ def _load(value):
     return "?" if value is None else f"{value:g}"
 
 
-def _run_readings(*, check=False):
+def _run_readings(*, check=False, priority=False):
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
-                              **({"check": True} if check else {}))
+                              **({"check": True} if check else {}),
+                              **({"priority": True} if priority else {}))
 
 
 def host_status_line():
@@ -1343,9 +1344,7 @@ def _check_cpu_limit(readings):
 def _room_readings():
     """The run readings a check reads its room in: at the top CPU weight (the line's checker) the
     use lower-weighted runs hold is its own (`host.kept_cpu`)."""
-    readings = _run_readings(check=True)
-    kept = host.kept_cpu(orch.run_slice_cgroup())
-    return readings if kept is None else {**readings, "slice_cpu_used": kept}
+    return _run_readings(check=True, priority=True)
 
 
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False):

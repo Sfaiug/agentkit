@@ -167,10 +167,61 @@ class CheckCpuCeiling(unittest.TestCase):
         self.write(self.worker_dir, "cpu.max", "150000 100000\n")
         self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
         self.write(self.sibling_dir, "cpu.weight", "40\n")
-        with patch.object(host, "_cpu_rates", side_effect=[
-                {self.runs_dir: 5.0, self.slice_dir: 5.0, self.cgroups: 5.0},
-                {self.runs_dir: 5.0, self.sibling_dir: 5.0}]):
+        with patch.object(host, "_cpu_rates", return_value={
+                self.runs_dir: 5.0, self.slice_dir: 5.0, self.cgroups: 5.0,
+                self.sibling_dir: 5.0}) as sample:
             self.assertEqual(gate.places(*COST), 3)
+        self.assertEqual(sample.call_count, 1)
+
+    def test_priority_cpu_and_memory_read_in_one_sample_window(self):
+        mb = 1024 ** 2
+        self.write(self.slice_dir, "memory.max", str(2000 * mb))
+        self.write(self.slice_dir, "memory.stat", "inactive_file 0\n")
+        self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
+        self.write(self.sibling_dir, "cpu.weight", "40\n")
+        calls = []
+        def cpu_rates(paths, *window):
+            calls.append((list(paths), window))
+            self.write(self.slice_dir, "memory.current", str(2000 * mb))
+            return {path: 0.0 for path in paths}
+        def turns(command):
+            hold = gate._acquire_gate_turn(None, None, None, command, self.repo,
+                                           context={"repo": str(self.repo)}, wait=False)
+            if hold:
+                count = len(hold.slots)
+                hold.release()
+                return count
+            return 0
+        self.membership.write_text(f"0::{self.worker_rel.replace('worker.scope', 'sibling.scope')}\n")
+        with self.others(1, cost=(0.5, 500)), patch.object(host, "_cpu_rates", side_effect=cpu_rates), \
+                patch.object(gate, "suite_cost", return_value=(None, 0.5, 500)):
+            self.membership.write_text(f"0::{self.worker_rel}\n")
+            for ask in (lambda: gate.places(0.5, 500), lambda: turns(SUITE), lambda: turns("true")):
+                calls.clear()
+                self.write(self.slice_dir, "memory.current", "0")
+                self.assertEqual(ask(), 0)
+                self.assertEqual(len(calls), 1)
+                self.assertIn(self.sibling_dir, calls[0][0])
+                self.assertEqual(int((self.slice_dir / "memory.current").read_text()), 2000 * mb)
+        # Same-priority peer CPU activity in the single window blocks places and admission.
+        self.write(self.slice_dir, "memory.max", None)
+        self.write(self.runs_dir, "cpu.max", "400000 100000\n")
+        self.write(self.sibling_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
+        paths = (self.sibling_dir, self.runs_dir, self.slice_dir, self.cgroups)
+        with self.others(1, cost=(0.5, 500)), patch.object(gate, "suite_cost", return_value=(None, 0.5, 500)):
+            for ask in (lambda: gate.places(0.5, 500), lambda: turns(SUITE), lambda: turns("true")):
+                clock = [0.0]
+                for path in paths:
+                    self.write(path, "cpu.stat", "usage_usec 0\n")
+                def advance(delay):
+                    for path in paths:
+                        prev = int((path / "cpu.stat").read_text().split()[1])
+                        self.write(path, "cpu.stat", f"usage_usec {prev + round(3.8 * delay * 1_000_000)}\n")
+                    clock[0] += delay
+                with patch.object(host.time, "sleep", side_effect=advance), \
+                        patch.object(host.time, "monotonic", side_effect=lambda: clock[0]):
+                    self.assertEqual(ask(), 0)
+                self.assertAlmostEqual(clock[0], 0.1)
 
     def test_sibling_launch_forecast_supplied_injected_and_other_readers_unchanged(self):
         self.write(self.runs_dir, "cpu.max", "600000 100000\n")
