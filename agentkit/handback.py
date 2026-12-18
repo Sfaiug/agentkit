@@ -276,14 +276,15 @@ def save_result(run_dir, text=None, *, notices=(), opening=None):
             _publish(run_dir / "result.md", raw, saved)
 
 
-def result_opening(run_dir, state, cfg=None):
-    """The full decision or today's heading, under the delivery lock so a newer NOT LIVE wins."""
+def result_opening(run_dir, state, cfg=None, gone=None):
+    """The full decision or today's heading, under the delivery lock so a newer NOT LIVE wins;
+    `gone`, the look its report took at the worktree (`_worktree_gone`), if it took one."""
     if state.get("merged"):
         saved = _decoded(_read_result(run_dir))
         if saved.startswith("# NOT LIVE "):
             return OPENING_END.split(saved, 1)[0]
     outcome = transitions.delivery(state, cfg)
-    decided = decision_line(state, run_dir, outcome, save=False, report=True)
+    decided = decision_line(state, run_dir, outcome, save=False, report=True, gone=gone)
     if decided:
         return decided
     heading = "BLOCKED" if state.get("state") == "blocked" else outcome
@@ -300,8 +301,9 @@ def findings_sat(state):
     return ["## Where the findings sat", "", *sat, ""] if sat else []
 
 
-def write_result(run_dir, state, cmds, log=None, cfg=None):
-    """The full result.md.  `log` carries a stop observed while reporting, if any.
+def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
+    """The full result.md.  `log` carries a stop observed while reporting, if any; `relaunch`,
+    the command that starts a stopped run over, is its way on should its worktree be gone.
 
     The state and exit code stay the delivery's -- a merged run is merged -- but nothing
     about a stop is silent: the diff-stat fallback names it, and its remedy is logged.
@@ -375,11 +377,13 @@ def write_result(run_dir, state, cmds, log=None, cfg=None):
         parts += ["## Notes", "", *("- " + item.replace("\n", "\n  ") for item in state["notes"]), ""]
     if state.get("disputes"):
         parts += ["## Disputes", "", *("- " + item.replace("\n", "\n  ") for item in state["disputes"]), ""]
-    onward = transitions.continue_line(state, run_dir)
-    if onward:
-        parts += [onward, ""]
     with delivery_lock(run_dir):
-        save_result(run_dir, result_opening(run_dir, state, cfg) + "\n" + "\n".join(parts))
+        # one look at the worktree as the report goes out, for its last line and its opening alike
+        gone = _worktree_gone(state)
+        onward = _way_on(state, run_dir, relaunch, gone)
+        if onward:
+            parts += [onward, ""]
+        save_result(run_dir, result_opening(run_dir, state, cfg, gone) + "\n" + "\n".join(parts))
 
 
 def run_project(state):
@@ -1595,7 +1599,7 @@ def decision(run_dir, state, word, why, move, save=True, report=False):
     return line
 
 
-def decision_line(state, run_dir, outcome=None, save=True, report=False):
+def decision_line(state, run_dir, outcome=None, save=True, report=False, gone=None):
     """The line an ending its seat decides about is told in, else None: one delivered or stopped on
     purpose leaves nothing to decide, and one going or parked upstream has not ended, but for a provider."""
     outcome = outcome or transitions.delivery(state)
@@ -1604,15 +1608,15 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False):
             or transitions.going(state) and not transitions.exhausted_wait(state)):
         return None
     return decision(run_dir, state, word, handback_reason(state, outcome, whole=True),
-                    next_move(state, run_dir), save, report)
+                    next_move(state, run_dir, gone), save, report)
 
 
-def next_move(state, run_dir):
+def next_move(state, run_dir, gone=None):
     """The seat's next step from the ending, and its detail the result names too.  Spent reviews say split:
     the task was too big, not the worker; a block or a failing check, rewrite: more rounds would not pass."""
     if transitions.exhausted_wait(state):
         return "wait for the provider", ""
-    named = transitions.continue_line(state, run_dir).removeprefix("continue: ") or retry_command(state)
+    named = _way_on(state, run_dir, gone=gone).removeprefix("continue: ") or retry_command(state)
     if named:
         return RESULT_NAMES, f", `{named}`"
     if (state.get("state") == "fail" and review_failed(state)
@@ -2184,34 +2188,62 @@ def _shell_path(path):
     return "$'" + "".join(chr(b) if 32 <= b < 127 and b not in b"'\\" else f"\\x{b:02x}" for b in raw) + "'"
 
 
+def _relaunch(state, run_dir):
+    """The command that tries a stopped run again: `ak run <task.md>`, `--no-merge` where its
+    repository was to get no push, or `ak run --review-pr <url>` for a review, whose task file
+    launched alone builds a change of its own titled after the review."""
+    if state.get("review_pr"):
+        return f"ak run --review-pr {state['review_pr']}"
+    local = "--no-merge " if state.get("repo") and state.get("no_merge") else ""
+    return f"ak run {local}{_shell_path(run_dir / 'task.md')}"
+
+
+def _worktree_gone(state):
+    """Whether the worktree the run recorded is gone, as `ak run resume` finds it: one that cannot
+    be looked at is no proof, and may yet come back."""
+    try:
+        return bool(state.get("worktree")) and not Path(state["worktree"]).is_dir()
+    except OSError:
+        return False
+
+
+def _way_on(state, run_dir, relaunch=None, gone=None):
+    """The line a report goes on with: `transitions.continue_line` while the worktree stands, else
+    -- nothing left to resume, as a FAIL at its budget already holds -- a stopped run's `relaunch`,
+    if any.  `gone` is a look already taken (`_worktree_gone`), else one is taken now."""
+    if gone is None:
+        gone = _worktree_gone(state)
+    if gone:
+        return f"relaunch: {relaunch}" if relaunch else ""
+    return transitions.continue_line(state, run_dir)
+
+
 def record_result(run_dir, state, log=None, cfg=None):
     """result.md for a run that stopped rather than finished.
 
-    The full report when there is a worktree to report on, else the reason and the relaunch:
+    The full report when there is a worktree to report on, its way on the relaunch once that
+    worktree is gone, else the reason and the relaunch:
     before a worktree exists there is no diff, no rounds and no delivery, so the file carries
-    the title, no verdict, why the run stopped, and the command to try again: `ak run <task.md>`,
-    or `ak run --review-pr <url>` for a review, whose task file launched alone builds a change of
-    its own titled after the review.  Never
+    the title, no verdict, why the run stopped, and the command to try again (`_relaunch`).  Never
     itself a reason a stop goes unreported: whatever goes wrong writing the full report, the
     file still says what happened and what to do about it, and the caller still notifies.
     """
     try:
         if state.get("worktree") and "round_summaries" in state and not state.get("review_pr"):
             _, body, _ = taskfile.parse_task(run_dir / "task.md")
-            write_result(run_dir, state, taskfile.done_when(body, run_dir / "task.md"), log, cfg)
+            write_result(run_dir, state, taskfile.done_when(body, run_dir / "task.md"), log, cfg,
+                         relaunch=_relaunch(state, run_dir))
             return
     except (config.Error, OSError) as exc:
         suffix = f"\n\n(the full result could not be written: {exc})"
     else:
         suffix = ""
-    again = (f"ak run --review-pr {state['review_pr']}" if state.get("review_pr")
-             else f"ak run {_shell_path(run_dir / 'task.md')}")
     try:
         with delivery_lock(run_dir):
             save_result(run_dir, "\n".join([
                 result_opening(run_dir, state, cfg), "", f"VERDICT: {state.get('verdict') or 'none'}",
                 "", *findings_sat(state), "## Why this run stopped", "",
-                state.get("error") or "no reason was recorded", "", f"relaunch: {again}{suffix}", "",
+                state.get("error") or "no reason was recorded", "", f"relaunch: {_relaunch(state, run_dir)}{suffix}", "",
                 followup_report(state)]))
     except OSError:
         pass                            # the log below still says why
