@@ -736,8 +736,8 @@ def _group_text(file, verify):
 def _usec_read(path, stalled="full", identities=None):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
-    once, its count below 2**64.  Anything else still reads as it always has, but holds no
-    exact count."""
+    once, its count below 2**64.  Other finite values still read as before, with no exact count;
+    non-finite values are unread."""
     pressure = path.name == "cpu.pressure"
     avg = r"[0-9]+\.[0-9]{2}"
     name, key, form = ((f"{stalled} ", "(?:some|full) ",
@@ -751,6 +751,8 @@ def _usec_read(path, stalled="full", identities=None):
         rows = [line for line in (text or "").splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
+        return None, None
+    if not math.isfinite(value):
         return None, None
     exact = (same and len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
              and re.fullmatch(name + form, rows[0]))
@@ -782,9 +784,14 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     rates_elapsed = time.monotonic() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
     stalls_elapsed = time.monotonic() - stalls_start if first_stalls else 0
-    rates = _Rates({cgroup: max(0.0, (second_rates[cgroup][0] - value) / (rates_elapsed * 1000000))
-                    for cgroup, (value, _) in first_rates.items()
-                    if second_rates[cgroup][0] is not None} if rates_elapsed > 0 else {})
+    rates = _Rates()
+    if rates_elapsed > 0 and math.isfinite(rates_elapsed):
+        for cgroup, (value, _) in first_rates.items():
+            end = second_rates[cgroup][0]
+            if end is not None:
+                rate = (end - value) / (rates_elapsed * 1000000)
+                if math.isfinite(rate):
+                    rates[cgroup] = max(0.0, rate)
     rates.steady = frozenset(
         cgroup for cgroup in rates if (start := first_rates[cgroup][1]) is not None
         and (end := second_rates[cgroup][1]) is not None and start <= end)
@@ -820,7 +827,10 @@ def cpu_held_usec(cgroup):
     one and none (its `cpu.pressure` `some` total, none where unread), or None where its use is
     unread: a thread that never sleeps holds a core whether it is given it or waits."""
     used = _cpu_usec(cgroup)
-    return None if used is None else used + (_cpu_usec(cgroup / "cpu.pressure", "some") or 0)
+    if used is None:
+        return None
+    held = used + (_cpu_usec(cgroup / "cpu.pressure", "some") or 0)
+    return held if math.isfinite(held) else None
 
 
 def cpu_ticks(cgroup):

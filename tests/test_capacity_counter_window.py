@@ -3,7 +3,6 @@ did not step back (`steady`), and leaves every rate and stall reading as it was.
 cgroup tree the one patched sleep advances, and an injected clock."""
 
 from collections import Counter
-import math
 import os
 from pathlib import Path
 import subprocess
@@ -46,8 +45,8 @@ CASES = [
     ("cpu.pressure", FULL.format(4000000), FULL.format(0), 0.0, False),
     ("cpu.stat", STAT.format(TOP + 1), STAT.format(TOP + 1), 0.0, False),
     ("cpu.stat", "usage_usec -2000000\n", STAT.format(0), 1.0, False),
-    ("cpu.stat", "usage_usec nan\n", STAT.format(0), 0.0, False),
-    ("cpu.stat", STAT.format(0), "usage_usec inf\n", math.inf, False),
+    ("cpu.stat", "usage_usec nan\n", STAT.format(0), None, False),
+    ("cpu.stat", STAT.format(0), "usage_usec inf\n", None, False),
     ("cpu.stat", None, STAT.format(0), None, False),
     ("cpu.stat", STAT.format(0), None, None, False),
     ("cpu.pressure", None, FULL.format(0), None, False),
@@ -92,7 +91,7 @@ class CounterWindow(unittest.TestCase):
             rates = host._cpu_rates(list(groups), delay=0.1)
         sleep.assert_called_once_with(0.1)
         # One read of each counter at each end, and none after an unread first.
-        self.assertEqual(self.reads, {groups[group]: 1 if before is None else 2
+        self.assertEqual(self.reads, {groups[group]: 1 if before in (None, "usage_usec nan\n") else 2
                                       for group, (_, before, *_) in zip(groups, CASES)})
         self.assertEqual(rates, {group: rate for group, (*_, rate, _) in zip(groups, CASES)
                                  if rate is not None})
