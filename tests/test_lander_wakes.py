@@ -98,14 +98,14 @@ class LanderWakes(Sandbox):
         self.assert_free(False)
         if args[:2] == ("pr", "create"):
             return 0, URL
-        if args[:3] == ("api", "-X", "PATCH"):
+        if args[:5] == ("api", "--hostname", "github.com", "-X", "PATCH"):
             return 0, ""
-        if args[:2] == ("api", "graphql"):
+        if args[:4] == ("api", "--hostname", "github.com", "graphql"):
             return 0, json.dumps("Reviewed work\n\nCo-authored-by: Fixture <fixture@localhost>")
         if args[:2] == ("pr", "merge"):
             self.merges.append(args)
             return 0, "merged"
-        if args == ("api", "repos/acme/widget/pulls/7"):    # the read for a revert line: no merge needs it
+        if args == ("api", "--hostname", "github.com", "repos/acme/widget/pulls/7"):    # the read for a revert line: no merge needs it
             return 1, "gh: Not Found (HTTP 404)"
         raise AssertionError(args)
 

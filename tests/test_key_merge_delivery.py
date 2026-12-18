@@ -77,7 +77,7 @@ class MergeDelivery(unittest.TestCase):
         rules = [i for i, call in enumerate(calls)
                  if call.startswith("api") and "/rules/branches/main" in call]
         classic = [i for i, call in enumerate(calls)
-                   if call.startswith("api graphql") and "branchProtectionRule" in call]
+                   if call.startswith("api --hostname github.com graphql") and "branchProtectionRule" in call]
         self.assertTrue(rules and classic, calls)
         self.assertLess(opened, min(rules + classic))
         self.assertLess(max(rules + classic), merged)

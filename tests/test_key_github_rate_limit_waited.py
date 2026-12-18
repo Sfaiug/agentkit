@@ -89,8 +89,8 @@ class SpentAllowance(unittest.TestCase):
         # 26 Oct
         reviewed(cls, lambda slug, pr: [
             ("api rate_limit", {"out": allowance(0, 4000, AFTER)}),
-            (f"api repos/{slug}/pulls/1", {"out": pr, "times": 2}),
-            (f"api repos/{slug}/pulls/1", {"err": SPENT, "code": 1, "times": 1})])
+            (f"api --hostname github.com repos/{slug}/pulls/1", {"out": pr, "times": 2}),
+            (f"api --hostname github.com repos/{slug}/pulls/1", {"err": SPENT, "code": 1, "times": 1})])
 
     def test_the_run_asks_github_again_only_after_the_reset_then_posts_its_verdict(self):
         self.assertEqual(self.code, 0, self.out)

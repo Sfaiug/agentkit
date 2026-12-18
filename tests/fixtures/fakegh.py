@@ -397,6 +397,10 @@ def _default_body(pr, commits, method):
 def _api(state, opts, endpoint):
     if "--input" in opts:
         raise Refused("fake gh: --input is not supported")
+    host = _one(opts, "--hostname")
+    if host is not None and not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", p)
+                                    for p in host.removesuffix(".").split(".")):
+        raise Refused("error parsing `--hostname`: invalid hostname")
     fields = {}
     for flag in ("-f", "--raw-field", "-F", "--field"):
         for pair in opts.get(flag, ()):
@@ -417,10 +421,6 @@ def _api(state, opts, endpoint):
     if path == "graphql" and "branchProtectionRule" in asked:
         return {"data": {"repository": {"ref": {"branchProtectionRule": None}}}}
     if path == "graphql" and "updateRefs" in asked:
-        host = _one(opts, "--hostname")
-        if host is not None and not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", p)
-                                        for p in host.removesuffix(".").split(".")):
-            raise Refused("error parsing `--hostname`: invalid hostname")
         if state.get("fail_deletes"):
             raise Refused("gh: Server Error (HTTP 500)")
         parsed = _update_refs_query(asked) if method == "POST" else None

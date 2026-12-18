@@ -112,12 +112,12 @@ elif args[:2] == ["pr", "merge"]:
     (root / "merged").write_text(" ".join(args))
 elif args[:2] == ["pr", "view"]:
     print(json.dumps({"baseRefName": "main", "state": "OPEN", "url": url}))
-elif args[:2] == ["api", "repos/fixture/repo/pulls/7"]:     # its head is what git reads
+elif args[:4] == ["api", "--hostname", "github.com", "repos/fixture/repo/pulls/7"]:     # its head is what git reads
     print(json.dumps({"state": "open", "base": {"ref": "main"}, "head": {
         "sha": "0" * 40, "ref": (root / "branch").read_text(), "repo": {"clone_url": str(root / "origin.git")}}}))
-elif args[:2] == ["api", "graphql"]:
+elif args[:4] == ["api", "--hostname", "github.com", "graphql"]:
     print(json.dumps({"data": {"repository": {"ref": {"branchProtectionRule": None}}}}))
-elif args[:2] == ["api", "--paginate"]:
+elif args[:4] == ["api", "--hostname", "github.com", "--paginate"]:
     print("[]")
 else:
     sys.stderr.write("unexpected gh %s\\n" % args)
@@ -1252,7 +1252,7 @@ class Limits(unittest.TestCase):
         def confirm_gh(cwd, *args, **kwargs):
             if args[:2] == ("pr", "merge"):
                 tried.append(args)
-            elif tried and args[0] == "api" and args[1].endswith("/pulls/7"):
+            elif tried and args[0] == "api" and args[-1].endswith("/pulls/7"):
                 return 0, json.dumps({"state": "closed", "merged": True, "base": {"ref": "main"},
                                       "head": {"sha": state["delivery_sha"]}})
             return real_gh(cwd, *args, **kwargs)

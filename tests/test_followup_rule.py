@@ -229,9 +229,9 @@ class FollowupRule(unittest.TestCase):
             if args[:2] == ("pr", "edit"):
                 return 1, ("GraphQL: Projects (classic) is being deprecated in favor of the new "
                            "Projects experience (repository.pullRequest.projectCards)")
-            self.assertEqual(args[:4], ("api", "-X", "PATCH", "repos/acme/project/pulls/7"))
-            self.assertEqual(args[4], "-F")
-            bodies.append(Path(args[5].removeprefix("body=@")).read_text())
+            self.assertEqual(args[:6], ("api", "--hostname", "github.com", "-X", "PATCH", "repos/acme/project/pulls/7"))
+            self.assertEqual(args[6], "-F")
+            bodies.append(Path(args[7].removeprefix("body=@")).read_text())
             return (1, "update failed") if len(bodies) == 1 else (0, "")
 
         with patch.object(gitcall, "gh", side_effect=gh):
