@@ -532,7 +532,40 @@ def status_final_check(directory, state):
     return handback.final_check_line(state, cmds)
 
 
-def status_details(directory, state, providers=None, cfg=None, index=None, owed=""):
+def _completed_failed_review(state):
+    """Whether `state` is a completed failed review whose saved report should still show."""
+    if not isinstance(state, dict):
+        return False
+    if state.get("state") != "fail" or state.get("verdict") != "FAIL":
+        return False
+    if not run_record.finite_number(state.get("finished_at")):
+        return False
+    review = state.get("review")
+    if run_record.no_review(state) or (isinstance(review, dict) and review.get("no_review")):
+        return False
+    err = " ".join((state.get("error") or "").split())
+    return not err.startswith("killed: memory cap")
+
+
+def _host_header():
+    """The live host header, or a plain notice when host settings cannot be read."""
+    try:
+        return gate.host_status_line()
+    except config.Error as exc:
+        why = " ".join(str(exc).split())
+        return f"host: settings unavailable ({why})" if why else "host: settings unavailable"
+
+
+def _continue_line(state, directory):
+    """Optional continuation advice, omitted when unreadable host settings hide a legacy limit."""
+    try:
+        return transitions.continue_line(state, directory)
+    except config.Error:
+        return ""
+
+
+def status_details(directory, state, providers=None, cfg=None, index=None, owed="",
+                   *, tolerate_config_error=False):
     """The lines indented under one status row: result, record, workspace,
     and -- where the run waits -- why it stopped and what reopens it.
 
@@ -591,7 +624,8 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
             lines.append("  " + terminal.styled(living, "dim"))
         if ended:
             lines.append("  " + terminal.styled(ended, "dim"))
-    onward = transitions.continue_line(state, directory)
+    onward = (_continue_line(state, directory) if tolerate_config_error
+              else transitions.continue_line(state, directory))
     if onward:
         lines.append(f"  {onward}")
     if owed:
@@ -702,6 +736,7 @@ def cmd_status(argv):
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
     dirs = run_record.run_dirs()
+    failed_review = False
     if wanted:
         dirs = [d for d in dirs if d.name == wanted]
         if not dirs:
@@ -715,10 +750,12 @@ def cmd_status(argv):
                     looked.add(single)
             except (OSError, ValueError):
                 pass
+        failed_review = not machine and all(
+            _completed_failed_review(run_record.saved(d)) for d in dirs)
     if not machine:
         # The header reads the live host, so it prints only once the target
         # resolved: an unknown id errors without any host inspection.
-        print(gate.host_status_line())
+        print(_host_header() if failed_review else gate.host_status_line())
         if seat:
             # an empty answer here is this seat's, never the host's
             print(f"seat {seat}'s runs only; ak orch list shows every seat's")
@@ -861,7 +898,8 @@ def cmd_status(argv):
                 print(f"  {checked}")
             for death in death_lines(state):
                 print(death)
-            onward = transitions.continue_line(state, d)
+            onward = (_continue_line(state, d) if failed_review
+                      else transitions.continue_line(state, d))
             if onward:
                 print(f"  {onward}")
     else:
@@ -890,7 +928,8 @@ def cmd_status(argv):
             for (directory, state), group in zip(found, groups):
                 print("\n".join(group))
                 for line in status_details(directory, state, scope_providers, scope_cfg,
-                                           index, owed.get(directory, "")):
+                                           index, owed.get(directory, ""),
+                                           tolerate_config_error=failed_review):
                     print(line)
         elif found:
             print(header)
