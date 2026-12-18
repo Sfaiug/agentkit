@@ -203,7 +203,9 @@ class FailedNights(unittest.TestCase):
                          ["error", "not_needed"])
 
     def test_no_seat_is_opened_and_no_card_reaches_the_owner(self):
-        self.assertEqual(self.sink.requests, [])
+        # only the ChatGPT login page from signing codex out above, and no night's or run's card
+        self.assertEqual(self.sink.pages(), ["🙋 Needs you · ChatGPT login"])
+        self.assertEqual(len(self.sink.requests), 1)
         self.assertEqual(self.home.tmux("list-sessions").out, "")
         for run in taskfile.runs(self.home):
             self.assertIsNone(record_of(run)["launched_session"])
