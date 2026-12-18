@@ -151,9 +151,8 @@ sys.exit(1)
                               "a correctness defect in the task's outcome, asked-for work missing among them",
                               "a safety, security or data-loss risk",
                               "a check the executor weakened or skipped",
-                              "A check line the change removed or weakened is proven like any "
-                              "defect, at its changed line: `grep -qF '<the line>' tests/x.py` "
-                              "fails while the line is gone and passes on base.",
+                              "A changed line can locate lost protection. Its absence alone cannot "
+                              "prove it.",
                               "scope and naming are what a note is for",
                               "--run 'command'` for a blocking finding and "
                               "`--quote 'lines from that file'` for a note",
