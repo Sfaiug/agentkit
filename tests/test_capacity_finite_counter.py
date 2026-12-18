@@ -274,6 +274,40 @@ class FiniteCpuCounter(unittest.TestCase):
             self.assertNotIn("since", state["seat_cores"][quiet.name])
         self.assertNotIn(bad_stat.name, state["seat_cores"])
 
+    def test_a_nonfinite_reading_an_older_watcher_saved_starts_a_fresh_measurement(self):
+        seats, clock = self.root / "seats", self.root / "cores-clock"
+        steady = seats / "agentkit-seat-acme-steady-0000aaaa.scope"
+        saved = {"at": 280, "held": 0, "since": 100, "since_held": 0, "told": None, "ticks": {}}
+        scopes, readings = {steady: "acme-steady"}, {steady.name: saved}
+        for key in ("at", "held", "since", "since_held"):
+            for idx, bad in enumerate((math.nan, math.inf, -math.inf), 1):
+                scope = seats / f"agentkit-seat-acme-{key}-{idx}111aaaa.scope"
+                scopes[scope], readings[scope.name] = key, dict(saved, **{key: bad})
+        for scope in scopes:
+            write_stat(scope, 100_000_000)
+            write_pressure(scope / "cpu.pressure")
+        clock.write_text("460\n")
+        owed = []
+        with patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock)}), \
+                patch.object(watch, "state_path", return_value=self.root / "watch.json"), \
+                patch.object(front, "scopes", return_value=scopes), \
+                patch.object(front, "seat_now", side_effect=lambda name: name), \
+                patch.object(host, "cpu_ticks", return_value={}), \
+                patch.object(watch, "seat_read", return_value={}), \
+                patch.object(watch, "owe_line",
+                             side_effect=lambda name, _run, _payload: owed.append(name)):
+            watch._write_state({"seat_cores": readings})
+            state = watch.load_state()
+            cores.tell(state, lambda _line: None)
+
+        self.assertEqual(owed, ["acme-steady"])
+        for scope, key in scopes.items():
+            seen = state["seat_cores"][scope.name]
+            if key in ("at", "held"):
+                self.assertEqual(seen, {"at": 460, "held": 100_000_000.0}, scope.name)
+            elif key != "acme-steady":
+                self.assertEqual((seen["since"], seen["since_held"]), (280, 0), scope.name)
+
 
 if __name__ == "__main__":
     unittest.main()

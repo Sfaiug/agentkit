@@ -11,6 +11,7 @@ difference over a known interval counts, so a scope new since the last tick is n
 a late tick's is spread over the time it took.
 """
 
+import math
 import os
 from pathlib import Path
 import time
@@ -56,12 +57,12 @@ def tell(state, log):
         # points, each drawing more than the last, for a case only a review built.
         last = before.get(scope.name) or {}
         seen = state["seat_cores"][scope.name] = {"at": now, "held": held}
-        if ("held" not in last or now <= last["at"]
+        if (not _saved(last, "at", "held") or now <= last["at"]
                 or held - last["held"] < FLOOR * 1e6 * (now - last["at"])):
             continue
         # A streak goes on from one reading's time and count together: one saved with a time
         # alone (before 18 Nov 2026) starts over, as a count read later would say less was held.
-        going = "since_held" in last
+        going = _saved(last, "since", "since_held")
         seen.update(since=last["since"] if going else last["at"],
                     since_held=last["since_held"] if going else last["held"],
                     told=last.get("told"), ticks=host.cpu_ticks(scope))
@@ -75,6 +76,13 @@ def tell(state, log):
             busiest = max(spent, key=spent.get, default="").split(" ")[0]
             _tell(front.seat_now(launched), busiest and host.command(busiest),
                   held - seen["since_held"], now - seen["since"], log)
+
+
+def _saved(reading, *keys):
+    """Whether that saved reading holds each of those numbers, finite: a watcher before 18 Dec
+    2026 saved nonfinite ones (`host.cpu_held_usec`), against which a difference measures
+    nothing."""
+    return all(key in reading and math.isfinite(reading[key]) for key in keys)
 
 
 def holding(state):
