@@ -77,12 +77,12 @@ def goal_text(body):
 
 
 def _lines(text):
-    """(offset, line, quoted) per line, quoted inside a fence or HTML comment opened above it:
-    a heading or command block there is an example's text, not the task's."""
+    """(offset, line, quoted, opens) per line, quoted inside a fence or HTML comment opened
+    above it, where a heading or command block is an example's text; opens, the marker of
+    the fence or comment an unquoted line opens."""
     offset, opened = 0, ""
     for line in text.splitlines(keepends=True):
-        yield offset, line, bool(opened)
-        offset += len(line)
+        quoted = opened
         marker = re.match(r" {0,3}(`{3,}|~{3,}|<!--)(.*)", line)
         if opened == "<!--":
             if "-->" in line:
@@ -93,12 +93,14 @@ def _lines(text):
         elif marker and not (marker[1] == "<!--" and "-->" in marker[2]
                              or marker[1][0] == "`" and "`" in marker[2]):
             opened = marker[1]
+        yield offset, line, bool(quoted), "" if quoted else opened
+        offset += len(line)
 
 
 def _spans(body, heading):
     """(start, end) of each real `## <heading>` section's text, after its heading line."""
     start = None
-    for offset, line, quoted in _lines(body):
+    for offset, line, quoted, _ in _lines(body):
         if not quoted and re.match(r"##(?:\s|$)", line):
             if start is not None:
                 yield start, offset
@@ -132,13 +134,15 @@ def decided(body):
 
 
 def _checks(body):
-    """The first real `## Done when`'s command block, the first one starting on an unquoted
-    line, as a match on body: False without a block, None without the section."""
+    """The first real `## Done when`'s command block, as a match on body: False without a
+    block, None without the section.  The block is a backtick fence, so it starts on a line
+    that is unquoted and opens no other fence or comment, which would hold it as an example."""
     start, end = next(_spans(body, "Done when"), (None, None))
     if start is None:
         return None
-    for offset, line, quoted in _lines(body[start:end]):
-        block = None if quoted else FENCE.search(body, start + offset, end)
+    for offset, line, quoted, opens in _lines(body[start:end]):
+        own = not quoted and opens[:1] in ("", "`")
+        block = FENCE.search(body, start + offset, end) if own else None
         if block and block.start() < start + offset + len(line):
             return block
     return False

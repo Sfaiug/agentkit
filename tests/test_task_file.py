@@ -80,7 +80,9 @@ class TaskFile(unittest.TestCase):
                 self.assertEqual(task.task_words(body), words)
         for body, error in ((f"## Goal\n{example}\n", "no `## Done when` section"),
                             (f"## Done when\n{example}\n", "no ```bash"),
-                            ("## Done when\n##\n```bash\ntrue\n```\n", "no ```bash")):
+                            ("## Done when\n##\n```bash\ntrue\n```\n", "no ```bash"),
+                            ("## Done when\n<!-- ```bash\ntrue\n```\n-->\n", "no ```bash"),
+                            ("## Done when\n~~~shows ```bash\ntrue\n```\n~~~\n", "no ```bash")):
             with self.subTest(body):
                 with self.assertRaisesRegex(config.Error, error):
                     task.done_when(body, Path("task.md"))
