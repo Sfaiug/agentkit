@@ -806,7 +806,7 @@ def _building(runs):
     return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
 
 
-def _yielding():
+def _yielding(cgroup_file=None, cgroup_root=None):
     """The cgroups that yield the CPU to this process, or None where it takes none from them.
 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
@@ -814,10 +814,10 @@ def _yielding():
     own weight share alike, and nothing outside its parent yields.  None at any lower own
     weight, or where the cgroups cannot be read.
     """
-    own = process_cgroup()
+    own = process_cgroup(cgroup_file=cgroup_file)
     if not own:
         return None
-    path = cgroup_path(own)
+    path = cgroup_path(own, cgroup_root)
     if _cpu_weight(path) != CPU_WEIGHT_MAX:
         return None
     try:
@@ -827,6 +827,12 @@ def _yielding():
         return None
     return [sibling for sibling in siblings
             if (weight := _cpu_weight(sibling)) is not None and weight < CPU_WEIGHT_MAX]
+
+
+def _kept_from_rates(rates, slice_dir, lower):
+    if slice_dir not in rates:
+        return None
+    return max(0.0, rates[slice_dir] - sum(rates.get(sibling, 0.0) for sibling in lower))
 
 
 def kept_cpu(slice_dir, delay=0.1):
@@ -843,10 +849,8 @@ def kept_cpu(slice_dir, delay=0.1):
     lower = _yielding() if slice_dir is not None else None
     if lower is None:
         return None
-    rates = _cpu_rates([Path(slice_dir), *lower], delay)
-    if Path(slice_dir) not in rates:
-        return None
-    return max(0.0, rates[Path(slice_dir)] - sum(rates.get(sibling, 0.0) for sibling in lower))
+    target = Path(slice_dir)
+    return _kept_from_rates(_cpu_rates([target, *lower], delay), target, lower)
 
 
 def cpu_room():
@@ -1125,7 +1129,7 @@ def _wsl_host_drive():
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
                   cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
-                  check=False):
+                  check=False, priority=False):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -1137,14 +1141,63 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling;
     `check` includes this process's affinity and own unified cgroup CPU ceiling, and each
     memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
-    would charge a check what runs outside them and read the same use twice.
+    would charge a check what runs outside them and read the same use twice;
+    `priority` counts lower-weighted siblings' CPU use as this process's own (`_yielding`) in
+    the same sample window, so neither CPU nor memory headroom goes stale across a second sleep.
     """
     if source is not None:
         readings = source() if callable(source) else source
         return dict(readings or {})
     injected = _injected()
     if injected is not None:
+        if priority:
+            target = cpu_dir() if callable(cpu_dir) else cpu_dir
+            if target is None:
+                target = slice_dir() if callable(slice_dir) else slice_dir
+            kept = kept_cpu(target)
+            if kept is not None:
+                return {**injected, "slice_cpu_used": kept}
         return injected
+    if callable(slice_dir):
+        slice_dir = slice_dir()
+    if callable(cpu_dir):
+        cpu_dir = cpu_dir()
+    if cpu_dir is None:
+        cpu_dir = slice_dir
+    cpus = cpu_count()
+    try:
+        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
+    except Exception:
+        cpu_quota = None
+    cpu_used = outside = None
+    building = (None, None)
+    if cpu_dir is not None:
+        # Sample CPU outside the containing slice and yielding siblings alongside both groups,
+        # so a burst between readings cannot skew outside, kept or memory headroom.
+        whole = cgroup_path("", cgroup_root)
+        scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
+        stalls = [scope / "cpu.pressure" for scope in scopes]
+        lower = _yielding(cgroup_file, cgroup_root) if priority else None
+        try:
+            rates = _cpu_rates([*dict.fromkeys((
+                *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
+                *(lower or ()), *scopes, *stalls))])
+        except Exception:
+            rates = {}
+        # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
+        if scopes and all(path in rates for path in (*scopes, *stalls)):
+            building = (sum(rates[scope] for scope in scopes),
+                        sum(rates[stall] for stall in stalls))
+        cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
+                    if lower is not None else rates.get(cpu_dir))
+        # Before its first launch a child has no cgroup and holds no CPU.
+        if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
+                and not cpu_dir.exists()):
+            cpu_used = 0.0
+        shared_used = rates.get(slice_dir if slice_dir is not None else cpu_dir)
+        if shared_used is not None and whole in rates:
+            outside = max(0.0, rates[whole] - shared_used)
+    # Read memory headroom after CPU sampling so use that rose while it ran leaves no room.
     meminfo = {}
     try:
         for line in (PROC / "meminfo").read_text().splitlines():
@@ -1158,16 +1211,10 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         load = float((PROC / "loadavg").read_text().split()[0])
     except (OSError, ValueError, IndexError):
         load = None
-    if callable(slice_dir):
-        slice_dir = slice_dir()
-    if callable(cpu_dir):
-        cpu_dir = cpu_dir()
-    if cpu_dir is None:
-        cpu_dir = slice_dir
     limits = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
     caps = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
     readings = {"free_mb": meminfo.get("MemAvailable"), "mem_total_mb": meminfo.get("MemTotal"),
-                "load": load, "cpus": cpu_count(), "unit_limits": limits,
+                "load": load, "cpus": cpus, "unit_limits": limits,
                 "unit_memory_max_headroom_mb": min((cap - used for used, cap, *_ in caps),
                                                    default=None),
                 "unit_memory_max_mb": min((cap for _, cap, *_ in caps), default=None),
@@ -1182,37 +1229,6 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         readings["unit_memory_raw_mb"] = raw
         readings["unit_memory_name"] = name
     try:
-        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, readings["cpus"])
-    except Exception:
-        cpu_quota = None
-    cpu_used = outside = None
-    building = (None, None)
-    if cpu_dir is not None:
-        # Sample CPU outside the containing slice alongside both groups, so a burst
-        # between readings cannot count a sibling as outside work.
-        whole = cgroup_path("", cgroup_root)
-        scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
-        stalls = [scope / "cpu.pressure" for scope in scopes]
-        try:
-            rates = _cpu_rates([*dict.fromkeys(
-                path for path in (cpu_dir, slice_dir, whole) if path is not None),
-                *scopes, *stalls])
-        except Exception:
-            rates = {}
-        # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
-        if scopes and all(path in rates for path in (*scopes, *stalls)):
-            building = (sum(rates[scope] for scope in scopes),
-                        sum(rates[stall] for stall in stalls))
-        cpu_used = rates.get(cpu_dir)
-        # Before its first launch a child has no cgroup and holds no CPU.
-        if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
-                and not cpu_dir.exists()):
-            cpu_used = 0.0
-        shared_used = rates.get(slice_dir if slice_dir is not None else cpu_dir)
-        if shared_used is not None and whole in rates:
-            outside = max(0.0, rates[whole] - shared_used)
-    try:
-        # After CPU sampling, as the slice's: use that rose while it ran leaves no room.
         groups = _memory_groups(cgroup_file, cgroup_root) if check else None
         mem = None if groups is not None else _slice_memory(slice_dir)
     except Exception:
