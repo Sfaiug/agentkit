@@ -307,9 +307,11 @@ class FlakyRerun(unittest.TestCase):
 
     def test_a_round_s_go_whose_tree_holds_none_of_its_tests_is_neither_pass_nor_fail(self):
         # A round's check (`chosen`) handed only `gone`: a first go naming it as not there and
-        # not as run runs no re-run, which would be handed none, and is red where it died by a
-        # signal; one naming it as run and failed too is a red, its re-run going as any.
-        for end, answer, goes in (("", None, 1), ("kill -TERM $$", False, 1),
+        # not as run runs no re-run, which would be handed none; one a signal ended named what it
+        # reached, so its re-run is handed `gone` again and decides; one naming it as run and
+        # failed too is a red, its re-run going as any.
+        for end, answer, goes in (("", None, 1), ("kill -TERM $$", False, 2),
+                                  ('test "$(wc -l <runs.txt)" = 1 && kill -TERM $$', None, 2),
                                   ('echo gone >"$AK_RAN"; echo gone >"$AK_FAILED"; exit 1', False,
                                    2)):
             with self.subTest(end):
@@ -342,6 +344,7 @@ class FlakyRerun(unittest.TestCase):
         failing = f'{ran}; echo gone >"$AK_FAILED"; exit 1'
         named, part = f'{ran}; echo gone >"$AK_FAILED"', 'echo live >"$AK_RAN"; echo live::case'
         needs = f'{ran}; grep -qx live "$AK_ONLY" || exit 0; echo gone >"$AK_FAILED"; exit 1'
+        lost = 'cp "$AK_ONLY" "$AK_NOT_THERE"; cp "$AK_ONLY" "$AK_FAILED"'
         vanished = 'printf "live\\ngone\\n" >"$AK_NOT_THERE"; exit 1'
         half_vanished = 'echo gone >>"$AK_RAN"; echo live >"$AK_NOT_THERE"; exit 1'
 
@@ -404,9 +407,15 @@ class FlakyRerun(unittest.TestCase):
                      "live::case"),
                     ('echo live::group::case >"$AK_RAN"; echo live::group >"$AK_FAILED"', ran, True,
                      [0], [], "live::group"),
-                    (f'{part} | tee "$AK_NOT_THERE" >"$AK_FAILED"', 'grep -vx live::case "$AK_ONLY" '
-                     '>"$AK_RAN"; echo live::case | tee "$AK_NOT_THERE" >"$AK_FAILED"', False, [0],
-                     [], "live::case"),
+                    ('echo live::group >"$AK_RAN"; echo live::group#bad >"$AK_FAILED"', ran, True,
+                     [0], [], "live::group#bad"),
+                    (f'{first}; echo gone::old >"$AK_FAILED"',
+                     removed('echo gone#old >"$AK_FAILED"; '), True, [1, 0], [["live"]]),
+                    (lost, ran, True, [0], []),
+                    (lost, f"{lost}; exit 1", None, [1], []),
+                    (f'{part} | tee "$AK_NOT_THERE" >"$AK_FAILED"', 'grep -vx live::case '
+                     '"$AK_ONLY" >"$AK_RAN"; echo live::case | tee "$AK_NOT_THERE" >"$AK_FAILED"',
+                     False, [0], [], "live::case"),
                     ("", f'{ran}; echo live::case | tee "$AK_NOT_THERE" >"$AK_FAILED"', False, [0],
                      []),
                     (first, f'{ran}; echo live::case >"$AK_FAILED"', False, [0], [])):
@@ -414,9 +423,10 @@ class FlakyRerun(unittest.TestCase):
                     self.assertEqual(run(early, then, cut), (
                         answer, [[code, *later]], [both, both + parts, *after], []))
         # stopped at its suite's pace, its re-run going on the rest of the silence limit
-        for early, then in ((first, failing), (named, needs)):
+        for early, then, answer, end in ((first, failing, False, 1), (named, needs, False, 1),
+                                         (lost, ran, True, 0)):
             self.assertEqual(run(early, then, "echo hung; sleep 30", heavy=True),
-                             (False, [[None, 1]], [both, both], []))
+                             (answer, [[None, end]], [both, both], []))
         # a file named as run around a test it names as not there shows no run of that test
         gone = 'echo file::gone | tee "$AK_NOT_THERE" >"$AK_FAILED"'
         self.assertEqual(run(f'echo file >"$AK_RAN"; {gone}', f'echo live >"$AK_RAN"; grep -qx '
