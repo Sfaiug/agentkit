@@ -709,6 +709,61 @@ class CodexLiveQuestions(Sandbox):
             keep_only(("Which port?", id2), ("Which host?", id3))
             self.assertEqual((episode(PANES["queued"]), counts()), ("needs you", (10, 9, True)))
 
+    def test_pending_survives(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+
+        def queue_pair(call, status="pending"):
+            old, new = codex.question_id(f"old_{call}", 0), codex.question_id(f"new_{call}", 0)
+            watch.keep(SEAT, "Unrelated?", question_id=old)
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                notify.ask_kept(SEAT)
+            watch.keep(SEAT, "Question?", question_id=new)
+            self.status = status
+            self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+            ev = self.card_event()
+            self.assertEqual((ev["status"], ev["question_ids"]), (status, [new]))
+            return old, new, ev
+
+        def retry(sink=None):
+            self.status, self.now = "delivered", self.now + 100000
+            with patch.dict(os.environ, {notify.SINK_ENV: sink} if sink else {}):
+                notify.retry_pending(log=lambda _: None)
+
+        # Unrelated Stop resolution (pending, blocked with delivery before next pass, selective clear).
+        reply = lambda *ids: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=list(ids))
+        card = lambda: (self.card_event()["id"], self.card_event()["status"], len(self.posts))
+        for n, (status, pass_before, sink, resolve) in enumerate((
+            ("pending", True, None, lambda o: reply(o)),
+            ("blocked", False, "http://127.0.0.1/fixed", lambda o: reply(o)),
+            ("pending", True, None, lambda _o: notify.clear(SEAT, notice="Unrelated?")),
+            ("pending", False, None, lambda _o: notify.clear(SEAT, prefix="Unrelated?")),
+        ), 1):
+            old, _, ev = queue_pair(n, status)
+            resolve(old)
+            self.assertEqual((notify._read_event(ev["id"])["status"], notify.last(SEAT)), (status, None))
+            before = len(self.posts)
+            if pass_before:
+                self.assertEqual((self.looked("counting")[0], card()), ("needs you", (ev["id"], status, before)))
+            retry(sink)
+            self.assertEqual(card(), (ev["id"], "delivered", before + 1))
+            self.assertEqual((self.looked("counting")[0], card()), ("needs you", (ev["id"], "delivered", before + 1)))
+            notify.clear(SEAT), self.assertEqual(self.looked("worked-on")[0], "working")
+
+        # Real final reply, complete settlement, and transition away from needs you retire normally.
+        for n, settle in enumerate((
+            lambda o, q: reply(o, q), lambda _o, _q: notify.clear(SEAT),
+            lambda o, _q: (reply(o), self.assertEqual(self.looked("worked-on")[0], "working")),
+        ), 5):
+            old, new, ev = queue_pair(n)
+            before = len(self.posts)
+            settle(old, new)
+            self.assertEqual(notify._read_event(ev["id"])["status"], "disabled")
+            retry()
+            self.assertEqual(len(self.posts), before)
+            notify.clear(SEAT), self.assertEqual(self.looked("worked-on")[0], "working")
+
 
 if __name__ == "__main__":
     unittest.main()
