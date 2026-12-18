@@ -94,6 +94,11 @@ def prompted(name):
     the stop file of the name its harness was launched with, which a rename leaves behind, and a
     turn that has since finished keeps it: of every name the seat had, the newest stamp is its
     running launch's."""
+    return prompt_latch(name)[:2]
+
+
+def prompt_latch(name):
+    """(turn, launched, record) from the newest stop latch of `name` across renames, or (0, None, {})."""
     found = []
     try:
         every = names(name)
@@ -101,12 +106,13 @@ def prompted(name):
         every = []
     for each in every:
         try:
-            turn = json.loads(config.stop_path(each).read_text(encoding="utf-8")).get("turn")
+            data = json.loads(config.stop_path(each).read_text(encoding="utf-8"))
+            turn = data.get("turn")
         except (OSError, ValueError, AttributeError, config.Error):
             continue
         if isinstance(turn, (int, float)) and not isinstance(turn, bool):
-            found.append((turn, each))
-    return max(found, default=(0, None))
+            found.append((turn, each, data))
+    return max(found, key=lambda item: item[:2], default=(0, None, {}))
 
 
 _HELD = threading.local()

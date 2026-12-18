@@ -109,11 +109,19 @@ def prompted(seat, said, kind, pid, text, payload, say, records=None):
     import json
     from . import config
     at = config.heard_at(seat)
+    try:
+        parsed = json.loads(payload)
+    except (ValueError, TypeError, RecursionError):
+        parsed = None
+    native = config.native_turn(parsed)
     # under the name its harness was launched with, which the stop hook reads it by
-    config.write_latch(config.stop_path(seat), {"session": seat, "turn": at, "blocks": 0})
+    config.write_latch(config.stop_path(seat), {"session": seat, "turn": at, "blocks": 0,
+                                                **({"native_turn": native} if native else {})})
     with contextlib.suppress(Exception), contextlib.ExitStack() as after_news:
+        if not isinstance(parsed, dict):
+            raise TypeError
         from . import orch
-        payload = json.loads(payload)
+        payload = parsed
         if pid:
             with contextlib.suppress(Exception):    # the seat stays put, and its news still goes
                 plugin = orch.seat_plugin(config.session_record(config.resolve_session(seat)) or {})
