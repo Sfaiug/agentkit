@@ -474,37 +474,27 @@ def _slice_pressure(slice_dir, resource):
         return None
 
 
+def _pressure_total(path):
+    """Cumulative `some` CPU stall microseconds from a PSI file, or None where unread."""
+    total = None
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith("some "):
+                for field in line.split():
+                    if field.startswith("total="):
+                        total = int(field.split("=", 1)[1])
+    except (OSError, ValueError):
+        return None
+    return total
+
+
 def _cpu_pressure(paths, delay):
     """Current CPU stall percentage over a measured window, across the named groups.
 
     PSI's cumulative `some total` catches contention now, including short bursts
     the ten-second average dilutes. Missing or reset counters are no reading.
     """
-    def totals():
-        readings = {}
-        for path in paths:
-            try:
-                for line in path.read_text().splitlines():
-                    if line.startswith("some "):
-                        for field in line.split():
-                            if field.startswith("total="):
-                                readings[path] = int(field.split("=", 1)[1])
-            except (OSError, ValueError):
-                continue
-        return readings
-
-    first = totals()
-    if not first:
-        return None
-    began = time.monotonic()
-    time.sleep(delay)
-    second = totals()
-    elapsed = time.monotonic() - began
-    if elapsed <= 0:
-        return None
-    rates = [(value - first[path]) / (elapsed * 10000) for path, value in second.items()
-             if path in first and value >= first[path]]
-    return max(rates) if rates else None
+    return _sample_cpu(pressure_paths=paths, delay=delay)[1]
 
 
 def _slice_cpu_stat(slice_dir):
@@ -729,6 +719,28 @@ def _cpu_usec(path, stalled="full"):
     return None
 
 
+def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
+    """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window."""
+    first_rates = {cgroup: value for cgroup in cgroups if (value := _cpu_usec(cgroup)) is not None}
+    first_stalls = {path: value for path in pressure_paths
+                    if (value := _pressure_total(path)) is not None}
+    if not first_rates and not first_stalls:
+        return {}, None
+    start = time.monotonic()
+    time.sleep(delay)
+    second_rates = {cgroup: _cpu_usec(cgroup) for cgroup in first_rates}
+    second_stalls = {path: _pressure_total(path) for path in first_stalls}
+    elapsed = time.monotonic() - start
+    if elapsed <= 0:
+        return {}, None
+    rates = {cgroup: max(0.0, (second_rates[cgroup] - value) / (elapsed * 1000000))
+             for cgroup, value in first_rates.items() if second_rates[cgroup] is not None}
+    stalls = [(second_stalls[path] - value) / (elapsed * 10000)
+              for path, value in first_stalls.items()
+              if second_stalls[path] is not None and second_stalls[path] >= value]
+    return rates, (max(stalls) if stalls else None)
+
+
 def _cpu_rates(cgroups, delay=0.1):
     """Each readable cgroup's live CPU use in cores, and each named `cpu.pressure`'s cores'
     worth of standing still for want of one (`_cpu_usec`), from one shared sample window.
@@ -738,18 +750,7 @@ def _cpu_rates(cgroups, delay=0.1):
     nothing live; dividing by the measured elapsed rather than the requested sleep keeps
     a delayed wakeup from overestimating.  A cgroup unreadable at either sample is left out.
     """
-    first = {cgroup: _cpu_usec(cgroup) for cgroup in cgroups}
-    first = {cgroup: value for cgroup, value in first.items() if value is not None}
-    if not first:
-        return {}
-    start = time.monotonic()
-    time.sleep(delay)
-    second = {cgroup: _cpu_usec(cgroup) for cgroup in first}
-    elapsed = time.monotonic() - start
-    if elapsed <= 0:
-        return {}
-    return {cgroup: max(0.0, (second[cgroup] - value) / (elapsed * 1000000))
-            for cgroup, value in first.items() if second[cgroup] is not None}
+    return _sample_cpu(cgroups, delay=delay)[0]
 
 
 def cpu_held_usec(cgroup):
@@ -1136,7 +1137,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     `cpu_dir` selects a child for CPU readings, the runs' swap and the CPU its scopes building
     ran on and waited for (`_building`); memory and CPU used outside the containing slice still
     read `slice_dir`, so sibling CPU is reclaimable.
-    `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup;
+    `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup in the
+    same sample window before memory is read;
     `all_limits` includes hard memory caps and enclosing groups;
     `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling;
     `check` includes this process's affinity and own unified cgroup CPU ceiling, and each
@@ -1169,21 +1171,33 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
     except Exception:
         cpu_quota = None
-    cpu_used = outside = None
+    pressure_paths = ()
+    if pressure_window is not None:
+        pressure_paths = {PROC / "pressure/cpu"}
+        if cpu_dir is not None:
+            pressure_paths.add(cpu_dir / "cpu.pressure")
+        own = process_cgroup(cgroup_file=cgroup_file)
+        if own is not None:
+            pressure_paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
+    cpu_used = outside = cpu_pressure = None
     building = (None, None)
     if cpu_dir is not None:
-        # Sample CPU outside the containing slice and yielding siblings alongside both groups,
-        # so a burst between readings cannot skew outside, kept or memory headroom.
+        # Sample CPU outside the containing slice, yielding siblings and any live pressure
+        # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
         scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
         stalls = [scope / "cpu.pressure" for scope in scopes]
         lower = _yielding(cgroup_file, cgroup_root) if priority else None
-        try:
-            rates = _cpu_rates([*dict.fromkeys((
-                *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-                *(lower or ()), *scopes, *stalls))])
-        except Exception:
-            rates = {}
+        targets = [*dict.fromkeys((
+            *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
+            *(lower or ()), *scopes, *stalls))]
+        if pressure_window is not None:
+            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window)
+        else:
+            try:
+                rates = _cpu_rates(targets)
+            except Exception:
+                rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
         if scopes and all(path in rates for path in (*scopes, *stalls)):
             building = (sum(rates[scope] for scope in scopes),
@@ -1197,7 +1211,9 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         shared_used = rates.get(slice_dir if slice_dir is not None else cpu_dir)
         if shared_used is not None and whole in rates:
             outside = max(0.0, rates[whole] - shared_used)
-    # Read memory headroom after CPU sampling so use that rose while it ran leaves no room.
+    elif pressure_window is not None:
+        cpu_pressure = _cpu_pressure(pressure_paths, pressure_window)
+    # Read memory headroom after CPU sampling so use rising in that wait leaves no room.
     meminfo = {}
     try:
         for line in (PROC / "meminfo").read_text().splitlines():
@@ -1245,13 +1261,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     else:
         readings["slice_memory_used_mb"] = readings["slice_memory_high_mb"] = None
     if pressure_window is not None:
-        paths = {PROC / "pressure/cpu"}
-        if cpu_dir is not None:
-            paths.add(cpu_dir / "cpu.pressure")
-        own = process_cgroup(cgroup_file=cgroup_file)
-        if own is not None:
-            paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
-        readings["cpu_pressure"] = _cpu_pressure(paths, pressure_window)
+        readings["cpu_pressure"] = cpu_pressure
     if caller_cpu_limit:
         readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
     if check:

@@ -329,6 +329,65 @@ class EveryFilePool(unittest.TestCase):
                                           pressure_window=0.1, all_limits=True)
         self.assertEqual(every_file.pool_limit(readings), 20)
 
+    def test_memory_exhausted_during_pressure_sample_keeps_pool_serial(self):
+        for case in ("cgroup", "host", "no_slice", "shared_window"):
+            with self.subTest(case=case):
+                proc = self.root / f"proc-{case}"
+                cgroups = self.root / f"cgroups-{case}"
+                part = cgroups / "acme.slice"
+                worker = part / "check.scope"
+                worker.mkdir(parents=True)
+                proc.mkdir()
+                member = proc / "cgroup"
+                member.write_text("0::/acme.slice/check.scope\n")
+                self.pressure_file(proc / "pressure/cpu" if case == "no_slice"
+                                   else part / "cpu.pressure", 0)
+                if case == "cgroup":
+                    (part / "memory.max").write_text(str(2000 * 1024**2))
+                    (part / "memory.stat").write_text("inactive_file 0\n")
+                if case == "shared_window":
+                    (part / "cpu.max").write_text("200000 100000\n")
+                    for group in (cgroups, part):
+                        (group / "cpu.stat").write_text("usage_usec 0\n")
+                elapsed, sleeps = 0.0, []
+
+                def state(free, used):
+                    (proc / "meminfo").write_text(
+                        f"MemTotal: 5120000 kB\nMemAvailable: {free * 1024} kB\n")
+                    (part / "memory.current").write_text(str(used * 1024**2))
+
+                def sleep(delay):
+                    nonlocal elapsed
+                    sleeps.append(delay)
+                    elapsed += delay
+                    if case == "shared_window":
+                        (part / "cpu.stat").write_text(f"usage_usec {int(2 * delay * 1_000_000)}\n")
+                        (cgroups / "cpu.stat").write_text(
+                            f"usage_usec {int(3 * delay * 1_000_000)}\n")
+                        self.pressure_file(part / "cpu.pressure", int(5 * delay * 10000))
+                        state(2300, 300)
+                    else:
+                        state(2300 if case == "cgroup" else 150, 1950)
+
+                state(4000 if case in ("cgroup", "shared_window") else 2300, 300)
+                with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
+                        patch.object(host, "PROC", proc), \
+                        patch.object(host, "cpu_count", return_value=8), \
+                        patch.object(host.time, "sleep", side_effect=sleep), \
+                        patch.object(host.time, "monotonic", side_effect=lambda: elapsed):
+                    readings = host.host_readings(
+                        cgroup_file=member, cgroup_root=cgroups,
+                        slice_dir=None if case == "no_slice" else part,
+                        pressure_window=0.1, all_limits=True)
+                self.assertEqual(sleeps, [0.1])
+                self.assertAlmostEqual(elapsed, 0.1)
+                self.assertEqual(every_file.pool_limit(readings), 1)
+                if case == "shared_window":
+                    self.assertAlmostEqual(readings["slice_cpu_used"], 2.0)
+                    self.assertAlmostEqual(readings["outside_cpu_used"], 1.0)
+                    self.assertAlmostEqual(readings["cpu_pressure"], 5.0)
+                    self.assertAlmostEqual(readings["free_mb"], 2300.0)
+
 
 if __name__ == "__main__":
     unittest.main()
