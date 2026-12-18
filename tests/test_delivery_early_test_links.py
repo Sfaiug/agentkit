@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from test_delivery_past_edits import BEFORE, NOW, SINCE, blame
 from fixtures.live_runs import LiveRuns
-from agentkit import history, land, round_tests, suite_times
+from agentkit import deliver, history, land, round_tests, suite_times
 
 LINE = "sh suite.sh"
 
@@ -109,8 +109,6 @@ class EarlyTestLinks(LiveRuns):
         self.assertEqual(self.chosen(times), (LINE, ["new.py", "extra.py"]))
 
     def test_checkout_spelling_for_history(self):
-        # An ordinary origin names the delivery lock, so only the history read meets the folder.
-        self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
         self.edit(self.wt, "other.py", 1, "edited test", commit=True)
         # `acmé` as the C locale decodes it and the root, recorded as the empty name, then a
         # folder with no UTF-8 spelling, whose writer records no name, and a lossy decode of it.
@@ -129,6 +127,22 @@ class EarlyTestLinks(LiveRuns):
         unspelled = str(self.root / "acme\udcff")
         self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
         self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
+
+    def test_escaped_checkout_without_origin_shares_utf8_lock_for_target_reds(self):
+        self.edit(self.wt, "other.py", 1, "edited test", commit=True)
+        escaped = self.root / "acmé".encode().decode("ascii", "surrogateescape")
+        utf8_lock = deliver.merge_lock_path(str(self.root / "acmé"), "origin/main")
+        lp = SimpleNamespace(wt=self.wt, scratch=False, upstream="origin/main", base_sha=self.base,
+                             state=dict(self.state("edit"), target_sha=self.base, repo=str(escaped)))
+        self.assertEqual(deliver.turn_path(lp, "origin/main"), utf8_lock)
+        self.assertNotEqual(
+            deliver.merge_lock_path(str(self.root / "acme\udcff"), "origin/main"),
+            deliver.merge_lock_path(str(self.root / "acme\ufffd"), "origin/main"),
+        )
+        tree = self.git(self.wt, "rev-parse", f"{self.base}^{{tree}}")
+        land.note(utf8_lock, (), "leader", red={tree: {"tests": ["other.py"]}})
+        with patch.object(suite_times, "snapshot", return_value=("acme", json.dumps({"other.py": 1}))):
+            self.assertIsNone(round_tests.chosen(lp))
 
 
 if __name__ == "__main__":
