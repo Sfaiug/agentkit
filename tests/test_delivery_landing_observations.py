@@ -196,9 +196,9 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         run.git(self.root, "clone", str(self.repo), str(scratch))
         run.git(scratch, "checkout", state["branch"])
         own_tree = run.git(scratch, "rev-parse", "HEAD^{tree}")
-        land._check_tree(first, state, scratch, own_tree, [SUITE], lambda _: None, SUITE,
+        land._check_tree(first, state, scratch, own_tree, (SUITE,), lambda _: None, SUITE,
                          over=("test_api.sh",), target_tree=target_tree)
-        land._check_tree(first, state, scratch, "a" * 40, [SUITE], lambda _: None, SUITE,
+        land._check_tree(first, state, scratch, "a" * 40, (SUITE,), lambda _: None, SUITE,
                          target_tree=target_tree)
         # Lazy generators are never consumed under the history lock: they run without deadlocking.
         missing = "test -f required.txt"

@@ -230,7 +230,7 @@ class MaintenanceHistory(Sandbox):
         ident = {"tree_sha": tree, "head_sha": head}
         self.run_check(at=1, identity=ident)
         for decision in ("narrow", "probe", "hold"):
-            self.run_check(at=5, decision=decision, identity=ident, shadow=(base, tree, ["echo ok"]))
+            self.run_check(at=5, decision=decision, identity=ident, shadow=(base, tree, ("echo ok",)))
         self.assertNotIn("verification_shadow", self.cols())
         seen, real_write = [], history._write
         writes = []
@@ -250,7 +250,7 @@ class MaintenanceHistory(Sandbox):
         # Valid edge cases: base == tree, empty checks, and 64-hex SHA-256 identities.
         self.run_check(at=40, identity=ident, shadow=(tree, tree, ()))
         b64, t64, h64 = "a" * 64, "b" * 64, "c" * 64
-        self.run_check(at=70, identity={"tree_sha": t64, "head_sha": h64}, shadow=(b64, t64, ["run"]))
+        self.run_check(at=70, identity={"tree_sha": t64, "head_sha": h64}, shadow=(b64, t64, ("run",)))
         rows = self.rows("SELECT decision, outcome, verification_shadow FROM landing_decisions ORDER BY rowid")
         self.assertEqual([r[2] for r in rows[:4]], [None] * 4)
         empty_d = hashlib.sha256(b"[]").hexdigest()
@@ -265,15 +265,15 @@ class MaintenanceHistory(Sandbox):
         good = {"tree_sha": tree, "head_sha": head}
         Boom = type("Boom", (), {"__iter__": lambda _s: (_ for _ in ()).throw(RuntimeError("bad"))})
         cases = [
-            *((good, (b, tree, ["ok"]), "main") for b in (None, "short", "A" * 40, "0" * 40, "1" * 64)),
-            (good, (base, "4" * 40, ["ok"]), "main"),
-            ({"tree_sha": None, "head_sha": head}, (base, None, ["ok"]), "main"),
-            *(({"tree_sha": tree, "head_sha": h}, (base, tree, ["ok"]), "main") for h in (None, tree, base)),
-            *((good, (base, tree, ["ok"]), ln) for ln in ("", "main\0x")),
+            *((good, (b, tree, ("ok",)), "main") for b in (None, "short", "A" * 40, "0" * 40, "1" * 64)),
+            (good, (base, "4" * 40, ("ok",)), "main"),
+            ({"tree_sha": None, "head_sha": head}, (base, None, ("ok",)), "main"),
+            *(({"tree_sha": tree, "head_sha": h}, (base, tree, ("ok",)), "main") for h in (None, tree, base)),
+            *((good, (base, tree, ("ok",)), ln) for ln in ("", "main\0x")),
             *((good, sh, "main") for sh in ("not-a-tuple", (base, tree))),
             *((good, (base, tree, c), "main") for c in (
-                None, "echo ok", b"echo ok", {"echo ok": 1}, {"echo ok"},
-                [123], ["   "], ["ok\0bad"], ["\ud800"], Boom(), (x for x in ("ok",)))),
+                None, "echo ok", b"echo ok", {"echo ok": 1}, {"echo ok"}, ["echo ok"],
+                (123,), ("   ",), ("ok\0bad",), ("\ud800",), Boom(), (x for x in ("ok",)))),
         ]
         for idx, (ident, shadow, line) in enumerate(cases):
             self.run_check(at=10 + idx, identity=ident, shadow=shadow, line=line)
@@ -282,7 +282,7 @@ class MaintenanceHistory(Sandbox):
 
     def test_verification_shadow_nonwaiting_full_tampered_and_stop_propagation(self):
         base, tree, head = "1" * 40, "2" * 40, "3" * 40
-        ident, shadow = {"tree_sha": tree, "head_sha": head}, (base, tree, ["echo ok"])
+        ident, shadow = {"tree_sha": tree, "head_sha": head}, (base, tree, ("echo ok",))
         real_shadow = landing_history._record_verification_shadow
         busy, full_errs = [], []
         # Nonwaiting transaction fails immediately on lock without losing start row or migrating schema.

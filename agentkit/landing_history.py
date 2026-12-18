@@ -306,10 +306,10 @@ def _shadow_payload(line, tree, head, shadow):
     if (not (_oid(base) and _oid(tree) and _oid(head))
             or type(candidate) is not str or candidate != tree
             or not (len(base) == len(tree) == len(head)) or head in (base, tree)
-            or type(checks) not in (list, tuple)):
+            or type(checks) is not tuple):
         return None
-    # Only exact list/tuple sequences are hashed here: iterating arbitrary generators under
-    # the history writer lock can exhaust them before execution or deadlock on nested writes.
+    # Only exact tuples of exact strings are hashed: mutable lists can change before dispatch,
+    # and arbitrary generators can exhaust before execution or deadlock under the history lock.
     ordered = list(checks)
     if not all(type(cmd) is str and cmd.strip() and "\0" not in cmd for cmd in ordered):
         return None
