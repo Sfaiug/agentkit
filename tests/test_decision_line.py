@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, deliver, gitcall, handback, prompts, record, run, turns, watch
+from agentkit import config, deliver, gitcall, handback, prompts, record, run, transitions, turns, watch
 
 LINE = re.compile(r"run (\S+) ([A-Z ]+) \((\d) of 3\): (.+[.!?]) Next: ([^.]+)\. Result: (\S+)")
 FINDING = "- parse.py:12 - " + "The parser drops the last row of every acme table. " * 40   # past 2,000
@@ -128,6 +128,33 @@ class DecisionLine(Sandbox):
         handback.decision_line(state, directory)
         handback.record_result(directory, {**state, "worktree": None}, cfg=self.cfg)
         self.assertIn("\n## Seat notice\n\nSaved delivery details.", (directory / "result.md").read_text())
+
+    def test_quoted_seat_notice_survives_rebuild(self):
+        directory, state = self.ending("acme-quote", spent=1, state="fail", verdict="FAIL",
+            findings=FINDING, review_records=[CLAIM, {"kind": "done"}])
+        (directory / "task.md").write_text("# Fix acme\n\n## Done when\n```bash\ncheck-rows\n```\n")
+        result = directory / "result.md"
+        example = "```markdown\r\n## Seat notice\r\n\r\nExample only.\r\n```"
+        state["round_summaries"][0]["summary"] = example
+        state["rounds"] = 1
+        with patch.object(gitcall, "git", return_value="(fixture diff)"), \
+                patch.object(transitions, "lineage_cap", return_value=3) as cap:
+            run.write_result(directory, state, [])
+            self.assertIn("continue: ak run resume acme-quote --rounds 3", result.read_text())
+            handback.save_result(directory, notices=("Earlier.",))
+            handback.save_result(directory, notices=("Later.",))
+            cap.return_value = 1
+            handback.record_decision(directory, state, "Rechecked the change.")
+
+        text = result.read_text()
+        self.assertIn("\nNext: split the task\n", text)
+        self.assertEqual(text.count("## Reviewer findings"), 1)
+        self.assertIn(FINDING, text)
+        self.assertEqual(text.count("Example only."), 1)
+        self.assertIn("```markdown\n\\## Seat notice\n\nExample only.\n```", text)
+        self.assertNotIn("ak run resume acme-quote", text)
+        self.assertEqual(text.partition(handback.NOTICES)[2], "Earlier.\n\n## Seat notice\n\nLater.\n")
+        self.assertEqual(record.read_state(directory)["round_summaries"][0]["summary"], example)
 
     def test_a_failed_pr_landing_opens_with_every_checks_first_diagnostics(self):
         for suffix in ("", "-tests", "-legacy"):
