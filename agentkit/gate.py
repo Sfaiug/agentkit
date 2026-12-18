@@ -65,10 +65,10 @@ def slot_lock():
 
 @contextmanager
 def admission():
-    """`slot_lock` for a check (`claim_slot`), every run's record read first with the lock free,
-    so under it only those changed since are parsed again (`run_record.runs_now`): a host keeps
+    """`slot_lock` for a check (`claim_slot`), the records it counts read first with the lock free,
+    so under it only those changed since are parsed again (`run_record.unended`): a host keeps
     a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026)."""
-    run_record.runs_now()
+    run_record.unended()
     with slot_lock():
         yield
 
@@ -207,7 +207,7 @@ def slot_counts(state, *, remember=False):
     """Live slot owners, top-level receipts ahead of this one (including dead waiters), and
     the other waiters' run ids in queue order. Under slot_lock, `remember` saves the queue."""
     running, waiting = 0, [state]
-    for _, other in run_record.runs_now():
+    for _, other in run_record.unended():
         if other.get("run_id") == state.get("run_id"):
             continue
         place = slot_place(other)
@@ -255,7 +255,7 @@ def seat_full(seat, launches):
     The reason names the run to `ak wait` for: the one that has held its slot longest, else the
     oldest waiting."""
     holding, waiting = [], []
-    for directory, other in transitions.runs_by_seat(run_record.runs_now()).get(seat, []):
+    for directory, other in transitions.runs_by_seat(run_record.unended()).get(seat, []):
         place = slot_place(other)
         if place == "holding":
             holding.append((other.get("slot_started_at") or 0, directory.name))
@@ -337,7 +337,7 @@ def behind_first(run_id):
 
 def _holders(state):
     """The records of the other runs holding a slot (`slot_place`)."""
-    for _, other in run_record.runs_now():
+    for _, other in run_record.unended():
         if other.get("run_id") != state.get("run_id") and slot_place(other) == "holding":
             yield other
 
@@ -968,7 +968,7 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     if any(wait[:2] < me[:2] for wait in waits):
         return True
     filed = {run_id for *_, run_id in filed}
-    for directory, other in run_record.runs_now() if me[:2] >= (False, True) else ():
+    for directory, other in run_record.unended() if me[:2] >= (False, True) else ():
         if directory.name == exclude or other.get("state") != "running":
             continue
         turn = other.get("gate_turn")

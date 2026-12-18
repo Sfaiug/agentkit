@@ -45,7 +45,7 @@ from .transitions import (change_budget, change_on, replacement_refusal,
     change_reviewed, delivery, drop_error_retry, extra_round, failed_at_budget, failed_in_integration,
     history_finish, history_start, integration_note, interrupt,
     invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
-    queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, runs_on, seat_lines, settled,
+    queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
     stands_on_dependency)
 from .prompts import (done_when_block, fix_body, fixer_words, linked_outcome, overridden_section,
     placed, plan_context, saved_findings, without_followups)
@@ -750,8 +750,8 @@ def claimed_plan_lines(seat):
     if not seat:
         return {}
     seat = config.resolve_session(seat)
-    taken = {state["plan_line"]: directory.name for directory, state in run_record.runs_now()
-             if state.get("plan_line") and state.get("state") not in (*run_record.ENDED, "exhausted")
+    taken = {state["plan_line"]: directory.name for directory, state in run_record.unended()
+             if state.get("plan_line") and state.get("state") != "exhausted"
              and run_session(state) == seat and transitions.going(state)}
     for directory in jobs.job_dirs():
         job = jobs.read_job(directory) or {}
@@ -1362,8 +1362,10 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         # two runs on one PR both land it, and the second fails on a head the first moved: read
         # under the lock its receipt is written in, so of two launches at once the second sees
         # the first
-        going = next((other["run_id"] for other in (runs_on(pr=url, exclude=run_dir) if url else ())
-                      if other.get("state") not in run_record.ENDED), None)
+        wanted = transitions.pr_key(url)
+        going = wanted and next((other["run_id"] for directory, other in run_record.unended()
+                                 if directory.name != run_dir.name
+                                 and wanted in transitions.pr_keys(other)), None)
         state = stamp_origin({**receipt, "run_id": run_dir.name, "state": "queued", "verdict": None,
                          "launched_session": session_at_launch, "plan_line": plan_line,
                          "started_at": time.time(),
