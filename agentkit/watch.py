@@ -1322,15 +1322,27 @@ def stop_enforced(harness):
     return bool(isinstance(block, dict) and block.get("enforce") == "nudge")
 
 
+LOGIN_IN_AK = "log in again from ak"
+
+
 def login_reason(harness):
     """The one sentence a seat blocked on an expired login says, on every screen.
 
     The remedy is that harness's own, out of `[auth] remedy` in its manifest, so nothing
-    here names a harness or knows what logging into one looks like.
+    here names a harness or knows what logging into one looks like.  A manifest that names
+    no remedy has no login inside its seat: one sign-in from ak serves every seat of it.
     """
     remedy = auth_expiry(harness)[1]
-    return (f"{harness} login expired: open it and "
-            f"{remedy if isinstance(remedy, str) and remedy else 'log in again'}")
+    step = f"open it and {remedy}" if isinstance(remedy, str) and remedy else LOGIN_IN_AK
+    return f"{harness} login expired: {step}"
+
+
+def login_notice(name, harness):
+    """The card a seat blocked on an expired login sends, under the same rule as `login_reason`."""
+    title, remedy, _ = auth_expiry(harness)
+    step = (f"open the host, press this session's number, and {remedy}"
+            if isinstance(remedy, str) and remedy else LOGIN_IN_AK)
+    return f"{name} ({title or harness}) needs login: {step}."
 
 
 def logged_out(harness, auth_out):
@@ -7661,9 +7673,8 @@ def health(cfg, state, dry_run, log, names=None):
                         entry["pane"] = pane   # a blank capture replaces no screen it kept
                     if entry.get("told"):
                         continue
-                    title, remedy, _ = auth_expiry(blocked)
-                    text = (f"{name} ({title or blocked}) needs login: open the host, press this "
-                            f"session's number, and {remedy or 'log in again'}.")
+                    title, _, _ = auth_expiry(blocked)
+                    text = login_notice(name, blocked)
                     entry["notice"] = text
                     if dry_run:
                         log(f"would notify needs: {text}")
