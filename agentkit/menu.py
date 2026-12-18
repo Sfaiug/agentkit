@@ -2185,7 +2185,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
 @look.one_look()
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
          records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
-         fetched=None, came=()):
+         fetched=None, came=(), rows=None):
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
@@ -2228,7 +2228,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
     `look` is whether the seats are looked at for this draw or drawn as recorded, and
     `records` the run records it is drawn from, read here when they are not handed in;
-    `groups`, `v5o_groups`' answer already in hand, is drawn as it is, and nothing is read.
+    `groups`, `v5o_groups`' answer already in hand, is drawn as it is, and nothing is read;
+    `rows`, `usage_rows`' already in hand, are the meters drawn (`born_rows`).
 
     `clock`, the menu's `motion.Clock`, is handed each working seat's `●` to breathe while the
     menu has the keyboard, and the news since the draw before: a `!` that turned `needs you`
@@ -2266,27 +2267,26 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                 for seat in project["seats"]], width)
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
-    # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
-    # the screen is laid out around, its news and every frame of a gliding meter are of those
-    # cells, and a click signs in what was drawn amber
-    now = time.time()
-    rows = usage_rows(cfg)
-    ending = login_notes(rows, now)
-    cells = usage_cells(cfg, now, rows=rows)
-    meters_full = usage_lines(cfg, layout, rows=rows, ending=ending, cells=cells)
     # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
-    # orchestrator is used up (`born_spent`), judged after the meters above are read, so never
-    # on an older reading than theirs: amber, its card, budgeted with the keys as `x`'s question
-    # is, so no row's lines push it off
+    # orchestrator is used up (`born_spent`), as the row holds it: amber, its card, budgeted with
+    # the keys as `x`'s question is, so no row's lines push it off
     newrow = next((info["born"] for info in infos if "born" in info), None)
     refused = newrow and (born_refusal(newrow) or newrow.get("said"))
-    warned = refused or newrow and born_spent(newrow)
+    warned = refused or newrow and newrow.get("spent")
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
         warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
     asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
                                    terminal.wrap(warned, said_room)]) if warned else (None, ()))
     asked = list(card) if asking in words else []
+    # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
+    # the screen is laid out around, its news and every frame of a gliding meter are of those
+    # cells, and a click signs in what was drawn amber
+    now = time.time()
+    rows = usage_rows(cfg) if rows is None else rows
+    ending = login_notes(rows, now)
+    cells = usage_cells(cfg, now, rows=rows)
+    meters_full = usage_lines(cfg, layout, rows=rows, ending=ending, cells=cells)
     # Height is budgeted the way width is: the frame, the usage and the keys always, and the
     # rows in what is left, a page at a time. Sized from the rows on screen, leaving one
     # line for the prompt and one to spare, exactly as the tests check.
@@ -2824,30 +2824,65 @@ def born(found):
     hand and the usage cache, so the row is up on the next frame; Back where Esc ends a slow
     read."""
     cfg = config.load()           # the last creation's [defaults], whichever process made it
+    # the cache as it reads before the read below: whatever lands in it after is news to the row
+    held = born_held(cfg, staffing._cached_providers())
     providers = waited(lambda: usage.collect(cfg), "new session", doing=LEFT)
     default, reason = orch.choose(cfg, providers)
     selected = orch.default_crew(cfg, providers, default)
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
-            "default": default, "reason": reason}
+            "default": default, "reason": reason, "held": held,
+            "spent": born_spent(cfg, selected, providers)}
 
 
-def born_spent(born):
+def born_spent(cfg, selected, providers):
     """What the born row says under it while its orchestrator is used up, as `orch.choose` judges
-    it, else "".  A warning, never a refusal: Enter starts the seat on it all the same.  Judged
-    at each draw (`draw`) on the usage cache as it stands (`usage.held`), which the meters over
-    the row are drawn from, never on the reading the row opened with: a week fills, and opens
-    again, while a name is typed."""
+    it, else "".  A warning, never a refusal: Enter starts the seat on it all the same.  Asked
+    of the reading the row holds, which Enter starts on, where it takes one or its marks change
+    (`born`, `born_rows`, `born_models`), and kept on the row: no draw asks, as the answer may
+    wait on an adapter (`usage._login`)."""
     # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
     # it is used up, with a warning".
-    cfg, model = born["cfg"], born["selected"]["orchestrator"]
-    try:
-        spent = usage.model_spent(cfg, model, usage.held(cfg))[0]
-    except (AttributeError, KeyError, TypeError, ValueError):
-        spent = False       # a reading nobody can judge, as its meter says (`reading`)
+    model = selected["orchestrator"]
     return (f"{config.model_name(cfg, model)} is used up; this session starts on it anyway"
-            if spent else "")
+            if usage.model_spent(cfg, model, providers)[0] else "")
+
+
+def born_held(cfg, cached):
+    """What the born row reads off the usage cache's providers `cached`: `usage.held` of each
+    alone, so a reading nobody can judge is none, as its meter says (`reading`), and takes no
+    other provider's with it."""
+    held = usage.Readings()
+    for name, prov in cached.items():
+        try:
+            held.update(usage.held(cfg, cached={name: prov}))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
+    return held
+
+
+def born_rows(cfg, born):
+    """The usage rows (`usage_rows`) of the frame `loop` reads the born row's keys on, and the
+    row brought up to them, both off one read of the usage cache: that frame's meters are never
+    one reading's and its row another's.  Where the cache reads otherwise than the row last
+    read it (`born_held`) -- a probe landed, a week opened again -- that is the row's reading
+    from here on, which Tab shows and Enter starts on, and whether its orchestrator is used up
+    is asked of it (`born_spent`); one nobody can ask that of, as a meter with no name, is not
+    taken, and the row stays on the last it was asked of.  A cache that reads as it did asks
+    nothing, whatever key is typed."""
+    def steady(reading):      # less each budget, what is left over the time left: the clock
+        if isinstance(reading, dict):         # moves it at every read, which is no news
+            return {key: steady(value) for key, value in reading.items() if key != "budget"}
+        return [steady(part) for part in reading] if isinstance(reading, list) else reading
+
+    cached = staffing._cached_providers()
+    held = born_held(born["cfg"], cached)
+    if steady(held) != steady(born["held"]):
+        born["held"] = held
+        with suppress(AttributeError, KeyError, TypeError, ValueError):
+            born["spent"], born["providers"] = born_spent(born["cfg"], born["selected"], held), held
+    return usage_rows(cfg, cached=cached)
 
 
 def born_groups(groups, born):
@@ -2926,8 +2961,10 @@ def born_models(born, keyboard):
     """Tab on the born row: its models and efforts on `c`'s screen (config_matrix), changed on
     the row alone; true where Enter there starts the seat, false where Esc brings them to the
     row."""
-    return config_matrix(born["cfg"], keyboard, update.agentkit_version(),
-                         selected=born["selected"], providers=born["providers"], born=True)
+    starts = config_matrix(born["cfg"], keyboard, update.agentkit_version(),
+                           selected=born["selected"], providers=born["providers"], born=True)
+    born["spent"] = born_spent(born["cfg"], born["selected"], born["providers"])
+    return starts
 
 
 def start_born(born, dry_run, keyboard):
@@ -3264,12 +3301,13 @@ def _note_styled(part):
     return terminal.styled(part, "dim")
 
 
-def usage_rows(cfg):
+def usage_rows(cfg, cached=None):
     """Each usage row `usage_lines` draws, in its order: the provider, the row's label, the
     reading it is drawn from, out of the cached meters, and its account, None for the
     provider's single row.  A provider whose table says `mode = "free"` is no subscription
-    and has no row; the rest run in the order config.toml names them."""
-    providers = staffing._cached_providers()
+    and has no row; the rest run in the order config.toml names them.  `cached` is those
+    meters where the caller has read them (`born_rows`)."""
+    providers = staffing._cached_providers() if cached is None else cached
     rows = []
     for name in cfg["providers"]:
         if cfg["providers"][name].get("mode") == "free":
@@ -8530,7 +8568,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     the probe that follows it runs in a thread and asks for one more draw when it lands.  So
     does `tidy`, `main`'s maintenance (`Live.tidy`): a warning it gives is a notice as it lands;
     `said`, what `main` had to say before, is the first.
-    Nothing here waits on an adapter, and a key typed during a draw is read by the next wait.
+    Nothing here waits on an adapter but the row `n` makes, asked of where its reading or its
+    marks change (`born_spent`), and a key typed during a draw is read by the next wait.
     Between draws the working seats' dots breathe, and what changed since the draw before moves
     once, a frame whenever the clock says one is due and no key is waiting (`moving`), so a key
     is read within a frame of being pressed.  A key that opens another screen, a notice and a
@@ -8655,7 +8694,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             where = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
                          look=False, groups=born_groups(groups, newborn) if newborn
                          else groups, clock=clock, updating=updating, pointing=pointing,
-                         came=came)
+                         came=came, rows=born_rows(cfg, newborn) if newborn else None)
             # one off the page, gone or turned from, is no news again: its touch is stale, and it
             # is there at once whenever it is shown
             came &= {what for what, *_ in (drawn or {}).get("spots", {}).values()}

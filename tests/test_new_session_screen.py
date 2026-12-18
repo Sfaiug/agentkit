@@ -60,7 +60,6 @@ if not dry_run:     # a dry run keeps the real listing, rows, probe, notices, cr
     orch.sessions = lambda: []
     orch.held_names = lambda: set()
     menu.usage.collect = lambda cfg, **kwargs: json.loads(os.environ["SCREEN_PROVIDERS"])
-    menu.usage.held = menu.usage.collect    # the cache holds what was read, as the real one does
     orch.job_notices = lambda: []
     orch.listing = lambda reconcile=True: []
     menu.usage_lines = lambda cfg, width, **_kw: []
@@ -202,14 +201,14 @@ class Screen:
     def send(self, keys):
         os.write(self.master, keys)
 
-    def week(self, used):
-        """Anthropic's week reads `used` percent used in the dry run's usage cache, written as a
+    def week(self, used, provider="anthropic"):
+        """`provider`'s week reads `used` percent used in the dry run's usage cache, written as a
         probe landing writes it: whole, under its lock.  None is a reading nobody can judge."""
         cache = self.home / ".agentkit" / "state" / "usage.json"
         with open(cache.with_suffix(".lock"), "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             blob = json.loads(cache.read_text())
-            blob["providers"]["anthropic"]["meters"] = [{
+            blob["providers"][provider]["meters"] = [{
                 "name": "weekly_all", "used": used, "resets_at": time.time() + 3 * 86400}]
             fresh = cache.with_name("usage.new")
             fresh.write_text(json.dumps(blob))
@@ -350,12 +349,14 @@ class NewSessionScreen(unittest.TestCase):
         screen.menu()
         screen.send(b"n")
         self.assertEqual(under(screen.born()), [CREW, WARNING])
-        # its week opens again, is read badly and fills: the row says of each what its meter does,
-        # on the draw that shows it
-        for used, meter, said in ((10, "90% left", [CREW]), (None, "bad reading", [CREW]),
-                                  (100, "empty until", [CREW, WARNING])):
+        # its week opens again, is read badly and fills, then another's is read badly: the row
+        # says of each what its own meter does, on the draw that shows it
+        for used, whose, meter, said in ((10, "anthropic", "90% left", [CREW]),
+                                         (None, "anthropic", "bad reading", [CREW]),
+                                         (100, "anthropic", "empty until", [CREW, WARNING]),
+                                         (None, "meta", "bad reading", [CREW, WARNING])):
             mark = len(screen.text())
-            screen.week(used)
+            screen.week(used, whose)
             self.assertEqual(under(screen.drawn(meter, after=mark)), said)
         screen.start()
         text = screen.saw("would attach new")

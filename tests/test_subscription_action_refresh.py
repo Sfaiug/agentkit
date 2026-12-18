@@ -137,7 +137,7 @@ class SubscriptionActionRefresh(Sandbox):
             config.save(self.cfg)
 
         with patch.object(terminal, "height", return_value=11), \
-             patch.object(menu, "usage_rows", side_effect=lambda cfg: [
+             patch.object(menu, "usage_rows", side_effect=lambda cfg, **_kw: [
                  row for row in usage_rows(cfg) if row[0] == "anthropic"]):
             self.click_across(before, remove_last, after, expected, col=col, into=into,
                               number=len(accounts))

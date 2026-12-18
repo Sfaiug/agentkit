@@ -1134,13 +1134,14 @@ def collect(cfg, *, refresh=False):
     return Readings(_gate_flags(providers, now, cfg))
 
 
-def held(cfg):
+def held(cfg, cached=None):
     """What `collect` answers from the snapshot, however old, asking no adapter and waiting on
     none, so a screen is up at once: a provider the config no longer has left out, a meter past
     its reset dropped, each account's too, and the flags derived again.  {} with none held; the
-    menu's probe and the tick keep it current."""
+    menu's probe and the tick keep it current.  `cached` is the snapshot's providers where the
+    caller has read them (`staffing._cached_providers`): its meters are flagged where they are."""
     now, providers = time.time(), {}
-    for name, prov in staffing._cached_providers().items():
+    for name, prov in (staffing._cached_providers() if cached is None else cached).items():
         if name not in cfg["providers"] or not isinstance(prov, dict):
             continue
         listed = config.accounts(cfg, name)
