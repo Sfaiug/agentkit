@@ -29,7 +29,7 @@ from fixtures.akbin import REAL_TMUX, Home, owner
 from fixtures.akterm import SERVER, Terminal
 
 HOUR, DAY = 3600, 86400
-READINGS = {"cpus": 8, "free_mb": 4096, "mem_total_mb": 16384, "slice_cpu_pressure": 12}
+READINGS = {"cpus": 8, "free_mb": 7168, "mem_total_mb": 16384, "slice_cpu_pressure": 12}
 PROCESSES = re.compile(r"  \d+ process(es)? · \d+(\.\d+)? [KMG]B")
 WORD = re.compile(r"[●!✓] (working|needs you|done)")
 HIDDEN = "{} older run(s) hidden; ak run status --history [--json] shows full history"
@@ -40,7 +40,7 @@ def host(cpus, free, floor, heavy):
             f"heavy suites: {heavy} at once (derived)"]
 
 
-HOST = host(8, 4, 3.2, 9)
+HOST = host(8, 7, 3.2, 9)
 
 WIDE = """\
 id                                 title                     state        worker      round      age
@@ -118,12 +118,10 @@ class HostLines(unittest.TestCase):
                           HIDDEN.format(0)])
 
     def test_the_host_lines_follow_the_readings(self):
-        no_total = {key: value for key, value in READINGS.items() if key != "mem_total_mb"}
-        small = {"cpus": 2, "free_mb": 8192, "mem_total_mb": 65536, "slice_cpu_pressure": 55}
-        # a run needs a fifth of the memory free, and never under 3 G; a heavy suite takes
-        # 0.7 of a core and 410 MB, and the fewer that fit is the count
+        no_total = {"cpus": 8, "free_mb": 4096}
+        small = {"cpus": 2, "free_mb": 16384, "mem_total_mb": 65536, "slice_cpu_pressure": 55}
         for readings, lines in ((no_total, host(8, 4, 3, 9)),
-                                (small, host(2, 8, 12.8, 2))):
+                                (small, host(2, 16, 12.8, 2))):
             with self.subTest(readings=readings):
                 self.assertEqual(self.status(readings)[:2], lines)
 

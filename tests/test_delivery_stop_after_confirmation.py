@@ -20,7 +20,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akline import Line
 
-READINGS = json.dumps({"cpus": 64, "free_mb": 820, "mem_total_mb": 820})
+READINGS = json.dumps({"cpus": 64, "free_mb": 1100, "mem_total_mb": 1100})
 RAN = 'storage=$(git rev-parse --git-common-dir)\ntouch "$storage/ran-$(basename "$0")"\n'
 TESTS = {"t/1": RAN + 'until [ -e "$storage/ran-2" ]; do sleep 0.1; done\ntest ! -f api.txt\n',
          "t/2": RAN + 'until [ -e "$storage/release" ] || { [ -e "$storage/ran-3" ] &&\n'

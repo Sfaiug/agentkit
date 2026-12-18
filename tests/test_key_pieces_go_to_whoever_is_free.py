@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akline import Line
 
-READINGS = json.dumps({"cpus": 64, "free_mb": 410, "mem_total_mb": 820})
+READINGS = json.dumps({"cpus": 64, "free_mb": 630, "mem_total_mb": 1100})
 HELD = 'until [ -e "$(git rev-parse --git-common-dir)/release" ]; do sleep 0.1; done\n'
 # The words after the alias are one `bash -c <mac.sh> mac.sh <verb> ...` line.
 SSH = f"""#!{sys.executable}

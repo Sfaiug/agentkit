@@ -16,7 +16,7 @@ from agentkit import config, gate, history, host, record
 
 NOW = 10 * 86400
 PEAK = .56 * 1024
-READINGS = {"free_mb": 4096, "mem_total_mb": 16384, "cpus": 8,
+READINGS = {"free_mb": 7168, "mem_total_mb": 16384, "cpus": 8,
             "slice_cpu_pressure": 14, "slice_memory_pressure": 0,
             "slice_memory_used_mb": 7.1 * 1024, "slice_memory_high_mb": 9.4 * 1024,
             "unit_limits": [(7.1 * 1024, 9.4 * 1024, 8 * 1024, "agentkit.slice")]}

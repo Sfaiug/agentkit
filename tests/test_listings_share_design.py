@@ -37,7 +37,7 @@ class Listings(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
+            "free_mb": 4100, "mem_total_mb": 16384, "load": 1, "cpus": 8,
             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000,
             "slice_cpu_pressure": 12}))
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))

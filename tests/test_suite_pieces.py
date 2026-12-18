@@ -25,7 +25,7 @@ from agentkit import config, gate, gitcall, host, land, orch, prompts, roundloop
 from agentkit import record
 from test_red_target import make_loop, make_repos
 
-ROOM = {"cpus": 4, "load": 0, "free_mb": 820,
+ROOM = {"cpus": 4, "load": 0, "free_mb": 8192, "mem_total_mb": 16384,
         "slice_cpu_quota": 4, "slice_cpu_used": 0,
         "slice_memory_high_mb": 820, "slice_memory_used_mb": 0}
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
@@ -48,6 +48,7 @@ class SuitePieces(unittest.TestCase):
             # slice beside the injected readings: in no cgroup it samples none
             "AK_CGROUP_FILE": str(self.root / "no-cgroup"),
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
+        os.environ.pop("AK_MIN_FREE_MB", None)
         config.ensure_dirs()
         self.stack.enter_context(patch.object(gitcall, "dirty_paths", return_value=[]))
         self.stack.enter_context(patch.object(worker, "kill_marked"))

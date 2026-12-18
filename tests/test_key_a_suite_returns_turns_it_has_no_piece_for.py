@@ -19,7 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akline import Line
 
-READINGS = json.dumps({"cpus": 64, "free_mb": 1230, "mem_total_mb": 1230})
+READINGS = json.dumps({"cpus": 64, "free_mb": 1600, "mem_total_mb": 1600})
 HELD = ('until [ -e "$(git rev-parse --git-common-dir)/release-$K${AK_ONLY:+-alone}" ]; '
         'do sleep 0.1; done\n')
 RED = "test ! -f api.txt\n"     # fails on the member's tree, passes on the target's tip

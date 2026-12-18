@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akline import Line, SUITE, rules
 
 READINGS = {"AK_HOST_READINGS": json.dumps(
-    {"cpus": 4, "load": 0, "free_mb": 1300, "mem_total_mb": 1300})}
+    {"cpus": 4, "load": 0, "free_mb": 1600, "mem_total_mb": 1600})}
 HELD = """[ "${1:-}" = own ] || exit 0
 cd "$(git rev-parse --git-common-dir)" && touch "started-${0##*/}"
 until [ -e release ]; do sleep 0.1; done
