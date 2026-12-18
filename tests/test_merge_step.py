@@ -996,10 +996,10 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                     def run_capped(cmd, **kwargs):
                         if cmd[0] != "gh":
                             return real(cmd, **kwargs)
-                        asked.append(cmd[1:4] if "-X" in cmd else cmd[1:3])
+                        asked.append(cmd[1:4] if "-X" in cmd else cmd[1:5] if "--hostname" in cmd else cmd[1:3])
                         if cmd[1:3] == ["pr", "merge"]:
                             return subprocess.CompletedProcess(cmd, 0, "", "")
-                        if cmd[1:3] == ["api", "graphql"]:
+                        if cmd[1:5] == ["api", "--hostname", "github.com", "graphql"]:
                             return subprocess.CompletedProcess(
                                 cmd, 0, json.dumps({"data": {"updateRefs": {"clientMutationId": None}}}), "")
                         if cmd[1:] == ["api", "rate_limit"]:
@@ -1021,7 +1021,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                         self.assertTrue(landing(lp, lambda: run.do_merge(lp, URL, "origin/main")))
                     self.assertEqual(asked, [["pr", "merge"], ["api", "repos/fixture/repo/pulls/7"],
                                              *([] if failing == "read" else
-                                               [["api", "-X", "PATCH"], ["api", "graphql"]])])
+                                               [["api", "-X", "PATCH"], ["api", "--hostname", "github.com", "graphql"]])])
                     self.assertTrue(record.read_state(run_dir)["merged"])
                     self.assertIn(f"WARN could not add how to revert it to {URL}" if failing == "update" else
                                   f"WARN left the description and head branch of {URL}", self.log_text(run_dir))

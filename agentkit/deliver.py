@@ -762,44 +762,38 @@ def merged(lp, url, method, upstream, current=None):
 
 def _delete_target(url, current):
     try:
-        if not sendable(url):
+        parts = pr_parts(url) if sendable(url) else None
+        web = urlsplit(url) if parts else None
+        host = web.hostname if web and web.port in (None, 443) else None
+        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p) for p in host.split(".")):
             return None
-        parts = pr_parts(url)
-        web = urlsplit(url)
-        if not parts or not re.fullmatch(r"[A-Za-z0-9][\w.-]*(?::[0-9]+)?", web.netloc, re.ASCII) or web.port == 0:
+        head, base = current["head"], current["base"]
+        head_repo, base_repo = head["repo"], base["repo"]
+        if not all(isinstance(x, dict) for x in (head, base, head_repo, base_repo)):
             return None
-    except ValueError:
+        repo_id, ref, sha, slug = head_repo["node_id"], head["ref"], head["sha"], f"{parts[1]}/{parts[2]}".lower()
+    except (KeyError, TypeError, ValueError):
         return None
-    if not isinstance(current, dict):
-        return None
-    api, owner, repo_name, _ = parts
-    head, base = current.get("head"), current.get("base")
-    if not (isinstance(head, dict) and isinstance(base, dict)):
-        return None
-    head_repo, base_repo = head.get("repo"), base.get("repo")
-    if not (isinstance(head_repo, dict) and isinstance(base_repo, dict)):
-        return None
-    repo_id, base_id = head_repo.get("node_id"), base_repo.get("node_id")
-    ref, sha, slug = head.get("ref"), head.get("sha"), f"{owner}/{repo_name}".lower()
-    if (not isinstance(repo_id, str) or repo_id != base_id
+    if (not isinstance(repo_id, str) or repo_id != base_repo.get("node_id")
             or not re.fullmatch(r"[A-Za-z0-9_][\w+/=-]*", repo_id, re.ASCII)
             or any("full_name" in r and (not isinstance(r["full_name"], str) or r["full_name"].lower() != slug)
                    for r in (head_repo, base_repo))
             or not _head_ref(ref) or ref == "HEAD" or ref.startswith("-") or ref == base.get("ref")
             or not isinstance(sha, str) or not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", sha)):
         return None
-    return api, repo_id, ref, sha, head_repo.get("clone_url")
+    # Pin --hostname even for github.com so GH_HOST cannot redirect the destructive mutation.
+    return ("api", "--hostname", host), repo_id, ref, sha, head_repo.get("clone_url")
 
 
 def _deleted_ref(rc, out):
-    if rc != 0 or not isinstance(out, str):
-        return False
     try:
-        body = json.loads(out)
+        body = json.loads(out) if rc == 0 and isinstance(out, str) else None
     except ValueError:
         return False
-    data = body.get("data") if isinstance(body, dict) and not body.get("errors") else None
-    return isinstance(data, dict) and isinstance(data.get("updateRefs"), dict)
+    updated = (body["data"].get("updateRefs") if isinstance(body, dict) and "errors" not in body
+               and isinstance(body.get("data"), dict) else None)
+    return (isinstance(updated, dict) and "clientMutationId" in updated
+            and (updated["clientMutationId"] is None or isinstance(updated["clientMutationId"], str)))
 
 
 def delete_head(lp, url, current):

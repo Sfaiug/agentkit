@@ -195,17 +195,29 @@ def _repo_id(slug):
     return "R_" + base64.urlsafe_b64encode(slug.lower().encode()).decode().rstrip("=")
 
 
+def _update_refs_query(query):
+    """Parse an updateRefs mutation: (declared_types, top_vars, ref_vars) or None."""
+    m = re.fullmatch(r"\s*mutation\s*\(([^)]*)\)\s*\{\s*updateRefs\s*\(\s*input\s*:\s*\{(.*?)\}\s*\)\s*"
+                     r"\{\s*clientMutationId\s*\}\s*\}\s*", query, re.S)
+    ref_m = m and re.search(r"\brefUpdates\s*:\s*\[\s*\{([^{}]*)\}\s*\]", m[2], re.S)
+    if not ref_m:
+        return None
+    def pairs(text, pattern):
+        parts = [p for p in text.split(",") if p.strip()]
+        found = [re.fullmatch(pattern, p) for p in parts]
+        return ({x[1]: x[2] for x in found} if all(found) and len({x[1] for x in found}) == len(found) else None)
+    declared = pairs(m[1], r"\s*\$(\w+)\s*:\s*([A-Za-z_]\w*!?)\s*")
+    top = pairs(m[2][:ref_m.start()] + "," + m[2][ref_m.end():], r"\s*(\w+)\s*:\s*\$(\w+)\s*")
+    ref = pairs(ref_m[1], r"\s*(\w+)\s*:\s*\$(\w+)\s*")
+    if None in (declared, top, ref) or set(declared) != (set(top.values()) | set(ref.values())):
+        return None
+    return declared, top, ref
+
+
 def _slug_for_id(state, repo_id):
-    for slug in {*(pr["repo"] for pr in state["prs"]),
-                 *(pr["head"].split(":", 1)[0] for pr in state["prs"])}:
-        if _repo_id(slug) == repo_id:
-            return slug
-    for owner in REMOTES.iterdir() if REMOTES.is_dir() else ():
-        for bare in owner.iterdir() if owner.is_dir() else ():
-            slug = f"{owner.name}/{bare.name.removesuffix('.git')}"
-            if bare.name.endswith(".git") and _repo_id(slug) == repo_id:
-                return slug
-    return None
+    slugs = ({pr["repo"] for pr in state["prs"]} | {pr["head"].split(":", 1)[0] for pr in state["prs"]}
+             | {f"{p.parent.name}/{p.name.removesuffix('.git')}" for p in REMOTES.glob("*/*.git")})
+    return next((slug for slug in slugs if _repo_id(slug) == repo_id), None)
 
 
 def _tip(slug, branch):
@@ -405,22 +417,32 @@ def _api(state, opts, endpoint):
     if path == "graphql" and "branchProtectionRule" in asked:
         return {"data": {"repository": {"ref": {"branchProtectionRule": None}}}}
     if path == "graphql" and "updateRefs" in asked:
+        host = _one(opts, "--hostname")
+        if host is not None and not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", p)
+                                        for p in host.split(".")):
+            raise Refused("error parsing `--hostname`: invalid hostname")
         if state.get("fail_deletes"):
             raise Refused("gh: Server Error (HTTP 500)")
-        slug = _slug_for_id(state, fields.get("repositoryId", ""))
-        ref, before, after = fields.get("name", ""), fields.get("beforeOid", ""), fields.get("afterOid", "")
-        if (method != "POST" or not slug or not ref.startswith("refs/heads/")
-                or not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", before)
-                or after != "0" * 40 or "force" in asked or "force" in fields):
+        parsed = _update_refs_query(asked) if method == "POST" else None
+        if not parsed:
+            raise Refused("gh: Invalid updateRefs query")
+        declared, top, ref_vars = parsed
+        if (set(top) != {"repositoryId"} or not ({"name", "afterOid"} <= set(ref_vars) <= {"name", "beforeOid", "afterOid"})
+                or declared[top["repositoryId"]] != "ID!" or declared[ref_vars["name"]] != "GitRefname!"
+                or declared[ref_vars["afterOid"]] != "GitObjectID!"
+                or ("beforeOid" in ref_vars and declared[ref_vars["beforeOid"]] not in ("GitObjectID", "GitObjectID!"))):
+            raise Refused("gh: Invalid updateRefs query")
+        slug, ref, after = (_slug_for_id(state, fields.get(top["repositoryId"], "")),
+                            fields.get(ref_vars["name"], ""), fields.get(ref_vars["afterOid"], ""))
+        before = fields.get(ref_vars["beforeOid"], "") if "beforeOid" in ref_vars else None
+        if (not slug or not ref.startswith("refs/heads/") or after != "0" * 40
+                or (before is not None and not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", before))):
             raise Refused("gh: Invalid updateRefs input")
         tip = _tip(slug, ref.removeprefix("refs/heads/"))
-        if not tip:
-            return {"data": {"updateRefs": None},
-                    "errors": [{"type": "UNPROCESSABLE", "message": "Reference does not exist"}]}
-        if tip != before:
-            return {"data": {"updateRefs": None},
-                    "errors": [{"type": "UNPROCESSABLE", "message": "Reference cannot be updated"}]}
-        _git(_bare(slug), "update-ref", "-d", ref, before)
+        if not tip or (before is not None and tip != before):
+            return {"data": {"updateRefs": None}, "errors": [{"type": "UNPROCESSABLE",
+                    "message": "Reference does not exist" if not tip else "Reference cannot be updated"}]}
+        _git(_bare(slug), "update-ref", "-d", ref, *([before] if before is not None else []))
         return {"data": {"updateRefs": {"clientMutationId": None}}}
     if path == "search/issues":
         query = fields.get("q", query)
