@@ -2951,8 +2951,9 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # replies and turns since are for whoever reads it to check against what is pending.
     question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
     found["queued_questions"], pending, drawn = notify._launch_queue(name, question)
-    # Fewer drawn than that group, a reply not yet recorded: kept beside it with its count, for
-    # `_clipped_queue` to restore once replies leave that many, never with an id it never held.
+    # Fewer drawn than pending, a reply not yet recorded: kept with that count while every pending
+    # id is the last confirmed group's, for `_clipped_queue` to restore once replies leave that
+    # many; another id among them leaves which were drawn unknown.
     group = _question_ids(previous.get("queued_questions")) or _question_ids(previous.get("queued_group"))
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn}
                              if drawn < len(pending) and set(pending) <= set(group) else None)

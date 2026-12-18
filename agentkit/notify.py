@@ -1280,7 +1280,7 @@ def _confirmed_question_ids(session, answer):
 
 
 def _launch_queue(session, answer):
-    """(ids to record, pending ids, rows drawn) of the queue on the decided seat's launch pane.
+    """(ids to record, pending ids, questions drawn) of the queue on the decided seat's launch pane.
 
     Confirm live queued controls there without holding a seat lock over tmux, requiring
     identical pending ids before and after the capture.
