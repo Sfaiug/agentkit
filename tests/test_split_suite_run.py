@@ -324,6 +324,7 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         self.assertIsNone(self.read(key, directory.name))
 
     def test_staging_partial_unreadable_old_linked_or_misnamed_holds_the_request(self):
+        self.read(None, "")     # opens the connection history keeps for the process's life
         descriptors = os.listdir("/proc/self/fd")
         for number, spoil in enumerate((
                 lambda d: (d / "task.md").write_text(""),
@@ -359,8 +360,10 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         self.assertIsNone(self.read(key, good.name))
         config.RUNS.chmod(0o700)
         (self.root / "linked").symlink_to(self.root)     # a link above the runs folder
-        with patch.object(config, "RUNS", self.root / "linked" / "runs"):
+        with patch.object(config, "RUNS", self.root / "linked" / "runs"), \
+                patch.object(os, "open", side_effect=os.open) as entered:
             self.assertIsNone(self.read(key, good.name))
+        entered.assert_not_called()
         with closing(history._connect()) as db:
             db.execute("BEGIN")     # a snapshot older than a history row written since
             self.assertIsNone(care_release.classify(db, key, good.name, time.time()))

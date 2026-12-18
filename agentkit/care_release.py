@@ -29,7 +29,9 @@ def classify(db, key, child, now):
     by one name alone, and no older than the collector keeps a run (`gc.RUN_DIR_AGE`).  This only
     reads.
     """
-    if not _named(key, child) or db.in_transaction:
+    # Its every folder is looked at before any is entered: a link may lead anywhere, even a mount
+    # that never answers, while the caller holds the watcher's lock.
+    if not _named(key, child) or db.in_transaction or not retention.safe(config.RUNS):
         return None
     try:
         if db.execute("SELECT 1 FROM runs INDEXED BY sqlite_autoindex_runs_1 WHERE run_id=?",
@@ -37,7 +39,7 @@ def classify(db, key, child, now):
             return None
         with _opened(config.RUNS) as (runs, top), _opened(child, runs) as (directory, found):
             return "unused" if (
-                retention.safe(config.RUNS) and not top.st_mode & 0o077
+                not top.st_mode & 0o077
                 and now - gc.RUN_DIR_AGE <= found.st_mtime <= now
                 and record.unwritten(directory) == _STAGED.keys()
                 and all(_staged(directory, name) for name in _STAGED)) else None
