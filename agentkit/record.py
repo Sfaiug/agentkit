@@ -295,6 +295,25 @@ def unended_or_snapshot():
     return runs() if look.passing() else unended()
 
 
+def _read_named(path):
+    if (whole := parsed.current(path, _state)) is not None:
+        return whole
+    try:
+        return parsed.read(path, _named, from_text=lambda text: _named(_parsed_or_none(text)))
+    except (OSError, UnicodeDecodeError, RecursionError):
+        return None
+
+
+def saved_repo(run_dir):
+    """Share the pass's saved record, otherwise reuse a whole or compact record if kept."""
+    path = run_dir / "run.json"
+    if look.passing() or (parsed.kept(path, _state) is None and parsed.kept(path, _named) is None):
+        state = saved(run_dir)
+    else:
+        state = _read_named(path)
+    return state.get("repo") if state else None
+
+
 def branches(repo):
     """Hides how a run's record holds its repository and branch, and what reading thousands costs:
     every branch a readable record of a run in `repo` holds, an ended run's too.
@@ -306,14 +325,7 @@ def branches(repo):
     """
     repo, taken = str(repo), set()
     for directory in run_dirs():
-        path = directory / "run.json"
-        if (whole := parsed.current(path, _state)) is not None:
-            held = whole
-        else:
-            try:
-                held = parsed.read(path, _named, from_text=lambda text: _named(_parsed_or_none(text)))
-            except (OSError, UnicodeDecodeError, RecursionError):
-                continue
+        held = _read_named(directory / "run.json")
         # A branch that is no name, a damaged record's, reserves none and stops no other.
         if held is not None and held.get("repo") == repo and isinstance(held.get("branch"), str):
             taken.add(held["branch"])
