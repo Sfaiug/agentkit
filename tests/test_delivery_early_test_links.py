@@ -23,16 +23,16 @@ class EarlyTestLinks(LiveRuns):
         self.edit(self.wt, "api.py", 1, "changed", commit=True)
         self.enterContext(patch.object(round_tests, "_now", return_value=NOW))
 
-    def landed(self, run, *tests, at=SINCE, paths=("api.py",)):
-        history.start_run(run, repo=self.repo, task_files=json.dumps(paths))
+    def landed(self, run, *tests, at=SINCE, paths=("api.py",), repo=None):
+        history.start_run(run, repo=repo or self.repo, task_files=json.dumps(paths))
         history.update_run(run, merge_sha=run, finished_at=at)
         blame(run, *tests, at=at)
 
-    def chosen(self, times, red=()):
+    def chosen(self, times, red=(), **state):
         for name in times:
             (self.wt / name.partition("::")[0]).touch()
         lp = SimpleNamespace(wt=self.wt, scratch=False, upstream="origin/main", base_sha=self.base,
-                             state=dict(self.state("edit"), target_sha=self.base))
+                             state=dict(self.state("edit"), target_sha=self.base, **state))
         with (patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(times))),
               patch.object(land, "red_tests", return_value=red)):
             return round_tests.chosen(lp)
@@ -107,6 +107,28 @@ class EarlyTestLinks(LiveRuns):
         self.landed("older", "other.py", "extra.py")
         times = {"unrelated.py": 1, "other.py": 1, "extra.py": 2}
         self.assertEqual(self.chosen(times), (LINE, ["new.py", "extra.py"]))
+
+    def test_checkout_spelling_for_history(self):
+        # An ordinary origin names the delivery lock, so only the history read meets the folder.
+        self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
+        self.edit(self.wt, "other.py", 1, "edited test", commit=True)
+        # `acmé` as the C locale decodes it and the root, recorded as the empty name, then a
+        # folder with no UTF-8 spelling, whose writer records no name, and a lossy decode of it.
+        # Each failed tests of its own, so a selection shows whose history it read.
+        projects = {"escaped": self.root / "acmé".encode().decode("ascii", "surrogateescape"),
+                    "root": "/", "unnamed": self.root / "beta\udcff",
+                    "replaced": self.root / "acme\ufffd"}
+        times = {"other.py": 1, "limit.py": 3}
+        for name, repo in projects.items():
+            self.landed(f"{name}-recent", f"{name}_recent.py", at=BEFORE, repo=repo)
+            self.landed(f"{name}-older", f"{name}_older.py", repo=repo)
+            times.update({f"{name}_recent.py": 1, f"{name}_older.py": 1})
+        for name in ("escaped", "root"):
+            self.assertEqual(self.chosen(times, repo=str(projects[name])),
+                             (LINE, ["other.py", f"{name}_recent.py", f"{name}_older.py"]))
+        unspelled = str(self.root / "acme\udcff")
+        self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
+        self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
 
 
 if __name__ == "__main__":
