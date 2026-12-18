@@ -15,6 +15,7 @@ import time
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
 _LOCK = threading.Lock()
+CENSUS_LOCK = threading.Lock()   # held by menu.run_records across its read and save
 
 
 @dataclass(eq=False, slots=True)
@@ -58,9 +59,11 @@ def read(path, parse, *, from_text=None, select=None):
     except OSError:
         if before is not None or ruled_out:
             with _LOCK:
-                if before is not None and (_KEPT.get(key) is before and before.hint == before_hint
-                                           if from_text is None
-                                           else _snapshot(key) == (before, confirmations)):
+                if (before is not None
+                        and (select is None or not CENSUS_LOCK.locked())
+                        and (_KEPT.get(key) is before and before.hint == before_hint
+                             if from_text is None
+                             else _snapshot(key) == (before, confirmations))):
                     del _KEPT[key]
                 if ruled_out and _snapshot(compact_key) == shown:
                     del _KEPT[compact_key]
@@ -115,14 +118,15 @@ def read(path, parse, *, from_text=None, select=None):
     if hit is not None:
         value = hit.value
     # Decide before publishing so two exclusions cannot confirm one another's temporary whole.
-    refused = select is not None and value is not None and not select[1](value)
+    refused = select is not None and (value is None or not select[1](value))
     if hit is not None or stamp is None:
         return None if refused else value
     seen = {key: (before, confirmations)}
     if select is not None:
         seen[compact_key] = shown
     if refused:
-        _publish(path, key, seen, stamp, mature, select[0](value), compact_key)
+        _publish(path, key, seen, stamp, mature,
+                 None if value is None else select[0](value), compact_key)
         return None
     answer = _publish(path, key, seen, stamp, mature, value, key)
     if select is not None and answer is not value and answer is not None and not select[1](answer):
@@ -136,8 +140,9 @@ def _publish(path, key, seen, stamp, mature, value, into):
 
     def store():
         if into != key:
-            # Only a successful compact publication can retire an untouched, outdated whole.
-            if before is not None and _snapshot(key) == seen[key]:
+            # Only a successful compact publication can retire an untouched, outdated whole,
+            # and never while a menu census is about to save the whole entry it just read.
+            if before is not None and _snapshot(key) == seen[key] and not CENSUS_LOCK.locked():
                 del _KEPT[key]
             if _match(_KEPT.get(into), stamp):
                 return

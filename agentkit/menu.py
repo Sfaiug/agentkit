@@ -192,7 +192,6 @@ USAGE = ("usage: ak [--client] [--overlay] [--dry-run]   "
          "(the menu; `ak attach` is the same)")
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
-_RUN_RECORDS_LOCK = threading.Lock()
 # The code `found` and `groups` are made and read in: a read crosses a restart only to the same.
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes()
                                for name in ("menu.py", "orch.py"))).hexdigest()
@@ -3085,7 +3084,7 @@ def run_records(*, cache=True, rest_may_lag=False):
     changed.  Every other caller decides on what it reads, and looks at every run.
     """
     global _RUN_RECORDS
-    with _RUN_RECORDS_LOCK:
+    with parsed.CENSUS_LOCK:
         root = config.RUNS, config.STATE, os.getpid(), cache
         if _RUN_RECORDS is None or _RUN_RECORDS.root != root:
             if _RUN_RECORDS is not None:
