@@ -193,6 +193,12 @@ class ObjectProof(Sandbox):
         # Fetching tip with --depth=1 records it as shallow too, though merged is present: that record never cuts the walk.
         (shallow / ".git/shallow").write_text(f"{fx['merged']}\n{tip}\n")
         self.assertEqual(w("merged", "tip", 1, at=shallow), line[2:])
+        # A linked checkout answers for itself, even while the primary checkout's HEAD is gone.
+        linked, head = self.root / "linked", repo / ".git/HEAD"
+        git(repo, "worktree", "add", "-q", "--detach", str(linked), tip)
+        head.rename(head.with_suffix(".saved"))
+        self.assertEqual([w("merged", "tip", 1, at=linked), w("tip", "tip", 1, at=linked)], [line[2:], []])
+        head.with_suffix(".saved").rename(head)
         # Neither the checkout's commit-graph, replace refs, grafts nor its place on disk decide the history.
         git(repo, "commit-graph", "write", "--reachable")
         git(repo, "replace", "--graft", tip, fx["base"], env=gitcall.STAMP)

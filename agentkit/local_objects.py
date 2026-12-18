@@ -39,9 +39,9 @@ def _valid_head(head):
 @contextmanager
 def reader(checkout, algorithm, shallow=()):
     checkout = retention.resolved_directory(checkout)
-    common = retention.common_directory(checkout)
+    own, common = retention.git_directory(checkout), retention.common_directory(checkout)
     # HEAD belongs to the individual worktree, even when refs and objects are shared.
-    if not _valid_head(retention.git_directory(checkout) / "HEAD") or not (common / "refs").is_dir():
+    if not _valid_head(own / "HEAD") or not (common / "refs").is_dir():
         raise ValueError("incomplete Git checkout")
     # Each line names one alternate. Never turn a checkout name into a second store.
     path = os.fsencode(retention.resolved_directory(common / "objects"))
@@ -73,10 +73,11 @@ def reader(checkout, algorithm, shallow=()):
         git._context = (repo, env)
 
         def matches_format():
-            # Only Git holds its format rules (versions, repeats, unknown extensions); it reads
-            # them from this config file without includes. An explicit --git-dir skips discovery
-            # and its ownership check, so the global safe.directory this env drops is not needed.
-            result = git("--git-dir", str(common), "rev-parse", "--show-object-format")
+            # Only Git holds its format rules (versions, repeats, unknown extensions). Asked in this
+            # checkout's own Git directory, not the primary checkout's, it answers as it would here;
+            # an explicit --git-dir needs no safe.directory, which this env's lack of global config
+            # could not supply.
+            result = git("--git-dir", str(own), "rev-parse", "--show-object-format")
             return not result.returncode and result.stdout == f"{algorithm}\n".encode()
 
         yield git, matches_format
