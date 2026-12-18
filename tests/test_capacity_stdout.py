@@ -114,14 +114,16 @@ class CapacityStdout(unittest.TestCase):
         self.went_to_work(text, state, work)
         self.assertIn(os.fsencode(work), out)
         # a reader gone before the first line ends the reading, never the run, nor the ak it
-        # enters again from the light waiter, whatever text its encoding cannot hold
-        read, write = os.pipe()
-        os.close(read)
-        try:
-            text, state, _, work = self.resume("ascii", stdout=write, work=ODD)
-        finally:
-            os.close(write)
-        self.went_to_work(text, state, work)
+        # enters again from the light waiter, whatever text its encoding and handler cannot hold
+        for encoding in ("ascii", "ascii:surrogateescape"):
+            with self.subTest(encoding=encoding):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    text, state, _, work = self.resume(encoding, stdout=write, work=ODD)
+                finally:
+                    os.close(write)
+                self.went_to_work(text, state, work)
 
 
 if __name__ == "__main__":
