@@ -10,7 +10,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,16 +37,14 @@ class FiniteCpuCounter(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(
             tempfile.TemporaryDirectory(prefix=".ak-test-finite-cpu-", dir=REPO)))
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
         for target, name, value in (
                 (config, "HOME", self.root), (config, "RUNS", self.root / "runs"),
                 (gate, "slot_counts", lambda *_a, **_kw: (0, 0, [])),
                 (gate, "frozen_runs", lambda *_a: 0),
                 (record, "process_owner", lambda: {"pid": 1})):
-            self.stack.enter_context(patch.object(target, name, value))
+            self.enterContext(patch.object(target, name, value))
         config.RUNS.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {
+        self.enterContext(patch.dict(os.environ, {
             "AK_HOST_READINGS": "", "AK_MAX_RUNS": "1", "AK_MIN_FREE_MB": "3072"}))
         os.environ.pop("AK_MAX_LOAD", None)
 
@@ -100,12 +97,10 @@ class FiniteCpuCounter(unittest.TestCase):
                 readings = self._sample_host(
                     proc, cg, parent, runs, membership, advance,
                     pressure_window=0.1, ticks=(100.0, 100.0, 101.0, 101.0))
-                self.assertEqual((readings["building_cpu_used"], readings["building_cpu_waited"]),
-                                 (None, None))
-                self.assertAlmostEqual(readings["slice_cpu_used"], 2.0)
-                self.assertAlmostEqual(readings["outside_cpu_used"], 1.0)
-                self.assertAlmostEqual(readings["free_mb"], 4096.0)
-                self.assertAlmostEqual(readings["cpu_pressure"], 5.0)
+                self.assertEqual((readings["building_cpu_used"], readings["building_cpu_waited"],
+                                  readings["slice_cpu_used"], readings["outside_cpu_used"],
+                                  readings["free_mb"], readings["cpu_pressure"]),
+                                 (None, None, 2.0, 1.0, 4096.0, 5.0))
 
                 # Drive an ordinary gate decision end-to-end through _run_readings.
                 proc, cg, parent, runs, run_ok, run_bad, membership = self._host_tree()
@@ -118,10 +113,8 @@ class FiniteCpuCounter(unittest.TestCase):
                         patch.object(host.time, "sleep", side_effect=advance), \
                         patch.object(host.time, "monotonic", side_effect=[100.0, 101.0]), \
                         patch.object(gate.time, "time", return_value=1_800_000_000.0):
-                    admitted = gate.claim_slot(state, 1)
-                self.assertTrue(admitted, state)
-                self.assertEqual(state["state"], "running")
-                self.assertNotIn("slot_wait_kind", state)
+                    self.assertTrue(gate.claim_slot(state, 1), state)
+                self.assertEqual((state["state"], "slot_wait_kind" in state), ("running", False))
 
         # Control: a finite full stall exceeding running CPU still holds on CPU.
         proc, cg, parent, runs, run_ok, run_bad, membership = self._host_tree()
@@ -187,12 +180,24 @@ class FiniteCpuCounter(unittest.TestCase):
         self.assertEqual((rates, rates.steady), ({exact: 2.0, legacy: 2.0}, {exact}))
         self.assertAlmostEqual(stalled, 5.0)
 
-        # Overflow during division over a tiny elapsed interval is omitted.
+        # Overflow during division over a tiny elapsed interval is omitted; a finite backward
+        # reset across extreme values still reads as 0.0 (unsteady) and keeps a peer CPU hold.
         write_stat(exact, 0)
         with patch.object(host.time, "sleep", side_effect=lambda _: write_stat(exact, 10 ** 15)), \
                 patch.object(host.time, "monotonic", side_effect=[0.0, 1e-320]):
-            rates = host._cpu_rates([exact], delay=0.1)
-        self.assertEqual((rates, rates.steady), ({}, set()))
+            self.assertEqual(host._cpu_rates([exact], delay=0.1), {})
+        for before, after in ((("1e308", 0), ("-1e308", 0)), ((0, "1e308"), (0, "-1e308"))):
+            proc, hcg, parent, runs, run_ok, run_bad, membership = self._host_tree()
+            write_stat(run_bad, before[0])
+            write_pressure(run_bad / "cpu.pressure", full=before[1])
+            def reset_step(_, after=after, run_ok=run_ok, run_bad=run_bad):
+                write_stat(run_ok, 100_000)
+                write_pressure(run_ok / "cpu.pressure", full=300_000)
+                write_stat(run_bad, after[0])
+                write_pressure(run_bad / "cpu.pressure", full=after[1])
+            r = self._sample_host(proc, hcg, parent, runs, membership, reset_step)
+            self.assertEqual((r["building_cpu_used"], r["building_cpu_waited"],
+                              gate._starved_reason(r)[1]), (0.1, 0.3, "cpu"))
 
         # Broken slice usage_usec leaves slice_cpu_used unavailable while sibling readings work.
         proc, hcg, parent, runs, run_ok, run_bad, membership = self._host_tree()

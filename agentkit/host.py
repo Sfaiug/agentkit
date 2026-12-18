@@ -789,9 +789,9 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
         for cgroup, (value, _) in first_rates.items():
             end = second_rates[cgroup][0]
             if end is not None:
-                rate = (end - value) / (rates_elapsed * 1000000)
+                rate = 0.0 if end <= value else (end - value) / (rates_elapsed * 1000000)
                 if math.isfinite(rate):
-                    rates[cgroup] = max(0.0, rate)
+                    rates[cgroup] = rate
     rates.steady = frozenset(
         cgroup for cgroup in rates if (start := first_rates[cgroup][1]) is not None
         and (end := second_rates[cgroup][1]) is not None and start <= end)
