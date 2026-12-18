@@ -3429,6 +3429,7 @@ def fetch_projects(fetched=None):
     be grouped safely run without overlap.  A project that fails is named and waits for the next
     tick, after every other project is fetched.
     """
+    from . import verification
     repos = sorted({*checkouts(), *(Path(record["repo"]) for record in
                                     config.session_records().values() if record.get("repo"))})
     outcomes, grouped = {}, {}
@@ -3472,10 +3473,11 @@ def fetch_projects(fetched=None):
                     grouped.setdefault(key, []).append(repo)
             flush()
     finally:
+        successful = [repo for repo in repos if outcomes.get(repo, False) is None]
         if fetched is not None:
-            for repo in repos:
-                if outcomes.get(repo, False) is None:
-                    fetched.add(repo)
+            for repo in successful:
+                fetched.add(repo)
+    verification.publish(successful)
     failed = [outcomes[repo] for repo in repos if outcomes[repo] is not None]
     if failed:
         raise config.Error("; ".join(failed))

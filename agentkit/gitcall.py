@@ -868,8 +868,8 @@ def repository_id(repo):
     return repository_ids(repo)[0]
 
 
-def _checkout_env(repo):
-    """Pin reads to this worktree and require its HEAD to be a local commit."""
+def local_checkout_env(repo):
+    """Pin reads to this checkout and its local, unreplaced objects."""
     own = Path(repo).absolute() / ".git"
     if not (own.is_dir() or own.is_file()):
         raise config.Error(f"no Git checkout at {repo}")
@@ -877,9 +877,15 @@ def _checkout_env(repo):
     env = dict.fromkeys(name for name in tool_env() if name.startswith("GIT_"))
     env.update(GIT_DIR=str(own), GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
                GIT_NO_REPLACE_OBJECTS="1")
+    return env
+
+
+def _checkout_env(repo):
+    """Pin reads to this worktree and require its HEAD to be a local commit."""
+    env = local_checkout_env(repo)
     named = git_bytes(repo, "rev-parse", "--show-toplevel", "--verify", "HEAD", env=env)
     top, _, head = named.removesuffix("\n").rpartition("\n")
-    if top.encode("utf-8", "surrogateescape") != os.fsencode(own.parent.resolve()):
+    if top.encode("utf-8", "surrogateescape") != os.fsencode(Path(repo).resolve()):
         raise config.Error(f"no Git checkout at {repo}")
     # Even show-ref can fetch on older Git. Look up the object locally first, then
     # verify the exact ref: rev-parse alone can take a tag named HEAD for an unborn branch.
