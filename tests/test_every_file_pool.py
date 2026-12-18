@@ -426,6 +426,7 @@ class EveryFilePool(unittest.TestCase):
                         patch.object(host, "PROC", proc), \
                         patch.object(host, "cpu_count", return_value=8), \
                         patch.object(Path, "read_text", read_text), \
+                        patch.object(Path, "read_bytes", lambda path: read_text(path).encode()), \
                         patch.object(host.time, "sleep", side_effect=advance), \
                         patch.object(host.time, "monotonic", side_effect=lambda: now):
                     readings = host.host_readings(

@@ -719,8 +719,8 @@ def _usec_read(path, stalled="full"):
                         rf"avg10={avg} avg60={avg} avg300={avg} total=([0-9]{{1,20}})")
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
-        # A carriage return reads as a newline, so a suffix behind one is a malformed row.
-        text = (path if pressure else path / "cpu.stat").read_text()
+        # Bytes, so a carriage return cannot pass for the end of a row.
+        text = (path if pressure else path / "cpu.stat").read_bytes().decode()
         rows = [line for line in text.splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
