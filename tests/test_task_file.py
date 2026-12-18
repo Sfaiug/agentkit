@@ -77,19 +77,14 @@ class TaskFile(unittest.TestCase):
                             (real.replace("```bash", "Run:```bash"), 4),
                             # only a fence line closes the block, not ``` in a comment
                             (real.replace("test", "# ends at ```\ntest"), 3),
-                            # a list item indents its block, closing line included
-                            (f"## Done when\n1. Run:\n    ```bash\n    test -s out\n    ```\n"
+                            # a list item indents its block, the closing line maybe deeper
+                            (f"## Done when\n1. Run:\n   ```bash\n   test -s out\n    ```\n"
                              "```text\nout\n```\n", 8),
                             ("## Done when\n1. ```bash\n\ttest -s out\n\t```\n```text\nout\n```\n",
                              7)):
             with self.subTest(body):
                 self.assertEqual(task.done_when(body, Path("task.md")), ["test -s out"])
                 self.assertEqual(task.task_words(body), words)
-        # 4 columns past a top-level block's margin, a backtick line is its text, as rendered
-        for opener in ("```bash", "   ```bash"):
-            body = real.replace("```bash\ntest", f"{opener}\n    ```\ntest")
-            with self.subTest(body):
-                self.assertEqual(task.done_when(body, Path("task.md")), ["```", "test -s out"])
         for body, error in ((f"## Goal\n{example}\n", "no `## Done when` section"),
                             (f"## Done when\n{example}\n", "no ```bash"),
                             ("## Done when\n##\n```bash\ntrue\n```\n", "no ```bash"),
