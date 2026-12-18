@@ -208,5 +208,26 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                     self.assertEqual(deliver.pr_head(root, URL)["head"]["sha"], tip)
 
 
+class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
+    def test_terminal_then_leading_http_status_else_one_constant(self):
+        kept, gone, unread, quiet = (0, "a" * 40, ""), (0, "", ""), (1, "", "refused"), "no HTTP status to report"
+        cases = (((1, "gh: upstream HTTP 403 private example (HTTP 500)"), kept, "HTTP 500"),
+                 ((1, '{"message": "Server Error"}gh: Server Error (HTTP 502)'), unread, "HTTP 502"),
+                 ((1, "HTTP 404: Not Found (https://api.github.com/x)"), kept, "HTTP 404"),
+                 ((1, "HTTP 599"), kept, "HTTP 599"),
+                 *(((1, out), kept, quiet) for out in ("gh: HTTP 500: x", "x (HTTP 500) y", "x (HTTP 600)",
+                                                      "HTTP 399:", "HTTP 5000", "x (HTTP \u0665\u0660\u0660)", "")),
+                 ((None, "x (HTTP 500)"), kept, quiet), ((1, "x (HTTP 500)"), OSError("git failed"), quiet),
+                 (OSError("gh failed to start"), kept, quiet), (gitcall.Stopped("gh timed out"), kept, quiet),
+                 ((1, "gh: Reference does not exist (HTTP 422)"), gone, None), ((0, ""), kept, None))
+        act = lambda value: {"side_effect": value} if isinstance(value, BaseException) else {"return_value": value}
+        for gh, tip, reason in cases:
+            with self.subTest(gh=gh, tip=tip):
+                logged = []
+                with patch.object(gitcall, "gh", **act(gh)), patch.object(deliver, "remote_tip", **act(tip)):
+                    deliver.delete_head(SimpleNamespace(run_dir=Path("run"), log=logged.append), URL, answer())
+                self.assertEqual(logged, [f"WARN could not delete the head branch of {URL}: {reason}"] if reason else [])
+
+
 if __name__ == "__main__":
     unittest.main()
