@@ -109,6 +109,36 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 got = [(t["plan_line"], t["repo"]) for t in jobs.read_job(jobs.job_dirs()[0])["tasks"]]
                 self.assertEqual((len(jobs.job_dirs()), got), (1, want))
 
+    def test_job_keeps_its_reserved_check(self):
+        # Both checks match the second file, but the first step already took CHECK.
+        self.write_task(self.o_md.name, self.alpha, CHECK, OTHER)
+        self.assertEqual(run.main([str(self.a_md), str(self.o_md), "--bg"]), 0)
+        directory, = jobs.job_dirs()
+        saved = jobs.read_job(directory)
+        first, second = saved["tasks"]
+
+        def start(step):
+            return jobs.job_start_task(self.cfg, directory, step, saved["opts"], lambda _: None)[0]
+
+        self.write_task(self.a_md.name, self.alpha, OTHER)
+        with self.assertRaises(jobs.RefusedTask) as refused:
+            start(first)
+        self.assertIn(CHECK, str(refused.exception))
+        self.assertIn("## Done when", str(refused.exception))
+        self.assertEqual(record.run_dirs(), [])
+
+        closed = self.plans[1].replace("[ ]", "[x]") + " · done abcdef0"
+        plan.write(SEAT, [self.plans[0], closed])
+        config.save_session(self.cfg, "fix-web", "opus", ["opus"], {"reviewers": ["astra"]})
+        edited = self.o_md.read_text().replace("Ship it.", "Ship the page.").replace(
+            f"{CHECK}\n{OTHER}", OTHER + "  # once")
+        self.o_md.write_text(edited)
+        with patch.dict(os.environ, {config.SESSION_ENV: "fix-web"}):
+            run_dir = start(second)
+        self.assertEqual((run_dir / "task.md").read_text(), edited)
+        for receipt in (second, record.read_state(run_dir)):
+            self.assertEqual((receipt["plan_line"], receipt["plan_check"]), (self.o_line, OTHER))
+
     def test_refuses_beta_when_only_alpha_matches_or_is_free(self):
         stale = {self.b_md.resolve(): self.a_line, self.o_md.resolve(): self.o_line}
         b2 = self.write_task("beta-two.md", self.beta)

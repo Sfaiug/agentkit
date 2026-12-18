@@ -258,7 +258,7 @@ def job_source(path):
     return text
 
 
-def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
+def job_create(cfg, task_paths, opts, parallel, *, plan_lines=False):
     """Build the job receipt before the first run starts; every change after saves it again."""
     if opts.get("--no-worktree"):
         raise config.Error("--no-worktree runs in the repo's current branch: one checkout cannot "
@@ -316,14 +316,15 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=None):
         if plan_lines:
             taken = run.claimed_plan_lines(seat)
             for info in infos:
-                if not (line := run.claim_plan_line(seat, info["path"], info["cmds"], taken,
-                                                    repo=info["checkout"])):
+                line, check = run.claim_plan_match(seat, info["path"], info["cmds"], taken,
+                                                   repo=info["checkout"])
+                if not line:
                     raise config.Error(run.missing_plan_line(info["path"]))
-                plan_lines[info["path"]] = line
-        return write_job(infos, seat, opts, parallel, plan_lines)
+                info["reservation"] = {"plan_line": line, "plan_check": check}
+        return write_job(infos, seat, opts, parallel)
 
 
-def write_job(infos, seat, opts, parallel, plan_lines):
+def write_job(infos, seat, opts, parallel):
     job_dir = job_make_id(infos[0]["title"])
     job_dir.mkdir(parents=True)
     (job_dir / "log.txt").touch()
@@ -336,7 +337,7 @@ def write_job(infos, seat, opts, parallel, plan_lines):
                       "run_id": None, "executor": None, "reviewer": None,
                       "started_at": None, "finished_at": None, "task_file": str(info["path"]),
                       "repo": str(info["checkout"]) if info["checkout"] else None,
-                      "plan_line": (plan_lines or {}).get(info["path"])}
+                      **info.get("reservation", {"plan_line": None})}
                      for info in infos]}
     save_job(job_dir, job)
     return job_dir, job
@@ -918,6 +919,8 @@ def job_start_task(cfg, job_dir, task, opts, log):
     checkout = job_checkout(task, text)
     meta, body, title = taskfile.parse_task(task_path, text)
     cmds = taskfile.done_when(body, task_path)
+    if (check := task.get("plan_check")) and check not in taskfile.bare_commands(cmds):
+        raise RefusedTask(f"Restore `{check}` in ## Done when for this job step.")
     refusal = job_refusal(cfg, meta, cmds, task_path, opts, checkout)
     if refusal:
         raise RefusedTask(refusal)
@@ -945,7 +948,7 @@ def job_start_task(cfg, job_dir, task, opts, log):
             log(f"{task['name']}: reviewer {kept} is the rerun executor's own model; "
                 "the rerun will pick another reviewer")
             run_opts["--review"] = None
-    receipt = {"plan_line": task["plan_line"]} if "plan_line" in task else {}
+    receipt = {key: task[key] for key in ("plan_line", "plan_check") if key in task}
     if "repo" in task:
         receipt.update(repo=task["repo"], scratch=checkout is None)
     run.prepare(run_dir, run_opts, gitcall.logger(run_dir), cfg, job_id=job_dir.name,

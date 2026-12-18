@@ -623,18 +623,21 @@ def _matching_lines(name, checks, repo):
 
 
 def served_line(name, commands, exclude=(), repo=None):
+    return served_match(name, commands, exclude, repo)[0]
+
+
+def served_match(name, commands, exclude=(), repo=None):
     """The first free matching open line on `repo`, or the first taken match if none is free.
 
-    Without a checkout, match by command alone.
+    Return its link and check together. Without a checkout, match by command alone.
     """
-    checks = {task.split_once(command)[0].strip() for command in commands}
     taken = None
-    for line in _matching_lines(name, checks, repo):
-        found = link(line)
-        if found not in exclude:
+    for line in _matching_lines(name, task.bare_commands(commands), repo):
+        found = link(line), line["check"].strip()
+        if found[0] not in exclude:
             return found
         taken = taken or found
-    return taken
+    return taken or (None, None)
 
 
 def finished(name):

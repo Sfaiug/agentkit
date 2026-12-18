@@ -187,6 +187,10 @@ def split_once(cmd):
     return cmd, False
 
 
+def bare_commands(cmds):
+    return {split_once(cmd)[0].strip() for cmd in cmds}
+
+
 def group_commands(cmds):
     """(every, once): a command list split on the `# once` marker, markers stripped."""
     every, once = [], []
