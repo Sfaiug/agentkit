@@ -39,9 +39,11 @@ def capture(run_dir, commands):
         return None
     # Every byte in octal: a single line in which no word of the check, AK_SHARD say, appears.
     # Positional, not a variable the environment could have exported to the check. Unexported,
-    # what bash reads at start (options, posix mode, a file to source) leaves its default grammar.
+    # what bash reads at start (options, posix mode, compatibility level, a file to source) leaves
+    # its default grammar.
     value = "".join(f"\\{byte:03o}" for byte in data)
-    return (f"set -- $'{value}'; export -n BASH_ENV BASHOPTS POSIXLY_CORRECT SHELLOPTS; "
+    return (f"set -- $'{value}'; "
+            "export -n BASH_COMPAT BASH_ENV BASHOPTS POSIXLY_CORRECT SHELLOPTS; "
             "bash --noprofile --norc -n -c \"$1\" || exit 125; "
             "exec bash --noprofile --norc -c \"$1\" regression.sh", hashlib.sha256(data).hexdigest())
 

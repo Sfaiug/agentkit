@@ -255,14 +255,14 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", str(self.script)], cwd=self.wt).returncode, 1)
         (self.wt / "ran").unlink()
         command, _ = self.captured(source)
-        function, _ = self.captured(b"probe-result() { return 7; }\nprobe-result\n")
+        default, _ = self.captured(b"probe-result() { [[ 1x2 =~ '1.2' ]] || return 7; }\nprobe-result\n")
         (self.root / "posix").write_text("set -o posix\n")
         # whatever the environment tells bash at start, the grammar checked and run is its default
         for env in ({}, {"BASHOPTS": "extglob"}, {"SHELLOPTS": "posix"}, {"POSIXLY_CORRECT": "1"},
-                    {"BASH_ENV": str(self.root / "posix")}):
+                    {"BASH_COMPAT": "3.1"}, {"BASH_ENV": str(self.root / "posix")}):
             call = lambda cmd: subprocess.run(["bash", "-c", cmd], cwd=self.wt, capture_output=True,
                                               env={**os.environ, **env}).returncode
-            self.assertEqual((call(command), (self.wt / "ran").exists(), call(function)),
+            self.assertEqual((call(command), (self.wt / "ran").exists(), call(default)),
                              (125, False, 7), env)
 
     def test_only_a_bounded_regular_check_from_the_run_down_is_captured(self):
