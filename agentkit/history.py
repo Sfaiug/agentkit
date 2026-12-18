@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import functools
 import json
 import math
 import os
@@ -2106,6 +2107,9 @@ def findings(since, until):
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN")     # both reads see one state of the table
+                # All findings of one run belong together. Its receipt can change before
+                # the next read, so keep its classification only on this connection.
+                connection.create_function("suite_run", 2, functools.cache(suite_run))
                 rows = [_run_fields(row) for row in connection.execute(
                     "SELECT f.*, runs.* FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? "
                     "AND (f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
