@@ -481,6 +481,8 @@ def _pressure_total(path):
                 for field in line.split():
                     if field.startswith("total="):
                         total = int(field.split("=", 1)[1])
+                        if not 0 <= total < 2 ** 64:
+                            return None     # Linux PSI totals are u64; reject malformed counters
     except ValueError:
         return None
     return total
@@ -786,10 +788,17 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     rates.steady = frozenset(
         cgroup for cgroup in rates if (start := first_rates[cgroup][1]) is not None
         and (end := second_rates[cgroup][1]) is not None and start <= end)
-    stalls = ([(second_stalls[path] - value) / (stalls_elapsed * 10000)
-               for path, value in first_stalls.items()
-               if second_stalls[path] is not None and second_stalls[path] >= value]
-              if stalls_elapsed > 0 else [])
+    stalls = []
+    if stalls_elapsed > 0 and math.isfinite(stalls_elapsed):
+        for path, value in first_stalls.items():
+            end = second_stalls[path]
+            if end is not None and end >= value:
+                try:
+                    stall = (end - value) / (stalls_elapsed * 10000)
+                except OverflowError:
+                    continue
+                if math.isfinite(stall):
+                    stalls.append(stall)
     return rates, (max(stalls) if stalls else None)
 
 
