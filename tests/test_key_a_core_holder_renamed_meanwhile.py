@@ -3,10 +3,10 @@
 scopes, not under both names.
 
 Black-box: `watch.json` names two scopes of one launch name and its state file is a regular file
-holding a rename pointer (a named pipe is refused without waiting by `config.read_regular`),
-watched with inotify for opens and closes.  Resolving to the renamed name in a single open leaves
-no second read where a rename between the scopes could show both names.  No wait is real.  Scopes
-of two launch names are not covered: the owner accepted that one (`cores.holding`).
+(a named pipe is refused without waiting by `config.read_regular`), watched with inotify for opens
+and closes.  Both a rename pointer and a corrupt state file (which no per-pass cache retains) are
+opened once, so no rename landing between the two scopes can show both names.  No wait is real.
+Scopes of two launch names are not covered: the owner accepted that one (`cores.holding`).
 """
 
 import ctypes
@@ -22,15 +22,16 @@ from fixtures.akbin import Home
 # A close between each two opens, or the kernel coalesces consecutive opens into one.
 IN_OPEN, IN_CLOSE, IN_Q_OVERFLOW = 0x20, 0x18, 0x4000
 EVENT = struct.Struct("iIII")
+SCOPES = {"seat_cores": {
+    "agentkit-seat-fix-api-89abcdef.scope": {"at": 720, "since": 180},
+    "agentkit-seat-fix-api-0123abcd.scope": {"at": 720, "since": 360}}}
 
 
 class ACoreHolderRenamedMeanwhile(unittest.TestCase):
-    def test_two_scopes_of_one_seat_renamed_between_them_are_one_row(self):
+    def check(self, record, expected):
         with Home() as home:
-            home.write(".agentkit/state/watch.json", {"seat_cores": {
-                "agentkit-seat-fix-api-89abcdef.scope": {"at": 720, "since": 180},
-                "agentkit-seat-fix-api-0123abcd.scope": {"at": 720, "since": 360}}})
-            seat = home.write(".agentkit/state/session-fix-api.json", {"renamed": "parser"})
+            home.write(".agentkit/state/watch.json", SCOPES)
+            seat = home.write(".agentkit/state/session-fix-api.json", record)
             libc = ctypes.CDLL(None, use_errno=True)
             queue = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
             self.assertGreaterEqual(queue, 0, os.strerror(ctypes.get_errno()))
@@ -56,8 +57,12 @@ class ACoreHolderRenamedMeanwhile(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual([line for line in done.out.splitlines()
                           if line.startswith("seats holding ")],
-                         ["seats holding 0.5 of a core or more: parser 9m"])
+                         [f"seats holding 0.5 of a core or more: {expected}"])
         self.assertEqual(opens, 1)
+
+    def test_two_scopes_of_one_seat_renamed_between_them_are_one_row(self):
+        self.check({"renamed": "parser"}, "parser 9m")
+        self.check("{", "fix-api 9m")
 
 
 if __name__ == "__main__":

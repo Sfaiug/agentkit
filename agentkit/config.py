@@ -2102,14 +2102,17 @@ def _rename_pointer(data):
     return isinstance(data, dict) and len(data) == 1 and isinstance(data.get("renamed"), str)
 
 
-def _strict_session_json(path):
+def _check_session_json(path, data):
     """Only a missing file can mean no record. JSON null also reads as None."""
-    data = _session_json(path)
     if data is None and not os.path.lexists(path):
         return None
     if isinstance(data, dict) and ("renamed" not in data or _rename_pointer(data)):
         return data
     raise Error(f"{path} holds neither a session record nor a rename's pointer")
+
+
+def _strict_session_json(path):
+    return _check_session_json(path, _session_json(path))
 
 
 def resolve_session(name):
@@ -2137,12 +2140,38 @@ def _lookup_session(name, retry):
     if isinstance(name, str) and " " in name and not session_path(name).exists():
         from . import orch
         name = orch.session_name(name)
+    cached, fresh, unreadable = False, {}, False
+
+    def first(path):
+        nonlocal cached, unreadable
+        read = False
+
+        def load():
+            nonlocal read, unreadable
+            read = True
+            try:
+                return _read_json(path, shared=True)
+            except Error:
+                unreadable = True
+                raise
+
+        data = look.once(("session file", path), load)
+        cached = cached or not read
+        fresh[path] = data
+        return _check_session_json(path, data)
+
     try:
         # A damaged file cached before a repair must send both kinds of lookup to disk.
-        return _followed(name, _strict_session_json)
+        return _followed(name, first)
     except Error:
-        with look.aside():      # what it raises is the disk's now, never a pass's earlier read
-            return _followed(name, retry)
+        if cached:
+            with look.aside():      # what it raises is the disk's now, never a pass's earlier read
+                return _followed(name, retry)
+        if retry is _strict_session_json or (unreadable and retry is _session_json):
+            raise
+        if retry is _session_json:
+            return _followed(name, fresh.__getitem__)
+        return _followed(name, lambda path: fresh[path] if path in fresh else retry(path))
 
 
 def resolved_record(name):
