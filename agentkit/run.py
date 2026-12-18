@@ -163,7 +163,8 @@ def require_project_contract(repo):
 
 def fetch_branches(repo):
     """Every branch origin has, as it has it now: (code, out) as `fetch` answers."""
-    return fetch(repo, "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*")
+    return fetch(repo, "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*",
+                 env=gitcall.base_env(repo))
 
 
 def require_checkout(state, *, blocking=True):
