@@ -393,11 +393,14 @@ def status(argv):
             say(f"mcp        {MCP_URL} not active; `ak browser install` sets it up")
             if any(state != "absent" for state in states.values()):
                 healthy = False
+    from http.client import HTTPException
     try:
         version = cdp("/json/version")
         open_tabs = tabs()
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        reason = getattr(exc, "reason", exc)
+    except (OSError, ValueError, urllib.error.URLError, HTTPException) as exc:
+        # HTTPException text (e.g. BadStatusLine) can hold raw wire bytes including CRLF.
+        reason = (type(exc).__name__ if isinstance(exc, HTTPException)
+                  else getattr(exc, "reason", exc))
         say(f"cdp        {CDP} unreachable ({reason})")
         # Not a failure where nothing is installed: that is a Mac, and it never had a browser.
         if states and any(state != "absent" for state in states.values()):

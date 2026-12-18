@@ -2006,6 +2006,7 @@ def check():
         # Exception text can quote a malformed port or host slice that _scrub() does not match.
         print(f"notify: fail (no response: {type(exc).__name__})", file=sys.stderr)
         return 1
+    from http.client import HTTPException
     import urllib.request
     try:
         # inside the try: Request() itself rejects a URL urlopen would never reach, and that is
@@ -2016,8 +2017,11 @@ def check():
             resp.read()
     except urllib.error.HTTPError as exc:
         code = exc.code           # a 401/404 is the webhook answering: report the code, not a crash
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        print(f"notify: fail (no response: {_scrub(exc, url)})", file=sys.stderr)
+    except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
+        # HTTPException/ValueError text can carry raw status bytes (with CRLF) or URL slices.
+        detail = (type(exc).__name__ if isinstance(exc, (ValueError, HTTPException))
+                  else _scrub(exc, url))
+        print(f"notify: fail (no response: {detail})", file=sys.stderr)
         return 1
     print(f"notify: {'ok' if code == 200 else 'fail'} ({code})")
     return 0 if code == 200 else 1
