@@ -278,6 +278,53 @@ class PlanLines(Sandbox):
         self.assertEqual(self.ak("check", "1", "test -f feature_test.sh").strip(),
                          line.replace("sh feature_test.sh", "test -f feature_test.sh"))
 
+    def tests_on_main(self):
+        """main holds a test, a link where a test would be and a link to the tests' directory."""
+        self.git("checkout", "-q", "main")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "test_kept.sh").write_text("true\n")
+        (self.repo / "tests" / "test_link.sh").symlink_to("missing.sh")
+        (self.repo / "linked").symlink_to("tests")
+        self.commit("tests")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "work")
+
+    def test_a_test_its_checkout_lacked_is_advised_under_a_new_open_line_alone(self):
+        self.tests_on_main()
+        advised = ["sh tests/test_new.sh", "test -e pkg/api_test.go", "sh  web/app.spec.ts",
+                   "test -f web/app.test.ts && test -e another:5",
+                   "test  -f  web/app.test.ts  &&  true"]
+        plain = ["sh tests/test_new.sh -k case", "sh 'tests/test_new.sh'", "sh test_new.sh",
+                 "sh tests/test_new.sh::case", "test -f tests/../tests/test_new.sh",
+                 "test -f linked/test_new.sh", "test -e tests/test_link.sh",
+                 "test -f base.txt/test_new.sh", "test -f docs/guide.md",
+                 "test -e tests/test_kept.sh && false", "test -f tests/test_new.sh || false"]
+        for check in advised + plain:
+            with self.subTest(check=check):
+                note = self.ak("add", "the test exists", "--check", check).splitlines()
+                advice = [plan.NEW_TEST] if check in advised else []
+                self.assertEqual(note, [self.plan_lines()[-1], *advice])
+        # a line kept, a check put in a line's place, a line written done and a direct call
+        # print or return the line alone, as before
+        self.assertEqual(self.ak("add", "the test exists", "--check", advised[0]).splitlines(),
+                         self.plan_lines()[:1])
+        self.assertEqual(self.ak("check", "1", "sh tests/test_other.sh").splitlines(),
+                         self.plan_lines()[:1])
+        with patch.object(plan.guard, "reached_live", return_value=True):
+            done = self.ak("add", "the live test runs", "--check", "true tests/test_live.sh")
+        self.assertEqual(done.splitlines(), self.plan_lines()[-1:])
+        self.assertTrue(done.startswith("- [x] "))
+        line = plan.add("fix-api", "the direct test exists", "sh tests/test_direct.sh")
+        self.assertEqual(line, self.plan_lines()[-1])
+
+    def test_a_sparse_checkout_is_advised_on_what_it_lacked_and_stays_sparse(self):
+        self.tests_on_main()
+        self.git("sparse-checkout", "set", "src")
+        # main holds the test; the check's checkout, sparse as the seat's, lacked it
+        note = self.ak("add", "the kept test runs", "--check", "test -f tests/test_kept.sh")
+        self.assertEqual(note.splitlines(), [*self.plan_lines(), plan.NEW_TEST])
+        self.assertEqual(self.git("sparse-checkout", "list"), "src")
+
     def test_a_new_check_passing_where_its_line_failed_is_refused(self):
         line = self.ak("add", "the feature exists", "--check", "test -f feature.txt").strip()
         path = config.plan_path("fix-api")
