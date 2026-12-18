@@ -168,9 +168,36 @@ class CheckCpuCeiling(unittest.TestCase):
         self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
         self.write(self.sibling_dir, "cpu.weight", "40\n")
         with patch.object(host, "_cpu_rates", side_effect=[
-                {self.runs_dir: 5.0, self.slice_dir: 5.0, self.cgroups: 5.0},
-                {self.runs_dir: 5.0, self.sibling_dir: 5.0}]):
+                {self.runs_dir: 5.0, self.sibling_dir: 5.0},
+                {self.runs_dir: 5.0, self.slice_dir: 5.0, self.cgroups: 5.0}]):
             self.assertEqual(gate.places(*COST), 3)
+
+    def test_memory_fill_during_priority_cpu_sample_leaves_no_room(self):
+        mb = 1024 ** 2
+        self.write(self.slice_dir, "memory.max", str(2000 * mb))
+        self.write(self.slice_dir, "memory.stat", "inactive_file 0\n")
+        self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
+        self.write(self.sibling_dir, "cpu.weight", "40\n")
+        def cpu_rates(paths, *priority_window):
+            if priority_window:
+                self.write(self.slice_dir, "memory.current", str(2000 * mb))
+            return {path: 0.0 for path in paths}
+        def turns(command):
+            hold = gate._acquire_gate_turn(None, None, None, command, self.repo,
+                                           context={"repo": str(self.repo)}, wait=False)
+            if hold:
+                count = len(hold.slots)
+                hold.release()
+                return count
+            return 0
+        self.membership.write_text(f"0::{self.worker_rel.replace('worker.scope', 'sibling.scope')}\n")
+        with self.others(1, cost=(0.5, 500)), patch.object(host, "_cpu_rates", side_effect=cpu_rates), \
+                patch.object(gate, "suite_cost", return_value=(None, 0.5, 500)):
+            self.membership.write_text(f"0::{self.worker_rel}\n")
+            for ask in (lambda: gate.places(0.5, 500), lambda: turns(SUITE), lambda: turns("true")):
+                self.write(self.slice_dir, "memory.current", "0")
+                self.assertEqual(ask(), 0)
+                self.assertEqual(int((self.slice_dir / "memory.current").read_text()), 2000 * mb)
 
     def test_sibling_launch_forecast_supplied_injected_and_other_readers_unchanged(self):
         self.write(self.runs_dir, "cpu.max", "600000 100000\n")

@@ -1343,8 +1343,9 @@ def _check_cpu_limit(readings):
 def _room_readings():
     """The run readings a check reads its room in: at the top CPU weight (the line's checker) the
     use lower-weighted runs hold is its own (`host.kept_cpu`)."""
-    readings = _run_readings(check=True)
+    # Priority CPU sampling sleeps; read memory headroom afterwards so a fill during it shows.
     kept = host.kept_cpu(orch.run_slice_cgroup())
+    readings = _run_readings(check=True)
     return readings if kept is None else {**readings, "slice_cpu_used": kept}
 
 
