@@ -11,7 +11,6 @@ file whose tests failed, then passed, on two trees (`_flaked`).  The lander neve
 process or delivery.
 """
 
-from collections.abc import Iterable, Mapping, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, nullcontext
 import copy
@@ -1420,12 +1419,11 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     parts, exits, flaky = [], [], []
     identity = gitcall.commit_identity(scratch)
     clean_timings = None if over else {}
-    if (isinstance(checks, Iterable) and type(checks) is not tuple
-            and not isinstance(checks, (str, bytes, bytearray, memoryview, Mapping, Set))):
-        checks = tuple(checks)
     shadow = None if over or target_tree is None else (target_tree, tree, checks)
     with landing_history.check(directory, state, identity, "check", batch,
                                collect=clean_timings is not None, shadow=shadow) as attempt:
+        if attempt.checks is not None:
+            checks = attempt.checks
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings)

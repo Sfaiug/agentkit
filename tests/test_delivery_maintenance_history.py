@@ -265,30 +265,15 @@ class MaintenanceHistory(Sandbox):
         good = {"tree_sha": tree, "head_sha": head}
         Boom = type("Boom", (), {"__iter__": lambda _s: (_ for _ in ()).throw(RuntimeError("bad"))})
         cases = [
-            (good, (None, tree, ["ok"]), "main"),
-            (good, ("short", tree, ["ok"]), "main"),
-            (good, ("A" * 40, tree, ["ok"]), "main"),
-            (good, ("0" * 40, tree, ["ok"]), "main"),
-            (good, ("1" * 64, tree, ["ok"]), "main"),
+            *((good, (b, tree, ["ok"]), "main") for b in (None, "short", "A" * 40, "0" * 40, "1" * 64)),
             (good, (base, "4" * 40, ["ok"]), "main"),
             ({"tree_sha": None, "head_sha": head}, (base, None, ["ok"]), "main"),
-            ({"tree_sha": tree, "head_sha": None}, (base, tree, ["ok"]), "main"),
-            ({"tree_sha": tree, "head_sha": tree}, (base, tree, ["ok"]), "main"),
-            ({"tree_sha": tree, "head_sha": base}, (base, tree, ["ok"]), "main"),
-            (good, (base, tree, ["ok"]), ""),
-            (good, (base, tree, ["ok"]), "main\0x"),
-            (good, "not-a-tuple", "main"),
-            (good, (base, tree), "main"),
-            (good, (base, tree, None), "main"),
-            (good, (base, tree, "echo ok"), "main"),
-            (good, (base, tree, b"echo ok"), "main"),
-            (good, (base, tree, {"echo ok": 1}), "main"),
-            (good, (base, tree, {"echo ok"}), "main"),
-            (good, (base, tree, [123]), "main"),
-            (good, (base, tree, ["   "]), "main"),
-            (good, (base, tree, ["ok\0bad"]), "main"),
-            (good, (base, tree, ["\ud800"]), "main"),
-            (good, (base, tree, Boom()), "main"),
+            *(({"tree_sha": tree, "head_sha": h}, (base, tree, ["ok"]), "main") for h in (None, tree, base)),
+            *((good, (base, tree, ["ok"]), ln) for ln in ("", "main\0x")),
+            *((good, sh, "main") for sh in ("not-a-tuple", (base, tree))),
+            *((good, (base, tree, c), "main") for c in (
+                None, "echo ok", b"echo ok", {"echo ok": 1}, {"echo ok"},
+                [123], ["   "], ["ok\0bad"], ["\ud800"], Boom())),
         ]
         for idx, (ident, shadow, line) in enumerate(cases):
             self.run_check(at=10 + idx, identity=ident, shadow=shadow, line=line)

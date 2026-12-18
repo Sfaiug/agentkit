@@ -206,12 +206,22 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                                    lambda _: None, None, target_tree=target_tree)
         self.assertIn("fix", verdict)
         self.assertEqual(self.checks[-1][0], [missing])
+        # Stopping or failing mid-generator must keep the start row without running commands.
+        before_checks = len(self.checks)
+        for exc_cls in (record.StopRequested, RuntimeError):
+            for opts in ({}, {"target_tree": target_tree}):
+                def broken(cls=exc_cls):
+                    yield "test -f work.txt"
+                    raise cls("stopped mid-checks")
+                with self.assertRaises(exc_cls):
+                    land._check_tree(first, state, scratch, own_tree, broken(), lambda _: None, None, **opts)
+        self.assertEqual(len(self.checks), before_checks)
         missing_d = hashlib.sha256(json.dumps([missing], separators=(",", ":")).encode()).hexdigest()
         self.assertEqual(
             self.rows("SELECT outcome, verification_shadow FROM landing_decisions ORDER BY rowid")[1:],
             [("pass", None), ("pass", None), ("fail", json.dumps(
                 {"v": 1, "base": target_tree, "tree": own_tree, "commands": missing_d},
-                separators=(",", ":")))])
+                separators=(",", ":"))), *((None, None),) * 4])
 
     def test_unwritable_history_cannot_stop_a_check(self):
         member = self.member("first")
