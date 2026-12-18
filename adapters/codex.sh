@@ -166,6 +166,20 @@ run)
   # whenever pipefail sees jq die of SIGPIPE
   sid=$(jq -r 'select(.type=="thread.started")|.thread_id' "$out/events.jsonl" 2>/dev/null | head -1)
   printf '%s' "$sid" >"$out/session_id"
+  # Codex 0.179.0 writes a revoked login only in its stdout turn.failed event, not stderr,
+  # while worker.auth_scanner reads stderr.log for [auth] signatures.
+  if [ "$rc" -ne 0 ]; then
+    failed=$(jq -nrR 'reduce inputs as $line (null;
+        ($line | fromjson? | objects | select(.type == "turn.failed")) // .)
+        | objects | .error | objects | .message | strings
+        | sub("^[\r\n]+"; "") | sub("[\r\n]+$"; "") | gsub("[\r\n]+"; " ")
+        | select(test("[^[:space:]]"))' "$out/events.jsonl" 2>/dev/null)
+    if [ -n "$failed" ]; then
+      [ ! -s "$out/stderr.log" ] || [ "$(tail -c 1 "$out/stderr.log" 2>/dev/null | wc -l)" -eq 1 ] \
+        || printf '\n' >>"$out/stderr.log"
+      printf '%s\n' "$failed" >>"$out/stderr.log"
+    fi
+  fi
   exit $rc ;;
 interactive)
   [ $# -ge 2 ] || { echo "codex.sh interactive needs <model> <effort> [session-id [new]]" >&2; exit 2; }
