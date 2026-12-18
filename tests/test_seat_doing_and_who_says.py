@@ -187,7 +187,7 @@ class SeatStates(unittest.TestCase):
                 self.assertEqual(watch.stalls(harness), tuple(data["stall"]["signatures"]))
                 self.assertEqual(watch.quotas(harness), tuple(data["stall"]["quotas"]))
                 self.assertEqual(watch.auth_expiry(harness)[:2],
-                                 (data["auth"]["title"], data["auth"]["remedy"]))
+                                 (data["auth"]["title"], data["auth"].get("remedy")))
                 self.assertEqual(watch.auth_expiry(harness)[2],
                                  tuple(data["auth"]["signatures"]))
                 stall = (FIXTURES / f"{harness}-stall-pane.txt").read_text()

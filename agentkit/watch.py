@@ -1322,15 +1322,27 @@ def stop_enforced(harness):
     return bool(isinstance(block, dict) and block.get("enforce") == "nudge")
 
 
+LOGIN_IN_AK = "log in again from ak"
+
+
 def login_reason(harness):
     """The one sentence a seat blocked on an expired login says, on every screen.
 
     The remedy is that harness's own, out of `[auth] remedy` in its manifest, so nothing
-    here names a harness or knows what logging into one looks like.
+    here names a harness or knows what logging into one looks like.  A manifest that names
+    no remedy has no login inside its seat: one sign-in from ak serves every seat of it.
     """
     remedy = auth_expiry(harness)[1]
-    return (f"{harness} login expired: open it and "
-            f"{remedy if isinstance(remedy, str) and remedy else 'log in again'}")
+    step = f"open it and {remedy}" if isinstance(remedy, str) and remedy else LOGIN_IN_AK
+    return f"{harness} login expired: {step}"
+
+
+def login_notice(name, harness):
+    """The card a seat blocked on an expired login sends, under the same rule as `login_reason`."""
+    title, remedy, _ = auth_expiry(harness)
+    step = (f"open the host, press this session's number, and {remedy}"
+            if isinstance(remedy, str) and remedy else LOGIN_IN_AK)
+    return f"{name} ({title or harness}) needs login: {step}."
 
 
 def logged_out(harness, auth_out):
@@ -2692,15 +2704,27 @@ def _clipped_queue(name, harness, session, pane, found, previous):
     limit = screen(harness)["queue_rows"]
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
-    if (limit is None or not prev or found.get("state") == "asking"
+    group = _question_ids(previous.get("queued_group"))
+    if (limit is None or not (prev or group) or found.get("state") == "asking"
             or found.get("hooked") != "working" or found.get("interrupted")):
         return []
     live = {q["id"] for q in _turn_questions(name)}
-    candidates = [qid for qid in prev if qid in live]
+    candidates = [qid for qid in prev or group if qid in live]
     if not candidates or not pane.strip():
         return candidates if held else []
     server = orch.seat_socket(session)
     frame = _pane_frame(launch, server) if (launch := orch.launch_pane(name, server)) else None
+    if not prev:
+        # Only clipped, drawing no queue controls the ordinary look would read, and only once the
+        # replies recorded since that read leave just its ids, as many as it drew: a count alone
+        # never says which question went.
+        live = {q["id"] for q in _turn_questions(name)}
+        try:
+            hidden = frame and frame[0] < limit and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE)
+        except config.Error:
+            hidden = False
+        exact = hidden and live <= set(group) and len(live) == previous["queued_group"]["drawn"]
+        return [qid for qid in group if qid in live] if exact else []
     if frame is None or frame[0] < limit:
         return candidates if frame is not None or held else []
     try:
@@ -2943,7 +2967,15 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # The group its launch pane confirms now, kept beside the evidence as what this look saw:
     # replies and turns since are for whoever reads it to check against what is pending.
     question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
-    found["queued_questions"] = notify._confirmed_question_ids(name, question)[0]
+    found["queued_questions"], pending, drawn = notify._launch_queue(name, question)
+    # Fewer drawn than pending, a reply not yet recorded: kept with that count for `_clipped_queue`
+    # to restore once replies leave that many, only while the very ids the last look confirmed or
+    # kept stand, drawn no more.  An id more or less, or one more drawn, leaves which were drawn
+    # unknown.
+    confirmed = _question_ids(previous.get("queued_questions"))
+    prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
+    found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
+                             and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
     found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
@@ -7661,9 +7693,8 @@ def health(cfg, state, dry_run, log, names=None):
                         entry["pane"] = pane   # a blank capture replaces no screen it kept
                     if entry.get("told"):
                         continue
-                    title, remedy, _ = auth_expiry(blocked)
-                    text = (f"{name} ({title or blocked}) needs login: open the host, press this "
-                            f"session's number, and {remedy or 'log in again'}.")
+                    title, _, _ = auth_expiry(blocked)
+                    text = login_notice(name, blocked)
                     entry["notice"] = text
                     if dry_run:
                         log(f"would notify needs: {text}")

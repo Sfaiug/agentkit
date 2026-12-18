@@ -22,8 +22,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 
 CLAUDE = "claude login expired: open it and run /login"
-CODEX = ("codex login expired: open it and exit Codex, run codex login in the host shell, "
-         "then reopen the session")
+CODEX = "codex login expired: log in again from ak"
 WAIT = "origin/main is red; retried after the next merge to origin/main"
 
 

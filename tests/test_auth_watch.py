@@ -86,8 +86,12 @@ class AuthWatch(unittest.TestCase):
         self.sent.assert_called_once()
         notice = notify.last("auth-seat")
         self.assertEqual(notice["kind"], "needs")
-        for text in ("auth-seat", "Claude Code", "open the host", "number", "/login"):
-            self.assertIn(text, notice["text"])
+        self.assertEqual(
+            notice["text"],
+            "auth-seat (Claude Code) needs login: open the host, press this session's number, "
+            "and run /login.",
+        )
+        self.assertEqual(watch.login_reason("claude"), "claude login expired: open it and run /login")
         self.assertEqual(len(self.events()), 1)
         self.assertEqual(self.events()[0]["payload"]["content"], "🙋 Needs you · auth-seat")
         self.assertEqual(menu.state(self.seats[0]), "needs you")
@@ -201,13 +205,22 @@ class AuthWatch(unittest.TestCase):
         self.typed.assert_not_called()
 
     def test_codex_and_muse_verified_auth_panes_have_their_own_login_remedy(self):
-        for harness in ("codex", "muse"):
+        expected = {
+            "codex": ("auth-seat (Codex) needs login: log in again from ak.",
+                      "codex login expired: log in again from ak"),
+            "muse": ("auth-seat (Muse) needs login: open the host, press this session's number, "
+                     "and exit Muse, run muse login in the host shell, then reopen the session.",
+                     "muse login expired: open it and exit Muse, run muse login in the host shell, "
+                     "then reopen the session"),
+        }
+        for harness, (card, reason) in expected.items():
             with self.subTest(harness=harness):
                 self.harness = harness
                 self.pane = self.fixture(harness)
                 self.assertIsNotNone(watch.auth_expired_on(harness, watch.pane_tail(self.pane)))
                 self.tick(1)
-                self.assertIn(f"{harness} login", notify.last("auth-seat")["text"])
+                self.assertEqual(notify.last("auth-seat")["text"], card)
+                self.assertEqual(watch.login_reason(harness), reason)
                 self.assertEqual(menu.state(self.seats[0]), "needs you")
         self.typed.assert_not_called()
 
@@ -238,8 +251,15 @@ class AuthWatch(unittest.TestCase):
                     self.sent.assert_called_once()
                     notice = notify.last(name)
                     self.assertEqual(notice["kind"], "needs")
-                    self.assertIn(name, notice["text"])
-                    self.assertIn("/login" if harness == "claude" else f"{harness} login", notice["text"])
+                    expected = {
+                        "claude": f"{name} (Claude Code) needs login: open the host, press this "
+                                  "session's number, and run /login.",
+                        "codex": f"{name} (Codex) needs login: log in again from ak.",
+                        "muse": f"{name} (Muse) needs login: open the host, press this session's "
+                                "number, and exit Muse, run muse login in the host shell, then "
+                                "reopen the session.",
+                    }[harness]
+                    self.assertEqual(notice["text"], expected)
                     self.assertEqual(menu.state(self.seats[0]), "needs you")
                     self.typed.assert_not_called()
                     self.meters.assert_not_called()
