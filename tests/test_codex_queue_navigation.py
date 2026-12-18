@@ -132,7 +132,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
 
         prompt(10000)
         with patch.object(watch.time, "time", return_value=9900):  # clock rollback at keep time
-            watch.keep(SEAT, "Which size?", question_id=ids[0]), watch.keep(SEAT, "Which shape?", question_id=ids[1])
+            watch.keep(SEAT, "Edit README.md?", question_id=ids[0]), watch.keep(SEAT, "Edit readme.md?", question_id=ids[1])
         with patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", side_effect=tmux), \
                 patch.object(watch, "hook_facts", side_effect=lambda _n: self.fact), \
@@ -157,11 +157,11 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual((state()["word"], look("clipped", clipped), watch.seat_read(SEAT)["state"],
                               look("queued"), len(self.posts)),
                              ("needs you", "needs you", "at_prompt", "needs you", 1))
-            # Rollout replies narrow and release before answer_written or a fresh look.
+            # Rollout replies narrow by native id (never case-folded text) and release before answer_written.
             set_frame(4, clipped)
             self.assertEqual(look("clipped", clipped), "needs you")
-            with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "replies": [ids[0]]}]):
-                self.assertEqual((state(card=True)["word"], state(card=True)["question_ids"]), ("needs you", [ids[1]]))
+            with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "replies": [ids[1]]}]):
+                self.assertEqual((state(card=True)["word"], state(card=True)["question_ids"]), ("needs you", [ids[0]]))
             with patch.object(notify, "owner_messages", return_value=[
                 {"at": self.now, "replies": [ids[0]]}, {"at": self.now + 1, "replies": [ids[1]]}]):
                 self.assertEqual(state(card=True)["word"], "working")

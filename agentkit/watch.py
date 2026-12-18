@@ -2674,10 +2674,7 @@ def _turn_questions(name, data=None):
         messages = ()
     replied = [(m["at"], m["replies"]) for m in messages
                if isinstance(m.get("replies"), list) and _stamp(m.get("at")) is not None]
-    latest = {notify.question_key(q["text"]): q["id"] for q in kept}
-    return [q for q in kept if not any(
-        q.get("at", at) < at and (q["id"] in ids or latest[notify.question_key(q["text"])] in ids)
-        for at, ids in replied)]
+    return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
 
 
 def _clipped_queue(name, harness, session, pane, found, previous):
