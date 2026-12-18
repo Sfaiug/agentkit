@@ -16,7 +16,7 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import batch_replay, history, suite_maintenance, suite_times
+from . import batch_replay, history, record, suite_maintenance, suite_times
 
 REPLAY = "decision IN ('hold','check')"
 _REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
@@ -297,7 +297,71 @@ def _streak(rows, repository, suite):
     return {path: (blob, seen) for path, (blob, seen) in found.items() if len(seen) > 1}
 
 
-def _start(line, run_id, tree, batch, decision, head=None):
+def _shadow_payload(line, tree, head, shadow):
+    """Compact JSON {v:1,base,tree,commands} for an ordinary whole check, or None on invalid input."""
+    if (type(line) is not str or not line.strip() or "\0" in line
+            or type(shadow) is not tuple or len(shadow) != 3):
+        return None
+    base, candidate, checks = shadow
+    if (not (_oid(base) and _oid(tree) and _oid(head))
+            or type(candidate) is not str or candidate != tree
+            or not (len(base) == len(tree) == len(head)) or head in (base, tree)
+            or isinstance(checks, (str, bytes, bytearray, memoryview, Mapping, Set))):
+        return None
+    ordered = list(checks)
+    if not all(type(cmd) is str and cmd.strip() and "\0" not in cmd for cmd in ordered):
+        return None
+    for cmd in ordered:
+        cmd.encode()
+    digest = hashlib.sha256(json.dumps(ordered, separators=(",", ":")).encode()).hexdigest()
+    return json.dumps({"v": 1, "base": base, "tree": tree, "commands": digest},
+                      separators=(",", ":"), allow_nan=False)
+
+
+def _record_verification_shadow(db, row, stack, head, started, shadow):
+    """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
+    line, run_id, tree, members, size = stack
+    payload = _shadow_payload(line, tree, head, shadow)
+    if payload is None:
+        return
+    where = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND head_sha IS ? "
+             "AND members IS ? AND batch_size IS ? AND decision='check' AND started_at=? "
+             "AND finished_at IS NULL AND outcome IS NULL AND after_check IS NOT NULL "
+             "AND through_check IS NULL")
+    args = (row, line, run_id, tree, head, members, size, started)
+    saved = db.execute("PRAGMA busy_timeout").fetchone()
+    started_tx = added = False
+    try:
+        db.execute("PRAGMA busy_timeout=0")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+            started_tx = True
+        if "verification_shadow" not in {
+                col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
+            if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
+                if started_tx:
+                    db.rollback()
+                return
+            db.execute("ALTER TABLE landing_decisions ADD COLUMN verification_shadow TEXT")
+            added = True
+        if db.execute(
+                f"UPDATE landing_decisions SET verification_shadow=? {where} "
+                "AND verification_shadow IS NULL", (payload, *args)).rowcount == 1:
+            db.commit()
+        elif started_tx or added:
+            db.rollback()
+    except BaseException:
+        if started_tx or added:
+            with suppress(Exception):
+                db.rollback()
+        raise
+    finally:
+        if saved is not None:
+            with suppress(Exception):
+                db.execute(f"PRAGMA busy_timeout={int(saved[0])}")
+
+
+def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
     now = time.time()
 
     def write(db):
@@ -320,7 +384,17 @@ def _start(line, run_id, tree, batch, decision, head=None):
             "CASE WHEN ?6!='hold' THEN (SELECT COALESCE(MAX(rowid), 0) FROM checks) END "
             "FROM runs WHERE run_id=?2", (*stack, decision, head, now))
         if row.rowcount:
-            return row.lastrowid, stack
+            inserted = row.lastrowid, stack
+            if type(decision) is str and decision == "check" and shadow is not None:
+                # Commit the required start row before optional observation work under the same lock.
+                db.commit()
+                try:
+                    _record_verification_shadow(db, row.lastrowid, stack, head, now, shadow)
+                except record.StopRequested:
+                    raise
+                except Exception:
+                    pass
+            return inserted
 
     if inserted := history._write(write):
         row, stack = inserted
@@ -336,12 +410,12 @@ def hold(line, run_id, tree, batch):
 
 
 @contextmanager
-def check(directory, state, identity, decision, batch, *, collect=False):
+def check(directory, state, identity, decision, batch, *, collect=False, shadow=None):
     """Keep the start even if killed. An interrupted check has no returned outcome."""
     from . import gate
     head = identity["head_sha"]
     started = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
-                     decision, head)
+                     decision, head, shadow=shadow)
     row, stack, started_at = started or (None, None, None)
     after = _checks_mark() if collect and decision == "check" and started else None
     result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None)
