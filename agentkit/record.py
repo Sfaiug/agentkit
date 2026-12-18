@@ -257,11 +257,9 @@ def _parsed_or_none(text):
         return None
 
 
-def matching(want, *, exclude=None):
-    """Each readable run's (directory, record) for which `want` holds, in `run_dirs` order,
-    skipping `exclude`. `want` decides from `_NAMED_FIELDS` and is rechecked on the complete
-    record before yielding, so unrelated receipts stay compact and callers never see partials."""
-    excluded = Path(exclude).name if exclude is not None else None
+def read_matching(directory, want):
+    """The shared record if it matches, else None. `want` decides from `_NAMED_FIELDS` and
+    is rechecked on the complete record, so unrelated receipts stay compact."""
     deciding = False
 
     def wanted(state):
@@ -272,16 +270,21 @@ def matching(want, *, exclude=None):
         deciding = False
         return answer
 
+    try:
+        return parsed.read(directory / "run.json", _state, from_text=_parsed_or_none, select=(_named, wanted))
+    except (OSError, ValueError, RecursionError):
+        if deciding:
+            raise
+        return None
+
+
+def matching(want, *, exclude=None):
+    """Each (directory, record) from `read_matching` in `run_dirs` order, skipping `exclude`."""
+    excluded = Path(exclude).name if exclude is not None else None
     for directory in run_dirs():
         if excluded is not None and directory.name == excluded:
             continue
-        try:
-            state = parsed.read(directory / "run.json", _state, from_text=_parsed_or_none, select=(_named, wanted))
-        except (OSError, ValueError, RecursionError):
-            if deciding:
-                raise
-            continue
-        if state is not None:
+        if (state := read_matching(directory, want)) is not None:
             yield directory, state
 
 

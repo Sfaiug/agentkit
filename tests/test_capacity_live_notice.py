@@ -93,6 +93,7 @@ class LiveNotice(Sandbox):
             with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL):
                 self.assertEqual(list(pool.map(ask, seats)), expected)
             self.assertEqual((scans.call_count, opened), (2, ["retry", "new"]))
+            self.assertIsNone(parsed.kept(config.RUNS / "retry" / "run.json", record._state))
 
     def test_supplied_records_and_the_pass_snapshot_win_over_disk(self):
         with parses() as opened:

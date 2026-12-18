@@ -9919,7 +9919,7 @@ class Census:
             records = self.records
         for directory, state in records:
             if transitions.going(state):
-                state = run_record.read_state(directory, shared=True)
+                state = run_record.read_matching(directory, transitions.may_be_going)
             if state is not None:
                 yield directory, state
 
