@@ -1982,7 +1982,8 @@ def check():
     try:
         _check_url(url)
     except ValueError as exc:
-        print(f"notify: fail (no response: {_scrub(exc, url)})", file=sys.stderr)
+        # Exception text can quote a malformed port or host slice that _scrub() does not match.
+        print(f"notify: fail (no response: {type(exc).__name__})", file=sys.stderr)
         return 1
     import urllib.request
     try:

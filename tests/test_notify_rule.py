@@ -626,7 +626,8 @@ class Rule(unittest.TestCase):
         # 1. Loading commands plus disabled/invalid-URL notify paths never loads the HTTP client,
         #    and the first real post + errors/timeouts work in that same fresh interpreter.
         self._fresh_python(f"""
-import os, urllib.error
+from contextlib import redirect_stderr
+import io, os, urllib.error
 from agentkit import browser, config, notify, orch, run, usage, watch
 HEAVY = ("urllib.request", "http.client", "ssl")
 must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
@@ -638,12 +639,15 @@ os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "ftp://acme.invalid/hook"
 receipt = {{}}
 must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1 and receipt["status"] == "blocked")
 must(notify.check() == 1)
-for bad in ("http:///hook", "http://127.0.0.1:bad/hook", "http://[::1/hook"):
+for bad in ("http:///hook", "http://127.0.0.1:acme-secret-port/hook", "http://[::1/hook"):
     os.environ["AGENTKIT_DISCORD_WEBHOOK"] = bad
     receipt = {{}}
-    must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
-         and receipt == {{"status": "blocked", "error": "ValueError"}}, (bad, receipt))
-    must(notify.check() == 1, bad)
+    err = io.StringIO()
+    with redirect_stderr(err):
+        must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
+             and receipt == {{"status": "blocked", "error": "ValueError"}}, (bad, receipt))
+        must(notify.check() == 1, bad)
+    must("acme-secret-port" not in err.getvalue(), err.getvalue())
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = ""
 try:
     notify.check()
