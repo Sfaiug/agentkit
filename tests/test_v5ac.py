@@ -183,17 +183,17 @@ sys.exit(0 if ok else 1)
             return 0, URL
         if args[:2] == ("pr", "view"):
             return 0, json.dumps({"baseRefName": "main", "state": "OPEN"})
-        if args[:2] == ("api", "repos/fixture/repo/pulls/1"):      # its head is what git reads
+        if args[:4] == ("api", "--hostname", "github.com", "repos/fixture/repo/pulls/1"):      # its head is what git reads
             return 0, json.dumps({"state": "open", "base": {"ref": "main"}, "head": {
                 "sha": "0" * 40, "ref": "ak/task", "repo": {"clone_url": str(self.remote)}}})
         if args[:2] == ("pr", "merge"):
             if self.merge_mode == "blocked":
                 return 1, "approvals missing"
             return 0, "merged"
-        if args[:2] == ("api", "graphql"):
+        if args[:4] == ("api", "--hostname", "github.com", "graphql"):
             return 0, json.dumps({"data": {"repository": {"ref": {"branchProtectionRule": None}}}})
-        if args[:2] == ("api", "--paginate"):
-            endpoint = args[2]
+        if args[:4] == ("api", "--hostname", "github.com", "--paginate"):
+            endpoint = args[4]
             if "/rules/branches/" in endpoint:
                 return 0, "[]"
             if "/check-runs?" in endpoint or "/statuses?" in endpoint:

@@ -241,15 +241,39 @@ def poll_cap(deadline):
     return gitcall.TOOL_CAP
 
 
-def pr_parts(url):
-    """(`gh api` and the host it needs, owner, repository, number) of the PR at `url`, or None
-    for a URL that is not one PR on an https host."""
-    pr = urlsplit(url)
-    match = re.fullmatch(r"/([^/\s]+)/([^/\s]+)/pull/(\d+)/?", pr.path)
-    if not match or pr.scheme != "https" or not pr.hostname or pr.username or pr.query or pr.fragment:
+def _pr_slug(url):
+    """(parsed url, owner, repository, number) for an https PR URL, or None."""
+    if not sendable(url) or not PR_URL.fullmatch(url.removesuffix("/")):
         return None
-    api = ("api",) if pr.netloc == "github.com" else ("api", "--hostname", pr.netloc)
-    return (api, *match.groups())
+    try:
+        pr = urlsplit(url)
+        port = pr.port
+    except ValueError:
+        return None
+    match = re.fullmatch(r"/([^/\s]+)/([^/\s]+)/pull/([0-9]+)/?", pr.path)
+    if (not match or pr.scheme != "https" or not pr.hostname
+            or pr.username is not None or pr.password is not None
+            or pr.netloc.endswith(":") or pr.query or pr.fragment or port == 0):
+        return None
+    return (pr, *match.groups())
+
+
+def pr_parts(url):
+    """(`gh api` pinned to the PR's host, owner, repository, number) of the PR at `url`, or None
+    for a URL that is not one PR on a default-port https host `gh api --hostname` accepts."""
+    parsed = _pr_slug(url)
+    if parsed is None:
+        return None
+    pr, owner, repo, number = parsed
+    host = pr.hostname
+    if (pr.port not in (None, 443)
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                       for label in host.removesuffix(".").split("."))):
+        return None
+    # Pin --hostname even for github.com so GH_HOST cannot redirect the call; normalize a
+    # trailing root dot on github.com so gh hits api.github.com instead of /api/v3.
+    return (("api", "--hostname", "github.com" if host == "github.com." else host),
+            owner, repo, number)
 
 
 def checks(lp, url):
@@ -587,7 +611,7 @@ def landed(url, origin, sha, target, source, current, *, revert):
         merge = current["merge_commit_sha"]
         return (type(revert) is bool and _matches_source(url, origin, target, source, current, revert=revert)
                 and type(current["number"]) is int and current["number"] > 0
-                and str(current["number"]) == pr_parts(url)[-1] and current["state"] == "closed"
+                and str(current["number"]) == _pr_slug(url)[-1] and current["state"] == "closed"
                 and current["merged"] is True and bool(commit(merge) and commit(sha)) and len(merge) == len(sha)
                 and current["head"]["sha"] == sha
                 and (not revert or current["body"] is None or sendable(current["body"])))
@@ -619,10 +643,11 @@ def _matches_source(url, origin, target, source, current, *, revert):
         return web.hostname, web.port or 443
 
     def pull(address):
-        if not sendable(address) or not PR_URL.fullmatch(address.removesuffix("/")):
+        parsed = _pr_slug(address)
+        if parsed is None:
             raise ValueError
-        _, owner, name, number = pr_parts(address)
-        return endpoint(urlsplit(address)), f"{owner}/{name}".lower(), number
+        pr, owner, name, number = parsed
+        return endpoint(pr), f"{owner}/{name}".lower(), number
 
     def identity(repo):
         name, clone = repo["full_name"], repo["clone_url"]
@@ -762,16 +787,15 @@ def merged(lp, url, method, upstream, current=None):
 
 def _delete_target(url, current):
     try:
-        parts = pr_parts(url) if sendable(url) else None
-        web = urlsplit(url) if parts else None
-        host = web.hostname if web and web.port in (None, 443) else None
-        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p) for p in host.removesuffix(".").split(".")):
+        parts = pr_parts(url)
+        if parts is None:
             return None
+        api, owner, repo, _ = parts
         head, base = current["head"], current["base"]
         head_repo, base_repo = head["repo"], base["repo"]
         if not all(isinstance(x, dict) for x in (head, base, head_repo, base_repo)):
             return None
-        repo_id, ref, sha, slug = head_repo["node_id"], head["ref"], head["sha"], f"{parts[1]}/{parts[2]}".lower()
+        repo_id, ref, sha, slug = head_repo["node_id"], head["ref"], head["sha"], f"{owner}/{repo}".lower()
     except (KeyError, TypeError, ValueError):
         return None
     if (not isinstance(repo_id, str) or repo_id != base_repo.get("node_id")
@@ -781,8 +805,7 @@ def _delete_target(url, current):
             or not _head_ref(ref) or ref == "HEAD" or ref.startswith("-") or ref == base.get("ref")
             or not isinstance(sha, str) or not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", sha)):
         return None
-    # Pin --hostname even for github.com so GH_HOST cannot redirect the destructive mutation.
-    return ("api", "--hostname", "github.com" if host == "github.com." else host), repo_id, ref, sha, head_repo.get("clone_url")
+    return api, repo_id, ref, sha, head_repo.get("clone_url")
 
 
 def _deleted_ref(rc, out):
@@ -844,7 +867,10 @@ def say_how_to_revert(lp, url, method, current):
     reviewed PR keeps its author's description, never the one `pr_body` writes, so `## Final
     check` goes ahead of it there."""
     try:
-        api, owner, repo, number = pr_parts(url)
+        parts = pr_parts(url)
+        if parts is None:
+            raise config.Error(f"not a PR URL: {url}")
+        api, owner, repo, number = parts
         revert = f"git revert {'-m 1 ' if method == 'merge' else ''}{current['merge_commit_sha']}"
         checked = (f"\n\n## Final check\n\n{handback.final_check_line(lp.state, lp.cmds)}"
                    if lp.state.get("review_pr") else "")

@@ -764,12 +764,12 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 self.assertNotEqual(args[-1], old)
                 self.assertEqual(events[-2], ("checks", args[-1]))
                 return 0, ""
-            if args[0] == "api" and len(args) == 2:
+            if args[:3] == ("api", "--hostname", "github.com") and len(args) == 4:
                 events.append(("view", old))
                 return 0, on_github(wt)
-            if args[:3] == ("api", "-X", "PATCH"):
-                self.assertEqual(args[3:5], ("repos/fixture/repo/pulls/7", "-F"))
-                self.assertEqual(Path(args[5].removeprefix("body=@")).read_text(),
+            if args[:5] == ("api", "--hostname", "github.com", "-X", "PATCH"):
+                self.assertEqual(args[5:7], ("repos/fixture/repo/pulls/7", "-F"))
+                self.assertEqual(Path(args[7].removeprefix("body=@")).read_text(),
                                  delivery.pr_body(lp.state))
                 return 0, ""
             raise AssertionError(args)
@@ -996,7 +996,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                     def run_capped(cmd, **kwargs):
                         if cmd[0] != "gh":
                             return real(cmd, **kwargs)
-                        asked.append(cmd[1:4] if "-X" in cmd else cmd[1:5] if "--hostname" in cmd else cmd[1:3])
+                        asked.append(cmd[1:6] if "-X" in cmd else cmd[1:5] if "--hostname" in cmd else cmd[1:3])
                         if cmd[1:3] == ["pr", "merge"]:
                             return subprocess.CompletedProcess(cmd, 0, "", "")
                         if cmd[1:5] == ["api", "--hostname", "github.com", "graphql"]:
@@ -1019,9 +1019,10 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                                          create=True), \
                             patch.object(model_turns, "run_wait", side_effect=AssertionError("waited")):
                         self.assertTrue(landing(lp, lambda: run.do_merge(lp, URL, "origin/main")))
-                    self.assertEqual(asked, [["pr", "merge"], ["api", "repos/fixture/repo/pulls/7"],
+                    self.assertEqual(asked, [["pr", "merge"], ["api", "--hostname", "github.com", "repos/fixture/repo/pulls/7"],
                                              *([] if failing == "read" else
-                                               [["api", "-X", "PATCH"], ["api", "--hostname", "github.com", "graphql"]])])
+                                               [["api", "--hostname", "github.com", "-X", "PATCH"],
+                                                ["api", "--hostname", "github.com", "graphql"]])])
                     self.assertTrue(record.read_state(run_dir)["merged"])
                     self.assertIn(f"WARN could not add how to revert it to {URL}" if failing == "update" else
                                   f"WARN left the description and head branch of {URL}", self.log_text(run_dir))
@@ -1033,7 +1034,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         merges = []
 
         def fake_gh(cwd, *args, **kwargs):
-            if args[:2] == ("api", "repos/fixture/repo/pulls/7"):
+            if args[:4] == ("api", "--hostname", "github.com", "repos/fixture/repo/pulls/7"):
                 return 0, on_github(wt)
             if args[:2] == ("pr", "merge"):
                 merges.append(args)
@@ -1112,7 +1113,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         lp.state["own_orchestrator"] = "opus"
 
         def fake_gh(cwd, *args, **kwargs):
-            if args[:2] == ("api", "repos/fixture/repo/pulls/7"):
+            if args[:4] == ("api", "--hostname", "github.com", "repos/fixture/repo/pulls/7"):
                 return 0, json.dumps({"state": "closed", "merged": True,
                                       "head": {"sha": lp.state["delivery_sha"]},
                                       "base": {"ref": "release"}})
@@ -1136,7 +1137,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 merges = []
 
                 def fake_gh(cwd, *args, **kwargs):
-                    if args[:2] == ("api", "repos/fixture/repo/pulls/7"):
+                    if args[:4] == ("api", "--hostname", "github.com", "repos/fixture/repo/pulls/7"):
                         return answer if merges else (0, on_github(wt))
                     if args[:2] == ("pr", "merge"):
                         merges.append(args)

@@ -94,7 +94,8 @@ class OwnPrLineFixture(LanderFixture):
         url = next((url for url in self.prs if url in args), None)
         if url:
             return self.view(url), ""
-        number = args[1].rsplit("/", 1)[-1]
+        self.assertEqual(args[:3], ("api", "--hostname", "github.com"))
+        number = args[3].rsplit("/", 1)[-1]
         pr = self.prs[f"https://github.com/acme/widget/pull/{number}"]
         return {"state": pr["state"].lower(), "merged": pr["state"] == "MERGED",
                 "head": {"sha": pr["head"], "ref": pr["branch"],

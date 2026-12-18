@@ -142,7 +142,7 @@ class OwnPr(unittest.TestCase):
         return 0, ""
 
     def gh_json(self, _cwd, *args, **_kw):
-        if args[:2] == ("api", "repos/acme/widget/pulls/7"):
+        if args[:4] == ("api", "--hostname", "github.com", "repos/acme/widget/pulls/7"):
             return {"state": self.pr["state"].lower(), "merged": self.pr["state"] == "MERGED",
                     "body": self.pr["body"],
                     "head": {"sha": self.remote_head(), "ref": BRANCH,

@@ -52,7 +52,7 @@ class ReadAfterARealMerge(unittest.TestCase):
             if name == "queued":
                 queued(gh, rig)
             if over is not None:
-                gh.reply(f"api repos/{rig.slug}/pulls/1",
+                gh.reply(f"api --hostname github.com repos/{rig.slug}/pulls/1",
                          over={s: {"repo": {"clone_url": str(copy)}} for s in over} if isinstance(over, tuple) else over)
             akconfig.write(home, ["opus", "astra"])
             fakeadapter.install(home, claude="work", codex="pass")
@@ -63,7 +63,7 @@ class ReadAfterARealMerge(unittest.TestCase):
         for name, (rig, gh, run_dir) in self.runs.items():
             with self.subTest(name):
                 raw = [argv for _, argv in gh.asked()]
-                calls = [argv[:3] if "-X" in argv else argv[:4] if "--hostname" in argv else argv[:2] for argv in raw]
+                calls = [argv[:5] if "-X" in argv else argv[:4] if "--hostname" in argv else argv[:2] for argv in raw]
                 idx = calls.index(["pr", "merge"]) + 1
                 after, direct, advanced, pr = calls[idx:], name == "direct", name == "advanced", gh.pr(1)
                 confirmed = direct or advanced
@@ -71,8 +71,9 @@ class ReadAfterARealMerge(unittest.TestCase):
                     (json.loads((run_dir / "run.json").read_text())["merged"], pr["state"], rig.branches(), after),
                     (True, "OPEN" if name == "queued" else "MERGED",
                      ["main", "release/next"] if direct else [CLI_BRANCH, "main", "release/next"],
-                     [["api", f"repos/{rig.slug}/pulls/1"],
-                      *([["api", "-X", "PATCH"], ["api", "--hostname", "github.com", "graphql"]] if confirmed else [])]))
+                     [["api", "--hostname", "github.com", f"repos/{rig.slug}/pulls/1"],
+                      *([["api", "--hostname", "github.com", "-X", "PATCH"],
+                         ["api", "--hostname", "github.com", "graphql"]] if confirmed else [])]))
                 self.assertTrue("## How to revert" in pr["body"] if confirmed
                                 else pr["body"] == (run_dir / "pr-body.md").read_text())
                 if confirmed:
@@ -98,15 +99,16 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
 
         def gh(_cwd, *args, **kw):
             self.assertTrue(found == "read" or lp.state.get("merged"))
+            prefix = deliver.pr_parts(url)[0]
+            self.assertEqual(prefix[:2], ("api", "--hostname"))
             if "graphql" in args:
                 self.assertTrue(kw.get("once"))
                 self.assertEqual(args, (
-                    "api", "--hostname", deliver.urlsplit(url).hostname, "graphql", "-f", f"query={EXPECTED_MUTATION}",
+                    *prefix, "graphql", "-f", f"query={EXPECTED_MUTATION}",
                     "-f", f"repositoryId={repo()['node_id']}", "-f", f"name=refs/heads/{lp.state['branch']}",
                     "-f", f"beforeOid={lp.state['delivery_sha']}", "-f", f"afterOid={'0' * 40}"))
                 asked.append("DELETE")
                 return 0, DELETED_OK
-            prefix = deliver.pr_parts(url)[0]
             self.assertEqual(args[:len(prefix)], prefix)
             rest = args[len(prefix):]
             asked.append(rest[1] if rest[0] == "-X" else "read")
@@ -209,7 +211,7 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                             self.assertEqual(args[5], f"query={EXPECTED_MUTATION}")
                             actions.append(("graphql", args[7], args[9], args[11], args[13]))
                             return 0, DELETED_OK
-                        actions.append(args[:3] if args[:2] == ("pr", "merge") else args[:2])
+                        actions.append(args[:3] if args[:2] == ("pr", "merge") else args[:4] if "--hostname" in args else args[:2])
                         if args[:2] == ("pr", "merge"):
                             return (1, errors.pop(0)) if errors else (0, "")
                         return 0, json.dumps(reads.pop(0))
@@ -223,8 +225,9 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                             patch.object(watch, "merge_record", return_value={}):
                         self.assertTrue(deliver.merge_own_pr(lp, URL) if mode == "reviewed"
                                         else deliver.push(lp) and deliver.do_merge(lp, URL, "origin/main"))
-                    want = ([("api", pull)] if mode == "reviewed" else []) + [
-                        ("pr", "merge", URL), ("api", pull), ("pr", "merge", URL), ("api", pull),
+                    read_call = ("api", "--hostname", "github.com", pull)
+                    want = ([read_call] if mode == "reviewed" else []) + [
+                        ("pr", "merge", URL), read_call, ("pr", "merge", URL), read_call,
                         *([("PATCH", pull), delete_call] if consistent else [])]
                     self.assertEqual((lp.state["merged"], bool(lp.state.get("delivery_conflict")), actions, reads),
                                      (True, not consistent, want, []))
@@ -253,6 +256,40 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                 read = answer({"ref": branch, "repo": repo(clone_url=str(where))}, state="open", merged=False)
                 with patch.object(gitcall, "gh", return_value=(0, json.dumps(read))):
                     self.assertEqual(deliver.pr_head(root, URL)["head"]["sha"], tip)
+
+
+    def test_post_merge_confirmation_and_cleanup_pin_the_pr_host(self):
+        for host, pinned in (("github.com", "github.com"), ("github.com:443", "github.com"),
+                             ("github.com.", "github.com"), ("GitHub.com:443", "github.com"),
+                             ("git.acme.test", "git.acme.test"), ("git.acme.test:443", "git.acme.test"),
+                             ("git.acme.test.", "git.acme.test."), ("git.acme.test.:443", "git.acme.test.")):
+            with self.subTest(host=host):
+                pr_url = f"https://{host}/{SLUG}/pull/1"
+                self.assertEqual(deliver.pr_parts(pr_url),
+                                 (("api", "--hostname", pinned), "acme", "widgets", "1"))
+                side = {"repo": repo(host=host, node_id=repo()["node_id"])}
+                self.assertEqual(
+                    self.merge((0, json.dumps(answer(side, side))), url=pr_url, origin=side["repo"]["clone_url"]),
+                    (["read", "PATCH", "DELETE"], []))
+        for bad_url in (None, 123, URL + "\0", URL + "\ud800", URL.replace("https", "http"),
+                        URL + "?", URL + "#", "https://[bad/acme/widgets/pull/1",
+                        "https://git\nhub.com/acme/widgets/pull/1", "https://:pass@github.com/acme/widgets/pull/1",
+                        f"https://git.acme.test:/{SLUG}/pull/1", f"https://git.acme.test:0/{SLUG}/pull/1",
+                        f"https://git.acme.test:8443/{SLUG}/pull/1", f"https://-bad.test/{SLUG}/pull/1",
+                        f"https://git.acme.test../{SLUG}/pull/1"):
+            with self.subTest(bad_url=bad_url):
+                self.assertIsNone(deliver.pr_parts(bad_url))
+        # Non-default port cannot use gh --hostname: merged and say_how_to_revert warn without calling gh.
+        mirror_url = f"https://git.acme.test:8443/{SLUG}/pull/1"
+        side = {"repo": repo(host="git.acme.test:8443", node_id="R_mirror")}
+        logged = []
+        lp = SimpleNamespace(state={"delivery_sha": DELIVERY, "branch": BRANCH, "delivery_origin": side["repo"]["clone_url"]},
+                             wt=Path("wt"), run_dir=Path("run"), cmds=[], write=lambda: None, log=logged.append)
+        with patch.object(gitcall, "gh", side_effect=AssertionError("called gh")), \
+                patch.object(watch, "merge_record", return_value={}):
+            self.assertTrue(deliver.merged(lp, mirror_url, "squash", "origin/main"))
+            deliver.say_how_to_revert(lp, mirror_url, "squash", answer(side, side))
+        self.assertEqual(len([line for line in logged if line.startswith("WARN") and mirror_url in line]), 2, logged)
 
 
 class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):

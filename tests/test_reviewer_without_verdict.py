@@ -417,12 +417,12 @@ sys.exit(1)
                 return 0, URL
             if args[:2] == ("pr", "merge"):
                 return 0, "merged"
-            if args[:2] == ("api", "graphql"):
+            if args[:4] == ("api", "--hostname", "github.com", "graphql"):
                 return 0, json.dumps({"data": {"repository": {"ref": {
                     "branchProtectionRule": None}}}})
-            if args[:2] == ("api", "--paginate"):
+            if args[:4] == ("api", "--hostname", "github.com", "--paginate"):
                 return 0, "[]"
-            if args == ("api", "repos/fixture/repo/pulls/1"):    # the read for a revert line
+            if args == ("api", "--hostname", "github.com", "repos/fixture/repo/pulls/1"):    # the read for a revert line
                 return 1, "gh: Not Found (HTTP 404)"
             raise AssertionError(f"unexpected gh: {args[:4]}")
 

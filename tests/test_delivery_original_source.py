@@ -76,9 +76,9 @@ class OriginalSource(unittest.TestCase):
             self.assertEqual(args[-2:], ("--match-head-commit", SHA))
             self.events.append(("merge", self.source()))
             return (1, self.errors.pop(0)) if self.errors else (0, "")
-        if args[:2] == ("api", "-X"):
+        if args[:4] == ("api", "--hostname", "github.com", "-X"):
             return 0, "{}"
-        self.assertEqual(args, ("api", "repos/acme/widgets/pulls/1"))
+        self.assertEqual(args, ("api", "--hostname", "github.com", "repos/acme/widgets/pulls/1"))
         current = self.reads.pop(0)
         self.head = current["head"]
         return 0, json.dumps(current)

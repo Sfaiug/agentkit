@@ -128,7 +128,7 @@ class OwnPrRounds(OwnPr):
         gh_json = self.gh_json
 
         def unavailable(cwd, *args, **kw):
-            if args[:2] == ("api", "repos/acme/widget/pulls/7"):
+            if args[:4] == ("api", "--hostname", "github.com", "repos/acme/widget/pulls/7"):
                 return None, "fixture: GitHub unavailable"
             return gh_json(cwd, *args, **kw)
 

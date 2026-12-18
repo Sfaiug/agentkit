@@ -105,12 +105,12 @@ sys.exit(item.get("rc", 0))
                                done_when_limit=3600 * run_record.CEILING_HOURS)
 
     def rules(self, checks):
-        self.reply("api --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100",
+        self.reply("api --hostname github.com --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100",
                    [[{"type": "required_status_checks", "parameters": {
                        "required_status_checks": [{"context": name} for name in checks]}}]])
 
     def classic(self, protection):
-        key = (f"api graphql -f query={deliver.CLASSIC_CHECKS_QUERY} -f owner=me -f name=repo "
+        key = (f"api --hostname github.com graphql -f query={deliver.CLASSIC_CHECKS_QUERY} -f owner=me -f name=repo "
                "-f branch=refs/heads/release/v4")
         self.reply(key, {"data": {"repository": {"ref": {"branchProtectionRule": protection}}}})
         return key
@@ -135,13 +135,13 @@ sys.exit(item.get("rc", 0))
         self.assertTrue(run.gh_json(self.root, "api", "--paginate", "pages")[1].startswith("HTTP 502"))
 
     def test_required_checks_on_later_pages_and_legacy_statuses(self):
-        self.reply("api --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100", [[], [
+        self.reply("api --hostname github.com --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100", [[], [
             {"type": "required_status_checks", "parameters": {"required_status_checks": [
                 {"context": "unit"}, {"context": "legacy"}]}}]])
         self.observations([])
-        self.reply(f"api --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100", [
+        self.reply(f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100", [
             {"check_runs": []}, {"check_runs": self.check_rows([{"name": "unit", "bucket": "pass"}])}])
-        key = f"api --paginate repos/me/repo/commits/{SHA}/statuses?per_page=100"
+        key = f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/statuses?per_page=100"
         self.reply(key, [[{"id": 3, "context": "legacy", "state": "success"}], [
             {"id": 1, "context": "legacy", "state": "failure"},
             {"id": 2, "context": "optional", "state": "pending"}]])
@@ -175,7 +175,7 @@ sys.exit(item.get("rc", 0))
         protection["requiredStatusChecks"][0]["app"] = None
         self.classic(protection)
         self.observations([])
-        self.reply(f"api --paginate repos/me/repo/commits/{SHA}/statuses?per_page=100",
+        self.reply(f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/statuses?per_page=100",
                    [[{"id": 1, "context": "classic", "state": "success"}]])
         self.assertEqual(run.checks(self.lp(), URL), (True, ""))
         self.reply(key, rc=1, text="HTTP 503")
@@ -188,7 +188,7 @@ sys.exit(item.get("rc", 0))
     def test_enterprise_checks_use_the_pr_host(self):
         self.rules(["unit"])
         self.observations([{"name": "unit", "bucket": "pass"}])
-        self.responses = {key.replace("api ", "api --hostname github.example.com ", 1): value
+        self.responses = {key.replace("github.com", "github.example.com", 1): value
                           for key, value in self.responses.items()}
         (self.root / "responses").write_text(json.dumps(self.responses))
         self.assertEqual(run.checks(self.lp(), URL.replace("github.com", "github.example.com")), (True, ""))
@@ -231,9 +231,9 @@ sys.exit(item.get("rc", 0))
                 self.assertIn(counts, result.stdout)
 
     def observations(self, rows):
-        self.reply(f"api --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100",
+        self.reply(f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100",
                    [{"check_runs": self.check_rows(rows)}])
-        self.reply(f"api --paginate repos/me/repo/commits/{SHA}/statuses?per_page=100", [[]])
+        self.reply(f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/statuses?per_page=100", [[]])
 
     def test_required_checks_ignore_optional_and_name_missing(self):
         lp = self.lp()
@@ -255,7 +255,7 @@ sys.exit(item.get("rc", 0))
     def test_required_checks_failure_pending_and_api_errors(self):
         lp = self.lp()
         self.rules(["unit"])
-        self.reply("api -X POST repos/me/repo/actions/jobs/1/rerun", text="")
+        self.reply("api --hostname github.com -X POST repos/me/repo/actions/jobs/1/rerun", text="")
         for bucket, expected in (("fail", "failed"), ("cancel", "did not finish"),
                                  ("pending", "did not finish")):
             self.observations([{"name": "unit", "bucket": bucket}])
@@ -265,7 +265,7 @@ sys.exit(item.get("rc", 0))
             self.assertIn(expected, why)
         self.rules([])
         self.assertEqual(run.checks(lp, URL), (True, ""))
-        self.reply("api --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100",
+        self.reply("api --hostname github.com --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100",
                    rc=1, text="HTTP 503")
         self.assertIn("cannot read required checks", run.checks(lp, URL)[1])
 
@@ -274,10 +274,10 @@ sys.exit(item.get("rc", 0))
         self.rules(["unit"])
         self.observations([])
         # GitHub refuses the first ask while the workflow still runs, and takes the second
-        rerun = "api -X POST repos/me/repo/actions/jobs/1/rerun"
+        rerun = "api --hostname github.com -X POST repos/me/repo/actions/jobs/1/rerun"
         self.responses[rerun] = [{"text": "HTTP 403: workflow is running", "rc": 1},
                                  {"text": "", "rc": 0}]
-        key = f"api --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100"
+        key = f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100"
         self.responses[key] = [
             {"json": {"check_runs": self.check_rows([{"name": "unit", "bucket": bucket}])}}
             for bucket in ("cancel", "cancel", "cancel", "pass")]
@@ -286,12 +286,12 @@ sys.exit(item.get("rc", 0))
             clock.sleep.return_value = None
             self.assertEqual(run.checks(self.lp(), URL), (True, ""))
         reruns = [call for call in self.calls() if call[-1].endswith("/rerun")]
-        self.assertEqual(reruns, [["api", "-X", "POST", "repos/me/repo/actions/jobs/1/rerun"]] * 2)
+        self.assertEqual(reruns, [["api", "--hostname", "github.com", "-X", "POST", "repos/me/repo/actions/jobs/1/rerun"]] * 2)
 
     def test_check_registers_on_later_poll(self):
         self.rules(["unit"])
         self.observations([])
-        key = f"api --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100"
+        key = f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100"
         self.responses[key] = [{"json": {"check_runs": []}},
                                {"json": {"check_runs": self.check_rows([{"name": "unit", "bucket": "pass"}])}}]
         (self.root / "responses").write_text(json.dumps(self.responses))
@@ -302,11 +302,11 @@ sys.exit(item.get("rc", 0))
 
     def test_required_check_app_cannot_be_substituted(self):
         lp = self.lp()
-        self.reply("api --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100",
+        self.reply("api --hostname github.com --paginate repos/me/repo/rules/branches/release%2Fv4?per_page=100",
                    [[{"type": "required_status_checks", "parameters": {
                        "required_status_checks": [{"context": "unit", "integration_id": 42}]}}]])
         self.observations([{"name": "unit", "bucket": "pass"}])
-        key = f"api --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100"
+        key = f"api --hostname github.com --paginate repos/me/repo/commits/{SHA}/check-runs?filter=latest&per_page=100"
         check = {"id": 1, "name": "unit", "app": {"id": 12}, "status": "completed", "conclusion": "success"}
         self.reply(key, [{"check_runs": [check]}])
         with patch.object(deliver, "CHECKS_CAP", 0):
