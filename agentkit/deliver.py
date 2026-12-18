@@ -1464,9 +1464,14 @@ def pr_head(cwd, url, *, observe=None):
 def remote_tip(cwd, source, ref):
     """(git's exit code, the commit `ref` names in the repository at `source` or None, git's
     output).  Only `ref` itself counts: ls-remote also lists every ref whose name ends in it."""
-    rc, out = gitcall.git_out(cwd, "ls-remote", "--", source, ref)
-    return rc, next((line.split("\t")[0] for line in out.splitlines() if rc == 0
-                     and line.endswith(f"\t{ref}")), None), out
+    rc, out, err = gitcall.tool_run(["git", "-C", str(cwd), "ls-remote", "--", source, ref])
+    if gitcall.stopped(rc, err):
+        raise gitcall.Stopped(f"git ls-remote -- {source} {ref} stopped in {cwd}: {(out + err).strip()}")
+    # git ends ls-remote lines at LF; git_out's strip() or splitlines() loses Unicode whitespace in refs.
+    tip = next((oid for line in out.split("\n") if rc == 0
+                for oid, sep, name in (line.rstrip("\r").partition("\t"),)
+                if oid and sep and name == ref), None)
+    return rc, tip, (out + err).strip()
 
 
 def _pr_branch(remote):
