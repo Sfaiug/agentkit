@@ -1252,7 +1252,7 @@ class Limits(unittest.TestCase):
         def confirm_gh(cwd, *args, **kwargs):
             if args[:2] == ("pr", "merge"):
                 tried.append(args)
-            elif tried and args[0] == "api" and args[-1].endswith("/pulls/7"):
+            elif tried and args[:3] == ("api", "--hostname", "github.com") and len(args) == 4 and args[3].endswith("/pulls/7"):
                 return 0, json.dumps({"state": "closed", "merged": True, "base": {"ref": "main"},
                                       "head": {"sha": state["delivery_sha"]}})
             return real_gh(cwd, *args, **kwargs)

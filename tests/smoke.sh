@@ -3232,7 +3232,7 @@ GHLOG="$GHLOG"
 SH
 cat >>"$TBIN/gh" <<'SH'
 printf '%s\n' "$*" >>"$GHLOG"
-[ "${1:-} ${2:-}" = "api --hostname" ] && set -- api "${@:4}"
+[ "${1:-} ${2:-} ${3:-}" = "api --hostname github.com" ] && set -- api "${@:4}"
 case "${1:-} ${2:-}" in
   "pr create") printf 'https://github.com/smoke/smoke/pull/7\n' ;;
   "api graphql") printf '{"data":{"repository":{"ref":{"branchProtectionRule":null}}}}\n' ;;
@@ -4377,7 +4377,7 @@ GHLOG="$PGHLOG"; PHEAD=$PHEAD; PREPO=$PREPO; PORIGIN="$PORIGIN"
 SH
 cat >>"$PBIN/gh" <<'SH'
 printf '%s\n' "$*" >>"$GHLOG"
-[ "${1:-} ${2:-}" = "api --hostname" ] && set -- api "${@:4}"
+[ "${1:-} ${2:-} ${3:-}" = "api --hostname github.com" ] && set -- api "${@:4}"
 case "${1:-} ${2:-}" in
   "pr view") printf '{"number":7,"title":"Add contrib","body":"adds a file","author":{"login":"bob"},"baseRefName":"main","headRefOid":"%s","url":"https://github.com/smokeowner/%s/pull/7","state":"OPEN","isDraft":false}\n' "$PHEAD" "$PREPO" ;;
   "api repos/smokeowner/$PREPO/pulls/7") printf '{"state":"open","merged":false,"base":{"ref":"main"},"head":{"sha":"%s","ref":"contrib","repo":{"clone_url":"%s"}}}\n' "$PHEAD" "$PORIGIN" ;;
