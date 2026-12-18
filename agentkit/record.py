@@ -285,6 +285,11 @@ def matching(want, *, exclude=None):
             yield directory, state
 
 
+def matching_or_snapshot(want):
+    """For readers that check matches themselves, share the pass's whole snapshot when present."""
+    return runs() if look.passing() else matching(want)
+
+
 def unended():
     """Every readable run outside ENDED, as it stands now even in a pass, in run_dirs order."""
     return list(matching(lambda state: state.get("state") not in ENDED))

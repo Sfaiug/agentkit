@@ -1306,6 +1306,12 @@ def exhausted_wait(state):
     return ""
 
 
+def may_be_going(state):
+    """What compact fields can tell: even an ended error may still be the tick's to retry."""
+    word = state.get("state")
+    return word in run_record.GOING or word == "error"
+
+
 def going(state, now=None):
     """Whether the run keeps its seat working while it lasts.
 
@@ -1317,18 +1323,18 @@ def going(state, now=None):
     (`exhausted_wait`): one that waits on nobody is his, not going. Line members
     stay going until the lander ends them.
     """
+    if not may_be_going(state):
+        return False
     if landing_line(state):
         return True  # the line is unfinished work, not an ending with timed recovery
     if state.get("state") in ("error", "waiting") and not tick_admission(state, now=now):
         return False
     if state.get("state") == "exhausted":
         return bool(exhausted_wait(state))
-    if state.get("state") in run_record.GOING:
-        return True
-    if state.get("state") != "error":
-        return False
-    at = state.get("error_retry_at")
-    return isinstance(at, (int, float)) and not isinstance(at, bool)
+    if state.get("state") == "error":
+        at = state.get("error_retry_at")
+        return isinstance(at, (int, float)) and not isinstance(at, bool)
+    return True
 
 
 def conflict_upstream(state):

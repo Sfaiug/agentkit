@@ -1107,7 +1107,8 @@ def routine_ending(state, records=None):
 
 def _other_going(state, records=None):
     session = transitions.launched_session(state)
-    records = run_record.runs() if records is None else records
+    if records is None:
+        records = run_record.matching_or_snapshot(transitions.may_be_going)
     return [other for _, other in transitions.runs_by_seat(records).get(session, [])
             if other.get("run_id") != state.get("run_id") and transitions.going(other)]
 
