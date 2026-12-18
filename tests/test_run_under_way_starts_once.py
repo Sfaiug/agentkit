@@ -13,7 +13,7 @@ do), a throwaway git repository with a bare origin, and a patched-out drive step
 no model ever runs.
 """
 
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from datetime import datetime
 import io
 import os
@@ -277,20 +277,18 @@ class Sandbox(unittest.TestCase):
         log = (made[0] / "log.txt").read_text()
         self.assertIn(f"--- preflight: started alongside {rival.name} (--anyway)", log)
 
-    def test_v5ad_unresolvable_repo_starts(self):
-        """A repository git cannot resolve is not a duplicate: the launch proceeds."""
+    def test_v5ad_outside_a_checkout_starts_as_scratch(self):
         task = self.root / "noroot.md"
         task.write_text("---\nrounds: 1\n---\n# Task\n\n## Done when\n```bash\ntrue\n```\n")
-        # Assume a ready box: the hostile Popen mock is for repository resolution and launch.
-        with patch.object(run.box, "check", return_value=None), \
-                patch.object(run, "tool_run", return_value=(1, "", "")), \
-                patch.object(run.subprocess, "Popen", **{"return_value.pid": 99999999}), \
+        with chdir(self.root), patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(REPO)}), \
+                patch.object(run, "preset_models", return_value=(None, None)), \
                 patch.object(orch, "scope_oom_policy", return_value=False), \
-                patch.object(run, "preflight", return_value=None), \
-                redirect_stdout(io.StringIO()):
-            code = run.main([str(task), "--bg"])
-        self.assertEqual(code, 0)
-        self.assertEqual(run_record.read_state(run_record.run_dirs()[-1])["pid"], 99999999)
+                patch.object(orch, "start_in_slice", return_value=99999999):
+            code, _, err = self.launch(str(task), "--bg")
+        self.assertEqual(code, 0, err)
+        directory, = run_record.run_dirs()
+        state = run_record.read_state(directory)
+        self.assertEqual((state["scratch"], state["pid"]), (True, 99999999))
 
     def test_v5ad_resume_never_checks(self):
         repo = self.make_repo("atoll")
