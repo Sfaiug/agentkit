@@ -1471,14 +1471,26 @@ def log_is_stdout(run_dir, stream="stdout"):
         return False
 
 
-def log_in_utf8(run_dir):
-    """The standard streams that are the run's log write UTF-8 into the same file, as the log is
-    read back (`gate.wait_for_slot`), whatever encoding the terminal that launched the run handed
-    down, and escape what is no text.  Set on the streams, not in the environment every tool of
-    the run inherits; any other stream keeps the encoding it was given."""
-    for stream in ("stdout", "stderr"):
-        if log_is_stdout(run_dir, stream):
-            getattr(sys, stream).reconfigure(encoding="utf-8", errors="backslashreplace")
+def run_streams(run_dir):
+    """A run's standard streams that are its log (`run_dir`, where given) write UTF-8 into the
+    same file, as the log is read back (`gate.wait_for_slot`), whatever encoding the terminal that
+    launched the run handed down, and escape what is no text; any other that goes nowhere is
+    `discarded`.  Set on the streams, not in the environment every tool of the run inherits."""
+    for name in ("stdout", "stderr"):
+        if run_dir and log_is_stdout(Path(run_dir), name):
+            getattr(sys, name).reconfigure(encoding="utf-8", errors="backslashreplace")
+        else:
+            discarded(getattr(sys, name))
+
+
+def discarded(stream):
+    """`stream`, where it is /dev/null, escapes what its encoding cannot hold: nobody reads it, so
+    nothing printed there may end the run.  A closed reader leaves stdout there (`say`) for every
+    ak the run enters again.  A stream someone reads keeps its encoding and handler, so a reader
+    gets what was printed or a failure, never a path that names no file."""
+    with suppress(AttributeError, OSError, ValueError):     # none, or no descriptor
+        if os.path.samestat(os.fstat(stream.fileno()), os.stat(os.devnull)):
+            stream.reconfigure(errors="backslashreplace")
 
 
 def say(message):
@@ -1491,6 +1503,7 @@ def say(message):
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
         # the run, whose log keeps every line; later prints go nowhere
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        discarded(sys.stdout)
     return line
 
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -19,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.akbin import AK, Home
-from agentkit import config, record
+from agentkit import config, gitcall, record
 
 TASK = "---\nrepo: none\nrounds: 1\n---\n# Acme fix\n\n## Done when\n```bash\ntest -f done\n```\n"
 NOTE = "waiting for a slot · limit full (1 running) · 1 ahead\n"
@@ -34,10 +35,10 @@ def escaped(path):
 
 class CapacityStdout(unittest.TestCase):
     def resume(self, encoding, stdout=None, work="acme-fix", made=True):
-        """A queued resume in a Home of its own under PYTHONIOENCODING=`encoding`, writing to
-        `stdout`, else to its log with stderr beside it, behind a running holder of the one slot
-        that ends once the resume waits: (its log read as UTF-8, its record, what reached a
-        pipe, its worktree)."""
+        """A queued resume in a Home of its own under PYTHONIOENCODING=`encoding` (empty: Python's
+        own), writing to `stdout`, else to its log with stderr beside it, behind a running holder
+        of the one slot that ends once the resume waits: (its log read as UTF-8, its record, what
+        reached a pipe, its worktree)."""
         home = self.enterContext(Home())
         work = home.path / ".agentkit" / "work" / work
         if made:
@@ -109,14 +110,30 @@ class CapacityStdout(unittest.TestCase):
         # the note went to its own pipe, in the pipe's encoding
         self.assertNotIn(NOTE, text)
         self.assertIn(NOTE.encode("latin-1"), out)
-        # a reader gone before the first line ends the reading, never the run
-        read, write = os.pipe()
-        os.close(read)
-        try:
-            text, state, _, work = self.resume("latin-1", stdout=write)
-        finally:
-            os.close(write)
+        # and with its handler: UTF-8 mode's hands a path's bytes on as they are
+        text, state, out, work = self.resume("", stdout=subprocess.PIPE, work=ODD)
         self.went_to_work(text, state, work)
+        self.assertIn(os.fsencode(work), out)
+        # a reader gone before the first line ends the reading, never the run, nor the ak it
+        # enters again from the light waiter, whatever text its encoding and handler cannot hold
+        for encoding in ("ascii", "ascii:surrogateescape"):
+            with self.subTest(encoding=encoding):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    text, state, _, work = self.resume(encoding, stdout=write, work=ODD)
+                finally:
+                    os.close(write)
+                self.went_to_work(text, state, work)
+
+    def test_only_output_going_nowhere_escapes(self):
+        # what someone reads keeps its handler: a path it cannot hold fails, never names no file
+        with open(os.devnull, "w", encoding="ascii") as nowhere, \
+                tempfile.TemporaryFile("w", encoding="ascii") as read:
+            for stream in (nowhere, read):
+                gitcall.discarded(stream)
+            nowhere.write(NOTE)
+            self.assertRaises(UnicodeEncodeError, read.write, NOTE)
 
 
 if __name__ == "__main__":
