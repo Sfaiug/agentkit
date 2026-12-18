@@ -1,8 +1,8 @@
-"""One real priority window measures CPU kept by runs and used elsewhere in their slice.
-Offline: a temporary cgroup tree whose counters advance during the one patched sleep."""
+"""One priority window on a temporary cgroup tree advanced by the one patched sleep."""
 
 import json
 import os
+from operator import itemgetter
 from pathlib import Path
 import shutil
 import sys
@@ -19,6 +19,8 @@ ROW = "avg10=0.00 avg60=0.00 avg300=0.00 total={0}\n"
 
 
 class PrioritySample(unittest.TestCase):
+    older = itemgetter("slice_cpu_used", "outside_cpu_used", "building_cpu_used", "building_cpu_waited")
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".ak-test-", dir=REPO)))
         (self.root / "pressure").mkdir()
@@ -72,10 +74,6 @@ class PrioritySample(unittest.TestCase):
         readings = self.sample(**kw)
         return readings["kept_cpu"], readings["seats_cpu_used"]
 
-    def older(self, readings):
-        return tuple(readings[key] for key in ("slice_cpu_used", "outside_cpu_used",
-                                               "building_cpu_used", "building_cpu_waited"))
-
     def test_one_window_with_or_without_pressure(self):
         for runs, weight, window in (("runs.slice", 40, None), ("mid.slice/runs.slice", 0, 0.25)):
             self.tree(runs)
@@ -85,7 +83,6 @@ class PrioritySample(unittest.TestCase):
                 readings = self.sample(pressure_window=window)
             for scope in (self.check, self.peer, self.run):
                 self.assertEqual([call.args[0] for call in read.call_args_list].count(scope), 2)
-            # Runs keep 6 less the builder's 2. Other sessions used 8 less all 6.
             self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (4, 2))
             self.assertEqual(self.older(readings), (4, 2, 2, 1))
             self.assertEqual(readings["slice_cpu_quota"], 7)
@@ -98,10 +95,6 @@ class PrioritySample(unittest.TestCase):
         self.assertEqual(self.facts(), (None, None))
         self.rates[self.peer / "cpu.pressure"] = 0
         self.assertEqual(self.facts(), (3, 2))
-        self.weigh(self.peer, MAX)
-        self.weigh(self.run, MAX)
-        self.rates[self.slice] = 5
-        self.assertEqual(self.facts(), (6, 0))
 
     def test_only_direct_top_weight_callers_and_known_weights(self):
         for path, weight in ((self.check, 40), (self.check, "10_000"), (self.peer, "10_000"),
@@ -115,6 +108,8 @@ class PrioritySample(unittest.TestCase):
         (self.run / "cpu.weight").unlink()
         self.assertEqual(self.facts(), (None, None))
         self.weigh(self.run, MAX)
+        self.rates[self.slice] = 5
+        self.assertEqual(self.facts(), (6, 0))
         for parent in (self.check, self.slice / "seats.slice"):
             self.weigh(parent / "nested.scope", MAX)
             self.join(parent / "nested.scope")
@@ -123,11 +118,19 @@ class PrioritySample(unittest.TestCase):
     def test_membership_weights_and_identity_must_hold(self):
         def link(path):
             path.symlink_to(path.rename(self.root / path.name))
-
-        for change in (lambda: self.join(self.peer), lambda: self.weigh(self.check, 10),
-                       lambda: self.weigh(self.run, 50), lambda: self.weigh(self.runs / "new", MAX),
-                       lambda: link(self.run / "cpu.stat"), lambda: link(self.stalls),
-                       lambda: link(self.check / "cpu.weight"), lambda: shutil.rmtree(self.peer)):
+        pipe = self.root / "pipe"
+        os.mkfifo(pipe)
+        for change in (
+                lambda: self.join(self.peer), lambda: self.weigh(self.check, 10),
+                lambda: self.weigh(self.run, 50), lambda: self.weigh(self.runs / "new", MAX),
+                lambda: link(self.run / "cpu.stat"), lambda: link(self.stalls),
+                lambda: link(self.check / "cpu.weight"), lambda: shutil.rmtree(self.peer),
+                lambda: (self.cg / "cpu.stat").write_text("usage_usec 0\n"),
+                lambda: (self.slice / "cpu.stat").write_text("usage_usec 2000000\n" * 2),
+                lambda: (self.runs / "cpu.stat").write_bytes(b"\xff"),
+                lambda: (self.run / "cpu.stat").write_text("usage_usec 2e6\n"),
+                lambda: self.stalls.write_text("full avg10=0.00 total=2000000\n"),
+                self.stalls.unlink, lambda: pipe.replace(self.stalls)):
             self.tree()
             self.assertEqual(self.facts(during=change), (None, None))
         for path in (self.run, self.check, self.peer, self.runs):
@@ -159,8 +162,8 @@ class PrioritySample(unittest.TestCase):
             self.assertEqual(self.facts(during=lambda: point(foreign), **paths), (None, None))
 
         # Even the inodes stay the same when the tree moves with the link.
-        self.assertEqual(self.facts(during=lambda: point(self.cg.rename(self.root / "other")),
-                                    **paths), (None, None))
+        other = self.root / "other"
+        self.assertEqual(self.facts(during=lambda: point(self.cg.rename(other)), **paths), (None, None))
 
     def test_unrelated_slice_even_through_a_shared_link(self):
         other = self.cg / "other.slice"
@@ -170,7 +173,6 @@ class PrioritySample(unittest.TestCase):
         link.symlink_to(other / "child")
         for parent in (other, link / ".."):
             self.assertEqual(self.facts(slice_dir=parent), (None, None))
-        # Membership and cpu_dir now follow the very same link.
         moved = self.runs.rename(other / self.runs.name)
         self.runs.symlink_to(moved)
         self.assertEqual(self.facts(), (None, None))
@@ -179,16 +181,6 @@ class PrioritySample(unittest.TestCase):
             self.runs.unlink()
             moved.rename(self.runs)
         self.assertEqual(self.facts(during=restore), (None, None))
-
-    def test_every_count_must_be_steady(self):
-        for path, body in ((self.cg / "cpu.stat", b"usage_usec 0\n"),
-                           (self.slice / "cpu.stat", b"usage_usec 2000000\n" * 2),
-                           (self.runs / "cpu.stat", b"\xff"),
-                           (self.run / "cpu.stat", b"usage_usec 2e6\n"),
-                           (self.stalls, b"full avg10=0.00 total=2000000\n"), (self.stalls, None)):
-            with self.subTest(path=path, body=body):
-                change = path.unlink if body is None else lambda: path.write_bytes(body)
-                self.assertEqual(self.facts(during=change), (None, None))
 
     def test_reset_parent_still_binds_the_gate_to_16_of_20(self):
         self.rates.update({self.cg: 4, self.slice: 4, self.runs: 2})

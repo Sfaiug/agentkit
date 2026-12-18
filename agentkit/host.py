@@ -498,7 +498,7 @@ def _cpu_pressure(paths, delay):
     return _sample_cpu(pressure_paths=paths, delay=delay)[1]
 
 
-def _slice_cpu_stat(slice_dir):
+def _slice_cpu_stat(slice_dir, priority=False):
     """The cgroup's cpu.stat counters as {name: value}, or None where nothing answers.
 
     Counters are cumulative since the cgroup was created.
@@ -506,7 +506,9 @@ def _slice_cpu_stat(slice_dir):
     if slice_dir is None:
         return None
     try:
-        text = (slice_dir / "cpu.stat").read_text()
+        text, _ = _group_text(slice_dir / "cpu.stat", priority)
+        if text is None:
+            return None
     except (OSError, UnicodeDecodeError):
         return None
     counters = {}
@@ -710,17 +712,17 @@ def _cpu_usec(path, stalled="full"):
 
 
 def _group_text(file, verify):
-    """Verify links at the read itself. A link may switch back before the next layout walk."""
-    if verify:
-        fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
-        try:
-            info = os.fstat(fd)
-            text = _read_cgroup_file(fd, file.name)
-            if text is not None and text.isascii():
-                return text, (info.st_dev, info.st_ino)
-        finally:
-            os.close(fd)
-    return file.read_bytes().decode(locale.getpreferredencoding(False)), None
+    """Linked files still supply legacy readings. Only a direct file verifies its group."""
+    if not verify:
+        return file.read_bytes().decode(locale.getpreferredencoding(False)), None
+    if file.is_symlink():
+        return _read_cgroup_file(None, os.path.realpath(file, strict=True)), None
+    fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
+    try:
+        info = os.fstat(fd)
+        return _read_cgroup_file(fd, file.name), (info.st_dev, info.st_ino)
+    finally:
+        os.close(fd)
 
 
 def _usec_read(path, stalled="full", identities=None):
@@ -736,8 +738,8 @@ def _usec_read(path, stalled="full", identities=None):
     try:
         file = path if pressure else path / "cpu.stat"
         text, identity = _group_text(file, identities is not None)
-        same = identities is None or identities[file.parent] == identity
-        rows = [line for line in text.splitlines() if line.startswith(name)]
+        same = identities is None or identities.get(file.parent) == identity
+        rows = [line for line in (text or "").splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
         return None, None
@@ -837,7 +839,7 @@ def _cpu_weight(cgroup, weights=None):
             return int((cgroup / "cpu.weight").read_text())
         weights[cgroup] = None
         text, identity = _group_text(cgroup / "cpu.weight", True)
-        value = int(text)
+        value = int(text or "")
         if identity and 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
             weights[cgroup] = value, identity
         return value     # keep int's permissive reading for existing fields
@@ -845,12 +847,12 @@ def _cpu_weight(cgroup, weights=None):
         return None
 
 
-def _building(runs):
+def _building(runs, observed=None):
     """The runs slice's scopes but a line's check: that outweighs every run for the CPU
     (`land.start_line`, `deliver.landing_weight`), so it never stands waiting behind them.
     None where the slice or a scope's weight cannot be read, as that scope may be the check."""
     try:
-        weights = {scope: _cpu_weight(scope) for scope in runs.iterdir() if scope.is_dir()}
+        weights = {scope: _cpu_weight(scope, observed) for scope in runs.iterdir() if scope.is_dir()}
     except OSError:
         return None
     if None in weights.values():
@@ -1224,8 +1226,6 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     would charge a check what runs outside them and read the same use twice;
     `priority` counts lower-weighted siblings' CPU use as this process's own (`_yielding`) in
     the same sample window, so neither CPU nor memory headroom goes stale across a second sleep.
-    With steady counts and an unchanged runs layout, `kept_cpu` excludes the yielding builders
-    and `seats_cpu_used` excludes all runs from the containing slice's use.
     """
     if source is not None:
         readings = source() if callable(source) else source
@@ -1265,13 +1265,15 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
-        lower = layout = identities = None
+        lower = layout = None
         if priority:
             lower, layout = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
         if layout is not None:
             identities, scopes = layout[0], lower
         else:
-            scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
+            observed = {} if priority else None
+            scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
+            identities = {} if priority else None
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
@@ -1324,7 +1326,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                 "unit_memory_max_mb": min((cap for _, cap, *_ in caps), default=None),
                 "slice_cpu_pressure": _slice_pressure(cpu_dir, "cpu"),
                 "slice_memory_pressure": _slice_pressure(slice_dir, "memory"),
-                "slice_cpu_stat": _slice_cpu_stat(cpu_dir)}
+                "slice_cpu_stat": _slice_cpu_stat(cpu_dir, priority)}
     if limits:
         used, high, raw, name, swap = limits[0]
         readings["unit_memory_swap_mb"] = swap
