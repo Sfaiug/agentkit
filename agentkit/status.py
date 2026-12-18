@@ -1,6 +1,7 @@
 """`ak run status`: the run table, one run's details, and the words they use."""
 
 import json
+import os
 import re
 import sys
 import time
@@ -939,9 +940,14 @@ def tests_status():
     """An on-demand audit of existing records; proposals never change files."""
     from . import landing_report, suite_times, terminal
     cwd = Path.cwd()
-    repo = Path(gitcall.git(cwd, "rev-parse", "--show-toplevel"))
+    code, top, err = gitcall.tool_run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+                                      decode=os.fsdecode)
+    if code != 0:
+        raise (gitcall.Stopped if gitcall.stopped(code, err) else config.Error)(
+            f"git rev-parse --show-toplevel failed: {err.strip()}")
+    label = os.fsencode(Path(top.removesuffix("\n")).name)
     times = suite_times.read(suite_times.handed(cwd))
-    reds, target, days = history.test_audit(repo.name)
+    reds, target, days = history.test_audit(label.decode(errors="surrogateescape"))
     rows = []
     for name in times.keys() | reds.keys():
         seconds = times.get(name)
@@ -973,7 +979,8 @@ def tests_status():
     landing = landing_report.render(cwd, room)
     if landing:
         lines[:0] = [*landing, *([""] if lines else [])]
-    summary = f"{repo.name} tests: {len(rows)} files, {days:.1f} days of rows"
+    title = terminal.plain(label.decode(errors="backslashreplace"))
+    summary = f"{title} tests: {len(rows)} files, {days:.1f} days of rows"
     if summary not in terminal.header_line(summary, time.strftime("%H:%M")):
         lines[:0] = terminal.wrap(summary, room)
     terminal.frame(summary, lines, keyline="")
