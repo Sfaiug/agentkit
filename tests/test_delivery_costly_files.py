@@ -103,6 +103,7 @@ class CostlyFiles(Sandbox):
             self.assertEqual(self.batch(trees, names), {self.tree: old, new: changed, unrelated: {}})
             lookup.assert_called_once()
         self.assertEqual(self.batch(trees, []), dict.fromkeys(trees, {}))
+        self.assertEqual(self.batch(self.tree, iter(["z"])), {"z": old["z"]})
 
     def test_git_paths_are_utf8_even_with_an_ascii_filesystem_encoding(self):
         tests = [f"CostlyFiles.{name}" for name in (
@@ -148,8 +149,8 @@ class CostlyFiles(Sandbox):
         def head(tree):
             return f"{empty} {tree}\n".encode()
 
-        def entry(path, mode=b"100644"):
-            return b":000000 %b %b %b A\0%b\0" % (mode, b"0" * width, b"c" * width, path)
+        def entry(path, mode=b"100644", oid=b"c"):
+            return b":000000 %b %b %b A\0%b\0" % (mode, b"0" * width, oid * width, path)
 
         def answer(out, code=0):
             def git(*args, input):
@@ -164,7 +165,9 @@ class CostlyFiles(Sandbox):
                     head(b) + head(a), whole + head(b), whole + head("d" * width), entry(b"z") + whole,
                     head(a) + entry(b"Z") + head(b), head(a) + entry(b"z/x") + head(b),
                     head(a) + entry(b"link", b"120000") * 2 + head(b), head(a) + entry(b"z") * 2 + head(b),
-                    whole.replace(b" A\0", b" M\0"), whole[:-1], head(a) + head(b) + entry(b"z")[:-1]):
+                    whole.replace(b" A\0", b" M\0"), whole[:-1], head(a) + head(b) + entry(b"z")[:-1],
+                    head(a) + entry(b"z", b"000000") + head(b), head(a) + entry(b"z", b"777777") + head(b),
+                    head(a) + entry(b"z", oid=b"0") + head(b)):
             with self.subTest(out=out):
                 self.assertIsNone(answer(out))
 
@@ -185,6 +188,7 @@ class CostlyFiles(Sandbox):
         for failure in (subprocess.TimeoutExpired("git", 1), OSError(errno.E2BIG, "too many arguments")):
             with patch.object(subprocess, "run", side_effect=failure):
                 self.assertIsNone(expensive(self.repo, self.tree, report))
+                self.assertIsNone(self.batch([self.tree], ["z"]))
 
     def test_only_a_full_tree_id_identifies_a_sample_even_when_empty(self):
         commit = gitcall.git(self.repo, "commit-tree", self.tree, "-m", "init", env=gitcall.STAMP)

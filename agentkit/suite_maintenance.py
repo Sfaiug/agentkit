@@ -129,9 +129,8 @@ def _blobs(git, empty, tree, names):
     """
     many = not isinstance(tree, str)
     trees = tree if many else [tree]
-    selected = set(names)
     if many and not (len(set(trees)) == len(trees) and all(local_objects._oid(t, len(empty)) for t in trees)
-                     and len(selected) == len(names) and all(map(_file, names))
+                     and len(selected := set(names)) == len(names) and all(map(_file, names))
                      and not any(str(parent) in selected
                                  for name in names for parent in PurePosixPath(name).parents)):
         raise ValueError("malformed batch lookup")
@@ -147,9 +146,14 @@ def _blobs(git, empty, tree, names):
         args.append("-s")
     # Git echoes unrecognized input (e.g. short IDs) unchanged. Only resolved
     # trees come back in canonical lowercase.
-    result = git(*args, input=b"".join(pairs).upper())
+    request = b"".join(pairs).upper()
     if many:
+        try:
+            result = git(*args, input=request)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         return None if result.returncode else _answers(result.stdout, trees, pairs, names, len(empty))
+    result = git(*args, input=request)
     pair, = pairs
     if not result.stdout.startswith(pair):
         return None
@@ -177,7 +181,9 @@ def _blobs(git, empty, tree, names):
 def _answers(out, trees, pairs, names, width):
     # Git skips a tree it cannot read, still exiting 0, so each must be answered in order.
     wanted = {name.encode(): name for name in names}
-    record = re.compile(rb":000000 ([0-7]{6}) 0{%d} ([0-9a-f]{%d}) A\0([^\0]*)\0" % (width, width))
+    # With -r, Git canonicalizes every entry it adds to one of these modes.
+    record = re.compile(rb":000000 (100644|100755|120000|160000) 0{%d} ([0-9a-f]{%d}) A\0([^\0]*)\0"
+                        % (width, width))
     answers, at = {}, 0
     for tree, pair in zip(trees, pairs):
         if not out.startswith(pair, at):
@@ -186,10 +192,10 @@ def _answers(out, trees, pairs, names, width):
         entries = {}
         # Records start with ':' and headers with hex, so the next header ends this tree.
         while match := record.match(out, at):
-            mode, oid, path = match.groups()
-            if path not in wanted or path in entries:
+            mode, oid, path = match[1].decode(), match[2].decode(), match[3]
+            if path not in wanted or path in entries or not local_objects._oid(oid):
                 return None
-            entries[path] = mode.decode(), oid.decode()
+            entries[path] = mode, oid
             at = match.end()
         answers[tree] = {wanted[path]: oid for path, (mode, oid) in entries.items() if mode in _REGULAR}
     return answers if at == len(out) else None
