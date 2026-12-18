@@ -64,7 +64,7 @@ class SecondQuestion(unittest.TestCase):
         notice = state(self.home, "notify-fix-api.json")
         self.assertEqual(notice["text"], f"{FIRST} Also: {SECOND}")
         self.assertEqual(notice["questions"], [FIRST, SECOND])
-        self.assertEqual(list(notice["asked_at"]), [FIRST.lower(), SECOND.lower()])
+        self.assertEqual(list(notice["asked_at"]), [FIRST, SECOND])
         self.assertEqual(self.paged("fix-api"), 1)
         again = state(self.home, "card-fix-api.json")
         self.assertEqual((again["word"], again["episode"], again["sent"]),
@@ -76,12 +76,12 @@ class SecondQuestion(unittest.TestCase):
         self.ask("fix-web", SECOND)
         for again in (FIRST, "which   BRANCH?"):
             with self.subTest(again=again):
-                dated = state(self.home, "notify-fix-web.json")["asked_at"][FIRST.lower()]
+                dated = state(self.home, "notify-fix-web.json")["asked_at"][FIRST]
                 self.ask("fix-web", again)
                 notice = state(self.home, "notify-fix-web.json")
                 self.assertEqual((notice["text"], notice["questions"]),
                                  (f"{FIRST} Also: {SECOND}", [FIRST, SECOND]))
-                self.assertGreater(notice["asked_at"][FIRST.lower()], dated)
+                self.assertGreater(notice["asked_at"][FIRST], dated)
                 self.assertEqual(self.paged("fix-web"), 1)
         self.assertEqual(len(events(self.home, "fix-web")), 1)
 

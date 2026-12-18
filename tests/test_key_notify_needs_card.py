@@ -57,7 +57,7 @@ class WithoutAWebhook(unittest.TestCase):
                                  {"session": seat, "kind": "needs", "text": QUESTION,
                                   "source": None, "watcher": False})
                 self.assertIsInstance(notice["time"], (int, float))
-                self.assertEqual(list(notice["asked_at"]), [QUESTION.lower()])
+                self.assertEqual(list(notice["asked_at"]), [QUESTION])
                 card = state(self.home, f"card-{seat}.json")
                 self.assertEqual(card["word"], "needs you")
                 self.assertTrue(card["episode"])
