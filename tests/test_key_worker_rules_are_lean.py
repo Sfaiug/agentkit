@@ -74,14 +74,24 @@ class LeanRules(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertLess(len(self.rules(role).split()), most)
 
-    def test_keep_coverage_when_consolidating_tests(self):
+    def test_temporary_proof_and_lost_protection(self):
         for role in ("executor", "fixer"):
-            self.assertIn("Extend existing tests", self.rules(role))
+            with self.subTest(role=role):
+                rules = self.rules(role)
+                self.assertIn("Follow repository requirements. Use temporary probes for one-off proof. "
+                              "Extend existing tests for lasting gaps.", rules)
         for role in ("reviewer", "reviewer-pr", "reviewer-scratch"):
-            rules = self.rules(role)
-            self.assertIn("requirement was retired", rules)
-            self.assertIn("historical or representative fault", rules)
-            self.assertIn("original and remaining tests", rules)
+            with self.subTest(role=role):
+                rules = self.rules(role)
+                self.assertNotIn("grep -qF '<the line>'", rules)
+                self.assertIn("A changed line can locate lost protection. Its absence alone cannot "
+                              "prove it.", rules)
+                self.assertIn("Name the behaviour left unprotected. Show an observable consequence "
+                              "or cite an explicit contractual requirement.", rules)
+                self.assertIn("requirement was retired", rules)
+                self.assertIn("historical or representative fault per distinct case", rules)
+                self.assertIn("Both original and remaining tests must catch it", rules)
+                self.assertIn("Keep uncertain cases", rules)
 
 
 if __name__ == "__main__":

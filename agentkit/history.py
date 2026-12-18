@@ -204,7 +204,14 @@ REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT
 # why it was weighed down or conceded, and a dispute's `outcome`, upheld or conceded. A finding
 # ends where its last row (same run, path and proof) does: fixed by its replay, or still a
 # finding at the budget.  `inside_fix` says whether its line is inside the fixer's last change
-# (`prompts.inside_fix`), NULL on a row from before that column.
+# (`prompts.inside_fix`), NULL on a row from before that column.  For newly submitted findings
+# (handed as `finding` and not replayed, even when weighed down), `base_comparison` classifies
+# a demonstrably failing candidate command (`hand_in.proof_failed`) against base as
+# `base_exit_0`, `both_failed_same_exit` (which says nothing about cause), or
+# `both_failed_different_exit` (NULL when incomplete, killed, or unusable), and
+# `citation_status` independently keeps whether the existing checked citation (`prompts.cite`,
+# matching wording alone) was `present`, `unverified`, or `absent`; replays, unrelated kinds
+# and legacy rows keep both NULL.
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS findings (
     run_id TEXT,
@@ -223,7 +230,8 @@ CREATE TABLE IF NOT EXISTS findings (
     at REAL
 )
 """
-FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
+FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
+                      ("citation_status", "TEXT"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1296,25 +1304,58 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
                 for index, row in enumerate(kept)]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
-                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, "
+                "base_comparison, citation_status, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
 
 
+def _base_comparison(evidence):
+    """Compare a demonstrably failing candidate command against its base proof (`None` when
+    incomplete, killed, or unusable).  Equal exits say nothing about the underlying cause."""
+    if (not isinstance(evidence, dict) or not isinstance(evidence.get("run"), str)
+            or not evidence["run"].strip()):
+        return None
+    if type(evidence.get("returncode")) is not int or not hand_in.proof_failed(evidence):
+        return None
+    base = evidence.get("base")
+    if not isinstance(base, dict) or type(base.get("returncode")) is not int or base.get("killed"):
+        return None
+    if base["returncode"] == 0:
+        return "base_exit_0"
+    if not hand_in.proof_failed(base):
+        return None
+    return ("both_failed_same_exit" if base["returncode"] == evidence["returncode"]
+            else "both_failed_different_exit")
+
+
+def _citation_status(row):
+    """Whether a newly submitted finding's existing checked citation (`prompts.cite`) was
+    `present`, `unverified`, or `absent`.  A match proves wording alone."""
+    if "requirement" not in row or row["requirement"] is None:
+        return "absent"
+    return "present" if row.get("cited") == "present" else "unverified"
+
+
 def _finding(row):
-    """A record's `findings` columns from `path` to `inside_fix`.  Its exit on base is its proof's
-    `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in from
-    before the task (`before`) and proven with no base part (`prompts.weigh_review`), never one
-    on a reviewed commit that is base's own.  A record whose kind weighing left alone was handed
-    in as that kind."""
+    """A record's `findings` columns from `path` to `citation_status`.  Its exit on base is its
+    proof's `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in
+    from before the task (`before`) and proven with no base part (`prompts.weigh_review`), never
+    one on a reviewed commit that is base's own.  A record whose kind weighing left alone was
+    handed in as that kind.  Newly submitted findings (handed as `finding` and not replayed) also
+    keep `base_comparison` and `citation_status` independently."""
     evidence = row["evidence"]
+    handed = row.get("handed", row["kind"])
     on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
-    return (row["path"], row["line"], row.get("handed", row["kind"]), row["kind"],
+    new_finding = handed == "finding" and not row.get("replayed")
+    return (row["path"], row["line"], handed, row["kind"],
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
-            row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"), row.get("outcome"),
-            row.get("inside_fix"))
+            row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"),
+            row.get("outcome"), row.get("inside_fix"),
+            _base_comparison(evidence) if new_finding else None,
+            _citation_status(row) if new_finding else None)
 
 
 def reviewed_runs(harness, model):
@@ -1804,30 +1845,118 @@ def get(run_id):
         return None
 
 
+def _utf8_ids(run_ids):
+    return tuple(run for run in run_ids if isinstance(run, str)
+                 and not any(0xD800 <= ord(ch) <= 0xDFFF for ch in run))
+
+
+def _query_batches(ids, step, read):
+    """Yield `(run_id, value)` from `read(batch)`, isolating any damaged row in a batch."""
+    def walk(batch):
+        seen = set()
+        try:
+            for item in read(batch):
+                seen.add(item[0])
+                yield item
+        except sqlite3.DatabaseError as exc:
+            # OperationalError (missing table/column) applies to the whole query, not one row.
+            if type(exc) is not sqlite3.DatabaseError or len(batch) <= 1:
+                return
+            remaining = [run for run in batch if run not in seen]
+            if len(remaining) == len(batch):
+                mid = len(remaining) // 2
+                yield from walk(remaining[:mid])
+                yield from walk(remaining[mid:])
+            elif remaining:
+                yield from walk(remaining)
+
+    for start in range(0, len(ids), step):
+        yield from walk(ids[start:start + step])
+
+
+def _task_files(db, run_ids):
+    ids = _utf8_ids(run_ids)
+    if not ids:
+        return
+    limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    # Read the stored bytes before SQLite can turn malformed UTF-16 into another path.
+    encoding = db.execute("PRAGMA encoding").fetchone()[0]
+
+    def read(batch):
+        for run, raw in db.execute(
+                "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
+                "WHERE typeof(task_files)='text' "
+                f"AND run_id IN ({','.join('?' * len(batch))})", batch):
+            try:
+                paths = json.loads(raw.decode(encoding))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(paths, list) and all(
+                    isinstance(p, str) and p and "\0" not in p for p in paths):
+                yield run, paths
+
+    yield from _query_batches(ids, limit, read)
+
+
 def task_files(run_ids):
     """Each available build-side path list for the selected runs."""
-    ids = tuple(run_ids)
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             db.execute("BEGIN")  # One snapshot even when the selection needs several queries.
-            limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
-            # Read the stored bytes before SQLite can turn malformed UTF-16 into another path.
-            encoding = db.execute("PRAGMA encoding").fetchone()[0]
-            for start in range(0, len(ids), limit):
-                batch = ids[start:start + limit]
-                for run, raw in db.execute(
-                        "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
-                        "WHERE typeof(task_files)='text' "
-                        f"AND run_id IN ({','.join('?' * len(batch))})", batch):
-                    try:
-                        paths = json.loads(raw.decode(encoding))
-                    except (ValueError, RecursionError):
-                        continue
-                    if isinstance(paths, list) and all(
-                            isinstance(p, str) and p and "\0" not in p for p in paths):
-                        yield run, paths
+            yield from _task_files(db, run_ids)
     except (OSError, sqlite3.Error):
         return
+
+
+def _proven_live(db, run_ids, now):
+    """Each selected run's `(merge_sha, proven_live_at)` from an open snapshot `db`."""
+    from . import delivery_latency
+    ids = _utf8_ids(run_ids)
+    if not ids or not (live := delivery_latency.proven(db)):
+        return
+    # `:now` uses one variable slot, leaving `limit - 1` for run IDs per batch.
+    step = max(1, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
+
+    def read(batch):
+        holders = ",".join(f":r{i}" for i in range(len(batch)))
+        params = {f"r{i}": run for i, run in enumerate(batch)}
+        params["now"] = now
+        # LIMIT keeps SQLite from evaluating `live` twice; filtering `live IS NOT NULL`
+        # keeps rows with undecodable `merge_sha` out of Python (PROVEN requires ASCII hex).
+        for run, sha, at in db.execute(
+                "SELECT run_id, merge_sha, live FROM ("
+                f"SELECT attempts.run_id, attempts.merge_sha, {live} AS live "
+                f"FROM runs AS attempts WHERE attempts.run_id IN ({holders}) LIMIT -1 OFFSET 0"
+                ") WHERE live IS NOT NULL", params):
+            yield run, (sha, at)
+
+    yield from _query_batches(ids, step, read)
+
+
+def run_evidence(live_ids, file_ids=(), now=None):
+    """Read proven live `(merge_sha, time)` and build-side `task_files` in one read-only snapshot."""
+    live_ids, file_ids = _utf8_ids(live_ids), _utf8_ids(file_ids)
+    if not live_ids and not file_ids:
+        return {}, {}
+    live, files = {}, {}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            db.execute("BEGIN")
+            if live_ids:
+                try:
+                    for run, proof in _proven_live(db, live_ids, time.time() if now is None else now):
+                        live[run] = proof
+                except sqlite3.Error:
+                    pass
+            if file_ids:
+                try:
+                    for run, paths in _task_files(db, file_ids):
+                        files[run] = paths
+                except sqlite3.Error:
+                    pass
+    except (OSError, sqlite3.Error):
+        pass
+    return live, files
 
 
 def running():
@@ -2144,8 +2273,14 @@ def run_findings(run_id):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
-                return [dict(row) for row in connection.execute(
-                    "SELECT * FROM findings WHERE run_id=? ORDER BY round, rowid", (run_id,))]
+                rows = []
+                for raw in connection.execute(
+                        "SELECT * FROM findings WHERE run_id=? ORDER BY round, rowid", (run_id,)):
+                    row = dict(raw)
+                    for name, _ in FINDING_MIGRATIONS:
+                        row.setdefault(name, None)
+                    rows.append(row)
+                return rows
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

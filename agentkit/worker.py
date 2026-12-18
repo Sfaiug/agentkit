@@ -32,16 +32,16 @@ BLOCKED = ("[checked by ak: tests/test_executor_text_ignored.py] ak sends a turn
 GATE = ("[worker judgement] Hand in a **blocking** finding only for what a command can show "
         "fails: a correctness defect in the task's outcome, asked-for work missing among them, a "
         "safety, security or data-loss risk, or a check the executor weakened or skipped that the "
-        "task did not ask for. Give a realistic case, the expected and actual results, the impact, "
-        "and the task requirement or concrete correctness risk. A check line the change removed or "
-        "weakened is proven like any defect, at its changed line: `grep -qF '<the line>' tests/x.py` "
-        "fails while the line is gone and passes on base. Design preferences, complexity, scope and "
-        "naming are what a note is for, because a failing assertion alone cannot show why the "
-        "expectation matters.\n"
-        "[worker judgement] Before accepting test removal, verify the requirement was retired "
-        "or replay a historical or representative fault for each distinct case. Both the original "
-        "and remaining tests must catch it. Keep uncertain cases because a green suite and no "
-        "recorded failures cannot prove redundancy.\n"
+        "task did not ask for. Give a realistic case, expected and actual results, impact, "
+        "and the task requirement or concrete correctness risk. Design preferences, complexity, "
+        "scope and naming are what a note is for, because failure alone cannot justify an "
+        "expectation.\n"
+        "[worker judgement] A changed line can locate lost protection. Its absence alone cannot "
+        "prove it. Name the behaviour left unprotected. Show an observable consequence or "
+        "cite an explicit contractual requirement. Before accepting test removal, verify the "
+        "requirement was retired or replay a historical or representative fault per distinct case. "
+        "Both original and remaining tests must catch it. Keep uncertain cases because a green "
+        "suite and no recorded failures cannot prove redundancy.\n"
         "[checked by ak: tests/test_key_a_quote_never_blocks.py] ak weighs "
         "`ak hand-in finding path:line \"what\" \"why it matters\" --run 'command'` for a blocking "
         "finding and `--quote 'lines from that file'` for a note: a quote never blocks.\n"
@@ -101,10 +101,11 @@ LEAST = ("[worker judgement] Minimum change that solves the task completely; the
          "because no check sees a simpler change.")
 # 24 Oct 2026: an ATLAS builder ran its repository's whole suite, 7,417 tests, in one 3-hour
 # command on a host already swapping; the gate runs that suite once, at landing.
-SUITE = ("[worker judgement] Extend existing tests where practical. Never run the repository's "
-         "`tests:` suite or a large share of it, because landing runs it.")
-SUMMARY = ("[worker judgement] Finish with a `## Summary`: what changed, how you verified it, "
-           "open issues, because no check yet asks again for one.")
+SUITE = ("[worker judgement] Follow repository requirements. Use temporary probes for one-off proof. "
+         "Extend existing tests for lasting gaps. Never run the repository's `tests:` suite or "
+         "a large share of it, because landing runs it.")
+SUMMARY = ("[worker judgement] End with `## Summary` covering changes, verification and open issues "
+           "because no check requires it.")
 REVIEW_COPY = ("[checked by ak: tests/test_reviewer_edits_never_land.py] ak reviews in an isolated copy, "
                "archives and undoes edits; they never reach the branch.")
 TIMEOUT = 124       # what a turn killed for running past its limit exits with, as `timeout(1)` does
