@@ -1472,18 +1472,21 @@ def log_is_stdout(run_dir, stream="stdout"):
 
 
 def run_streams(run_dir):
-    """A run's standard streams escape what their encoding cannot hold, never ending the run over
-    it: a terminal may take ASCII alone, and the /dev/null a closed reader left (`say`) is the
-    stream of every ak the run enters again.  Those that are the run's log (`run_dir`, where
-    given) write UTF-8 into the same file, as the log is read back (`gate.wait_for_slot`),
-    whatever encoding the terminal that launched the run handed down; any other keeps the
-    encoding it was given.  Set on the streams, not in the environment every tool of the run
-    inherits."""
+    """A run's strict standard stream escapes what its encoding cannot hold, never ending the run
+    over it: a terminal may take ASCII alone, and the /dev/null a closed reader left (`say`) is
+    the stream of every ak the run enters again.  Any other keeps its handler, as UTF-8 mode's
+    gives back a path's bytes as they are, and its encoding; but those that are the run's log
+    (`run_dir`, where given) write UTF-8 into the same file, as the log is read back
+    (`gate.wait_for_slot`), whatever the terminal that launched the run handed down.  Set on the
+    streams, not in the environment every tool of the run inherits."""
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name)
-        if stream is not None:      # none where it started closed: print() drops what it gets
-            utf8 = {"encoding": "utf-8"} if run_dir and log_is_stdout(Path(run_dir), name) else {}
-            stream.reconfigure(errors="backslashreplace", **utf8)
+        if stream is None:          # none where it started closed: print() drops what it gets
+            continue
+        if run_dir and log_is_stdout(Path(run_dir), name):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        elif stream.errors == "strict":
+            stream.reconfigure(errors="backslashreplace")
 
 
 def say(message):

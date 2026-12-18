@@ -34,10 +34,10 @@ def escaped(path):
 
 class CapacityStdout(unittest.TestCase):
     def resume(self, encoding, stdout=None, work="acme-fix", made=True):
-        """A queued resume in a Home of its own under PYTHONIOENCODING=`encoding`, writing to
-        `stdout`, else to its log with stderr beside it, behind a running holder of the one slot
-        that ends once the resume waits: (its log read as UTF-8, its record, what reached a
-        pipe, its worktree)."""
+        """A queued resume in a Home of its own under PYTHONIOENCODING=`encoding` (empty: Python's
+        own), writing to `stdout`, else to its log with stderr beside it, behind a running holder
+        of the one slot that ends once the resume waits: (its log read as UTF-8, its record, what
+        reached a pipe, its worktree)."""
         home = self.enterContext(Home())
         work = home.path / ".agentkit" / "work" / work
         if made:
@@ -109,6 +109,10 @@ class CapacityStdout(unittest.TestCase):
         # the note went to its own pipe, in the pipe's encoding
         self.assertNotIn(NOTE, text)
         self.assertIn(NOTE.encode("latin-1"), out)
+        # and with its handler: UTF-8 mode's hands a path's bytes on as they are
+        text, state, out, work = self.resume("", stdout=subprocess.PIPE, work=ODD)
+        self.went_to_work(text, state, work)
+        self.assertIn(os.fsencode(work), out)
         # a reader gone before the first line ends the reading, never the run, nor the ak it
         # enters again from the light waiter, whatever text its encoding cannot hold
         read, write = os.pipe()
