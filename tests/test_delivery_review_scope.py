@@ -49,8 +49,40 @@ class FixerReport(unittest.TestCase):
                       "task requirement or concrete correctness risk", "Dispute", "with evidence"):
             self.assertIn(words, warning)
 
+    def test_identical_captured_output_once(self):
+        trace = r"printf 'frame %d in handler\n' {1..40}; "
+        on_branch = "if grep -q branch api.py; then exit 7; fi"
+        endings = (r"if grep -q branch api.py; then printf 'frame %d\r\n' {1..40}; "
+                   r"else printf 'frame %d\n' {1..40}; fi; exit 1")
+        padded = r"printf 'export failed'; printf '\n%.0s' {1..60}; exit 1"
+        self.assertEqual(self.review(
+            proof.finding("api.py:1", "repeated trace", trace + "exit 1"),
+            proof.finding("api.py:3", "own exits", trace + on_branch),
+            proof.finding("api.py:4", "line endings", endings),
+            proof.finding("same.py:1", "padded", padded)), "FAIL")
+        state = record.read_state(self.directory)
+        fixer = prompts.without_followups(prompts.saved_findings(self.directory, state))
+        self.assertTrue(fixer.startswith("VERDICT: FAIL\n"))
+        self.assertIn("both the reviewed commit and base at api.py:1, api.py:4, same.py:1.", fixer)
+        repeated, exits, differ, trimmed = fixer.split("## For the fixer")[0].split("\n- ")[1:]
+        same = "[captured output identical to the commit's above]"
+        for item, command, status in ((repeated, trace + "exit 1", "exit 1"),
+                                      (exits, trace + on_branch, "exit 0")):
+            self.assertIn(f"$ {command}\n  Commit {self.head}:\n", item)
+            self.assertEqual(item.count("frame 40 in handler"), 1)
+            self.assertIn(f"\n  Base {self.base}:\n  [{status}]\n  {same}", item)
+        self.assertIn("[exit 7]", exits)
+        self.assertNotIn(same, differ)
+        self.assertIn("frame 39\r\n", differ)
+        self.assertIn("frame 39\n", differ)
+        # 73 characters stored, 13 shown: the item's end trims its line feeds
+        self.assertEqual(trimmed.count("\n  export failed"), 2)
+        for row in state["review_records"][:2]:
+            self.assertIn("frame 40 in handler", row["evidence"]["base"]["output"])
+            self.assertEqual(row["evidence"]["base"]["output"], row["evidence"]["output"])
+
     def test_a_long_proof_with_crlf_reloads_the_whole_finding_and_warning(self):
-        command = r"printf 'request %d failed\r\n' {1..250}; exit 1"
+        command = r"printf 'request %d failed\r\n' {1..500}; exit 1"
         self.assertEqual(self.review(proof.finding("api.py:1", "requests fail", command)), "FAIL")
         state = record.read_state(self.directory)
         self.assertNotIn("api.py:1 - requests fail", state["findings"])
