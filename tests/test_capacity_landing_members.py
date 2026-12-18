@@ -156,24 +156,79 @@ class LandingMembers(Selection):
         save = menu._RunRecords.save
 
         with ThreadPoolExecutor(1) as sibling, patch.object(menu, "_RUN_RECORDS", None):
-            for phase in ("first", "warm"):
-                expected = [(d, record.read_state(d)) for d in record.run_dirs()]
+            for reader in ("selective", "full"):
+                for phase in ("first", "warm"):
+                    if phase == "first" and menu._RUN_RECORDS is not None:
+                        menu._RUN_RECORDS.close()
+                        menu._RUN_RECORDS = None
+                        (config.STATE / menu.RUN_RECORDS).unlink(missing_ok=True)
+                        parsed._KEPT.clear()
+                    expected = [(d, record.read_state(d)) for d in record.run_dirs()]
 
-                def fail_stat_then_save(census, dirs, went=None):
-                    with self.fail_on(os, "stat", path):
-                        self.assertEqual(sibling.submit(self.names).result(), ["ready"])
-                    self.assertIsNotNone(parsed.kept(path, record._state))
-                    save(census, dirs, went)
+                    def fail_stat_then_save(census, dirs, went=None, *, r=reader):
+                        with self.fail_on(os, "stat", path):
+                            if r == "selective":
+                                self.assertEqual(sibling.submit(self.names).result(), ["ready"])
+                            else:
+                                self.assertEqual([d.name for d, _ in sibling.submit(record.runs).result()],
+                                                 ["ready"])
+                        self.assertIsNotNone(parsed.kept(path, record._state))
+                        save(census, dirs, went)
 
-                with look.one_look(), patch.object(menu._RunRecords, "save", fail_stat_then_save):
-                    self.assertEqual(menu.run_records(), expected)
+                    with look.one_look(), patch.object(menu._RunRecords, "save", fail_stat_then_save):
+                        self.assertEqual(menu.run_records(), expected)
 
-                menu._RUN_RECORDS.close()
-                menu._RUN_RECORDS = None
-                parsed._KEPT.clear()
-                with parses() as opened:
-                    self.assertEqual(menu.run_records(), expected)
-                with self.subTest(phase=phase):
+                    menu._RUN_RECORDS.close()
+                    menu._RUN_RECORDS = None
+                    parsed._KEPT.clear()
+                    with parses() as opened:
+                        self.assertEqual(menu.run_records(), expected)
+                    with self.subTest(reader=reader, phase=phase):
+                        self.assertEqual(opened, [])
+            menu._RUN_RECORDS.close()
+
+    def test_sibling_full_scan_during_census_preserves_whole_record_across_non_object_replacement(self):
+        save = menu._RunRecords.save
+
+        with ThreadPoolExecutor(1) as sibling, patch.object(menu, "_RUN_RECORDS", None):
+            for reader in ("runs", "path_only"):
+                for phase in ("first", "warm"):
+                    if menu._RUN_RECORDS is not None:
+                        menu._RUN_RECORDS.close()
+                        menu._RUN_RECORDS = None
+                    (config.STATE / menu.RUN_RECORDS).unlink(missing_ok=True)
+                    parsed._KEPT.clear()
+                    active, path = self.receipt("active", state="running", notes=f"{reader}-{phase}")
+                    if phase == "warm":
+                        menu.run_records()
+                    expected = [(active, record.read_state(active))]
+                    original = expected[0][1]
+
+                    def replace_then_save(census, dirs, went=None, *, r=reader):
+                        self.receipt("active", raw="[]")
+                        if r == "runs":
+                            self.assertEqual(sibling.submit(record.runs).result(), [])
+                        else:
+                            self.assertIsNone(sibling.submit(parsed.read, path, record._state).result())
+                        kept = parsed.kept(path, record._state)
+                        self.assertIsNotNone(kept)
+                        self.assertEqual(kept[1], original)
+                        save(census, dirs, went)
+
+                    with look.one_look(), patch.object(menu._RunRecords, "save", replace_then_save):
+                        self.assertEqual(menu.run_records(), expected)
+                    row = menu._RUN_RECORDS.db.execute(
+                        "SELECT value FROM records WHERE name = 'active'").fetchone()
+                    with self.subTest(reader=reader, phase=phase):
+                        self.assertIsNotNone(row)
+                        self.assertEqual(json.loads(row[0])[1], original)
+                    self.assertEqual(menu.run_records(), [])
+                    self.assertIsNone(menu._RUN_RECORDS.db.execute(
+                        "SELECT value FROM records WHERE name = 'active'").fetchone())
+                    # Outside the census lock, a non-object receipt is still cached as None.
+                    self.assertEqual(record.runs(), [])
+                    with parses() as opened:
+                        self.assertEqual(record.runs(), [])
                     self.assertEqual(opened, [])
             menu._RUN_RECORDS.close()
 

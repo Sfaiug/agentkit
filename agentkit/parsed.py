@@ -42,6 +42,11 @@ def _snapshot(key):
     return entry, entry.confirmations if entry is not None else 0
 
 
+def _protected(entry):
+    # A non-None kept entry stays put while a menu census is about to save what it read.
+    return entry is not None and entry.value is not None and CENSUS_LOCK.locked()
+
+
 def read(path, parse, *, from_text=None, select=None):
     """Reuse `parse(path)` while its stat is unchanged. With `from_text`, stamp the opened file.
     With `select=(compact, want)`, keep just `compact(value)` for a rejected parse. A compact
@@ -60,7 +65,7 @@ def read(path, parse, *, from_text=None, select=None):
         if before is not None or ruled_out:
             with _LOCK:
                 if (before is not None
-                        and (select is None or not CENSUS_LOCK.locked())
+                        and not _protected(before)
                         and (_KEPT.get(key) is before and before.hint == before_hint
                              if from_text is None
                              else _snapshot(key) == (before, confirmations))):
@@ -84,7 +89,7 @@ def read(path, parse, *, from_text=None, select=None):
                     return found.value
                 if found is not before or before_hint:
                     return value
-            if mature:
+            if mature and not (value is None and _protected(found)):
                 _KEPT[key] = _Entry(stamp, value)
         return value
     with _LOCK:
@@ -140,12 +145,13 @@ def _publish(path, key, seen, stamp, mature, value, into):
 
     def store():
         if into != key:
-            # Only a successful compact publication can retire an untouched, outdated whole,
-            # and never while a menu census is about to save the whole entry it just read.
-            if before is not None and _snapshot(key) == seen[key] and not CENSUS_LOCK.locked():
+            # Only a successful compact publication can retire an untouched, outdated whole.
+            if before is not None and not _protected(before) and _snapshot(key) == seen[key]:
                 del _KEPT[key]
             if _match(_KEPT.get(into), stamp):
                 return
+        elif value is None and _protected(_KEPT.get(key)):
+            return
         _KEPT[into] = _Entry(stamp, value)
 
     with _LOCK:
