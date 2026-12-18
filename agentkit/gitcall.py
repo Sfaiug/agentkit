@@ -1471,14 +1471,19 @@ def log_is_stdout(run_dir, stream="stdout"):
         return False
 
 
-def log_in_utf8(run_dir):
-    """The standard streams that are the run's log write UTF-8 into the same file, as the log is
-    read back (`gate.wait_for_slot`), whatever encoding the terminal that launched the run handed
-    down, and escape what is no text.  Set on the streams, not in the environment every tool of
-    the run inherits; any other stream keeps the encoding it was given."""
-    for stream in ("stdout", "stderr"):
-        if log_is_stdout(run_dir, stream):
-            getattr(sys, stream).reconfigure(encoding="utf-8", errors="backslashreplace")
+def run_streams(run_dir):
+    """A run's standard streams escape what their encoding cannot hold, never ending the run over
+    it: a terminal may take ASCII alone, and the /dev/null a closed reader left (`say`) is the
+    stream of every ak the run enters again.  Those that are the run's log (`run_dir`, where
+    given) write UTF-8 into the same file, as the log is read back (`gate.wait_for_slot`),
+    whatever encoding the terminal that launched the run handed down; any other keeps the
+    encoding it was given.  Set on the streams, not in the environment every tool of the run
+    inherits."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is not None:      # none where it started closed: print() drops what it gets
+            utf8 = {"encoding": "utf-8"} if run_dir and log_is_stdout(Path(run_dir), name) else {}
+            stream.reconfigure(errors="backslashreplace", **utf8)
 
 
 def say(message):
@@ -1489,10 +1494,8 @@ def say(message):
         print(line, flush=True)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
-        # the run, whose log keeps every line; later prints go nowhere, so nothing they hold
-        # can fail to encode there either
+        # the run, whose log keeps every line; later prints go nowhere
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        sys.stdout.reconfigure(errors="backslashreplace")
     return line
 
 
