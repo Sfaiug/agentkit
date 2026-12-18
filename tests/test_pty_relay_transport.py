@@ -96,6 +96,24 @@ class RelayTransport(unittest.TestCase):
             self.assertEqual(captures[3:], [(before, b''), (before + skip, b'')])
             self.assertEqual(actions[1:], [(before + skip, b''), (expected, b'')])
 
+    def test_skip_flushes_the_rest_of_a_redraw_when_stdout_recovers(self):
+        relay, (master, slave, _, owner, screen, sink) = self.make()
+        real, frames, blocked = os.write, [], True
+        relay.skip = lambda: frames.append(Relay.read_ready(screen)[0])
+        relay.to_owner.extend(b'old')
+        os.write(slave, b'next')
+        self.assertTrue(select.select([master], [], [], 5)[0])
+        os.write(owner, b'\x1d')
+        def stall(fd, data):
+            nonlocal blocked
+            if fd == sink and blocked:
+                blocked = False
+                raise BlockingIOError
+            return real(fd, data)
+        with patch('agentkit.pty_relay.BUFFER_LIMIT', 4), patch('agentkit.pty_relay.os.write', stall):
+            self.assertEqual(self.deliver(relay, slave, 1), b'\x1d')
+        self.assertEqual(frames, [b'oldnext'])
+
     def test_skip_is_only_for_plain_input(self):
         for options in ({'esc_wait': 0.05}, {'keep_input': True}):
             relay, (_, slave, _, owner, _, _) = self.make(**options)

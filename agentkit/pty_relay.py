@@ -340,6 +340,19 @@ class Relay:
             return True
         return False
 
+    def _flush_redraw(self):
+        # A flush can free room for the rest of a redraw. Count only new output
+        # against the limit so a continuously drawing child can't starve input.
+        moved, remaining = False, BUFFER_LIMIT
+        while self.master_open and remaining > 0:
+            queued = len(self.to_owner)
+            moved |= self._read(self.master, self.to_owner)
+            remaining -= len(self.to_owner) - queued
+            if not self.to_owner or not self._flush(master=False):
+                break
+            moved = True
+        return moved
+
     def _flush(self, master):
         moved = False
         # Write new reads in this poll too: leaving a draft only in our queue
@@ -360,10 +373,7 @@ class Relay:
                     break
                 if skips and skips.marked and self.skip is not None:
                     # An earlier key or interrupted write may have triggered a redraw.
-                    while self.master_open and self._read(self.master, self.to_owner):
-                        moved = True
-                    if self.to_owner:
-                        moved |= self._flush(master=False)
+                    moved |= self._flush_redraw()
                     if not self.master_open:
                         break
                 try:
