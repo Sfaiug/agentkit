@@ -1,9 +1,12 @@
 """A line's frozen holds and checks replay what waiting at one ready count saved, from completed
 waits alone."""
 
+import inspect
 import json
 from pathlib import Path
+import random
 import statistics
+import subprocess
 import sys
 import unittest
 
@@ -136,6 +139,208 @@ class BatchWindow(unittest.TestCase):
                 # It still closes its interval and opens the next.
                 result = estimate([*ended, hold(T + 60 * M, "b"), check(T + 61 * M, "b")])
                 self.assertEqual((result["sample_size"], result["median_wait_seconds"]), (1, M))
+
+
+def _sha(n, width=40):
+    return f"{n:0{width}x}"
+
+
+def _ref_next_check(events, now, max_lag):
+    """Simple independent reference for valid event sequences."""
+    backlog, seen, active, held = [], set(), None, False
+    for kind, commit, ts in events:
+        if kind == "arrive":
+            assert commit not in seen
+            seen.add(commit)
+            backlog.append((commit, ts))
+        elif kind == "start":
+            assert active is None and backlog and backlog[-1][0] == commit
+            active = commit
+        elif kind == "pass":
+            assert active == commit
+            backlog = backlog[next(i for i, (c, _) in enumerate(backlog) if c == commit) + 1:]
+            active = None
+        elif kind == "fail":
+            assert active == commit
+            active, held = None, True
+        elif kind == "miss":
+            assert commit in seen
+            held = True
+    if not backlog:
+        return (None, None, held)
+    oldest = min(ts for _, ts in backlog)
+    return (backlog[-1][0] if active is None else None, oldest, held or (now - oldest >= max_lag))
+
+
+class VerificationQueue(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from agentkit import verification_queue
+        cls.nc = staticmethod(verification_queue.next_check)
+
+    def test_snapshot_types_rejected_without_inspection_or_invocation(self):
+        loaded = subprocess.check_output(
+            [sys.executable, "-c",
+             "import sys; import agentkit.verification_queue; "
+             "print(','.join(sorted(m for m in sys.modules if m.startswith('agentkit'))))"],
+            cwd=REPO, text=True).strip()
+        self.assertEqual(loaded, "agentkit,agentkit.verification_queue")
+        a, touched = _sha(1), []
+        sig = inspect.signature(self.nc)
+        self.assertEqual([(p.name, p.default) for p in sig.parameters.values()],
+                         [(n, inspect.Parameter.empty) for n in ("events", "now", "max_lag")])
+
+        def mark(name):
+            touched.append(name)
+            raise AssertionError(f"touched {name}")
+
+        BadList = type("BadList", (list,), {m: lambda s, *a, m=m: mark(f"list.{m}")
+                                            for m in ("__iter__", "__len__", "__bool__")})
+        BadTuple = type("BadTuple", (tuple,), {m: lambda s, *a, m=m: mark(f"tuple.{m}")
+                                               for m in ("__iter__", "__len__", "__getitem__")})
+        BadStr = type("BadStr", (str,), {m: lambda s, *a, m=m: mark(f"str.{m}")
+                                         for m in ("__eq__", "__hash__", "__len__")})
+        BadInt = type("BadInt", (int,), {m: lambda s, *a, m=m: mark(f"int.{m}")
+                                         for m in ("__gt__", "__lt__", "__float__")})
+        BadFloat = type("BadFloat", (float,), {m: lambda s, *a, m=m: mark(f"float.{m}")
+                                               for m in ("__gt__", "__lt__")})
+        gen = (touched.append("gen") or ("arrive", a, 1) for _ in range(1))
+        cases = [
+            (gen, 2, 5), (BadList([("arrive", a, 1)]), 2, 5), ((("arrive", a, 1),), 2, 5),
+            (None, 2, 5), ([BadTuple(("arrive", a, 1))], 2, 5), ([["arrive", a, 1]], 2, 5),
+            ([(touched.append("item") or x for x in range(1))], 2, 5),
+            ([("arrive", a)], 2, 5), ([("arrive", a, 1, 2)], 2, 5),
+            ([(BadStr("arrive"), a, 1)], 2, 5), ([("arrive", BadStr(a), 1)], 2, 5),
+            ([("arrive", a, BadInt(1))], 2, 5), ([("arrive", a, BadFloat(1.0))], 2, 5),
+            ([("arrive", a, True)], 2, 5), ([], BadInt(2), 5), ([], BadFloat(2.0), 5),
+            ([], True, 5), ([], 2, BadInt(5)), ([], 2, BadFloat(5.0)), ([], 2, True),
+        ]
+        for events, now, lag in cases:
+            self.assertEqual(self.nc(events, now, lag), (None, None, True))
+        self.assertEqual(touched, [])
+
+    def test_rules_edge_cases_widths_precision_and_no_truncation(self):
+        nc = self.nc
+        a, b, c, a64, b64 = _sha(1), _sha(2), _sha(3), _sha(1, 64), _sha(2, 64)
+        self.assertEqual(nc([], 10, 5), (None, None, False))
+        self.assertEqual(nc([], 0.5, 0.25), (None, None, False))
+        sha256_run = [("arrive", a64, 1.5), ("start", a64, 1.5), ("arrive", b64, 2.0),
+                      ("pass", a64, 2.5)]
+        self.assertEqual(nc(sha256_run, 3.0, 1.0), (b64, 2.0, True))
+        self.assertEqual(nc(sha256_run, 2.9, 1.0), (b64, 2.0, False))
+        # Exact age arithmetic without float cancellation or int-to-float overflow.
+        self.assertEqual(nc([("arrive", a, 1.0)], 10**20, 10**20), (a, 1.0, False))
+        self.assertEqual(nc([("arrive", a, 1.0)], 10**400, 10), (a, 1.0, True))
+        # Pass never certifies earlier commits; a later miss on one holds through later passes.
+        self.assertEqual(nc([("arrive", a, 1), ("arrive", b, 2), ("start", b, 3), ("pass", b, 4),
+                             ("miss", a, 5), ("arrive", c, 6), ("start", c, 7), ("pass", c, 8)],
+                            9, 10), (None, None, True))
+        # Fail keeps all debt and allows retrying the tip; pass clears debt while hold stays.
+        failed = [("arrive", a, 5), ("start", a, 6), ("fail", a, 7)]
+        self.assertEqual(nc(failed, 8, 10), (a, 5, True))
+        self.assertEqual(nc(failed + [("start", a, 8), ("pass", a, 9)], 10, 10), (None, None, True))
+        # Long snapshots are never silently truncated.
+        long_events = [("arrive", _sha(1), 1), ("start", _sha(1), 2), ("fail", _sha(1), 3)] + [
+            ("arrive", _sha(i), i + 2) for i in range(2, 600)]
+        self.assertEqual(nc(long_events, 700, 1000), (_sha(599), 1, True))
+
+    def test_malformed_out_of_order_and_invalid_transitions_fail_closed(self):
+        nc = self.nc
+        a, b = _sha(1), _sha(2)
+        bad = [
+            ([], 0, 5), ([], -0.0, 5), ([], -1, 5), ([], float("nan"), 5), ([], float("inf"), 5),
+            ([], 5, 0), ([], 5, -1), ([], 5, float("nan")), ([], 5, float("inf")),
+            ([("arrive", a, 0)], 5, 5), ([("arrive", a, -1)], 5, 5),
+            ([("arrive", a, float("nan"))], 5, 5), ([("arrive", a, float("inf"))], 5, 5),
+            ([("arrive", a, 6)], 5, 5), ([("arrive", a, 3), ("arrive", b, 2)], 5, 5),
+            ([("arrive", "0" * 40, 1)], 5, 5), ([("arrive", "0" * 64, 1)], 5, 5),
+            ([("arrive", "A" * 40, 1)], 5, 5), ([("arrive", "g" * 40, 1)], 5, 5),
+            ([("arrive", "a" * 39, 1)], 5, 5), ([("arrive", "a" * 41, 1)], 5, 5),
+            ([("arrive", "a" * 40 + "\n", 1)], 5, 5),
+            ([("arrive", a, 1), ("arrive", _sha(2, 64), 2)], 5, 5),
+            ([("unknown", a, 1)], 5, 5), ([("ARRIVE", a, 1)], 5, 5),
+            ([("arrive", a, 1), ("arrive", a, 2)], 5, 5),
+            ([("arrive", a, 1), ("start", a, 2), ("pass", a, 3), ("arrive", a, 4)], 5, 5),
+            ([("start", a, 1)], 5, 5),
+            ([("arrive", a, 1), ("arrive", b, 2), ("start", a, 3)], 5, 5),
+            ([("arrive", a, 1), ("start", a, 2), ("arrive", b, 3), ("start", b, 4)], 5, 5),
+            ([("arrive", a, 1), ("start", a, 2), ("arrive", b, 3), ("fail", a, 4),
+              ("start", a, 5)], 5, 5),
+            ([("pass", a, 1)], 5, 5), ([("fail", a, 1)], 5, 5),
+            ([("arrive", a, 1), ("pass", a, 2)], 5, 5), ([("arrive", a, 1), ("fail", a, 2)], 5, 5),
+            ([("arrive", a, 1), ("start", a, 2), ("pass", a, 3), ("pass", a, 4)], 5, 5),
+            ([("arrive", a, 1), ("start", a, 2), ("arrive", b, 3), ("fail", b, 4)], 5, 5),
+            ([("miss", a, 1)], 5, 5), ([("miss", a, 1), ("arrive", a, 2)], 5, 5),
+        ]
+        for events, now, lag in bad:
+            with self.subTest(events=events, now=now, lag=lag):
+                self.assertEqual(nc(events, now, lag), (None, None, True))
+
+    def test_interleavings_match_independent_reference(self):
+        nc = self.nc
+        commits, checked = [_sha(i) for i in range(1, 4)], 0
+
+        def walk(trace, next_idx, backlog, seen, active, ts):
+            nonlocal checked
+            for lag in (1, 3):
+                for now in (ts, ts + 2):
+                    self.assertEqual(nc(trace, now, lag), _ref_next_check(trace, now, lag))
+                    checked += 1
+            if len(trace) == 5:
+                return
+            if next_idx < len(commits):
+                c = commits[next_idx]
+                for step in (0, 1):
+                    walk(trace + [("arrive", c, ts + step)], next_idx + 1,
+                         backlog + [(c, ts + step)], seen | {c}, active, ts + step)
+            if active is None and backlog:
+                tip = backlog[-1][0]
+                walk(trace + [("start", tip, ts + 1)], next_idx, backlog, seen, tip, ts + 1)
+            if active is not None:
+                idx = next(i for i, (c, _) in enumerate(backlog) if c == active)
+                walk(trace + [("pass", active, ts + 1)], next_idx, backlog[idx + 1:], seen, None, ts + 1)
+                walk(trace + [("fail", active, ts + 1)], next_idx, backlog, seen, None, ts + 1)
+            if seen:
+                target = commits[0] if commits[0] in seen else next(iter(seen))
+                walk(trace + [("miss", target, ts)], next_idx, backlog, seen, active, ts)
+
+        walk([], 0, [], set(), None, 1)
+        self.assertGreater(checked, 1000)
+
+        rng = random.Random(0)
+        for trial in range(40):
+            trace, backlog, seen, active, ts, seq = [], [], set(), None, 1, 1
+            for _ in range(20):
+                choices = ["arrive"] + (["start", "delay"] if active is None and backlog else [])
+                choices += (["pass", "fail"] if active is not None else []) + (["miss"] if seen else [])
+                action = rng.choice(choices)
+                ts += rng.choice((0, 1, 2))
+                if action == "delay":
+                    continue
+                if action == "arrive":
+                    c, seq = _sha(trial * 100 + seq), seq + 1
+                    trace.append(("arrive", c, ts))
+                    seen.add(c)
+                    backlog.append((c, ts))
+                elif action == "start":
+                    active = backlog[-1][0]
+                    trace.append(("start", active, ts))
+                elif action == "pass":
+                    trace.append(("pass", active, ts))
+                    backlog = backlog[next(i for i, (c, _) in enumerate(backlog) if c == active) + 1:]
+                    active = None
+                elif action == "fail":
+                    trace.append(("fail", active, ts))
+                    active = None
+                elif action == "miss":
+                    trace.append(("miss", rng.choice(sorted(seen)), ts))
+                now = ts + rng.choice((0, 3, 10))
+                self.assertEqual(nc(trace, now, 5), _ref_next_check(trace, now, 5))
+            self.assertEqual(nc(trace + [("miss", _sha(999999), ts + 1)], ts + 2, 5),
+                             (None, None, True))
+            if active is None and len(backlog) >= 2:
+                self.assertEqual(nc(trace + [("start", backlog[0][0], ts + 1)], ts + 2, 5),
+                                 (None, None, True))
 
 
 if __name__ == "__main__":
