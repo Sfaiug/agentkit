@@ -1288,8 +1288,8 @@ def _queue_asked(session, event):
         [q["id"] for q in kept] + notice_question_ids(notice))
 
 
-def _queue_card_open(session, card):
-    """Whether `card` holds a confirmed queue event with an id still in `unasked`."""
+def _queue_card_open(session, card, *, notice=None):
+    """Whether `card` holds a confirmed queue event with an id still in `unasked` or `notice`."""
     if card.get("word") != "needs you" or not isinstance(card.get("episode"), str) or not card["episode"]:
         return False
     event = _read_event(_card_key(card["episode"]))
@@ -1297,7 +1297,8 @@ def _queue_card_open(session, card):
     return bool(isinstance(ids, list) and event.get("kind") == "needs"
                 and event.get("status") in ("pending", "blocked", "delivered")
                 and event.get("question_rule") == QUEUED_RULE
-                and not {q for q in ids if isinstance(q, str) and q}.isdisjoint(_pending_question_ids(session)))
+                and not {q for q in ids if isinstance(q, str) and q}.isdisjoint(
+                    [*_pending_question_ids(session), *notice_question_ids(notice)]))
 
 
 def _carry_card(session, card):
@@ -1562,7 +1563,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
     # A newer notice carries the answer to the one it replaced (`shaped`).
     answered_at = max(card.get("answered_at") or 0, declared.get("earlier_answer_at") or 0,
                       (declared.get("answered_at") or 0) if resolved(declared) else 0)
-    answered_here = answered_at > card["since"] and not _queue_card_open(session, card)
+    answered_here = answered_at > card["since"] and not _queue_card_open(session, card, notice=declared)
     asked = (declared.get("kind") == "needs" and declared.get("watcher") is not True
              and not resolved(declared))
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
