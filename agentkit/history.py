@@ -2149,21 +2149,23 @@ def run_findings(run_id):
 
 
 def checks(since, until):
-    """Check rows of runs ended in the inclusive range, including unfinished checks.
-    No rows before checks were kept (30 Oct 2026), or where the database cannot answer."""
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            connection.row_factory = sqlite3.Row
-            try:
-                return [dict(row) for row in connection.execute(
-                    "SELECT checks.* FROM checks JOIN runs USING (run_id) "
-                    "WHERE runs.finished_at >= ? AND runs.finished_at <= ?",
-                    (since, until))]
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
+    """The board's columns of each check of a run ended in the inclusive range, unfinished checks
+    included, in the order they were kept, each as it is read; none before checks were kept
+    (30 Oct 2026).  The lock and connection last until the last row, or a failure, which reaches
+    the caller once both are let go, so a caller sums the rows it has only once none failed."""
+    with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN")     # one snapshot for the rowids and the rows they name
+        by_run, _, _ = _check_tables(connection)
+        # Only rowids are sorted, and each row is read alone by its rowid: SQLite looks that up
+        # whatever its statistics say, where in a join they can make it a scan of older checks.
+        for (rowid,) in connection.execute(
+                f"SELECT checks.rowid FROM runs CROSS JOIN {by_run} USING (run_id) "
+                "WHERE runs.finished_at >= ? AND runs.finished_at <= ? ORDER BY checks.rowid",
+                (since, until)):
+            yield dict(connection.execute(
+                "SELECT run_id, round, kind, tree, command, started_at, finished_at FROM checks "
+                "WHERE rowid = ?", (rowid,)).fetchone())
 
 
 def recent_peak_rss_mb():
