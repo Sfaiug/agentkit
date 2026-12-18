@@ -1,9 +1,11 @@
 """A fix's real regression passes on HEAD, fails on base, and leaves HEAD clean."""
 
 from contextlib import ExitStack
+import hashlib
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import config, prompts, roundloop, run, turns, worker
+from agentkit import care_probe, config, prompts, roundloop, run, turns, worker
 from agentkit import record
 
 
@@ -224,6 +226,88 @@ class RegressionFailsBefore(unittest.TestCase):
                 run.verify_work(lp)
         self.assert_restored(self.base)
         self.assertFalse(record.read_state(self.directory).get("regression_checked"))
+
+    def captured(self, data, commands=None):
+        self.script.write_bytes(data)
+        return care_probe.capture(self.directory, self.loop().every if commands is None else commands)
+
+    def test_a_captured_check_runs_the_bytes_it_read_whatever_replaces_its_folder(self):
+        source = ("# AK_SHARD=1/2 stays the check's own word\n"
+                  "printf '%s|' \"$0\" 'naïve ✓' \"it's\" 'say \"AK_SHARD\"' '$HOME' > out.txt\n"
+                  "grep -qx new keep.txt\n").encode()
+        command, digest = self.captured(source)
+        self.assertEqual(digest, hashlib.sha256(source).hexdigest())
+        self.assertNotIn("AK_SHARD", command)
+        self.assertNotIn("\n", command)
+        shutil.rmtree(self.script.parent)
+        self.script.parent.mkdir()
+        self.assertNotEqual(self.captured(b"exit 0\n")[1], digest)
+        call = lambda: subprocess.run(["bash", "-c", command], cwd=self.wt).returncode
+        self.assertEqual(call(), 1)
+        self.assertEqual((self.wt / "out.txt").read_text(),
+                         "regression.sh|naïve ✓|it's|say \"AK_SHARD\"|$HOME|")
+        (self.wt / "keep.txt").write_text("new\n")
+        self.assertEqual(call(), 0)
+
+    def test_a_captured_check_bash_cannot_parse_runs_nothing(self):
+        source = b"touch ran\nexit 1\necho +(fixture)\n"
+        self.script.write_bytes(source)
+        self.assertEqual(subprocess.run(["bash", str(self.script)], cwd=self.wt).returncode, 1)
+        (self.wt / "ran").unlink()
+        command, _ = self.captured(source)
+        default, _ = self.captured(b"probe-result() { [[ 1x2 =~ '1.2' ]] || return 7; }\nprobe-result\n")
+        (self.root / "posix").write_text("set -o posix\n")
+        # whatever the environment tells bash at start, the grammar checked and run is its default
+        for env in ({}, {"BASHOPTS": "extglob"}, {"SHELLOPTS": "posix"}, {"POSIXLY_CORRECT": "1"},
+                    {"BASH_COMPAT": "3.1"}, {"BASH_ENV": str(self.root / "posix")}):
+            call = lambda cmd: subprocess.run(["bash", "-c", cmd], cwd=self.wt, capture_output=True,
+                                              env={**os.environ, **env}).returncode
+            self.assertEqual((call(command), (self.wt / "ran").exists(), call(default)),
+                             (125, False, 7), env)
+
+    def test_only_a_bounded_regular_check_from_the_run_down_is_captured(self):
+        every = self.loop().every
+        largest = ("exit 7 #" + "é" * ((care_probe.LIMIT - 8) // 2)).encode()
+        self.assertEqual(len(largest), care_probe.LIMIT)
+        command, _ = self.captured(largest, every)
+        self.assertEqual(subprocess.run(["bash", "-c", command]).returncode, 7)
+        for data in (largest + b"\n", b"", b"exit 0\0\n", b"exit 0 # \xff\n"):
+            self.assertIsNone(self.captured(data, every), data[-9:])
+        legacy = f"bash {shlex.quote(str(self.directory / 'regression.sh'))}"
+        for commands in ([], every * 2, [every[0] + " x"], [legacy], [f"cd / && {every[0]}"]):
+            self.assertIsNone(self.captured(b"exit 0\n", commands), commands)
+        self.assertIsNotNone(self.captured(b"exit 0\n", every))
+
+        def refused(run_dir=self.directory):
+            command = f"bash {shlex.quote(str(run_dir / turns.REGRESSION))}"
+            self.assertIsNone(care_probe.capture(run_dir, [command]))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        refused(Path(self.directory.name))
+        (self.root / "linked run").symlink_to(self.directory)
+        for spelling in ("", "/", "/."):
+            refused(f"{self.root / 'linked run'}{spelling}")
+        refused(f"{self.directory}\0")
+        refused(f"{self.directory}\ud800")
+        elsewhere = self.root / "elsewhere"
+        shutil.copytree(self.script.parent, elsewhere)
+        self.script.unlink()
+        refused()
+        self.script.symlink_to(elsewhere / self.script.name)
+        refused()
+        self.script.unlink()
+        os.mkfifo(self.script)
+        refused()       # no writer: refused, never waited on
+        writer = os.open(self.script, os.O_RDWR)        # Linux opens a pipe both ways at once
+        self.addCleanup(os.close, writer)
+        os.write(writer, b"exit 0\n")
+        refused()
+        self.script.unlink()
+        self.script.mkdir()
+        refused()
+        shutil.rmtree(self.script.parent)
+        self.script.parent.symlink_to(elsewhere)
+        refused()
 
 
 if __name__ == "__main__":
