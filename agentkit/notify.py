@@ -257,6 +257,14 @@ def webhook_url(url, message_id=None):
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
+def _check_url(url):
+    """Reject a missing host or malformed port before loading the HTTP client."""
+    parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError("webhook has no host")
+    parts.port   # reject malformed port numbers before treating them as an outage
+
+
 def post(payload, files, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
     result = receipt if receipt is not None else {}
@@ -269,17 +277,18 @@ def post(payload, files, message, receipt=None):
         result.update(status="blocked", error="webhook is not an http(s) URL")
         print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
         return 1
+    try:
+        _check_url(url)
+        target = webhook_url(url) if receipt is not None else url
+    except ValueError as exc:
+        result.update(status="blocked", error=type(exc).__name__)
+        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
     # Load the HTTP client only when a post goes out; short-lived commands pay none.
     from http.client import HTTPException
     import urllib.request
     body, ctype = json.dumps(payload).encode(), "application/json"
-    target = url
     try:
-        parts = urlsplit(url)
-        if not parts.hostname:
-            raise ValueError("webhook has no host")
-        parts.port   # reject malformed port numbers before treating them as an outage
-        target = webhook_url(url) if receipt is not None else url
         req = urllib.request.Request(target, data=body,
                                      headers={"Content-Type": ctype, "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -1969,6 +1978,11 @@ def check():
         # exit 2 means "nothing configured"; a webhook that is configured but unusable is a
         # failed check like any other, and the caller has to tell those two apart
         print("notify: fail (the configured webhook is not an http(s) URL)", file=sys.stderr)
+        return 1
+    try:
+        _check_url(url)
+    except ValueError as exc:
+        print(f"notify: fail (no response: {_scrub(exc, url)})", file=sys.stderr)
         return 1
     import urllib.request
     try:

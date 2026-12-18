@@ -598,9 +598,16 @@ class Rule(unittest.TestCase):
         self.addCleanup(srv.close)
         return f"http://127.0.0.1:{port}/hook"
 
-    def _fresh_python(self, code, env):
-        proc = subprocess.run([sys.executable, "-S", "-c", code], cwd=REPO, env=env,
-                              capture_output=True, text=True, timeout=30)
+    def _fresh_python(self, code):
+        # Drop proxy and Python env vars and pass -E -S so host proxies or PYTHONOPTIMIZE
+        # cannot divert loopback fakes or strip checks in the child.
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        env.update(HOME=str(self.root), AK_NOTIFY_SINK="", AGENTKIT_DISCORD_WEBHOOK="",
+                   no_proxy="*", NO_PROXY="*")
+        prelude = (f"import sys\nsys.path.insert(0, {str(REPO)!r})\n"
+                   "def must(ok, msg=''):\n    if not ok:\n        raise RuntimeError(msg)\n")
+        proc = subprocess.run([sys.executable, "-E", "-S", "-c", prelude + code],
+                              cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc
 
@@ -616,79 +623,77 @@ class Rule(unittest.TestCase):
             b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}',
             b'HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
         ])
-        env = {**os.environ, "HOME": str(self.root), "PYTHONPATH": str(REPO),
-               "AK_NOTIFY_SINK": "", "AGENTKIT_DISCORD_WEBHOOK": ""}
         # 1. Loading commands plus disabled/invalid-URL notify paths never loads the HTTP client,
         #    and the first real post + errors/timeouts work in that same fresh interpreter.
         self._fresh_python(f"""
-import os, sys, urllib.error
+import os, urllib.error
 from agentkit import browser, config, notify, orch, run, usage, watch
 HEAVY = ("urllib.request", "http.client", "ssl")
-assert not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules]
+must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AK_NOTIFY_SINK"] = "off"
 receipt = {{}}
-assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 0 and receipt["status"] == "disabled"
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 0 and receipt["status"] == "disabled")
 os.environ["AK_NOTIFY_SINK"] = ""
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "ftp://acme.invalid/hook"
 receipt = {{}}
-assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 1 and receipt["status"] == "blocked"
-assert notify.check() == 1
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1 and receipt["status"] == "blocked")
+must(notify.check() == 1)
+for bad in ("http:///hook", "http://127.0.0.1:bad/hook", "http://[::1/hook"):
+    os.environ["AGENTKIT_DISCORD_WEBHOOK"] = bad
+    receipt = {{}}
+    must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
+         and receipt == {{"status": "blocked", "error": "ValueError"}}, (bad, receipt))
+    must(notify.check() == 1, bad)
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = ""
 try:
     notify.check()
-    raise AssertionError("expected config.Error")
+    raise RuntimeError("expected config.Error")
 except config.Error:
     pass
-assert not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules]
+must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {post_url!r}
 receipt = {{}}
-assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 0
-assert receipt["status"] == "delivered" and receipt["message_id"] == "1234"
-assert "urllib.request" in sys.modules
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 0)
+must(receipt["status"] == "delivered" and receipt["message_id"] == "1234")
+must("urllib.request" in sys.modules)
 receipt = {{}}
-assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
-assert receipt["status"] == "pending" and receipt["error"] == "HTTP 429"
-assert receipt["retry_after"] == 120
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+must(receipt["status"] == "pending" and receipt["error"] == "HTTP 429")
+must(receipt["retry_after"] == 120)
 receipt = {{}}
-assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
-assert receipt["status"] == "pending" and receipt["error"] == "BadStatusLine"
-os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "http://127.0.0.1:bad/hook"
-receipt = {{}}
-assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
-assert receipt["status"] == "blocked" and receipt["error"] == "ValueError"
+must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+must(receipt["status"] == "pending" and receipt["error"] == "BadStatusLine")
 from unittest.mock import patch
-os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {post_url!r}
 for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
     with patch("urllib.request.urlopen", side_effect=exc):
         receipt = {{}}
-        assert notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
-        assert receipt["status"] == "pending"
-""", env)
+        must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+        must(receipt["status"] == "pending")
+""")
         # 2. A fresh interpreter's first HTTP call can be notify.check(), including errors/timeouts.
         self._fresh_python(f"""
-import os, sys, urllib.error
+import os, urllib.error
 from agentkit import notify
 HEAVY = ("urllib.request", "http.client", "ssl")
-assert not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules]
+must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {check_url!r}
-assert notify.check() == 0
-assert notify.check() == 1
+must(notify.check() == 0)
+must(notify.check() == 1)
 from unittest.mock import patch
 for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
     with patch("urllib.request.urlopen", side_effect=exc):
-        assert notify.check() == 1
-""", env)
+        must(notify.check() == 1)
+""")
         # 3. retry_after() works standalone in a fresh interpreter before any HTTP call.
         self._fresh_python("""
-import sys
 from agentkit import notify
-assert "http.client" not in sys.modules and "email" not in sys.modules
+must("http.client" not in sys.modules and "email" not in sys.modules)
 class Fake429:
     headers = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
     def read(self):
         raise OSError("closed")
-assert notify.retry_after(Fake429()) == notify.RETRY_BACKOFF[0]
-""", env)
+must(notify.retry_after(Fake429()) == notify.RETRY_BACKOFF[0])
+""")
 
 
 if __name__ == "__main__":
