@@ -1457,15 +1457,13 @@ def _shared_cpu_free(readings, effective, landing_since):
         return None
     other = v["building_cpu_used"] + v["building_cpu_waited"] + v["seats_cpu_used"]
     cap = 0.90 * effective
-    def above(a, b, scale=0.0):
-        return a > b and not math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-12 * scale)
     if (queued_at := _first_waiting_queued_at(now)) is not None:
         check_age, run_age = now - landing_since, now - queued_at
         share = check_age / (check_age + run_age) if check_age + run_age > 0 else 0.5
         check_base = min(0.70, max(0.20, 0.90 * share)) * effective
-    elif (above(v["kept_cpu"], 0.0, v["building_cpu_used"])
-          and above(v["building_cpu_waited"], v["building_cpu_used"])
-          and above(v["kept_cpu"] + other, cap, cpus)):
+    elif (v["kept_cpu"] > 0 and v["building_cpu_waited"] > v["building_cpu_used"]
+          and (demand := v["kept_cpu"] + other) > cap
+          and not math.isclose(demand, cap, rel_tol=1e-12, abs_tol=1e-12 * cpus)):
         check_base = 0.70 * effective
     else:
         return None
