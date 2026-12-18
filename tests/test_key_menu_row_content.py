@@ -22,7 +22,7 @@ from fixtures.akterm import Terminal
 SIZE = (100, 30)
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
 CREW = "     build and review: Fable 5.1 xhigh"     # under a row, at its name
-BAR = re.compile(r" (?P<full>━*)(?P<half>╸?)(?P<rest>─*) (?P<done>\d+) of (?P<total>\d+)$")
+BAR = re.compile(r" (?P<cells>[━╸─]+) (?P<done>\d+) of (?P<total>\d+)$")
 
 
 def checked(mark, what, done=None):
@@ -55,13 +55,15 @@ def row(screen, name):
 def grown(line):
     """Whether a row's bar, if it has one, has reached its share, right to half a cell (`╸`
     where the share ends inside one).  The line eases out to it (agentkit/motion.py), so a frame
-    read early, as a fast host reads it, shows less."""
+    read early, as a fast host reads it, shows less; and one read part way through a draw
+    (tests/fixtures/akterm.py) shows its rows' bar under the clock's frame only begun over it."""
     bar = BAR.search(line)
     if not bar:
         return True
-    cells = len(bar["full"]) + len(bar["half"]) + len(bar["rest"])
-    halves = 2 * len(bar["full"]) + len(bar["half"])
-    return abs(halves - 2 * cells * int(bar["done"]) / int(bar["total"])) <= 1
+    cells = bar["cells"]
+    halves = 2 * cells.count("━") + cells.count("╸")
+    return bool(re.fullmatch("━*╸?─*", cells)) and abs(
+        halves - 2 * len(cells) * int(bar["done"]) / int(bar["total"])) <= 1
 
 
 def shows(*rows):
@@ -99,9 +101,9 @@ class SeatsTmuxLost(unittest.TestCase):
         self.assertTrue(ghost_b[0].startswith("› 2  ghost-b"), screen)
         self.assertEqual(ghost_b[1], CREW)
         menu.keys("k")
-        screen = menu.wait(lambda screen: "› 1  ghost-a" in screen and CREW in screen)
-        self.assertEqual(row(screen, "ghost-a"), ("› 1  ghost-a  Fable 5.1 xhigh  ○ idle", CREW))
-        self.assertEqual(screen.count(CREW), 1)
+        # tmux may be read part way through a draw: ghost-b's line still under it as ghost-a opens
+        menu.wait(lambda screen: "› 1  ghost-a" in screen and screen.count(CREW) == 1 and row(
+            screen, "ghost-a") == ("› 1  ghost-a  Fable 5.1 xhigh  ○ idle", CREW))
         menu.keys("Escape")
         self.assertEqual(menu.exit_code(), 0)
 
