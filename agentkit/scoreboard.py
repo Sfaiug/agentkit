@@ -203,18 +203,30 @@ def compute(now=None):
             return None
         return {part: median(split[part] for split in splits) for part in ("model", "ak", "waiting", "seat")}
 
-    def checked(changes):
-        """Suite runs and summed check hours per merged change; no rows means not recorded."""
-        run_ids = {row["run_id"] for runs in changes for row in runs}
-        pieces = [row for row in check_rows if row["run_id"] in run_ids]
-        if not pieces:
-            return None
-        suites = {(row["run_id"], row["round"],
-                   "done-when" if row["kind"] == "chosen" else row["kind"], row["tree"])
-                  for row in pieces if row["command"].startswith("AK_SHARD=")}
-        seconds = sum(row["finished_at"] - row["started_at"] for row in pieces
-                      if row["finished_at"] is not None and row["started_at"] is not None)
-        return {"suites": len(suites) / len(changes), "hours": seconds / 3600 / len(changes)}
+    def checked(weeks):
+        """Each week's suite runs and summed check hours per merged change, both folded from one
+        read of the checks as its rows come; no rows means not recorded, and a read failing part
+        way leaves both weeks not recorded."""
+        cells = [{"runs": {row["run_id"] for runs in changes for row in runs}, "changes": len(changes),
+                  "seen": False, "suites": set(), "seconds": []} for changes in weeks]
+        try:
+            # unnamed, so a failure here drops the read, closing it, before anything reads again
+            for row in history.checks(now - 2 * week, now):
+                for cell in cells:
+                    if row["run_id"] in cell["runs"]:
+                        cell["seen"] = True
+                        if row["command"].startswith("AK_SHARD="):
+                            cell["suites"].add((row["run_id"], row["round"],
+                                                "done-when" if row["kind"] == "chosen" else row["kind"],
+                                                row["tree"]))
+                        if row["finished_at"] is not None and row["started_at"] is not None:
+                            cell["seconds"].append(row["finished_at"] - row["started_at"])
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            return [None, None]
+        # summed whole, in read order: `sum` adds floats its own way, not as a running total does
+        return [{"suites": len(cell["suites"]) / cell["changes"],
+                 "hours": sum(cell["seconds"]) / 3600 / cell["changes"]} if cell["seen"] else None
+                for cell in cells]
 
     def settled(row):
         """Whether the run's record still ends where its row does, or is gone."""
@@ -318,7 +330,6 @@ def compute(now=None):
         own_names.add((config.REPO / os.fsdecode(common).strip()).resolve().parent.name)
     rows = [row for row in history.ended_runs(now - 2 * week, now)
             if row["final_state"] in ("pass", *record.FAILED, "exhausted", "not_needed")]
-    check_rows = history.checks(now - 2 * week, now)
     finding_rows = history.findings(now - 2 * week, now)
     conflict_rows = history.conflict_rows(now - 2 * week, now)
 
@@ -328,7 +339,7 @@ def compute(now=None):
     live_lines = history.rewrites(now - 2 * week, now)
     seats, not_counted = seat_tokens.read(now - 2 * week, now)
     board, waits, merged_changes, broken = {"products": [], "ak": [], "tokens": []}, [], [], []
-    built, parks, sunk, owner, intent, intent_live, check_costs = [], [], [], [], [], [], []
+    built, parks, sunk, owner, intent, intent_live, grouped_weeks = [], [], [], [], [], [], []
     review_pairs, finding_counts, rewritten = [], [], []
     conflicts = []
     for end in (now, now - week):
@@ -355,7 +366,7 @@ def compute(now=None):
                      if run_time else None)
         grouped = changes(ended)
         merged_changes.append(per_change(grouped))
-        check_costs.append(checked(grouped))
+        grouped_weeks.append(grouped)
         broken.append(breaks(ended))
         # a plan line counts once in each week its run went live, so a recent week's count can
         # grow; it is its seat's by the name each run's leads to now, as `ak plan check` reaches
@@ -478,7 +489,7 @@ def compute(now=None):
     board["built"] = built
     board["waits"] = waits
     board["merged"] = merged_changes
-    board["checks"] = check_costs
+    board["checks"] = checked(grouped_weeks)
     board["parks"] = parks
     board["conflicts"] = conflicts
     board["sunk"] = sunk

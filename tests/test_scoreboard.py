@@ -71,6 +71,27 @@ class Scoreboard(unittest.TestCase):
         directory.mkdir(parents=True)
         (directory / "run.json").write_text(json.dumps(state))
 
+    def check(self, run_id, kind="rules", *, round=1, seconds=3600, command="AK_SHARD=0/2 suite"):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("INSERT INTO checks (run_id, round, kind, tree, command, started_at, finished_at) "
+                       "VALUES (?, ?, ?, 'cedar', ?, ?, ?)", (run_id, round, kind, command, NOW - WEEK,
+                                                             None if seconds is None else NOW - WEEK + seconds))
+
+    def merged_in_both_weeks(self):
+        """A change merged in each week after a failed attempt, its checks counted in both; another
+        merged this week."""
+        self.ended("retry", ago=WEEK + 2, state="fail", merged=False)
+        self.ended("before", ago=WEEK + 1)
+        self.ended("after")
+        self.ended("solo")
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE runs SET change='acme/widgets#7' WHERE run_id != 'solo'")
+        self.check("retry", seconds=1800)
+        self.check("before", "chosen")
+        self.check("before", "done-when", command="AK_SHARD=1/2 suite")    # the same suite
+        self.check("after", round=2, seconds=None)
+        self.check("solo", command="verify-api", seconds=1800)
+
     def status(self, *args):
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(status.cmd_status(list(args)), 0)
@@ -223,6 +244,67 @@ class Scoreboard(unittest.TestCase):
         self.assertEqual(scoreboard.compute(NOW)["checks"], [None, None])
         self.assertEqual(scoreboard.compute(NOW)["rewritten"], [None, None])
         self.assertEqual(history.path().read_bytes(), before)
+
+    def test_checks_count_every_attempt_of_a_change_in_each_week_it_merged(self):
+        self.merged_in_both_weeks()
+        self.assertEqual(scoreboard.compute(NOW)["checks"],
+                         [{"suites": 1.5, "hours": 1.5}, {"suites": 3, "hours": 2.5}])
+
+    def test_a_check_failing_to_read_late_leaves_both_weeks_unrecorded_until_it_reads(self):
+        self.merged_in_both_weeks()
+        with closing(sqlite3.connect(history.path())) as db, db:
+            # read after both weeks counted rows: SQLite cannot decode its command
+            db.execute("INSERT INTO checks (run_id, command) VALUES ('solo', CAST(x'ff' AS TEXT))")
+        opened, connect = [], history._connect
+
+        def closed():
+            for db in opened:
+                self.assertRaises(sqlite3.ProgrammingError, db.execute, "SELECT 1")
+
+        def connected(**kw):
+            closed()
+            opened.append(connect(**kw))
+            return opened[-1]
+        with patch.object(history, "_connect", connected):
+            self.assertEqual(scoreboard.compute(NOW)["checks"], [None, None])
+            self.assertFalse(history._LOCK.locked())
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute("DELETE FROM checks WHERE rowid = (SELECT max(rowid) FROM checks)")
+            self.assertEqual(scoreboard.compute(NOW)["checks"],
+                             [{"suites": 1.5, "hours": 1.5}, {"suites": 3, "hours": 2.5}])
+        closed()
+
+    def test_older_checks_add_no_work_to_reading_the_window(self):
+        self.ended("warm")
+        self.ended("warmer")
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executemany("INSERT INTO runs (run_id, repo, finished_at) VALUES (?, 'acme', ?)",
+                           ((f"cold-{n}", NOW - 3 * WEEK) for n in range(100)))
+        for _ in range(40):
+            self.check("warm")
+        with closing(sqlite3.connect(history.path())) as db:
+            # statistics of a smaller history, as a planner may keep them: they favor an automatic
+            # index, or a scan, over older checks
+            db.execute("ANALYZE")
+        for run_id, round in (("cold-0", 1), ("warmer", 1), ("cold-0", 2), ("warm", 2), ("warmer", 2)):
+            self.check(run_id, round=round)
+        steps, connect = [], history._connect
+
+        def counted(**kw):
+            db = connect(**kw)
+            db.set_progress_handler(lambda: steps.append(1), 1)     # each SQLite step
+            return db
+
+        def read():
+            steps.clear()
+            with patch.object(history, "_connect", counted):
+                rows = [(row["run_id"], row["round"]) for row in history.checks(NOW - 2 * WEEK, NOW)]
+            return rows, len(steps)
+        window = read()
+        self.assertEqual(window[0], [("warm", 1)] * 40 + [("warmer", 1), ("warm", 2), ("warmer", 2)])
+        for _ in range(100):
+            self.check("cold-0")
+        self.assertEqual(read(), window)
 
     def test_review_pairs_count_merged_changes_with_known_pairs_and_landing_results(self):
         cases = (("self-red", "self", 2), ("self-green", "self", 0),
