@@ -27,9 +27,9 @@ OLD_FIX_THE_COMMAND = (
     'run `ak hand-in blocked "<question>"`.')
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
-# Only a line of backticks, indented as in a list item or not, closes the block: a command or
-# comment may hold ```.
-FENCE = re.compile(r"```(?:bash|sh)?\n(.*?)^[ \t]*`{3,}[ \t]*$", re.S | re.M)
+# As in Markdown, only a line of backticks closes the block, indented at most 3 spaces past
+# its opening line (`_checks` fills in the limit): a command or comment may hold ```.
+FENCE = r"```(?:bash|sh)?\n(.*?)^ {0,%d}`{3,}[ \t]*$"
 ONCE_MARKER = re.compile(r"#\s*once\s*$")
 # bash's own warning for a heredoc it never closes, from 3.2 (`bash: warning: …`) to 5.2
 # (`bash: line 1: warning: …`)
@@ -144,7 +144,8 @@ def _checks(body):
         return None
     for offset, line, quoted, opens in _lines(body[start:end]):
         own = not quoted and opens[:1] in ("", "`")
-        block = FENCE.search(body, start + offset, end) if own else None
+        fence = re.compile(FENCE % (len(line) - len(line.lstrip(" ")) + 3), re.S | re.M)
+        block = fence.search(body, start + offset, end) if own else None
         if block and block.start() < start + offset + len(line):
             return block
     return False

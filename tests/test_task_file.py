@@ -83,6 +83,9 @@ class TaskFile(unittest.TestCase):
             with self.subTest(body):
                 self.assertEqual(task.done_when(body, Path("task.md")), ["test -s out"])
                 self.assertEqual(task.task_words(body), words)
+        # indented 4 past the opening line, a backtick line is the block's text, as rendered
+        self.assertEqual(task.done_when(real.replace("test", "    ```\ntest"), Path("task.md")),
+                         ["```", "test -s out"])
         for body, error in ((f"## Goal\n{example}\n", "no `## Done when` section"),
                             (f"## Done when\n{example}\n", "no ```bash"),
                             ("## Done when\n##\n```bash\ntrue\n```\n", "no ```bash"),
