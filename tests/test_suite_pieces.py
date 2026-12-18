@@ -272,7 +272,7 @@ class SuitePieces(unittest.TestCase):
                     readings = host.host_readings(cgroup_file=membership, cgroup_root=root,
                                                   slice_dir=part)
                 self.assertEqual(gate.derived_heavy_limit(readings, running=0, unit=True), count)
-                # Ordinary admission still reads the slice; a run cap bounds its pieces only.
+                # A count for no check still reads the slice; a run cap bounds a check's turns.
                 self.assertEqual(gate.derived_heavy_limit(readings, running=0),
                                  int((parent_high - parent_used) / gate.HEAVY_MEM_MB))
                 without_slice = {key: value for key, value in readings.items()

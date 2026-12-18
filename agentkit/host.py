@@ -424,6 +424,33 @@ def _unit_memory_limits(cgroup_file=None, cgroup_root=None, *, all_limits=False,
     return limits
 
 
+def _memory_groups(cgroup_file=None, cgroup_root=None):
+    """Each memory.high and memory.max around this process, as (group, free, ceiling) in MB, or
+    None where its cgroup is unread.
+
+    Free is None where the group's use is unread, never the whole ceiling, which still bounds
+    what checks reserve under it; file cache counts as used where memory.stat cannot say how
+    much of it reclaim frees, as under a cap (`_unit_memory_limits`).
+    """
+    relative = process_cgroup(cgroup_file=cgroup_file)
+    if not relative:
+        return None
+    root, start = cgroup_path(cgroup_root=cgroup_root), cgroup_path(relative, cgroup_root)
+    groups = []
+    for group in (start, *start.parents):
+        if not group.is_relative_to(root):
+            break
+        ceilings = [ceiling for name in ("memory.high", "memory.max")
+                    if (ceiling := _read_number(group / name, bytes_to_mb=True)) is not None]
+        if not ceilings:
+            continue    # its use bounds nothing, so it is not read
+        raw, cache = charged_mb(group), _reclaimable_mb(group / "memory.stat") or 0.0
+        used = None if raw is None else max(0.0, raw - cache)
+        groups += [(str(group), None if used is None else ceiling - used, ceiling)
+                   for ceiling in ceilings]
+    return groups
+
+
 def _pressure_avg(text):
     """The larger `some` percentage of avg10 and avg60 in a pressure body, or None when it
     says none: two calm ten-second readings must not hide a minute of stalls."""
@@ -1098,7 +1125,7 @@ def _wsl_host_drive():
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
                   cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
-                  check_cpu_limit=False):
+                  check=False):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -1108,7 +1135,9 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup;
     `all_limits` includes hard memory caps and enclosing groups;
     `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling;
-    `check_cpu_limit` includes this process's affinity and own unified cgroup CPU ceiling.
+    `check` includes this process's affinity and own unified cgroup CPU ceiling, and each
+    memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
+    would charge a check what runs outside them and read the same use twice.
     """
     if source is not None:
         readings = source() if callable(source) else source
@@ -1135,8 +1164,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = cpu_dir()
     if cpu_dir is None:
         cpu_dir = slice_dir
-    limits = _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
-    caps = _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
+    limits = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
+    caps = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
     readings = {"free_mb": meminfo.get("MemAvailable"), "mem_total_mb": meminfo.get("MemTotal"),
                 "load": load, "cpus": cpu_count(), "unit_limits": limits,
                 "unit_memory_max_headroom_mb": min((cap - used for used, cap, *_ in caps),
@@ -1183,9 +1212,11 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         if shared_used is not None and whole in rates:
             outside = max(0.0, rates[whole] - shared_used)
     try:
-        mem = _slice_memory(slice_dir)
+        # After CPU sampling, as the slice's: use that rose while it ran leaves no room.
+        groups = _memory_groups(cgroup_file, cgroup_root) if check else None
+        mem = None if groups is not None else _slice_memory(slice_dir)
     except Exception:
-        mem = None
+        groups = mem = None
     readings["runs_memory_swap_mb"] = _swap_mb(cpu_dir) if cpu_dir not in (None, slice_dir) else None
     readings["slice_cpu_quota"] = cpu_quota
     readings["slice_cpu_used"] = cpu_used
@@ -1207,8 +1238,9 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         readings["cpu_pressure"] = _cpu_pressure(paths, pressure_window)
     if caller_cpu_limit:
         readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
-    if check_cpu_limit:
+    if check:
         readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
+        readings["memory_groups"] = groups
     return readings
 
 
