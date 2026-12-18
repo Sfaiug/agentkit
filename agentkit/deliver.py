@@ -1364,7 +1364,10 @@ def remote_key(url):
 
 def merge_lock_path(url, upstream):
     """The delivery lock for one repository and target, however a clone spells it."""
-    digest = hashlib.sha256(f"{remote_key(url)}\n{upstream}".encode()).hexdigest()
+    # A local checkout fallback may carry surrogate-escaped path bytes under the C locale;
+    # hashing its raw bytes shares one lock with its UTF-8 spelling.
+    raw = f"{remote_key(url)}\n{upstream}".encode("utf-8", "surrogateescape")
+    digest = hashlib.sha256(raw).hexdigest()
     return config.RUNS / f".merge-{digest}.lock"
 
 
