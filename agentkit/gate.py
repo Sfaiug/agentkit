@@ -1448,7 +1448,8 @@ def _shared_cpu_free(readings, effective, landing_since):
     admission."""
     nonneg = ("kept_cpu", "slice_cpu_used", "building_cpu_used", "seats_cpu_used", "outside_cpu_used")
     v = {k: readings.get(k) for k in (*nonneg, "building_cpu_waited", "slice_cpu_quota")}
-    pos = (landing_since, effective, host._reading(readings, "cpus", "nproc"), v["building_cpu_waited"],
+    cpus = host._reading(readings, "cpus", "nproc")
+    pos = (landing_since, effective, cpus, v["building_cpu_waited"],
            *((v["slice_cpu_quota"],) if v["slice_cpu_quota"] is not None else ()))
     if (not (all(run_record.finite_number(x) and x > 0 for x in pos)
              and all(run_record.finite_number(v[k]) and v[k] >= 0 for k in nonneg))
@@ -1456,12 +1457,15 @@ def _shared_cpu_free(readings, effective, landing_since):
         return None
     other = v["building_cpu_used"] + v["building_cpu_waited"] + v["seats_cpu_used"]
     cap = 0.90 * effective
+    def above(a, b, scale=0.0):
+        return a > b and not math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-12 * scale)
     if (queued_at := _first_waiting_queued_at(now)) is not None:
         check_age, run_age = now - landing_since, now - queued_at
         share = check_age / (check_age + run_age) if check_age + run_age > 0 else 0.5
         check_base = min(0.70, max(0.20, 0.90 * share)) * effective
-    elif (v["kept_cpu"] > 0 and v["building_cpu_waited"] > v["building_cpu_used"]
-          and (demand := v["kept_cpu"] + other) > cap and not math.isclose(demand, cap, rel_tol=1e-12)):
+    elif (above(v["kept_cpu"], 0.0, v["building_cpu_used"])
+          and above(v["building_cpu_waited"], v["building_cpu_used"])
+          and above(v["kept_cpu"] + other, cap, cpus)):
         check_base = 0.70 * effective
     else:
         return None
