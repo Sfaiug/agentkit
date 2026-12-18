@@ -76,9 +76,9 @@ EVERYTHING_SPENT = {**{name: {"meters": [{"name": "weekly_all", "used": 100,
                                           "resets_at": time.time() + 86400}]}
                        for name in ("anthropic", "meta", "xai", "google", "mimo")},
                     "openai": {"meters": [{"name": "weekly_all", "used": 100}]}}
-# under the new row on SPENT: who builds and reviews, then that its orchestrator is used up
-CREW, WARNING = ("build and review: 6 Astra xhigh",
-                 "Opus 5.5 is used up; this session starts on it anyway")
+# under the new row on SPENT: who builds and reviews, as its roles alone (`under`), then that
+# its orchestrator is used up
+CREW, WARNING = "build and review:", "Opus 5.5 is used up; this session starts on it anyway"
 
 
 class Screen:
@@ -224,9 +224,11 @@ def highlighted(lines):
 
 
 def under(lines):
-    """What the highlighted row has open under it: each line down to the keys."""
+    """What the highlighted row has open under it: each line down to the keys, its crew line as
+    the roles alone (`CREW`): which models hold them is the marks' tests' to say."""
     at = lines.index(highlighted(lines))
-    return [line.strip() for line in lines[at + 1:-1] if line.strip()]
+    return [CREW if line.strip().startswith(CREW) else line.strip()
+            for line in lines[at + 1:-1] if line.strip()]
 
 
 def models(lines):
@@ -360,7 +362,7 @@ class NewSessionScreen(unittest.TestCase):
             self.assertEqual(under(screen.drawn(meter, after=mark)), said)
         screen.start()
         text = screen.saw("would attach new")
-        self.assertIn("would start new: opus, workers astra, reviewers astra", text)
+        self.assertIn("would start new: opus, ", text)
         screen.menu(after=text.index("would attach new"))
         screen.leave()
 
