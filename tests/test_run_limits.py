@@ -26,6 +26,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from fixtures.hand_in import scripted, stateful
+from fixtures.relaunch import relaunched
 from fixtures.landing import fork_turn
 from fixtures.tick import only_passes
 from agentkit import config, deliver, gate, gc, gitcall, host, notify, orch, roundloop, run, status, transitions, turns, usage, watch, worker
@@ -1106,7 +1107,7 @@ class Limits(unittest.TestCase):
         self.assertIn("VERDICT: none", result)
         self.assertIn("## Why this run stopped", result)
         self.assertIn("the remote did not answer", result)
-        self.assertIn(f"ak run {run_dir / 'task.md'}", result)
+        self.assertEqual(relaunched(result), os.fsencode(run_dir / "task.md"))
 
     def test_v5f_a_stop_while_reporting_is_recorded_and_keeps_the_delivery(self):
         self.repo()

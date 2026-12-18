@@ -2117,6 +2117,15 @@ def reap(run_dir, state, memory_probe=None):
     return state
 
 
+def _shell_path(path):
+    """`path` as one Bash word naming its very bytes, in ASCII no locale or line end changes: as
+    it is where each byte is safe to a shell, else `$'...'` with each byte not printable `\\xHH`."""
+    raw = os.fsencode(path)
+    if re.fullmatch(rb"[\w@%+=:,./-]+", raw):
+        return raw.decode()
+    return "$'" + "".join(chr(b) if 32 <= b < 127 and b not in b"'\\" else f"\\x{b:02x}" for b in raw) + "'"
+
+
 def record_result(run_dir, state, log=None, cfg=None):
     """result.md for a run that stopped rather than finished.
 
@@ -2138,7 +2147,7 @@ def record_result(run_dir, state, log=None, cfg=None):
     else:
         suffix = ""
     again = (f"ak run --review-pr {state['review_pr']}" if state.get("review_pr")
-             else f"ak run {run_dir / 'task.md'}")
+             else f"ak run {_shell_path(run_dir / 'task.md')}")
     try:
         with delivery_lock(run_dir):
             save_result(run_dir, "\n".join([
