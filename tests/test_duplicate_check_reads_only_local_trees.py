@@ -1,5 +1,6 @@
 """Duplicate detection reads local paths without fetching missing blobs or trees."""
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -25,8 +26,8 @@ class LocalTreesOnly(unittest.TestCase):
             held = home.root / "held"
             held.mkdir()
             state = {"state": "running", "repo": str(rig.path)}
+            (held / "run.json").write_text(json.dumps(state))
             with patch.object(run.run_record, "run_dirs", return_value=[held]), \
-                    patch.object(run.run_record, "read_state", return_value=state), \
                     patch.object(run.run_record, "process_active", return_value=True):
                 for guard in ("tests/test_guard.py", "./tests/test_guard.py",
                               str(rig.path / "tests/test_guard.py")):
@@ -71,8 +72,8 @@ class LocalTreesOnly(unittest.TestCase):
                         "# Improve upload progress\n\n## Done when\n```bash\n"
                         + "\n".join(commands) + "\n```\n")
                     state = {"state": "running", "repo": str(clone)}
+                    (held / "run.json").write_text(json.dumps(state))
                     with patch.object(run.run_record, "run_dirs", return_value=[]) as dirs, \
-                            patch.object(run.run_record, "read_state", return_value=state), \
                             patch.object(run.run_record, "process_active", return_value=True):
                         for active in ([], [held]):
                             dirs.return_value = active

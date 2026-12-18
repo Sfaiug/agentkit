@@ -3349,8 +3349,8 @@ def already_under_way(task_path, repo, title, cmds, exclude=None):
     unless both titles name it -- or the new task's resolved path is the `task_file`
     recorded at launch.  Each match is a dict with the run's
     id, seat (None for nobody's), started_at, title, shared test files and shared
-    task file.  Read-only: run state comes only from run_dirs(), read_state()
-    and process_active(), and a run's done-when from its own task.md.  A
+    task file.  Read-only: run state comes only from matching(), run_dirs(),
+    read_state() and process_active(), and a run's done-when from its own task.md.  A
     scratch task, or one whose repository cannot be resolved, is never checked.
     """
     def test_files(commands):
@@ -3454,12 +3454,15 @@ def already_under_way(task_path, repo, title, cmds, exclude=None):
         except (config.Error, OSError):
             pass  # an unreadable tip keeps every candidate, as before
     task_path = Path(task_path).expanduser().resolve()
+    excluded = Path(exclude) if exclude is not None else None
+    runs = Path(config.RUNS)
+    # `matching` compares by basename, so only pass an exclusion that is a member of `config.RUNS`.
+    skip = (excluded if excluded is not None and excluded.parent == runs
+            and excluded.name not in ("", ".", "..") else None)
     matches = []
-    for directory in run_record.run_dirs():
-        if exclude is not None and Path(directory) == Path(exclude):
-            continue
-        state = run_record.read_state(directory)
-        if not state or state.get("state") not in run_record.ACTIVE:
+    for directory, state in run_record.matching(
+            lambda state: state.get("state") in run_record.ACTIVE, exclude=skip):
+        if excluded is not None and Path(directory) == excluded:
             continue
         if not run_record.process_active(state):
             continue
