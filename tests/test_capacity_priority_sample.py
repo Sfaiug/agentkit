@@ -20,15 +20,13 @@ ROW = "avg10=0.00 avg60=0.00 avg300=0.00 total={0}\n"
 
 class PrioritySample(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(
-            prefix=".ak-test-priority-", dir=REPO)))
-        self.cg, self.proc, self.membership = (self.root / n for n in ("cg", "proc", "cgroup"))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".ak-test-", dir=REPO)))
+        (self.root / "pressure").mkdir()
+        self.cg, self.membership = self.root / "cg", self.root / "cgroup"
         self.slice = self.cg / "ak.slice"
-        (self.proc / "pressure").mkdir(parents=True)
-        (self.proc / "meminfo").write_text("MemTotal: 67108864 kB\nMemAvailable: 67108864 kB\n")
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.root)}, clear=True))
         for target, name, value in (
-                (host, "PROC", self.proc), (host, "cpu_count", lambda: 20),
+                (host, "PROC", self.root), (host, "cpu_count", lambda: 20),
                 (config, "HOME", self.root), (host.time, "monotonic", lambda: self.clock)):
             self.enterContext(patch.object(target, name, value))
         self.tree()
@@ -37,13 +35,12 @@ class PrioritySample(unittest.TestCase):
         shutil.rmtree(self.cg, ignore_errors=True)
         self.runs = self.slice / runs
         self.check, self.peer, self.run = (self.runs / f"{n}.scope" for n in ("check", "acme", "fix"))
-        self.weigh(self.check, MAX)
-        self.weigh(self.peer, MAX)
-        self.weigh(self.run, 40)
+        for path, weight in ((self.check, MAX), (self.peer, MAX), (self.run, 40)):
+            self.weigh(path, weight)
         self.join(self.check)
         self.stalls = self.run / "cpu.pressure"
         self.rates = {self.cg: 10, self.slice: 8, self.runs: 6, self.run: 2,
-                      self.stalls: 1, self.proc / "pressure/cpu": 0.05}
+                      self.stalls: 1, self.root / "pressure/cpu": 0.05}
 
     def weigh(self, group, weight):
         group.mkdir(parents=True, exist_ok=True)
@@ -86,7 +83,8 @@ class PrioritySample(unittest.TestCase):
             (self.runs / "cpu.max").write_text("700000 100000\n")
             with patch.object(host, "_cpu_weight", wraps=host._cpu_weight) as read:
                 readings = self.sample(pressure_window=window)
-            self.assertEqual(read.call_count, 6)    # one view of all three at each end
+            for scope in (self.check, self.peer, self.run):
+                self.assertEqual([call.args[0] for call in read.call_args_list].count(scope), 2)
             # Runs keep 6 less the builder's 2. Other sessions used 8 less all 6.
             self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (4, 2))
             self.assertEqual(self.older(readings), (4, 2, 2, 1))
@@ -106,12 +104,14 @@ class PrioritySample(unittest.TestCase):
         self.assertEqual(self.facts(), (6, 0))
 
     def test_only_direct_top_weight_callers_and_known_weights(self):
-        for path, weight in ((self.check, "10_000"), (self.peer, "10_000"), (self.run, "4_0"),
-                             (self.run, -1), (self.run, MAX + 1), (self.check, 40)):
+        for path, weight in ((self.check, 40), (self.check, "10_000"), (self.peer, "10_000"),
+                             (self.run, "4_0")):
             self.tree()
             self.weigh(path, weight)
             self.assertEqual(self.facts(), (None, None))
-        self.tree()
+        for weight in ("bad", -1, MAX + 1):
+            self.weigh(self.run, weight)
+            self.assertEqual(self.facts(), (None, None))
         (self.run / "cpu.weight").unlink()
         self.assertEqual(self.facts(), (None, None))
         self.weigh(self.run, MAX)
@@ -121,9 +121,13 @@ class PrioritySample(unittest.TestCase):
             self.assertEqual(self.facts(), (None, None))
 
     def test_membership_weights_and_identity_must_hold(self):
+        def link(path):
+            path.symlink_to(path.rename(self.root / path.name))
+
         for change in (lambda: self.join(self.peer), lambda: self.weigh(self.check, 10),
                        lambda: self.weigh(self.run, 50), lambda: self.weigh(self.runs / "new", MAX),
-                       lambda: shutil.rmtree(self.peer)):
+                       lambda: link(self.run / "cpu.stat"), lambda: link(self.stalls),
+                       lambda: link(self.check / "cpu.weight"), lambda: shutil.rmtree(self.peer)):
             self.tree()
             self.assertEqual(self.facts(during=change), (None, None))
         for path in (self.run, self.check, self.peer, self.runs):
@@ -137,29 +141,26 @@ class PrioritySample(unittest.TestCase):
 
     def test_stable_root_alias_and_retargeted_root(self):
         alias = self.root / "alias"
-        alias.symlink_to(self.cg)
+        def point(tree):
+            alias.unlink(missing_ok=True)
+            alias.symlink_to(tree)
+        point(self.cg)
         parent = alias / self.slice.name
         paths = dict(cgroup_root=alias, slice_dir=parent, cpu_dir=parent / self.runs.name)
         self.assertEqual(self.facts(**paths), (4, 2))
         self.assertEqual(self.facts(cgroup_root=alias), (4, 2))
 
-        def redirect():
-            alias.unlink()
-            alias.symlink_to(shutil.copytree(self.cg, self.root / "foreign"))
-
+        foreign = shutil.copytree(self.cg, self.root / "foreign")
         def elapsed():
             if self.clock:
-                alias.unlink()
-                alias.symlink_to(self.cg)
+                point(self.cg)
             return self.clock
         with patch.object(host.time, "monotonic", elapsed):
-            self.assertEqual(self.facts(during=redirect, **paths), (None, None))
+            self.assertEqual(self.facts(during=lambda: point(foreign), **paths), (None, None))
 
-        def switch():
-            # Even the inodes stay the same when the tree moves with the link.
-            alias.unlink()
-            alias.symlink_to(self.cg.rename(self.root / "other"))
-        self.assertEqual(self.facts(during=switch, **paths), (None, None))
+        # Even the inodes stay the same when the tree moves with the link.
+        self.assertEqual(self.facts(during=lambda: point(self.cg.rename(self.root / "other")),
+                                    **paths), (None, None))
 
     def test_unrelated_slice_even_through_a_shared_link(self):
         other = self.cg / "other.slice"
@@ -170,8 +171,14 @@ class PrioritySample(unittest.TestCase):
         for parent in (other, link / ".."):
             self.assertEqual(self.facts(slice_dir=parent), (None, None))
         # Membership and cpu_dir now follow the very same link.
-        self.runs.symlink_to(self.runs.rename(other / self.runs.name))
+        moved = self.runs.rename(other / self.runs.name)
+        self.runs.symlink_to(moved)
         self.assertEqual(self.facts(), (None, None))
+
+        def restore():
+            self.runs.unlink()
+            moved.rename(self.runs)
+        self.assertEqual(self.facts(during=restore), (None, None))
 
     def test_every_count_must_be_steady(self):
         for path, body in ((self.cg / "cpu.stat", b"usage_usec 0\n"),
@@ -202,8 +209,10 @@ class PrioritySample(unittest.TestCase):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
         self.assertEqual(self.sample(), {**snapshot, "slice_cpu_used": 4})
         self.weigh(self.check, 100)
-        with patch.object(Path, "iterdir", side_effect=AssertionError("listed siblings")):
+        with patch.object(host, "_cpu_weight", wraps=host._cpu_weight) as weight, \
+                patch.object(Path, "iterdir", side_effect=AssertionError("listed siblings")):
             self.assertEqual(host.host_readings(cpu_dir=self.runs, priority=True), snapshot)
+        weight.assert_called_once_with(self.check)
 
 
 if __name__ == "__main__":

@@ -709,16 +709,18 @@ def _cpu_usec(path, stalled="full"):
     return _usec_read(path, stalled)[0]
 
 
-def _group_bytes(file):
-    """Bytes and the identity of the directory actually read. A link can switch back
-    before the next layout walk, leaving two unrelated counts that look steady."""
-    fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
-    try:
-        info = os.fstat(fd)
-        with open(file.name, "rb", opener=functools.partial(os.open, dir_fd=fd)) as stream:
-            return stream.read(), (info.st_dev, info.st_ino)
-    finally:
-        os.close(fd)
+def _group_text(file, verify):
+    """Verify links at the read itself. A link may switch back before the next layout walk."""
+    if verify:
+        fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
+        try:
+            info = os.fstat(fd)
+            text = _read_cgroup_file(fd, file.name)
+            if text is not None and text.isascii():
+                return text, (info.st_dev, info.st_ino)
+        finally:
+            os.close(fd)
+    return file.read_bytes().decode(locale.getpreferredencoding(False)), None
 
 
 def _usec_read(path, stalled="full", identities=None):
@@ -732,14 +734,9 @@ def _usec_read(path, stalled="full", identities=None):
                         rf"avg10={avg} avg60={avg} avg300={avg} total=([0-9]{{1,20}})")
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
-        # Bytes, so a carriage return cannot pass for the end of a row, decoded as text always was.
         file = path if pressure else path / "cpu.stat"
-        if identities is None:
-            data, same = file.read_bytes(), True
-        else:
-            data, identity = _group_bytes(file)
-            same = identities[file.parent] == identity
-        text = data.decode(locale.getpreferredencoding(False))
+        text, identity = _group_text(file, identities is not None)
+        same = identities is None or identities[file.parent] == identity
         rows = [line for line in text.splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
@@ -839,10 +836,9 @@ def _cpu_weight(cgroup, weights=None):
         if weights is None:
             return int((cgroup / "cpu.weight").read_text())
         weights[cgroup] = None
-        data, identity = _group_bytes(cgroup / "cpu.weight")
-        text = data.decode(locale.getpreferredencoding(False))
+        text, identity = _group_text(cgroup / "cpu.weight", True)
         value = int(text)
-        if 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
+        if identity and 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
             weights[cgroup] = value, identity
         return value     # keep int's permissive reading for existing fields
     except (OSError, ValueError):
@@ -894,18 +890,13 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
         return lower, None
     caller = next(iter(weights))     # _yielding checks this one before listing any siblings
     try:
-        root = whole.resolve(strict=True)
-
-        def group(path):
-            # Only the configured root may be an alias. Follow links before interpreting '..'.
-            real = path.resolve(strict=True)
-            if path.absolute() not in (real, whole.absolute() / real.relative_to(root)):
-                raise ValueError
-            return real
-
-        parent, home = group(slice_dir), group(runs)
-        if parent not in home.parents or group(caller).parent != home:
+        # Follow links before interpreting '..'. Only the root may be an alias.
+        root, parent, home, own = (p.resolve(strict=True) for p in (whole, slice_dir, runs, caller))
+        if parent not in home.parents or own.parent != home:
             return lower, None
+        for path, real in ((slice_dir, parent), (runs, home), (caller, own)):
+            if path.absolute() not in (real, whole.absolute() / real.relative_to(root)):
+                return lower, None
         identities = {}
         for path in (whole, slice_dir, runs, *weights):
             info = path.stat(follow_symlinks=path not in weights)
@@ -1274,13 +1265,12 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
-        lower = layout = None
+        lower = layout = identities = None
         if priority:
             lower, layout = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
         if layout is not None:
             identities, scopes = layout[0], lower
         else:
-            identities = None
             scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
