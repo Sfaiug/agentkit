@@ -31,10 +31,10 @@ from agentkit import record as run_record
 
 ACME = "/home/fixture/code/acme"
 WIDGET = "/home/fixture/code/widget"
-SMALL = {"cpus": 8, "load": 0, "free_mb": 4100, "mem_total_mb": 16384,
+SMALL = {"cpus": 8, "load": 0, "free_mb": 8192, "mem_total_mb": 16384,
          "slice_cpu_quota": 8, "slice_cpu_used": 0,
          "slice_memory_used_mb": 0, "slice_memory_high_mb": 4100}
-LARGE = {"cpus": 16, "load": 0, "free_mb": 8200, "mem_total_mb": 32768,
+LARGE = {"cpus": 16, "load": 0, "free_mb": 16384, "mem_total_mb": 32768,
          "slice_cpu_quota": 16, "slice_cpu_used": 0,
          "slice_memory_used_mb": 0, "slice_memory_high_mb": 8200}
 SATURATED = {"cpus": 16, "load": 0, "free_mb": 8200, "mem_total_mb": 32768,
@@ -83,6 +83,7 @@ class HeavySuiteTurns(unittest.TestCase):
                                                           "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0",
                                                           "AK_CGROUP_FILE": str(self.root / "no-cgroup")}))
         os.environ.pop("AK_MAX_RUNS", None)
+        os.environ.pop("AK_MIN_FREE_MB", None)
         os.environ.pop("AK_HOST_READINGS", None)
         # nor its cgroup: a landing check runs this file at the top CPU weight
         self.stack.enter_context(patch.object(host, "process_cgroup", return_value=None))

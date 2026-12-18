@@ -20,7 +20,7 @@ from fixtures.gitrig import Rig
 
 KB = 1024
 PIECES = 40
-READINGS = {"cpus": 64, "free_mb": PIECES * 410, "mem_total_mb": 65536, "slice_cpu_pressure": 0}
+READINGS = {"cpus": 64, "free_mb": 12000 + PIECES * 410, "mem_total_mb": 60000, "slice_cpu_pressure": 0}
 # 30 KB of numbered lines, the same in every piece, then the piece's own: upper case, so it cannot
 # be read off the command, which every prompt names.
 LINES = "".join(f"line {n:05}\n" for n in range(1, 2731))

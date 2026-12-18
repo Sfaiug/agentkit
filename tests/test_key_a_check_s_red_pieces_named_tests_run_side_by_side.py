@@ -41,7 +41,7 @@ class ACheckSRedPiecesNamedTestsRunSideBySide(unittest.TestCase):
         home, storage = line.home, line.rig.path / ".git"
         home.env["AK_MAX_RUNS"] = ""    # heavy suite turns
         line.member({"fix-1.txt": "x\n"})
-        readings = {"cpus": CORES, "load": 0, "free_mb": 900, "mem_total_mb": 900}
+        readings = {"cpus": CORES, "load": 0, "free_mb": 1100, "mem_total_mb": 1100}
         if wanted is not None:
             readings["cpu_wanted"] = wanted
         lander = home.spawn("run", "--lander", line.line,

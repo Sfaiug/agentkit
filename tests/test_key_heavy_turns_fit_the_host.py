@@ -14,8 +14,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home
 
-# Pieces of 0.7 core and 410 MB: 8 idle cores fit 11, 4 GB free 9, and 16 GB 39.
-IDLE = {"cpus": 8, "free_mb": 4096, "mem_total_mb": 16384, "slice_cpu_pressure": 12}
+# Pieces of 0.7 core and 410 MB: 8 idle cores fit 11, the 3.8 GiB above reserve fit 9.
+IDLE = {"cpus": 8, "free_mb": 7168, "mem_total_mb": 16384, "slice_cpu_pressure": 12}
 
 
 class HeavyTurnsFitTheHost(unittest.TestCase):

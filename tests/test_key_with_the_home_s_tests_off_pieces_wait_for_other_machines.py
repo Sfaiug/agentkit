@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akline import Line
 
-READINGS = json.dumps({"cpus": 64, "free_mb": 410, "mem_total_mb": 820})
+READINGS = json.dumps({"cpus": 64, "free_mb": 630, "mem_total_mb": 1100})
 HELD = ('d="$(git rev-parse --git-common-dir)"\n'
         'until [ -e "$d/release-here" ]; do sleep 0.1; done\n'
         'echo "$AK_SHARD" >>"$d/done-here"\n')

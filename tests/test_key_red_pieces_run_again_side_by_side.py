@@ -22,8 +22,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akline import Line, RUNNER
 
-THREE = json.dumps({"cpus": 4, "load": 0, "free_mb": 1300, "mem_total_mb": 1300})
-TWO = json.dumps({"cpus": 4, "load": 0, "free_mb": 900, "mem_total_mb": 900})
+THREE = json.dumps({"cpus": 4, "load": 0, "free_mb": 1600, "mem_total_mb": 1600})
+TWO = json.dumps({"cpus": 4, "load": 0, "free_mb": 1100, "mem_total_mb": 1100})
 UNIT = "acme.slice/lander.service"
 # Each go marks its start and end around the line's runner: a piece by its share, named tests run
 # alone as `alone`.

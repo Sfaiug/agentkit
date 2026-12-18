@@ -231,15 +231,15 @@ def _resource_setting(key, environment, default):
     return value
 
 
-def min_free_mb(mem_total_mb=None):
-    """Minimum MemAvailable, defaulting to 20% of RAM, or 3072 MB when total RAM is unknown."""
+def min_free_mb(mem_total_mb=None, *, fallback=3072):
+    """Minimum MemAvailable, defaulting to 20% of RAM or `fallback` when RAM is unknown."""
     if mem_total_mb is None:
         mem_total_mb = host.memory_mb("MemTotal")
     usable = (not isinstance(mem_total_mb, bool)
               and isinstance(mem_total_mb, (int, float))
               and math.isfinite(mem_total_mb)
               and mem_total_mb > 0)
-    default = mem_total_mb * 0.20 if usable else 3072
+    default = mem_total_mb * 0.20 if usable else fallback
     return _resource_setting("min_free_mb", "AK_MIN_FREE_MB", default)
 
 

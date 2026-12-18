@@ -112,11 +112,19 @@ def _slot_sessions(waiting):
 MEMORY_PRESSURE_LIMIT = 10   # runs stalled on memory a tenth of the time
 
 
+def _total_mb(readings):
+    total = host._reading(readings, "mem_total_mb", "total_mb", "mem_total")
+    return total if total and math.isfinite(total) and total > 0 else 0
+
+
+def _free_mb(readings):
+    return host._reading(readings, "free_mb", "mem_available_mb", "mem_available")
+
+
 def resource_limits(readings):
     """Resolve configured gates against one host-reading snapshot."""
-    total = host._reading(readings, "mem_total_mb", "total_mb", "mem_total")
     cpus = host._reading(readings, "cpus", "nproc") or 1
-    return config.min_free_mb(total if total is not None else 0), config.max_load(cpus)
+    return config.min_free_mb(_total_mb(readings)), config.max_load(cpus)
 
 
 def _load(value):
@@ -175,7 +183,7 @@ def host_status_line():
     if ours and ours[4] and ours != unit and not (unit and unit[3] == name):
         segment += f" · {name} {host._g(ours[0])} of {host._g(ours[1])} G in use{_in_swap(ours)}"
     first = (f"host: {int(cpus)} cpus{signal} · "
-             f"{host._g(host._reading(readings, 'free_mb', 'mem_available_mb'))} G free{segment} · "
+             f"{host._g(_free_mb(readings))} G free{segment} · "
              f"{admitted}")
     held = " · ".join(f"{seat} {terminal.format_age(seconds)}"
                        for seat, seconds in cores.holding(watch.load_state()))
@@ -402,7 +410,7 @@ def _in_swap(memory):
 def _free_reason(readings, minimum, starting=(0, 0), peak=None):
     """Hold while available memory after starting growth falls below `minimum` or a measured `peak`.
     `_strain` omits `peak` and `starting` so stall escapes check actual physical strain alone."""
-    free = host._reading(readings, "free_mb", "mem_available_mb", "mem_available")
+    free = _free_mb(readings)
     if not (minimum and minimum > 0) or free is None:
         return None, None
     remaining = free - starting[0]
@@ -537,7 +545,7 @@ def _gates_admit(state, readings, is_first):
     if peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
         # Named with the readings behind it, rather than the count sentence nothing waits on.
         # The kind stays whatever gate (if any) actually delayed this wait.
-        free = host._reading(readings, "free_mb", "mem_available_mb", "mem_available")
+        free = _free_mb(readings)
         state["slot_wait_reason"] = f"waiting for steady readings · {host._g(free)} G free"
         if pinned:
             load = host._reading(readings, "load", "load1", "load_1m")
@@ -1261,11 +1269,9 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
 
     The runs slice's idle cores over one suite's 0.7, and free memory over 0.4 GB,
     whichever fits fewer.  Headroom already excludes running suites, so add
-    them once; a saturated slice starts one only when none run.  Both come
-    from the runs' CPU room and the parent slice's shared memory headroom,
-    which a shell beside the slice reads like a worker inside it; the host's CPU
-    use outside the slice takes from the cores the slice may use.  Where
-    no slice answers, the host's idle cores and free memory stand in.  An
+    them once; a saturated slice starts one only when none run. The runs'
+    CPU room excludes host use outside the slice. Memory fits both the host
+    above its reserve and the parent slice, with no growth under pressure. An
     unreadable gate fails open to the other resource, and to one suite where
     neither answers.  `job_cpus` and `job_mem_mb` are one job's cost, such as a suite
     piece's as measured (`suite_cost`). With `check`, a check's turns also fit each memory
@@ -1308,15 +1314,14 @@ def fits_whole(command, cwd):
     Where neither resource answers it has, as the derived limit fails open."""
     cpus, mem_mb = suite_cost(command, cwd, None)[1:]
     readings, others = _run_readings(check=True), _heavy_held()
-    room = _more(readings, len(others), cpus, mem_mb, True, others)
+    memory = _shared_memory(readings)
+    room = _more(readings, len(others), cpus, mem_mb, True, others, memory=memory)
     every = 1
     if names_shard(command):
-        shared = host._slice_or_unit_memory(readings)
         wholes = [(host._reading(readings, "cpus", "nproc"), cpus),
                   (host._reading(readings, "slice_cpu_quota"), cpus),
                   (_check_cpu_limit(readings), cpus),
-                  (host._reading(readings, "mem_total_mb"), mem_mb),
-                  (shared[1] if shared else None, mem_mb),
+                  (memory[1], mem_mb),
                   *((free if ceiling is None else ceiling, mem_mb)
                     for _, free, ceiling in _memory_ceilings(readings, True))]
         every = min((_fits(whole, cost) for whole, cost in wholes if whole is not None), default=1)
@@ -1347,9 +1352,29 @@ def _room_readings():
     return _run_readings(check=True, priority=True)
 
 
-def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False):
+def _shared_memory(readings):
+    """Room for new turns now and for all reservations at rest. The reserve belongs
+    to the host alone. Without a total, only an explicit minimum reduces check room."""
+    free, total = _free_mb(readings), _total_mb(readings)
+    try:
+        reserve = config.min_free_mb(total, fallback=0)
+    except config.Error:
+        reserve = 0
+    room = free - reserve if free is not None and math.isfinite(free) else None
+    whole = total - reserve if total else None
+    group = host._slice_or_unit_memory(readings)
+    if group:
+        used, high = group[:2]
+        room = min(room, high - used) if room is not None else high - used
+        whole = min(whole, high) if whole is not None else high
+    return room, whole
+
+
+def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers."""
+    if _memory_pressure_reason(readings)[0]:
+        return 0
     cpu_quota = host._reading(readings, "slice_cpu_quota")
     cpus = host._reading(readings, "cpus", "nproc")
     used = host._reading(readings, "slice_cpu_used")
@@ -1370,13 +1395,7 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False):
         else:
             cpu_free = None
         cpu_whole = cpus
-    memory = host._slice_or_unit_memory(readings)
-    if memory is not None:
-        mem_free = memory[1] - memory[0]
-        mem_whole = memory[1]
-    else:
-        mem_free = host._reading(readings, "free_mb", "mem_available_mb", "mem_available")
-        mem_whole = host._reading(readings, "mem_total_mb")
+    mem_free, mem_whole = memory or _shared_memory(readings)
     candidates = []
     if cpu_free is not None:
         candidates.append(_fits(cpu_free, job_cpus))
