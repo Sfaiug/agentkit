@@ -1,13 +1,14 @@
 """The lander's decisions, their actual checks and later attribution in a sandbox history.db."""
 
 from contextlib import closing
+import hashlib
 import json
 import os
 import sqlite3
 import unittest
 from unittest.mock import patch
 
-from test_lander import LanderFixture, ONCE, gate, land, record, run, worker
+from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import history, landing_history
 
@@ -91,11 +92,11 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertIn("fix", self.wait(first))
         self.assertIn("land", self.wait(last))
-        self.assertEqual(self.rows("SELECT run_id, decision, batch_size, outcome FROM "
-                                   "landing_decisions ORDER BY rowid"),
-                         [("last", "check", 2, "fail"), ("first", "probe", 1, "fail"),
-                          ("first", "narrow", 1, "fail"), ("last", "narrow", 1, "pass"),
-                          ("last", "check", 1, "pass")])
+        self.assertEqual(self.rows("SELECT run_id, decision, batch_size, outcome, "
+                                   "verification_shadow IS NOT NULL FROM landing_decisions ORDER BY rowid"),
+                         [("last", "check", 2, "fail", 1), ("first", "probe", 1, "fail", 0),
+                          ("first", "narrow", 1, "fail", 0), ("last", "narrow", 1, "pass", 0),
+                          ("last", "check", 1, "pass", 1)])
         self.assertEqual(self.rows("SELECT c.rowid" + PIECES +
                                    "GROUP BY c.rowid HAVING COUNT(d.rowid)!=1"), [])
         self.assertEqual(self.rows("SELECT run_id, test FROM test_reds WHERE kind='landing'"),
@@ -144,15 +145,83 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
     def test_an_interruption_keeps_the_start_and_no_outcome(self):
         self.member("first")
         self.advance()
+        target_tree = run.git(self.remote, "rev-parse", "main^{tree}")
+        member_base = run.git(self.repo, "rev-parse", f"{self.base}^{{tree}}")
+        digest = hashlib.sha256(json.dumps([ONCE, SUITE], separators=(",", ":")).encode()).hexdigest()
 
         def interrupt(*_args, **_kw):
-            self.assertEqual(self.rows("SELECT decision, outcome, finished_at FROM landing_decisions"),
-                             [("check", None, None)])
+            (decision, outcome, finished, tree, raw), = self.rows(
+                "SELECT decision, outcome, finished_at, tree_sha, verification_shadow "
+                "FROM landing_decisions")
+            self.assertEqual((decision, outcome, finished), ("check", None, None))
+            self.assertEqual(raw, json.dumps(
+                {"v": 1, "base": target_tree, "tree": tree, "commands": digest}, separators=(",", ":")))
+            self.assertNotEqual(target_tree, member_base)
+            self.assertNotIn(ONCE, raw)
+            self.assertNotIn(SUITE, raw)
             raise RuntimeError("interrupted")
 
         with patch.object(gate, "run_done_when", side_effect=interrupt), self.assertRaises(RuntimeError):
             land.check_line(self.turn)
-        self.assertEqual(self.rows("SELECT outcome FROM landing_decisions"), [(None,)])
+        (outcome, raw), = self.rows("SELECT outcome, verification_shadow FROM landing_decisions")
+        self.assertIsNone(outcome)
+        self.assertEqual(json.loads(raw)["base"], target_tree)
+
+    def test_grouped_stack_with_changed_suite_and_excused_suppression(self):
+        changed = "test -f a.txt && test -f b.txt"
+        once_a, once_b = "test -f a.txt", "test -f b.txt"
+        first = self.member("first", once=once_a,
+                            **{"a.txt": "a\n", "AGENTS.md": f"---\ntests: {changed}\n---\n"})
+        last = self.member("last", joined=2, once=once_b, **{"b.txt": "b\n"})
+        self.advance()
+        target_tree = run.git(self.remote, "rev-parse", "main^{tree}")
+        member_base = run.git(self.repo, "rev-parse", f"{self.base}^{{tree}}")
+        self.assertNotEqual(target_tree, member_base)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        tree = self.wait(last)["land"]
+        self.assertEqual(self.wait(first)["tested"], tree)
+        (run_id, members, size, raw), = self.rows(
+            "SELECT run_id, members, batch_size, verification_shadow FROM landing_decisions")
+        self.assertEqual((run_id, json.loads(members), size), ("last", ["first", "last"], 2))
+        digest = hashlib.sha256(
+            json.dumps([once_a, changed, once_b, SUITE], separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(raw, json.dumps(
+            {"v": 1, "base": target_tree, "tree": tree, "commands": digest}, separators=(",", ":")))
+        for text in (once_a, once_b, changed, SUITE):
+            self.assertNotIn(text, raw)
+        # Excused failures and mismatched candidate trees suppress the extra observation.
+        state = record.read_state(first)
+        scratch = self.root / "excused"
+        run.git(self.root, "clone", str(self.repo), str(scratch))
+        run.git(scratch, "checkout", state["branch"])
+        own_tree = run.git(scratch, "rev-parse", "HEAD^{tree}")
+        land._check_tree(first, state, scratch, own_tree, (SUITE,), lambda _: None, SUITE,
+                         over=("test_api.sh",), target_tree=target_tree)
+        land._check_tree(first, state, scratch, "a" * 40, (SUITE,), lambda _: None, SUITE,
+                         target_tree=target_tree)
+        # Lazy generators are never consumed under the history lock: they run without deadlocking.
+        missing = "test -f required.txt"
+        def planned():
+            history.start_run("plan-run", repo="acme")
+            yield missing
+        verdict = land._check_tree(first, state, scratch, own_tree, planned(),
+                                   lambda _: None, None, target_tree=target_tree)
+        self.assertIn("fix", verdict)
+        self.assertEqual(self.checks[-1][0], [missing])
+        # Stopping or failing mid-generator must keep the start row without running commands.
+        before_checks = len(self.checks)
+        for exc_cls in (record.StopRequested, RuntimeError):
+            for opts in ({}, {"target_tree": target_tree}):
+                def broken(cls=exc_cls):
+                    yield "test -f work.txt"
+                    raise cls("stopped mid-checks")
+                with self.assertRaises(exc_cls):
+                    land._check_tree(first, state, scratch, own_tree, broken(), lambda _: None, None, **opts)
+        self.assertEqual(len(self.checks), before_checks)
+        self.assertEqual(
+            self.rows("SELECT outcome, verification_shadow FROM landing_decisions ORDER BY rowid")[1:],
+            [("pass", None), ("pass", None), ("fail", None), *((None, None),) * 4])
 
     def test_unwritable_history_cannot_stop_a_check(self):
         member = self.member("first")

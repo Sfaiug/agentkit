@@ -1411,15 +1411,17 @@ def _round(stacks, floor, high, command, tests, log, batch):
     return answers
 
 
-def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None):
+def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
+                target_tree=None):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), or {} where it ran out of memory again."""
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
     identity = gitcall.commit_identity(scratch)
     clean_timings = None if over else {}
+    shadow = None if over or target_tree is None else (target_tree, tree, checks)
     with landing_history.check(directory, state, identity, "check", batch,
-                               collect=clean_timings is not None) as attempt:
+                               collect=clean_timings is not None, shadow=shadow) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings)
@@ -2002,7 +2004,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     held.waited = short = True      # this pass ends
                                     break
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
-                                                  checks, log, suite, excused, group)
+                                                  checks, log, suite, excused, group, target_tree)
                                 running[job] = index, checks, None
                             active.add(stacks[index][3:])
                         if not running:
