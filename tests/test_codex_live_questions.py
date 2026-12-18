@@ -258,6 +258,58 @@ class CodexLiveQuestions(Sandbox):
         kept(8)                         # that card came from the chat, not from a queue
         look(7), look(7)
 
+    def test_queued_retry_after_reply(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+
+        def queue(qid, status):     # its card queued, Discord taking none yet
+            self.status = status
+            watch.keep(SEAT, "Which shape?", question_id=qid)
+            self.looked("counting"), self.looked("counting")
+            self.assertEqual(self.card_event()["status"], status)
+            self.status = "delivered"
+            return self.card_event()["id"]
+
+        def retry(posts):           # once it is due
+            self.now += 100000
+            notify.retry_pending(log=lambda _: None)
+            self.assertEqual(len(self.posts), posts)
+
+        for n, status in enumerate(("pending", "blocked")):
+            a, b = (codex.question_id(f"call_{n}", k) for k in range(2))
+            stale = queue(a, status)
+            notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[a])
+            watch.keep(SEAT, "Which shape?", question_id=b)
+            retry(2 * n + 1)
+            # a crash between queueing its card and marking it sent
+            notify._card_write(SEAT, {**notify._card_read(SEAT), "sent": False})
+            self.looked("counting")
+            self.assertEqual(len(self.posts), 2 * n + 1)
+            self.looked("counting")         # a queue of its own from this look on
+            retry(2 * n + 1)
+            self.assertEqual(notify._read_event(stale)["status"], "disabled")
+            self.looked("counting")         # its own minute after that look
+            self.assertEqual(self.card_event()["question_ids"], [b])
+            self.assertEqual(len(self.posts), 2 * n + 2)
+            watch.seat_write(SEAT, unasked=None)
+            self.looked("worked-on")
+
+        # one asked still, kept in the chat's notice at its turn's end, another drawn since
+        stop = queue(codex.question_id("call_2", 0), "pending")
+        watch.turn_ended(SEAT)
+        with notify.session_lock(SEAT):
+            notify.ask_kept(SEAT)
+        watch.keep(SEAT, "Which colour?", question_id=codex.question_id("call_3", 0))
+        notice = config.notify_path(SEAT)
+        saved = notice.read_text()
+        notice.write_text("{")              # unreadable a while
+        self.looked("counting")
+        retry(5)
+        self.assertEqual(notify._read_event(stop)["status"], "pending")
+        notice.write_text(saved)
+        self.assertEqual(self.looked("worked-on")[0], "working")   # its ids decide, not the word
+        retry(6)
+
     def test_delivery_after_navigation(self):
         from test_codex_queue_navigation import PAGES       # it imports this file's sandbox
         ids = [codex.question_id("call_1", n) for n in range(3)]

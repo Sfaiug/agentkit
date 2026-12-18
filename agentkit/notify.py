@@ -1082,7 +1082,9 @@ def retry_pending(dry_run=False, log=print):
                 event = _read_event(path.stem)
                 if _dropped(event, session, log):
                     continue
-                if (session and event.get("episode") and event["kind"] == "needs"
+                asked = _queue_asked(session, event)
+                if asked is False or asked is None and (
+                        session and event.get("episode") and event["kind"] == "needs"
                         and watch.session_state(session)["word"] != "needs you"):
                     continue    # no longer needing you (working, or a result awaiting delivery)
                 _attempt(event, session=session)
@@ -1190,6 +1192,22 @@ def _pending_question_ids(session):
         if isinstance(qid := q.get("id"), str) and qid))
 
 
+def _queue_asked(session, event):
+    """Does a queue's event not out yet still ask one of its ids, on the seat's record or its
+    unresolved Stop notice?  Then it owns its retry, whatever the seat's word; None for any
+    other event.  An unreadable file raises config.Error rather than reading as answered: a
+    later read decides."""
+    if (event["status"] not in ("pending", "blocked") or event.get("question_rule") != QUEUED_RULE
+            or not event.get("question_ids")):
+        return None
+    from . import watch
+    seat = config._read_json(config.seat_state_path(session), shared=True)
+    kept = watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
+    notice = config._read_json(config.notify_path(session), shared=True)
+    return not set(event["question_ids"]).isdisjoint(
+        [q["id"] for q in kept] + notice_question_ids(notice))
+
+
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
@@ -1285,11 +1303,12 @@ def _queue_replaced(session, card, answer):
     """Does a queue on screen now share no question with the one `card` was delivered for?
 
     The delivery says it came from a queue by its rule: a Stop notice may hold the same ids.
+    One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
     """
     event = _read_event(_card_key(card["episode"])) or {}
     if (not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
-            or event["status"] != "delivered"):
+            or event["status"] != "delivered" and _queue_asked(session, event) is not False):
         return False
     delivered = set(event["question_ids"])
     ids = (_confirmed_question_ids(session, answer)[0]
@@ -1338,6 +1357,8 @@ def _send_card(session, kind, card, answer, completion=None):
         _card_write(session, card)
         if fresh:
             terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
+        elif _queue_asked(session, event) is False:
+            return 0
         return _attempt(event, session=session)
 
 
