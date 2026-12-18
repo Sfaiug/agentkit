@@ -121,9 +121,22 @@ def expensive(cwd, tree, report):
 
 
 def _blobs(git, empty, tree, names):
+    """{Name: blob} of the regular files among names in tree, or None if unknown.
+
+    A list of distinct trees gets {tree: {name: blob}} from one call, or None: a
+    fallback could mix contradictory observations. It takes no overlapping names,
+    since a path and its descendant cannot both be regular files in one tree.
+    """
+    many = not isinstance(tree, str)
+    trees = tree if many else [tree]
+    if many and not (len(set(trees)) == len(trees) and all(local_objects._oid(t, len(empty)) for t in trees)
+                     and len(selected := set(names)) == len(names) and all(map(_file, names))
+                     and not any(str(parent) in selected
+                                 for name in names for parent in PurePosixPath(name).parents)):
+        raise ValueError("malformed batch lookup")
     # Unlike ls-tree, diff-tree --stdin takes two actual trees and identifies both even
     # when no paths match. Comparing with the empty tree gives each file's mode and oid.
-    pair = f"{empty} {tree}\n".encode()
+    pairs = [f"{empty} {tree}\n".encode() for tree in trees]
     args = ["diff-tree", "--stdin", "-z", "--no-renames", "--no-relative"]
     if names:
         args.extend(["-r", "--"])
@@ -133,7 +146,15 @@ def _blobs(git, empty, tree, names):
         args.append("-s")
     # Git echoes unrecognized input (e.g. short IDs) unchanged. Only resolved
     # trees come back in canonical lowercase.
-    result = git(*args, input=pair.upper())
+    request = b"".join(pairs).upper()
+    if many:
+        try:
+            result = git(*args, input=request)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return None if result.returncode else _answers(result.stdout, trees, pairs, names, len(empty))
+    result = git(*args, input=request)
+    pair, = pairs
     if not result.stdout.startswith(pair):
         return None
     if result.returncode:
@@ -155,3 +176,26 @@ def _blobs(git, empty, tree, names):
         if mode in _REGULAR:
             blobs[path] = oid
     return blobs
+
+
+def _answers(out, trees, pairs, names, width):
+    # Git skips a tree it cannot read, still exiting 0, so each must be answered in order.
+    wanted = {name.encode(): name for name in names}
+    # With -r, Git canonicalizes every entry it adds to one of these modes.
+    record = re.compile(rb":000000 (100644|100755|120000|160000) 0{%d} ([0-9a-f]{%d}) A\0([^\0]*)\0"
+                        % (width, width))
+    answers, at = {}, 0
+    for tree, pair in zip(trees, pairs):
+        if not out.startswith(pair, at):
+            return None
+        at += len(pair)
+        entries = {}
+        # Records start with ':' and headers with hex, so the next header ends this tree.
+        while match := record.match(out, at):
+            mode, oid, path = match[1].decode(), match[2].decode(), match[3]
+            if path not in wanted or path in entries or not local_objects._oid(oid):
+                return None
+            entries[path] = mode, oid
+            at = match.end()
+        answers[tree] = {wanted[path]: oid for path, (mode, oid) in entries.items() if mode in _REGULAR}
+    return answers if at == len(out) else None
