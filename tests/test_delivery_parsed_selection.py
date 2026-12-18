@@ -145,7 +145,7 @@ class DeliveryParsedSelection(Sandbox):
         real_parse, swapped, branches = record._parsed, [], lambda: record.branches(self.repo)
         with patch.object(record, "_parsed", lambda t: (not swapped and (swapped.append(True), self.receipt("race", state="running", pr=PR, change="b", notes="B"), self.assertEqual(record.read_state(run_dir, shared=True)["notes"], "B")), real_parse(t))[1]):
             self.assertEqual((self.notes(), parsed.kept(path, record._state)[1]["notes"]), ([(run_dir, "A")], "B"))
-        self.assertEqual((record.read_state(run_dir, shared=True)["notes"], *self.traced(self.notes)), ("B", [(run_dir, "B")], []))
+        self.assertEqual(self.traced(lambda: (record.read_state(run_dir, shared=True)["notes"], self.notes())), (("B", [(run_dir, "B")]), []))
         with self.on_stat(path, lambda n: n == 1 and branches()):
             hits, opened = self.traced(lambda: (self.forget(path), self.notes())[1])
         self.assertEqual((hits, opened.count("race"), parsed.kept(path, record._state)[1]["notes"]), ([(run_dir, "B")], 2, "B"))
