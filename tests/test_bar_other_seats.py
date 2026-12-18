@@ -265,7 +265,7 @@ class OnTmux(Sandbox):
         # `run-shell -b` hooks (e.g. `ak orch front`) outlive `kill-server` and write to HOME/STATE.
         # Pin each stray by pidfd before re-verifying its environment, so PID reuse never kills an
         # unrelated process and waiting on the pidfd finishes on exit, even for unreaped zombies.
-        deadline = time.monotonic() + 30
+        retry_deadline = None
         while strays := [p for p in _strays(self.root, self.sockets) if p != os.getpid()]:
             held, retry = [], False
             for stray in strays:
@@ -288,21 +288,28 @@ class OnTmux(Sandbox):
                     if fd is not None:
                         os.close(fd)
             if held:
+                retry_deadline = None
                 poll = select.poll()
                 for fd in held:
                     poll.register(fd, select.POLLIN)
                 try:
+                    wait_deadline = time.monotonic() + 30
                     pending = set(held)
                     while pending:
-                        left = deadline - time.monotonic()
-                        self.assertGreater(left, 0, "tmux hook process still up")
-                        for fd, _ in poll.poll(left * 1000):
+                        ready = poll.poll(max(0, wait_deadline - time.monotonic()) * 1000)
+                        for fd, _ in ready:
                             poll.unregister(fd)
                             pending.discard(fd)
+                        if pending and not ready:
+                            self.fail("tmux hook process still up")
                 finally:
                     for fd in held:
                         os.close(fd)
-            elif retry and time.monotonic() < deadline:
+            elif retry:
+                if retry_deadline is None:
+                    retry_deadline = time.monotonic() + 30
+                if time.monotonic() >= retry_deadline:
+                    break
                 time.sleep(0.001)
             else:
                 break
