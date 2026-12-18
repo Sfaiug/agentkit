@@ -307,6 +307,7 @@ class CodexLiveQuestions(Sandbox):
         retry(5)
         self.assertEqual(notify._read_event(stop)["status"], "pending")
         notice.write_text(saved)
+        self.assertEqual(self.looked("worked-on")[0], "working")   # its ids decide, not the word
         retry(6)
 
     def test_delivery_after_navigation(self):
