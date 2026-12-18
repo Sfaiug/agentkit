@@ -45,8 +45,8 @@ class SpentSeatCheckIsNoRed(WaitsForSpentSeatCheck):
     def test_failed_or_undated_skipped_seat_check_hands_back_after_two_reds(self):
         cases = (
             ("failed", dict(failed="6h acme", spent="", until="", exit="1"), False),
-            ("failed_with_stale_until",
-             dict(failed="6h acme", spent="", until=f"6h acme\t{RESET}", exit="1"), False),
+            ("all_spent_promoted_to_failed",
+             dict(failed="6h acme", spent="6h acme", until=f"6h acme\t{RESET}", exit="2"), True),
             ("spent_without_reset", dict(failed="", spent="6h acme", until="", exit="0"), False),
             ("skipped_without_reset",
              {"agentkit/tests/live.sh": 'echo "6h acme" >>"$AK_LIVE_FAILED.skipped"; exit 0'},
@@ -65,6 +65,8 @@ class SpentSeatCheckIsNoRed(WaitsForSpentSeatCheck):
                 self.assertEqual(record["reds"], 2)
                 self.assertIn("6h acme", record["line"])
                 self.assertEqual(self.until.exists(), expects_until)
+                if expects_until:
+                    self.assertEqual(self.until.read_text(), f"{RESET:.0f}")
 
     def test_spent_seat_check_beside_new_only_failure_still_counts_a_red(self):
         self.write(**{"agentkit/tests/live.sh": f"""
@@ -105,7 +107,7 @@ exit 0
         record = self.handed("acme")
         self.assertIsNotNone(record)
         self.assertEqual(record["reds"], 2)
-        self.assertFalse(self.until.exists())
+        self.assertEqual(self.until.read_text(), f"{RESET:.0f}")
 
 
 def load_tests(loader, tests, pattern):

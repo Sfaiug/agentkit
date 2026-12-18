@@ -2055,7 +2055,7 @@ def upgrade(plan, before):
     print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
-    for seat in spent_seat:   # retried once that window resets (`keep_current`)
+    for seat in seat_red & resets.keys():   # retried once that window resets (`keep_current`)
         _write_state(config.STATE / HARNESS_GATES / seat.removeprefix("6h ") / "spent_until",
                      f"{resets[seat]:.0f}")
     # A moved harness's unproven seat check belongs only to that harness's notice, and one
