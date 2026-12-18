@@ -114,7 +114,8 @@ def reserve(db, line, row, repository, key, child, prior=None):
         if not _has(db, _CLAIM[0]):
             # All columns and indexes or none, so no read finds a column without its index.
             db.execute("BEGIN IMMEDIATE")
-            for column in _CLAIM:
+            # Another checkout may have added them since this one looked.
+            for column in () if _has(db, _CLAIM[0]) else _CLAIM:
                 db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT")
                 db.execute(f"CREATE INDEX ak_{column} ON landing_decisions({column}) "
                            f"WHERE {column} IS NOT NULL")

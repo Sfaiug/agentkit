@@ -173,7 +173,6 @@ class MaintenanceChoice(unittest.TestCase):
 
     def test_competing_requests_take_one_claim_and_none_waits_for_a_writer(self):
         self.passes(T1, T2)
-        self.assertTrue(self.claim("staged"))
         path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "history.db")
         self.db.execute("VACUUM INTO ?", (path,))
         # As every ak writer opens history.db; this one keeps its WAL open throughout.
@@ -181,10 +180,16 @@ class MaintenanceChoice(unittest.TestCase):
         ticket, children = care_claim.ticket(self.db, "main"), [f"child-{i}" for i in range(12)]
         start = threading.Barrier(len(children))
 
-        def request(child, prior=(key(), "staged", "unused")):
+        def request(child, prior=(key(), "staged", "unused"), trace=None):
             with closing(sqlite3.connect(path, timeout=600)) as db:
+                db.set_trace_callback(trace)
                 claimed = care_claim.reserve(db, "main", ticket, REPO, key(), child, prior)
                 return claimed, db.in_transaction
+
+        # Another checkout's first use, which claims nothing, adds the columns after this one found
+        # none and before it takes the writer.
+        self.assertEqual(request("staged", None, lambda sql: sql == "BEGIN IMMEDIATE" and request(
+            "other", ("other", "other", "unused"))), (True, False))
 
         with ThreadPoolExecutor(len(children)) as pool:
             outcomes = list(pool.map(lambda child: (start.wait(), request(child))[1], children))
