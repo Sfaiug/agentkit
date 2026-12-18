@@ -703,15 +703,20 @@ def judged_in_integration(state, run_dir=None):
             and ("head_sha" in last or "tree_sha" in last))
 
 
+REBASE_REVIEW_NOTE = re.compile(r"done-when or review after the rebase of \S+ did not pass")
+
+
 def _rejected_rebased_review(state, run_dir=None):
     """A recorded blocking FAIL from a separate post-rebase re-review after a passed round,
     with recovery pending, saved budget left, and the reviewed checkout still in place."""
-    wt, branch = state.get("worktree"), state.get("branch")
+    repo, wt, branch = state.get("repo"), state.get("worktree"), state.get("branch")
+    merge_note = state.get("merge_note")
     if (state.get("state") != "fail" or state.get("verdict") != "FAIL"
             or state.get("scratch") or state.get("own_pr") or state.get("merged")
-            or state.get("review_pending") or run_record.no_review(state)
-            or stands_on_dependency(state)
-            or not all(isinstance(v, str) and v for v in (state.get("repo"), wt, branch, state.get("run_id")))
+            or state.get("review_pending") or state.get("merge_method") == "merge"
+            or run_record.no_review(state) or stands_on_dependency(state)
+            or not all(isinstance(v, str) and v for v in (repo, wt, branch, merge_note, state.get("run_id")))
+            or not REBASE_REVIEW_NOTE.fullmatch(merge_note)
             or not needs_recovery(state) or not _integration_fail_guards(state, run_dir)):
         return False
     summaries, rounds = state.get("round_summaries"), state.get("rounds")
@@ -746,7 +751,10 @@ def _rejected_rebased_review(state, run_dir=None):
     if len(summaries) >= lineage_cap(state, run_dir or config.RUNS / state["run_id"]):
         return False
     try:
-        with gitcall.repository_lock(wt, blocking=False) as (env, _):
+        with gitcall.repository_lock(wt, blocking=False) as (env, common):
+            if (wt != repo
+                    and not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))):
+                return False
             return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
                     and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
     except (gitcall.RepositoryBusy, gitcall.Stopped, config.Error, OSError):

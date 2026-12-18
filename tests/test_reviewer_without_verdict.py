@@ -445,7 +445,10 @@ sys.exit(1)
         self.assertEqual(after["round_summaries"][-1]["verdict"], "PASS")
 
     def test_recovery_after_a_failed_non_round_review(self):
-        remote, owner, wt = make_repos(self.root)
+        remote, owner, repo = make_repos(self.root)
+        run.git(repo, "checkout", "main")
+        wt = self.root / "wt-linked"
+        run.git(repo, "worktree", "add", str(wt), "ak/test")
         old_head = run.git(wt, "rev-parse", "HEAD")
         old_tree = run.git(wt, "rev-parse", "HEAD^{tree}")
         move_owner(owner, "upstream.txt", "moved\n")
@@ -485,7 +488,7 @@ sys.exit(1)
                 "reviewed_sha": rebased_head,
                 "review_records": [finding, {"kind": "done"}],
                 "base": "origin/main", "target": "origin/main", "base_sha": base_sha,
-                "branch": "ak/test", "worktree": str(wt), "repo": str(wt),
+                "branch": "ak/test", "worktree": str(wt), "repo": str(repo),
                 "executor": self.executor, "reviewer": self.reviewer,
                 "merge_method": "squash", "merged": False, "merge_failed": False,
                 "merge_note": "done-when or review after the rebase of origin/main did not pass",
@@ -504,10 +507,18 @@ sys.exit(1)
         self.assertTrue(run.needs_recovery(base_state))
         expected = f"continue: ak run resume {run_dir.name}"
         self.assertEqual(transitions.continue_line(base_state, run_dir), expected)
+        self.assertEqual(transitions.continue_line(make_state(repo=str(wt)), run_dir), expected)
 
         negatives = [
             ("no recovery_pending", make_state(recovery_pending=False)),
             ("no merge_note", make_state(merge_note=None)),
+            ("merge integration rejection", make_state(
+                merge_method="merge",
+                merge_note="done-when or review after the merge of origin/main did not pass")),
+            ("merge note under squash method", make_state(
+                merge_note="done-when or review after the merge of origin/main did not pass")),
+            ("final-check rejection", make_state(
+                merge_note="done-when or review after the final check did not pass")),
             ("empty round_summaries", make_state(round_summaries=[])),
             ("last counted round not PASS", make_state(round_summaries=[{
                 "round": 1, "verdict": "FAIL", "done_when": None,
@@ -587,6 +598,12 @@ sys.exit(1)
         run.git(replacement, "checkout", "-b", "ak/test")
         with self.subTest(case="unrelated replacement clone on same branch"):
             self.assertEqual(transitions.continue_line(make_state(worktree=str(replacement)), run_dir), "")
+
+        same_commit_clone = self.root / "same-commit-clone"
+        run.git(self.root, "clone", "--no-local", "--branch", "ak/test", str(repo), str(same_commit_clone))
+        self.assertEqual(run.git(same_commit_clone, "rev-parse", "HEAD"), rebased_head)
+        with self.subTest(case="replacement clone with same branch and reviewed HEAD"):
+            self.assertEqual(transitions.continue_line(make_state(worktree=str(same_commit_clone)), run_dir), "")
 
         run.git(wt, "checkout", "--detach", rebased_head)
         with self.subTest(case="detached HEAD at reviewed commit"):
