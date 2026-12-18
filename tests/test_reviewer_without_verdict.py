@@ -444,6 +444,163 @@ sys.exit(1)
         self.assertEqual([entry["round"] for entry in after["round_summaries"]], [1, 2, 3])
         self.assertEqual(after["round_summaries"][-1]["verdict"], "PASS")
 
+    def test_recovery_after_a_failed_non_round_review(self):
+        remote, owner, wt = make_repos(self.root)
+        old_head = run.git(wt, "rev-parse", "HEAD")
+        old_tree = run.git(wt, "rev-parse", "HEAD^{tree}")
+        move_owner(owner, "upstream.txt", "moved\n")
+        run.git(wt, "fetch", "origin")
+        run.git(wt, "rebase", "origin/main")
+        rebased_head = run.git(wt, "rev-parse", "HEAD")
+        rebased_tree = run.git(wt, "rev-parse", "HEAD^{tree}")
+        base_sha = run.git(wt, "rev-parse", "origin/main^{commit}")
+        self.assertNotEqual(rebased_head, old_head)
+
+        run_dir = config.RUNS / "20260918-0000-v5aj-nonround"
+        run_dir.mkdir(parents=True)
+        (run_dir / "log.txt").write_text(
+            "[00:00:00] WARN not merged: done-when or review after the rebase "
+            "of origin/main did not pass\n")
+        finding = {"kind": "finding", "path": "work.txt", "line": 1, "what": "issue",
+                   "why": "why it matters", "evidence": {"run": "false", "returncode": 1, "output": ""}}
+        note = {"kind": "note", "path": "work.txt", "line": 1, "what": "obs",
+                "why": "context", "evidence": {"quote": "work"}}
+        exec_provider = config.model(self.cfg, self.executor)["provider"]
+        rev_provider = config.model(self.cfg, self.reviewer)["provider"]
+
+        def make_state(**overrides):
+            state = {
+                "run_id": run_dir.name, "title": "non-round fixture", "state": "fail",
+                "verdict": "FAIL", "recovery_pending": True,
+                "policy": {"review_rounds": 3}, "rounds": 3,
+                "round_summaries": [{
+                    "round": 1, "verdict": "PASS", "done_when": True,
+                    "summary": "work", "head_sha": old_head, "tree_sha": old_tree}],
+                "review": {
+                    "executor": self.executor, "executor_provider": exec_provider,
+                    "reviewer": self.reviewer, "reviewer_provider": rev_provider,
+                    "returncode": 0, "verdict": "FAIL", "done_when": True,
+                    "head_sha": rebased_head, "tree_sha": rebased_tree,
+                    "reviewed_head_sha": rebased_head},
+                "reviewed_sha": rebased_head,
+                "review_records": [finding, {"kind": "done"}],
+                "base": "origin/main", "target": "origin/main", "base_sha": base_sha,
+                "branch": "ak/test", "worktree": str(wt), "repo": str(wt),
+                "executor": self.executor, "reviewer": self.reviewer,
+                "merge_method": "squash", "merged": False, "merge_failed": False,
+                "merge_note": "done-when or review after the rebase of origin/main did not pass",
+            }
+            for key, value in overrides.items():
+                if isinstance(value, dict) and isinstance(state.get(key), dict) and key == "review":
+                    state[key] = {**state[key], **value}
+                else:
+                    state[key] = value
+            return state
+
+        base_state = make_state()
+        record.save_state(run_dir, base_state)
+        self.assertFalse(run.failed_in_integration(base_state, run_dir))
+        self.assertFalse(run.judged_in_integration(base_state, run_dir))
+        self.assertTrue(run.needs_recovery(base_state))
+        expected = f"continue: ak run resume {run_dir.name}"
+        self.assertEqual(transitions.continue_line(base_state, run_dir), expected)
+
+        negatives = [
+            ("no recovery_pending", make_state(recovery_pending=False)),
+            ("no merge_note", make_state(merge_note=None)),
+            ("empty round_summaries", make_state(round_summaries=[])),
+            ("last counted round not PASS", make_state(round_summaries=[{
+                "round": 1, "verdict": "FAIL", "done_when": None,
+                "summary": "work", "head_sha": old_head, "tree_sha": old_tree}])),
+            ("same head as last round", make_state(round_summaries=[{
+                "round": 1, "verdict": "PASS", "done_when": True,
+                "summary": "work", "head_sha": rebased_head, "tree_sha": rebased_tree}])),
+            ("nonzero review returncode", make_state(review={"returncode": 1})),
+            ("nonzero review without findings", make_state(
+                review={"returncode": 1}, review_records=[{"kind": "done"}])),
+            ("done_when false", make_state(review={"done_when": False})),
+            ("overridden review without findings", make_state(
+                review={"overridden": "the reviewer said PASS but exited 1"},
+                review_records=[{"kind": "done"}])),
+            ("overridden review with findings", make_state(
+                review={"overridden": "the checkout changed after verification"})),
+            ("no blocking review_records", make_state(review_records=[note, {"kind": "done"}])),
+            ("unclosed review_records", make_state(review_records=[finding])),
+            ("mismatched reviewed_sha", make_state(reviewed_sha=old_head)),
+            ("missing reviewed_sha", make_state(reviewed_sha=None)),
+            ("missing saved policy review_rounds", make_state(policy={"executor_lines": 300})),
+            ("review_pr", make_state(review_pr="https://github.com/fixture/repo/pull/1")),
+        ]
+        for label, bad in negatives:
+            with self.subTest(case=label):
+                self.assertEqual(transitions.continue_line(bad, run_dir), "")
+
+        no_note_dir = config.RUNS / "20260918-0001-no-not-merged"
+        no_note_dir.mkdir(parents=True)
+        (no_note_dir / "log.txt").write_text("[00:00:00] round 1 verdict: PASS\n")
+        with self.subTest(case="log missing not merged"):
+            self.assertEqual(transitions.continue_line(make_state(run_id=no_note_dir.name), no_note_dir), "")
+
+        sibling = config.RUNS / "20260918-0002-sibling"
+        sibling.mkdir(parents=True)
+        record.save_state(sibling, {
+            "run_id": sibling.name, "change": run_dir.name, "state": "fail",
+            "round_summaries": [{"round": 1, "verdict": "FAIL"}, {"round": 2, "verdict": "FAIL"}]})
+        with self.subTest(case="lineage budget spent"):
+            self.assertEqual(transitions.continue_line(base_state, run_dir), "")
+        (sibling / "run.json").unlink()
+        sibling.rmdir()
+
+        cfg_path = config.HOME / "config.toml"
+        saved_cfg = cfg_path.read_text()
+        try:
+            cfg_path.write_text("not = [valid toml\n")
+            for label, legacy in (("legacy policy omitted", {k: v for k, v in base_state.items() if k != "policy"}),
+                                  ("legacy policy None", make_state(policy=None)),
+                                  ("legacy policy empty", make_state(policy={}))):
+                with self.subTest(case=label):
+                    self.assertEqual(transitions.continue_line(legacy, run_dir), "")
+            with self.subTest(case="saved budget ignores unreadable host policy"):
+                self.assertEqual(transitions.continue_line(base_state, run_dir), expected)
+        finally:
+            cfg_path.write_text(saved_cfg)
+
+        with self.subTest(case="repository busy"):
+            with gitcall.repository_lock(wt, exclusive=True):
+                self.assertEqual(transitions.continue_line(base_state, run_dir), "")
+
+        plain = self.root / "plain-dir"
+        plain.mkdir()
+        with self.subTest(case="non-git directory"):
+            self.assertEqual(transitions.continue_line(make_state(worktree=str(plain)), run_dir), "")
+
+        broken = self.root / "broken-wt"
+        broken.mkdir()
+        (broken / ".git").write_text(f"gitdir: {self.root / 'gone-clone'}\n")
+        with self.subTest(case="broken worktree common dir"):
+            self.assertEqual(transitions.continue_line(make_state(worktree=str(broken)), run_dir), "")
+
+        replacement = self.root / "replacement"
+        run.git(self.root, "clone", str(remote), str(replacement))
+        with self.subTest(case="unrelated replacement clone on main"):
+            self.assertEqual(transitions.continue_line(make_state(worktree=str(replacement)), run_dir), "")
+        run.git(replacement, "checkout", "-b", "ak/test")
+        with self.subTest(case="unrelated replacement clone on same branch"):
+            self.assertEqual(transitions.continue_line(make_state(worktree=str(replacement)), run_dir), "")
+
+        run.git(wt, "checkout", "--detach", rebased_head)
+        with self.subTest(case="detached HEAD at reviewed commit"):
+            self.assertEqual(transitions.continue_line(base_state, run_dir), "")
+        run.git(wt, "checkout", "-b", "ak/other", rebased_head)
+        with self.subTest(case="wrong branch at reviewed commit"):
+            self.assertEqual(transitions.continue_line(base_state, run_dir), "")
+        run.git(wt, "checkout", "ak/test")
+        (wt / "extra.txt").write_text("moved\n")
+        run.git(wt, "add", ".")
+        run.git(wt, "commit", "-m", "move head")
+        with self.subTest(case="recorded branch moved past reviewed HEAD"):
+            self.assertEqual(transitions.continue_line(base_state, run_dir), "")
+
     def test_v5aj_clean_verdict_no_extra_call_and_quota_exhaustion(self):
         self.reviews(PASS)
         code, directory, state = self.launch(rounds=1)
