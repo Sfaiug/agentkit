@@ -241,22 +241,61 @@ def runs():
     return look.once("runs", runs_now)
 
 
-def _named(text):
-    """What `branches` keeps of a record: its repository and branch, None for one that does not
-    parse.  A failed read raises before reaching this: kept, it would hide a record that reads
-    again unchanged."""
+_NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state")
+
+
+def _named(state):
+    """The compact fields kept of a record (`branches`, `matching`), None for none."""
+    return None if state is None else {key: state[key] for key in _NAMED_FIELDS if key in state}
+
+
+def _parsed_or_none(text):
+    # Only deterministic JSON errors cache None; RecursionError depends on call-stack depth.
     try:
-        state = _parsed(text)
-    except (ValueError, RecursionError):
+        return _parsed(text)
+    except ValueError:
         return None
-    return None if state is None else (state.get("repo"), state.get("branch"))
+
+
+def _match_one(directory, want):
+    path = directory / "run.json"
+    named = parsed.kept(path, _named)
+    exclude = (_named, named) if named is not None and not (named[1] is not None and want(named[1])) else None
+    fresh = None
+
+    def parse(text):
+        nonlocal fresh
+        fresh = _parsed_or_none(text)
+        return fresh
+
+    try:
+        state = parsed.read(path, _state, from_text=parse, exclude=exclude)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if state is not None and want(state):
+        return state
+    if isinstance(state, dict) and state is fresh:
+        parsed.move(path, _state, state, _named, _named(state), before=named)
+    return None
+
+
+def matching(want, *, exclude=None):
+    """Each readable run's (directory, record) for which `want` holds, in `run_dirs` order,
+    skipping `exclude`. `want` decides from `_NAMED_FIELDS` and is rechecked on the complete
+    record before yielding, so unrelated receipts stay compact and callers never see partials."""
+    excluded = Path(exclude).name if exclude is not None else None
+    for directory in run_dirs():
+        if excluded is not None and directory.name == excluded:
+            continue
+        if (state := _match_one(directory, want)) is not None:
+            yield directory, state
 
 
 def branches(repo):
     """Hides how a run's record holds its repository and branch, and what reading thousands costs:
     every branch a readable record of a run in `repo` holds, an ended run's too.
 
-    `parsed` keeps each record read only as those two, one that does not parse as none, so a cold
+    `parsed` keeps each record read only as `_named`, one that does not parse as none, so a cold
     look parses one record at a time and keeps none whole, and a look again opens only the records
     changed since, stamped from the file opened.  A record that cannot be read is skipped, and read
     again by the next look.
@@ -265,14 +304,14 @@ def branches(repo):
     for directory in run_dirs():
         path = directory / "run.json"
         if (whole := parsed.current(path, _state)) is not None:
-            held = whole.get("repo"), whole.get("branch")
+            held = whole
         else:
             try:
-                held = parsed.read(path, _named, from_text=_named)
-            except (OSError, UnicodeDecodeError):
+                held = parsed.read(path, _named, from_text=lambda text: _named(_parsed_or_none(text)))
+            except (OSError, UnicodeDecodeError, RecursionError):
                 continue
-        if held is not None and held[0] == repo:
-            taken.add(held[1])
+        if held is not None and held.get("repo") == repo:
+            taken.add(held.get("branch"))
     return taken
 
 

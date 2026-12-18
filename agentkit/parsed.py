@@ -41,23 +41,31 @@ def _snapshot(key):
     return entry, entry.confirmations if entry is not None else 0
 
 
-def read(path, parse, *, from_text=None):
-    """`parse(path)` while the file's stat is unchanged. With its equivalent `from_text(text)`,
-    take the stamp from the file opened, even if the path changed between stat and open."""
+def read(path, parse, *, from_text=None, exclude=None):
+    """`parse(path)` while the file's stat is unchanged. With `from_text(text)`, stamp the
+    opened file; with `exclude=(other, snapshot)`, skip parsing when `parse` has no entry and
+    `other` still keeps that snapshot at the current stamp."""
     key = os.fspath(path), parse
+    excl_key = (os.fspath(path), exclude[0]) if from_text is not None and exclude is not None else None
+    before_excl = excl_confirmations = None
     with _LOCK:
         before, confirmations = _snapshot(key)
         before_hint = before.hint if before is not None else False
+        if excl_key is not None:
+            entry, count = _snapshot(excl_key)
+            if entry is not None and entry.stamp == exclude[1][0] and entry.value is exclude[1][1]:
+                before_excl, excl_confirmations = entry, count
     try:
         info = os.stat(path)
     except OSError:
-        if before is not None:
+        if before is not None or before_excl is not None:
             with _LOCK:
-                same = (_KEPT.get(key) is before and before.hint == before_hint
-                        if from_text is None
-                        else _snapshot(key) == (before, confirmations))
-                if same:
+                if before is not None and (_KEPT.get(key) is before and before.hint == before_hint
+                                           if from_text is None
+                                           else _snapshot(key) == (before, confirmations)):
                     del _KEPT[key]
+                if before_excl is not None and _snapshot(excl_key) == (before_excl, excl_confirmations):
+                    del _KEPT[excl_key]
         raise
     stamp = _stamp(info)
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
@@ -82,6 +90,11 @@ def read(path, parse, *, from_text=None):
         with _LOCK:
             if match := _match(_KEPT.get(key), stamp, before):
                 return match.value
+            if (excl_key is not None and before is None and key not in _KEPT
+                    and stamp == exclude[1][0]
+                    and (kept := _KEPT.get(excl_key)) is not None
+                    and kept.value is exclude[1][1] and _match(kept, stamp) is not None):
+                return None
         # Stamp and age-check the opened descriptor across the read so a same-tick or in-place
         # rewrite cannot pair old or torn bytes with a matching stamp.
         with path.open() as source:
@@ -177,3 +190,19 @@ def keep(path, parse, stamp, value):
     key, entry = (os.fspath(path), parse), _Entry(tuple(stamp), value, hint=True)
     with _LOCK:
         _KEPT.setdefault(key, entry)
+
+
+def move(path, source, value, target, compact, *, before=None):
+    """Move a freshly parsed `source` entry holding `value` to `compact` under `target` at the
+    same stamp, leaving hints, confirmed hits and newer `target` entries intact."""
+    source_key, target_key = (os.fspath(path), source), (os.fspath(path), target)
+    with _LOCK:
+        found = _KEPT.get(source_key)
+        if found is None or found.value is not value or found.hint or found.confirmations:
+            return False
+        del _KEPT[source_key]
+        existing = _KEPT.get(target_key)
+        if existing is None or (before is not None and existing.stamp == before[0]
+                                and existing.value is before[1]):
+            _KEPT[target_key] = _Entry(found.stamp, compact)
+        return True
