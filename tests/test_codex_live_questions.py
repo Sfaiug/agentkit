@@ -6,12 +6,13 @@ Read through the look, the ladder and the card pass over the seat's `UserPromptS
 sandbox HOME, a fixed clock, tmux and Discord faked.
 """
 
+import json
 import os
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, notify, orch, record, watch
+from agentkit import config, history, notify, orch, record, watch
 from agentkit.harness import codex
 
 SEAT = "fix-api"
@@ -277,6 +278,79 @@ class CodexLiveQuestions(Sandbox):
         self.now += 100000
         notify.retry_pending(log=lambda _: None)
         self.assertEqual(notify._read_event(event["id"])["status"], "delivered")
+
+    def test_case_sensitive_stop(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        for mod in (notify, watch):
+            self.stack.enter_context(patch.object(mod.time, "time", side_effect=lambda: self.now))
+        def flush():
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                notify.ask_kept(SEAT)
+        def said(q, at=None):
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", q, at=self.now if at is None else at)
+        state = lambda: (notify.questions(notify.last(SEAT)), notify.notice_question_ids(notify.last(SEAT)))
+
+        # Distinct native titles survive Stop; a delayed reply to the newer one lets the earlier retry.
+        first, second = (codex.question_id("call_1", n) for n in range(2))
+        watch.keep(SEAT, "Use README.md?", question_id=first), watch.keep(SEAT, "Use readme.md?", question_id=second)
+        self.status = "pending"
+        self.looked("queued"), self.looked("queued")
+        event = self.card_event()
+        self.assertEqual((event["status"], event["question_ids"]), ("pending", [first, second]))
+        flush()
+        self.assertEqual(state(), (["Use README.md?", "Use readme.md?"], [first, second]))
+        notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[second])
+        self.assertEqual(state(), (["Use README.md?"], [first]))
+        self.status, self.now = "delivered", self.now + 100000
+        notify.retry_pending(log=lambda _: None)
+        self.assertEqual(notify._read_event(event["id"])["status"], "delivered")
+
+        # Distinct option case survives Stop; an exact whitespace copy keeps the latest native id.
+        notify.clear(SEAT)
+        opt_a, opt_b, opt_c = (codex.question_id("call_2", n) for n in range(3))
+        text = codex.question_line({"title": "Which file?", "options": ["readme.md", "Other"]})
+        upper = text.replace("readme.md", "README.md")
+        for q, qid in ((upper, opt_a), (text.replace(" · ", " ·\n"), opt_b), (text, opt_c)):
+            watch.keep(SEAT, q, question_id=qid)
+        flush()
+        self.assertEqual(state()[1], [opt_a, opt_c])
+        notify.answered(SEAT, self.now + 1, replies=[opt_c])
+        self.assertEqual(state(), ([upper], [opt_a]))
+
+        # Plain vs native distinct case stays separate; exact repeats keep the native id even across
+        # a plain publish before Stop, and a mixed batch counts only new questions.
+        notify.clear(SEAT)
+        asked_before = len(history.owner(0, self.now + 1000))
+        low_id, up_id, extra_id = (codex.question_id("call_3", n) for n in range(3))
+        said("Use README.md?")
+        self.now += 5
+        watch.keep(SEAT, "use readme.md?", question_id=low_id), watch.keep(SEAT, "Use  README.md?", question_id=up_id)
+        self.now += 5
+        said("Use README.md?"), watch.keep(SEAT, "Which port?", question_id=extra_id)
+        self.now += 5
+        flush()
+        self.assertEqual(state(), (["Use README.md?", "use readme.md?", "Which port?"], [up_id, low_id, extra_id]))
+        self.assertEqual(len(history.owner(0, self.now + 1000)) - asked_before, 3)
+        said("Use   README.md?", self.now + 1)
+        self.assertEqual(state()[1], [up_id, low_id, extra_id])
+        notify.answered(SEAT, self.now + 2, typed=self.now - 8, replies=[up_id])
+        self.assertEqual(state()[1], [low_id, extra_id])
+
+        # Legacy folded records normalize on read (including raw reads); exact keys win first.
+        for body, expected in (
+            ({"text": "Use README.md?", "asked_at": {"use readme.md?": self.now},
+              "question_ids": {"use readme.md?": up_id}}, {"Use README.md?": up_id}),
+            ({"text": "Use README.md? Also: use readme.md?", "questions": ["Use README.md?", "use readme.md?"],
+              "asked_at": {"Use README.md?": self.now, "use readme.md?": self.now + 1},
+              "question_ids": {"use readme.md?": low_id}}, {"use readme.md?": low_id}),
+        ):
+            raw = {"session": SEAT, "kind": "needs", "time": self.now, **body}
+            config.notify_path(SEAT).write_text(json.dumps(raw) + "\n")
+            self.assertEqual(notify.last(SEAT)["question_ids"], expected)
+            self.assertTrue(notify._queue_asked(SEAT, {"status": "pending", "question_rule": notify.QUEUED_RULE,
+                                                       "question_ids": list(expected.values())}))
 
     def test_case_sensitive_options(self):
         first, copy, latest = (codex.question_id("call_1", n) for n in range(3))
