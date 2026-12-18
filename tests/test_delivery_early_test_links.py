@@ -114,16 +114,18 @@ class EarlyTestLinks(LiveRuns):
         self.edit(self.wt, "other.py", 1, "edited test", commit=True)
         # `acmé` as the C locale decodes it and the root, recorded as the empty name, then a
         # folder with no UTF-8 spelling, whose writer records no name, and a lossy decode of it.
-        escaped = str(self.root / "acmé".encode().decode("ascii", "surrogateescape"))
-        unnamed, replaced = self.root / "beta\udcff", self.root / "acme\ufffd"
-        for run, repo in (("escaped", escaped), ("root", "/"), ("unnamed", unnamed),
-                          ("replaced", replaced)):
-            self.landed(f"{run}-recent", "recent.py", at=BEFORE, repo=repo)
-            self.landed(f"{run}-older", "extra.py", repo=repo)
-        times = {"other.py": 1, "recent.py": 1, "extra.py": 1, "limit.py": 3}
-        for repo in (escaped, "/"):
-            self.assertEqual(self.chosen(times, repo=repo),
-                             (LINE, ["other.py", "recent.py", "extra.py"]))
+        # Each failed tests of its own, so a selection shows whose history it read.
+        projects = {"escaped": self.root / "acmé".encode().decode("ascii", "surrogateescape"),
+                    "root": "/", "unnamed": self.root / "beta\udcff",
+                    "replaced": self.root / "acme\ufffd"}
+        times = {"other.py": 1, "limit.py": 3}
+        for name, repo in projects.items():
+            self.landed(f"{name}-recent", f"{name}_recent.py", at=BEFORE, repo=repo)
+            self.landed(f"{name}-older", f"{name}_older.py", repo=repo)
+            times.update({f"{name}_recent.py": 1, f"{name}_older.py": 1})
+        for name in ("escaped", "root"):
+            self.assertEqual(self.chosen(times, repo=str(projects[name])),
+                             (LINE, ["other.py", f"{name}_recent.py", f"{name}_older.py"]))
         unspelled = str(self.root / "acme\udcff")
         self.assertEqual(self.chosen(times, repo=unspelled), (LINE, ["other.py"]))
         self.assertIsNone(self.chosen(times, red=["other.py"], repo=unspelled))
