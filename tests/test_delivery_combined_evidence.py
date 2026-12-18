@@ -238,14 +238,18 @@ class CombinedEvidence(unittest.TestCase):
                            (name, json.dumps([path]), sha))
                 db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
                            "VALUES (?, 'health', ?, 0, 25, 60)", (name, sha))
-            pages = [row[0] for row in db.execute(
-                "SELECT pageno FROM dbstat WHERE name='runs' AND pagetype='overflow'")]
         with closing(sqlite3.connect(database)) as db:
             self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
-        with database.open("r+b") as raw:
-            for page in pages:
-                raw.seek((page - 1) * 512)
-                raw.write(b"\xff" * 4)
+        raw = bytearray(database.read_bytes())
+        # On a 512-byte page, only an overflow page can hold 480 identical payload bytes.
+        damaged = 0
+        for offset in range(0, len(raw), 512):
+            page = raw[offset:offset + 512]
+            if b"0" * 480 in page or b"z" * 480 in page:
+                raw[offset:offset + 4] = b"\xff" * 4
+                damaged += 1
+        self.assertGreaterEqual(damaged, 2)
+        database.write_bytes(raw)
 
         def turn(_cfg, _model, _ask, workspace, out, **_kw):
             rows = (workspace / "overlap.jsonl").read_text().splitlines()
