@@ -9,6 +9,7 @@ import fcntl
 import json
 import math
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -538,3 +539,22 @@ def stop_check(run_dir):
 def writing(run_dir):
     """A pending write, including a dangling link the collector must leave alone."""
     return any(os.path.lexists(Path(run_dir) / name) for name in (_RUN_TEMP, DELIVERY_TEMP))
+
+
+def unwritten(directory):
+    """The names in a run's directory, open as `directory`, before any record: None once run.json
+    is there.  Raises `BlockingIOError`, never waiting, while a writer holds the directory
+    (`_write_lock`), as it does from before it starts its temporary to the replace that makes the
+    record.  A temporary left with the directory free stopped before that replace: no record, and
+    not among the names.  One that is no readable file no writer left, and gives None."""
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        names = set(os.listdir(directory))
+        temp = _RUN_TEMP in names and os.stat(_RUN_TEMP, dir_fd=directory, follow_symlinks=False)
+        if "run.json" in names or temp and not (
+                stat.S_ISREG(temp.st_mode)
+                and os.access(_RUN_TEMP, os.R_OK, dir_fd=directory, follow_symlinks=False)):
+            return None
+        return names - {_RUN_TEMP}
+    finally:
+        fcntl.flock(directory, fcntl.LOCK_UN)
