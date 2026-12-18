@@ -1257,7 +1257,8 @@ QUEUED_TITLE = "• Queued follow-up inputs"
 
 def notice_question_ids(notice):
     """Unresolved native request ids on a needs notice, in the order asked."""
-    notice = _normalize_notice(notice) if isinstance(notice, dict) and not resolved(notice) else None
+    notice = (_normalize_notice(notice) if isinstance(notice, dict) and notice.get("kind") == "needs"
+              and isinstance(notice.get("text"), str) and not resolved(notice) else None)
     ids = notice.get("question_ids") if notice else None
     return list(dict.fromkeys(
         qid for q in questions(notice) if isinstance(qid := ids.get(question_key(q)), str) and qid
@@ -1689,7 +1690,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                 current["since"] = answer.get("since")
             elif answer is not None:
                 began = None
-            answer = current
+            poll, answer = answer is None, current
             since = answer.get("since")
             since = since if isinstance(since, (int, float)) and math.isfinite(since) else at
             word = answer["word"]
@@ -1706,7 +1707,8 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # A needs you whose question still stands keeps its episode through a turn a run's
             # result opens: the same question, asked again at that turn's stop, is no news.
             kept = card.get("word") == "needs you" and word == "working" and asked is not None
-            if (not kept and card.get("word") == "needs you" and word not in ("needs you", "done")
+            if (poll and not kept and card.get("word") == "needs you"
+                    and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
             if card.get("word") != word and not kept or (

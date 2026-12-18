@@ -864,6 +864,43 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual((notify._card_read(SEAT)["word"], notify._read_event(ev_done["id"])["status"]),
                          ("done", "disabled"))
 
+        # Explicit `ak notify needs` is unaffected by the poll guard; a damaged Stop notice missing
+        # `text` does not crash `tick_cards` or block later seats.
+        _ids, ev_cmd = queue_stop("explicit_cmd")
+        live = {"name": SEAT, "attached": False}
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", return_value="\n".join(PANES["worked-on"]) + "\n"):
+            self.assertEqual(watch.announce_state(live, cfg=self.cfg, look=True,
+                                                  auth_out={}, gh_out={}, token_out={})["word"], "working")
+        wrote, real_record = [False], notify.record
+        def record_then_fail(*a, **kw):
+            real_record(*a, **kw)
+            wrote[0] = True
+        def fail_after_write(path, parse, **kw):
+            if wrote[0] and os.fspath(path) == os.fspath(notice_path):
+                raise OSError("transient")
+            return real_read(path, parse, **kw)
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": ""}), \
+                patch.object(notify, "record", side_effect=record_then_fail), \
+                patch.object(config.parsed, "read", side_effect=fail_after_write):
+            self.assertEqual(notify.main(["needs", "--session", SEAT, "Which color?"]), 0)
+        self.assertEqual((notify._card_read(SEAT)["word"], notify._read_event(ev_cmd["id"])["status"]),
+                         ("working", "disabled"))
+
+        _ids, _ev_bad = queue_stop("damaged_json")
+        raw = json.loads(notice_path.read_text())
+        notice_path.write_text(json.dumps({"kind": raw["kind"], "time": raw["time"],
+                                           "question_ids": raw["question_ids"]}))
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", return_value="\n".join(PANES["worked-on"]) + "\n"):
+            self.assertEqual(watch.announce_state(live, cfg=self.cfg, look=True,
+                                                  auth_out={}, gh_out={}, token_out={})["word"], "working")
+        other = "fix-ui"
+        config.save_session(self.cfg, other, "astra", ["astra"], {"cwd": str(self.root)})
+        with patch.object(orch, "listing", return_value=[live, {"name": other, "attached": False}]):
+            notify.tick_cards(log=lambda _: None)
+        self.assertEqual(notify._card_read(other).get("word"), "idle")
+
         # Valid working frame without a Stop notice retires the pending event; the same question
         # reappearing delivers once after a fresh minute and does not duplicate.
         watch.seat_write(SEAT, unasked=None, closed_by_owner=None, stopped_at=None)
