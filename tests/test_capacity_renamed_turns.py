@@ -76,11 +76,11 @@ class RenamedTurns(AdmissionFixture, unittest.TestCase):
         self.grant("d")
         admit = gate._host_admits
 
-        def rename(state, readings, is_first):
+        def rename(state, readings, is_first, running=0, **_kw):
             config.rename_session("acme", "build")
             state["launched_session"] = "build"
             self.change("c", launched_session="build")
-            return admit(state, readings, is_first)
+            return admit(state, readings, is_first, running)
 
         with patch.object(gate, "_host_admits", rename):
             self.grant("b")

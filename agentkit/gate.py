@@ -492,7 +492,7 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     return None, None
 
 
-def _host_admits(state, readings, is_first):
+def _host_admits(state, readings, is_first, running=0):
     """The host gates (`_gates_admit`): False, the wait written on `state`, while one holds.
 
     A run stalled first in line (`stuck.slot_stall`) goes past every gate but the host's strain
@@ -502,11 +502,11 @@ def _host_admits(state, readings, is_first):
     # Judged when this poll saved the queue, under the same lock (`claim_slot`): a pause since
     # is no gap in its polling, and judged later it read as one.
     if stuck.slot_stall(slot_queue()[0]) != state.get("run_id"):
-        return _gates_admit(state, readings, is_first)
+        return _gates_admit(state, readings, is_first, running)
     reason, kind = _strain(readings, resource_limits(readings)[0])
     if reason:
         return _held(state, reason, kind)
-    if not _gates_admit(state, readings, is_first):
+    if not _gates_admit(state, readings, is_first, running):
         state["slot_stall"] = f"went in on a stall, past: {state['slot_wait_reason']}"
     return True
 
@@ -517,7 +517,7 @@ def _held(state, reason, kind):
     return False
 
 
-def _gates_admit(state, readings, is_first):
+def _gates_admit(state, readings, is_first, running=0):
     """The host gates, with what runs let in may still take counted against memory: readings
     lag what a run just let in will use (30 Oct 2026: 43 at once hit the process limit).  With
     nothing measured to count, a run waits a poll after the last let in instead."""
@@ -542,10 +542,20 @@ def _gates_admit(state, readings, is_first):
         reason, kind = _starved_reason(readings)
     if reason:
         return _held(state, reason, kind)
+    free = _free_mb(readings)
+    # Overlapping starts must also leave the physical reserve after the next run's peak,
+    # or a burst admitted against stale readings spends the reserve before any run grows.
+    if (running and starting[0] > 0 and peak is not None and minimum and minimum > 0
+            and free is not None):
+        needed = starting[0] + peak + minimum
+        # Fractional reserves (20% of RAM) and summed peaks round in binary float at equality.
+        if free < needed and not math.isclose(free, needed, rel_tol=1e-12):
+            return _held(state, f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
+                         f"a run needs {host._g(peak)} G above {host._g(minimum)} G reserve",
+                         "memory")
     if peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
         # Named with the readings behind it, rather than the count sentence nothing waits on.
         # The kind stays whatever gate (if any) actually delayed this wait.
-        free = _free_mb(readings)
         state["slot_wait_reason"] = f"waiting for steady readings · {host._g(free)} G free"
         if pinned:
             load = host._reading(readings, "load", "load1", "load_1m")
@@ -577,7 +587,7 @@ def claim_slot(state, limit, readings=None, launch=False):
         state["slot_wait_kind"] = "count"
         return False
     state.pop("slot_stall", None)
-    if (not green and not _host_admits(state, readings, is_first)) or launch:
+    if (not green and not _host_admits(state, readings, is_first, running)) or launch:
         return False
     _save_queue(running + 1, others, let_in=state)
     state.update(state="running", slot_waiting=False, slot_started_at=time.time(),
