@@ -1302,9 +1302,12 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
             if ok:
                 record_base_proof(lp, why, base=base, head=head)
         verdict = "PASS" if ok else "FAIL"
+        # Kept across clean rebases, final_check and message-only amends, which copy `review`.
+        reviewed_head = {"reviewed_head_sha": head} if head else {}
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
-                                "verdict": verdict, "returncode": 0, "done_when": ok, **validation})
+                                "verdict": verdict, "returncode": 0, "done_when": ok,
+                                **validation, **reviewed_head})
         lp.state.pop("review_pending", None)
         transitions.drop_error_retry(lp.state, episode=True)
         lp.log(f"no review: checks {'passed' if ok else 'FAILED'}")
@@ -1871,9 +1874,12 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
     if verdict == "FAIL":
         # A fixer clears the review and a handover can change who holds the role.
         lp.state["findings_by"] = staffing.model_identity(reviewed)
+    reviewed_head = ({"reviewed_head_sha": validation["head_sha"]}
+                     if validation.get("head_sha") else {})
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
-                          "returncode": code, "verdict": verdict, "done_when": ok, **validation, **passed,
+                          "returncode": code, "verdict": verdict, "done_when": ok,
+                          **validation, **passed, **reviewed_head,
                           **({"overridden": overridden} if overridden else {})}
     lp.state.pop("review_pending", None)
     transitions.drop_error_retry(lp.state, episode=True)

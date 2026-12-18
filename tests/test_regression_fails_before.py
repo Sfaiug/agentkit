@@ -1,6 +1,6 @@
 """A change's checks pass on HEAD, one fails on base, and HEAD is left clean."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import os
 from pathlib import Path
 import shlex
@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import config, deliver, handback, prompts, roundloop, run, worker
+from agentkit import config, deliver, gate, gitcall, handback, prompts, roundloop, run, worker
 from agentkit import record
 
 
@@ -812,56 +812,87 @@ class RegressionFailsBefore(unittest.TestCase):
 
     def test_rebased_delivery_matches_passed_head_and_keeps_earlier_credit_distinct(self):
         proven = "base proof: a check fails on the old code and passes with this change"
-        cmd = ["PYTHONPATH=. python3 tests/check.py"]
-        self.fixed()
-        head1 = run.git(self.wt, "rev-parse", "HEAD")
-        lp = self.loop(cmd)
-        self.assertTrue(self.checked(lp)[0])
-        state = record.read_state(self.directory)
+        check = "python3 -B -c \"from broken import first; assert first([]) is None\""
+        suite = "unused-fixture-suite"
+        pass_review = (0, "VERDICT: PASS", None, False)
+        for mode in ("amend", "queued re-review", "checks-only"):
+            with self.subTest(mode=mode):
+                t = RegressionFailsBefore()
+                t.setUp()
+                self.addCleanup(t.doCleanups)
+                git = lambda *args: run.git(t.wt, *args)
+                if mode == "checks-only":
+                    git("checkout", "-q", "main")
+                    (t.wt / ".gitattributes").write_text(
+                        "broken.py ak-checks-only\ntests/check.py ak-checks-only\n")
+                    t.commit("Mark paths checks-only")
+                    t.base = git("rev-parse", "HEAD")
+                    git("checkout", "-q", "-B", "ak/fix-api", t.base)
+                origin = t.root / "origin.git"
+                run.git(t.root, "init", "--bare", "-q", str(origin))
+                git("remote", "add", "origin", str(origin))
+                git("push", "-q", "origin", "main")
+                t.fixed()
+                extra = t.wt / "notes.txt"
+                if mode == "checks-only":
+                    extra.write_text("Needs review.\n")
+                    t.commit("Add note")
+                played = git("rev-parse", "HEAD")
+                lp = t.loop([check], suite=suite)
+                lp.state["merge_method"] = "rebase"
+                self.assertTrue(t.checked(lp)[0])
+                if mode != "amend":
+                    def repair(*_args):
+                        if mode == "checks-only":
+                            extra.unlink()
+                        (t.wt / "tests/check.py").write_text(
+                            "from broken import first\nassert first([]) is None and first([5]) == 5\n")
+                        t.commit("Repair landing check")
+                        return "Add present-input case"
+                    with patch.object(roundloop, "landing_fixer", side_effect=repair), \
+                            patch.object(run.turns, "call_retrying", side_effect=submitting(pass_review)):
+                        self.assertTrue(roundloop.fix_final_check(lp, "origin/main", "suite failure"))
+                git("checkout", "-q", "main")
+                (t.wt / "keep.txt").write_text("Unrelated target change\n")
+                t.commit("Move target")
+                git("push", "-q", "origin", "main")
+                git("checkout", "-q", "ak/fix-api")
+                if mode == "queued re-review":
+                    tree = git("merge-tree", "--write-tree", "main", "HEAD")
+                    lp.state["waiting_on"] = {"line": "fixture", "joined": 1, "land": tree, "tested": tree}
+                    with patch.object(deliver, "landing_weight", side_effect=lambda *_: nullcontext()), \
+                            patch.object(deliver, "merge_lock", side_effect=lambda *_: nullcontext()), \
+                            patch.object(deliver.landing, "start_line"), \
+                            patch.object(deliver.landing, "deliver_next"):
+                        self.assertTrue(deliver.land_from_line(lp, "origin/main", lambda: True))
+                else:
+                    self.assertTrue(roundloop.integrate(lp, "origin/main"))
+                    with patch.object(gitcall, "declared_suite", return_value=suite), \
+                            patch.object(gate, "run_done_when", return_value=(True, "[exit 0]")), \
+                            patch.object(gate, "split_suite_run"), \
+                            patch.object(roundloop.suite_times, "refusal", return_value=None):
+                        self.assertTrue(roundloop.final_check(lp, "origin/main"))
+                        if mode == "amend":
+                            self.assertTrue(deliver.push(lp))
+                line = prompts.base_proof_line(lp.state)
+                self.assertIn(f"- {line}", deliver.pr_body(lp.state).splitlines())
+                handback.write_result(t.directory, {**lp.state, "worktree": str(t.wt)}, [check])
+                self.assertIn(line, (t.directory / "result.md").read_text().splitlines())
+                if mode == "amend":
+                    self.assertEqual(line, proven)
+                else:
+                    self.assertIn(played[:12], line)
+                    self.assertIn(t.base[:12], line)
+                    self.assertNotIn("passes with this change", line)
 
-        # Advance main on an unrelated file and rebase the proven commit cleanly onto it.
-        run.git(self.wt, "checkout", "-q", "main")
-        (self.wt / "keep.txt").write_text("main moved\n")
-        self.commit("Unrelated main commit")
-        new_base = run.git(self.wt, "rev-parse", "HEAD")
-        run.git(self.wt, "checkout", "-q", "ak/fix-api")
-        run.git(self.wt, "rebase", "-q", new_base)
-        rebased1 = run.git(self.wt, "rev-parse", "HEAD")
-        self.assertNotEqual(rebased1, head1)
-        for review in (
-                {**state["review"], "head_sha": rebased1, "passed_head_sha": head1,
-                 "rebased_from": head1},
-                {**state["review"], "head_sha": rebased1, "passed_head_sha": rebased1,
-                 "rebased_from": head1},
-                {**state["review"], "head_sha": rebased1, "passed_head_sha": head1},
-                {"no_review": True, "verdict": "PASS", "done_when": True,
-                 "head_sha": rebased1, "passed_head_sha": head1, "rebased_from": head1}):
-            with self.subTest(review=review):
-                rebased = {**state, "base_sha": new_base, "review": review}
-                if review.get("no_review"):
-                    rebased.pop("reviewed_sha", None)
-                self.assertEqual(prompts.base_proof_line(rebased), proven)
-                self.assertIn(f"- {proven}", deliver.pr_body(rebased).splitlines())
-
-        # A later commit rebased onto new_base still credits only head1 against original base.
-        (self.wt / "tests/check.py").write_text(
-            "from broken import first\nassert first([]) is None and first([1]) == 1\n")
-        self.commit("Later change")
-        head2 = run.git(self.wt, "rev-parse", "HEAD")
-        other = "b" * 40
-        for case in (
-                {**state, "base_sha": new_base, "reviewed_sha": head2,
-                 "review": {**state["review"], "head_sha": other,
-                            "passed_head_sha": head2, "rebased_from": head2}},
-                # Landing fixer reviewed on head2 while passed_head_sha still holds probe base head1.
-                {**state, "base_sha": new_base, "reviewed_sha": head2,
-                 "review": {**state["review"], "head_sha": head2, "passed_head_sha": head1}}):
-            with self.subTest(case=case["review"]):
-                line = prompts.base_proof_line(case)
-                self.assertIn(head1[:12], line)
-                self.assertIn(self.base[:12], line)
-                self.assertNotIn(new_base[:12], line)
-                self.assertNotIn("passes with this change", line)
+        # Fallback records without `reviewed_head_sha` still match `passed_head_sha` on rebase.
+        base, head, rebased = "a" * 40, "b" * 40, "c" * 40
+        for review in ({"head_sha": rebased, "passed_head_sha": head, "rebased_from": head},
+                       {"head_sha": rebased, "passed_head_sha": head}):
+            self.assertEqual(prompts.base_proof_line({
+                "base_proof": "proven",
+                "base_proof_commits": {"base_sha": base, "head_sha": head},
+                "review": review}), proven)
 
     def test_legacy_malformed_owed_and_inapplicable_base_proof_lines(self):
         base, head = "a" * 40, "b" * 40
@@ -881,7 +912,8 @@ class RegressionFailsBefore(unittest.TestCase):
                 self.assertNotIn("injected", line)
                 self.assertNotIn("raw-string", line)
         for bad_review in (None, {"head_sha": "bad\nline"}, {"head_sha": head, "passed_head_sha": "bad"},
-                           {"head_sha": head, "rebased_from": "bad"}):
+                           {"head_sha": head, "rebased_from": "bad"},
+                           {"head_sha": head, "reviewed_head_sha": "bad"}):
             with self.subTest(bad_review=bad_review):
                 line = prompts.base_proof_line({
                     "base_proof": "proven",

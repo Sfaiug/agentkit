@@ -123,24 +123,18 @@ def _reviewed_head(state):
     review = state.get("review")
     if not isinstance(review, dict):
         return None
-    raw_head = review.get("head_sha")
-    raw_passed = review.get("passed_head_sha")
-    raw_rebased = review.get("rebased_from")
-    head, passed, rebased = commit_sha(raw_head), commit_sha(raw_passed), commit_sha(raw_rebased)
-    if ((raw_head is not None and not head) or (raw_passed is not None and not passed)
-            or (raw_rebased is not None and not rebased)):
+    raw = {key: review.get(key)
+           for key in ("reviewed_head_sha", "head_sha", "passed_head_sha", "rebased_from")}
+    shas = {key: commit_sha(val) for key, val in raw.items()}
+    if any(raw[key] is not None and not shas[key] for key in raw):
         return None
-    reviewed = commit_sha(state.get("reviewed_sha"))
+    if shas["reviewed_head_sha"]:
+        return shas["reviewed_head_sha"]
+    head, passed, rebased = shas["head_sha"], shas["passed_head_sha"], shas["rebased_from"]
     if rebased:
-        # A clean rebase rewrites head_sha while keeping passed_head_sha on the reviewed commit
-        # until final_check updates it; reviewed_sha/rebased_from still identify it after that.
-        if passed and passed != head:
-            return passed
-        return reviewed or rebased or passed or head
+        return passed if passed and passed != head else rebased
     if passed and head and passed != head:
-        # Either push amended the commit message (`reviewed_sha == passed`) or a landing
-        # re-review kept an earlier probe base (`reviewed_sha == head`).
-        return head if reviewed == head else passed
+        return passed
     return head or passed
 
 
