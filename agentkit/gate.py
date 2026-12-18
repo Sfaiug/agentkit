@@ -2232,7 +2232,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), chosen=(), blamed=False, clean_timings=None, inventory_seconds=None,
+              known=(), chosen=None, blamed=False, clean_timings=None, inventory_seconds=None,
               **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
@@ -2244,8 +2244,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     target's tip: on one turn, never split again, measuring nothing, its cost the suite's;
     with `only` too, just those of its tests, as one share, green only where the runner names
     each one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0; `chosen`,
-    those of them a quick set hands as its own, not as named failed before, names the go in the
-    log (`go_label`).
+    a list on a quick set's every go (None on any other), those of them it hands as its own, not
+    as named failed before, names the go in the log (`go_label`), and such a go exiting 0 that
+    names a test both as run and as failed (`AK_FAILED`) is red as its runner's failure is, its
+    own exit kept in `raw`, and passes nothing its tree holds: whatever else it named, as not
+    there too, it reported that test failed.
     `pieces`, a dict, gets each piece's exit as the runner saw it, by share -- None for one
     killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory -- so a caller
     decides from codes, never from what a piece printed.
@@ -2310,13 +2313,19 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
             absent=gone, flaky=flaky, used=used, on_timeout=stopped, **kwargs)
         observed(shard, code, killed)
+        both = chosen is not None and not killed and code == 0 and [
+            test for test in ran if test in failed]
+        if both:
+            output.write(f"[named as run (AK_RAN) and as failed (AK_FAILED): {' '.join(both)}]\n"
+                         .encode())
+            code = 1
         if confirmed is not None and only is not None:
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
                                 else [test for test in only if code and ran_to_end(code)
                                       and not killed and test in ran and test in failed])
         if absent is not None and only is not None:
             # the last go's, as a re-run decides
-            absent[:] = ([test for test in only if test in gone] if not killed
+            absent[:] = ([test for test in only if test in gone] if not killed and not both
                          and passes_what_it_holds(code, only, ran, failed, gone) else [])
         if lacked is not None and only is not None:
             lacked[:] = [test for test in only if test in gone and test not in ran]
@@ -3345,8 +3354,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if left <= 0:
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
-                chosen_go = chosen and [test for test in handed
-                                        if whole is None or test not in again]
+                chosen_go = [test for test in handed
+                             if whole is None or test not in again] if chosen else None
                 with log_path.open("ab") as progress, history.check(
                         None if split(cmd) else checked, cmd, asked,
                         narrow=whole is not None) as ended:

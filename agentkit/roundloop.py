@@ -569,12 +569,13 @@ def chosen_tests(lp, named, head):
     in runs that failed review (owner, 20 Nov 2026: "Once, after review passes").  On no suite
     turn, the line given just those tests (`AK_ONLY`), recorded under its own `checks` kind
     `chosen`, red by its exit, a pass that does not name each one as run among them
-    (`gate.unnamed`), chosen from the time record (`chosen`): it keeps no times, and its re-run
-    asks for no part its tree lacks, as on 18 Nov 2026 one removed on 7 Nov, still timed, failed
-    six runs' rounds in a quarter of an hour.  Where its go named each as not there and none as
-    run, and passed all else its tree holds (`gate.passes_what_it_holds`), its tree holds none of
-    them: it answers None, neither pass nor fail, the PASS standing as for a review that chose
-    none.  A stop in it leaves the review to ask again.
+    (`gate.unnamed`) or names one as run and failed (`gate._run_suite`), chosen from the time
+    record (`chosen`): it keeps no times, and its re-run asks for no part its tree lacks, as on
+    18 Nov 2026 one removed on 7 Nov, still timed, failed six runs' rounds in a quarter of an
+    hour.  Where its go named each as not there and none as run, and passed all else its tree
+    holds (`gate.passes_what_it_holds`), its tree holds none of them: it answers None, neither
+    pass nor fail, the PASS standing as for a review that chose none.  A stop in it leaves the
+    review to ask again.
     """
     from . import gate  # here, not at the top: it reaches run
     return gate.run_done_when(
