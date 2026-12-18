@@ -507,9 +507,12 @@ sys.exit(1)
         self.assertTrue(run.needs_recovery(base_state))
         expected = f"continue: ak run resume {run_dir.name}"
         self.assertEqual(transitions.continue_line(base_state, run_dir), expected)
-        self.assertEqual(transitions.continue_line(make_state(repo=str(wt)), run_dir), expected)
+        self.assertEqual(transitions.continue_line(make_state(
+            merge_note="done-when or review after the rebase of origin/release 2026 did not pass"),
+            run_dir), expected)
 
         negatives = [
+            ("direct checkout (--no-worktree)", make_state(repo=str(wt))),
             ("no recovery_pending", make_state(recovery_pending=False)),
             ("no merge_note", make_state(merge_note=None)),
             ("merge integration rejection", make_state(

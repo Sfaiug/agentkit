@@ -703,7 +703,7 @@ def judged_in_integration(state, run_dir=None):
             and ("head_sha" in last or "tree_sha" in last))
 
 
-REBASE_REVIEW_NOTE = re.compile(r"done-when or review after the rebase of \S+ did not pass")
+REBASE_REVIEW_NOTE = re.compile(r"done-when or review after the rebase of \S(?:.*\S)? did not pass")
 
 
 def _rejected_rebased_review(state, run_dir=None):
@@ -750,10 +750,13 @@ def _rejected_rebased_review(state, run_dir=None):
         return False
     if len(summaries) >= lineage_cap(state, run_dir or config.RUNS / state["run_id"]):
         return False
+    if wt == repo:
+        return False
     try:
         with gitcall.repository_lock(wt, blocking=False) as (env, common):
-            if (wt != repo
-                    and not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))):
+            if (os.path.samefile(wt, repo)
+                    or not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))
+                    or os.path.samefile(gitcall.git_dir(wt, env=env), common)):
                 return False
             return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
                     and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
