@@ -13,9 +13,10 @@ PROMPT = {"session": SEAT, "event": "UserPromptSubmit", "kind": "", "text": "", 
 EVENTS = ("Stop", "StopFailure")
 
 
-def stop(event, at, *tasks, child=False):
+def stop(event, at, *tasks, child=False, **extra):
     return lifecycle.stop_fact(SEAT, {"hook_event_name": event, "background_tasks": list(tasks),
-                                      "error": "billing_error", "last_assistant_message": "Denied"},
+                                      "error": "billing_error", "last_assistant_message": "Denied",
+                                      **extra},
                                at, sub=child)
 
 
@@ -77,12 +78,12 @@ class ParentInventory(Sandbox):
             with self.subTest(before=before, after=after, event=event, tasks=tasks):
                 self.path.unlink(missing_ok=True)
                 self.record(*before, working, *after, PROMPT, stop(event, 2001, *tasks))
-                self.check(PROMPT, ["subagent"])
+                self.check(PROMPT, [*([t["type"] for t in tasks]), "subagent"])
                 self.record(stop(event, 2002.25, MONITOR))
                 self.check(PROMPT, ["monitor"])
 
     def test_a_parent_clear_still_blocks_older_lists_after_newer_child_work_ends(self):
-        working = stop("StopFailure", 2003, SUBAGENT, child=True)
+        working = stop("StopFailure", 2003, SUBAGENT, child=True, agent_id="a1")
         carried = dict(PROMPT, at=2004)
         prompt = dict(PROMPT, at=2007)
         for newer, older in product(EVENTS, repeat=2):
@@ -91,9 +92,9 @@ class ParentInventory(Sandbox):
                 with self.subTest(newer=newer, older=older, order=order):
                     self.path.unlink(missing_ok=True)
                     self.record(stop("Stop", 2000, MONITOR), *order)
-                    self.check(carried if carried in order else working, ["subagent"])
-                    self.record(stop("StopFailure", 2005, SUBAGENT, child=True),
-                                stop("StopFailure", 2006, child=True), prompt,
+                    self.check(carried if carried in order else clear, ["subagent"])
+                    self.record(stop("StopFailure", 2005, SUBAGENT, child=True, agent_id="a1"),
+                                stop("StopFailure", 2006, child=True, agent_id="a1"), prompt,
                                 stop(older, 2001, SHELL))
                     self.check(prompt, [])
 
@@ -102,13 +103,12 @@ class ParentInventory(Sandbox):
         for clear, event, tasks in product(EVENTS, EVENTS, ([], [SHELL])):
             with self.subTest(clear=clear, event=event, tasks=tasks):
                 self.path.unlink(missing_ok=True)
-                blank = stop("StopFailure", 2005, child=True)
+                blank = stop("StopFailure", 2005, child=True, agent_id="a1")
                 self.record(stop(clear, 2002), PROMPT,
-                            stop("StopFailure", 2004, SUBAGENT, child=True), blank)
-                self.check(blank, [])
-                earlier = stop(event, 2000, *tasks)
-                self.record(earlier)
-                self.check(earlier, [])
+                            stop("StopFailure", 2004, SUBAGENT, child=True, agent_id="a1"), blank)
+                self.check(PROMPT, [])
+                self.record(stop(event, 2000, *tasks))
+                self.check(PROMPT, [])
                 self.record(prompt, stop(event, 2001, SHELL))
                 self.check(prompt, [])
 
