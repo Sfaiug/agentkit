@@ -1,22 +1,26 @@
-"""A measured slow whole suite earns one split run, with ak's concurrent branch check.
+"""A measured slow whole suite earns one split run, with ak's concurrent branch check; a
+maintenance launch interrupted before its first record leaves only staging proven unused.
 
 Offline: temporary HOME, fake clock, admission and launches; short local proof commands.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gate, run, task, watch, worker
+from agentkit import care_release, config, gate, gc, history, run, task, watch, worker
 from agentkit import record
 import test_suite_pieces as pieces
 from test_red_target import make_loop, make_repos
@@ -279,6 +283,103 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         (self.repo / "fail").touch()
         self.assertNotEqual(proof().returncode, 0)
         self.assertEqual(len(list((self.repo / "proof").glob("tests-*"))), 3)
+
+    def stage(self, name):
+        """A maintenance launch's staging, as it is before the child's first record."""
+        directory = config.RUNS / name
+        (directory / "regression").mkdir(parents=True)
+        (directory / "log.txt").touch()
+        (directory / "task.md").write_text("restore the cart")
+        return directory
+
+    def read(self, key, child):
+        with closing(history._connect()) as db:
+            return care_release.classify(db, key, child, time.time())
+
+    def test_an_interrupted_maintenance_launch_is_unused_only_before_its_first_record(self):
+        key = "a" * 64
+        directory = self.stage(f"20261216-1054-maintain-{key}")
+        def launch():
+            run.launch_for_seat(directory, self.lp.state, {"repo": str(self.repo)}, self.cfg)
+        def interrupted(*_args):     # the launch's own writer, stopped before its replace
+            started.set()
+            crash.wait(10)
+            raise OSError("fixture crash")
+        self.assertEqual(self.read(key, directory.name), "unused")
+        started, crash = threading.Event(), threading.Event()
+        with patch.object(Path, "replace", interrupted), ThreadPoolExecutor(1) as pool:
+            launching = pool.submit(launch)
+            self.assertTrue(started.wait(10))
+            self.assertTrue((directory / "run.tmp").is_file())
+            self.assertIsNone(self.read(key, directory.name))
+            crash.set()
+            self.assertRaises(OSError, launching.result)
+        self.assertEqual(self.read(key, directory.name), "unused")
+        launch()
+        self.assertEqual(record.read_state(directory)["state"], "queued")
+        self.assertIsNone(self.read(key, directory.name))
+        (directory / "run.json").unlink()
+        self.assertEqual(self.read(key, directory.name), "unused")
+        history.start_run(directory.name, repo=str(self.repo))
+        self.assertIsNone(self.read(key, directory.name))
+
+    def test_staging_partial_unreadable_old_linked_or_misnamed_holds_the_request(self):
+        self.read(None, "")     # opens the connection history keeps for the process's life
+        descriptors = os.listdir("/proc/self/fd")
+        for number, spoil in enumerate((
+                lambda d: (d / "task.md").write_text(""),
+                lambda d: (d / "task.md").unlink(),
+                lambda d: (d / "log.txt").write_text("started"),
+                lambda d: (d / "regression" / "regression.sh").touch(),
+                lambda d: (d / "regression").rmdir(),
+                lambda d: (d / "result.md").touch(),
+                lambda d: (d / "recovery.lock").touch(),
+                lambda d: os.mkfifo(d / "run.tmp"),
+                lambda d: (d / "run.tmp").symlink_to("task.md"),
+                lambda d: (d / "task.md").unlink() or (d / "task.md").symlink_to(
+                    "../fixture/run.json"),
+                lambda d: (d / "task.md").chmod(0),
+                lambda d: os.link(d / "task.md", d.with_suffix(".md")),
+                lambda d: os.link(d / "log.txt", d.with_suffix(".txt")),
+                lambda d: os.link(self.run_dir / "run.json", d / "run.tmp"),
+                lambda d: (d / "regression").chmod(0o300),
+                lambda d: (d / "run.tmp").touch(0),
+                lambda d: os.utime(d, (0, time.time() - gc.RUN_DIR_AGE - 1)),
+                lambda d: os.utime(d, (0, time.time() + 60)),
+                lambda d: shutil.rmtree(d) or d.symlink_to(self.stage("elsewhere"))), 1):
+            key = f"{number:064x}"
+            spoil(self.stage(f"20261216-1054-maintain-{key}"))
+            self.assertIsNone(self.read(key, f"20261216-1054-maintain-{key}"), number)
+        key = "c" * 64
+        good = self.stage(f"20261216-1054-maintain-{key}")
+        (good / "run.tmp").touch()
+        for name in ("task.md", "log.txt", "run.tmp"):
+            (good / name).chmod(0o400)        # read access is all a staged file needs
+        self.assertEqual(self.read(key, good.name), "unused")
+        config.RUNS.chmod(0o750)
+        self.assertIsNone(self.read(key, good.name))
+        config.RUNS.chmod(0o700)
+        (self.root / "linked").symlink_to(self.root)     # a link above the runs folder
+        with patch.object(config, "RUNS", self.root / "linked" / "runs"), \
+                patch.object(os, "open", side_effect=os.open) as entered:
+            self.assertIsNone(self.read(key, good.name))
+        entered.assert_not_called()
+        with closing(history._connect()) as db:
+            db.execute("BEGIN")     # a snapshot older than a history row written since
+            self.assertIsNone(care_release.classify(db, key, good.name, time.time()))
+        for wrong, child in ((key.upper(), f"20261216-1054-maintain-{key.upper()}"),
+                             (key[1:], f"20261216-1054-maintain-{key[1:]}"),
+                             (key, f"20261216-1054-maintain-{'d' * 64}"),
+                             (key, f"20261316-1054-maintain-{key}"),
+                             (key, f"\uff120261216-1054-maintain-{key}"),
+                             (key, f"20261216-1054-maintain-{key}\n"),
+                             (key, f"20261216-1054-review-{key}"),
+                             (key.encode(), good.name), (None, good.name)):
+            if not (config.RUNS / child).exists():
+                self.stage(child)
+            self.assertIsNone(self.read(wrong, child), repr(child))
+        self.assertEqual(self.read(key, good.name), "unused")
+        self.assertEqual(len(os.listdir("/proc/self/fd")), len(descriptors))
 
 
 if __name__ == "__main__":
