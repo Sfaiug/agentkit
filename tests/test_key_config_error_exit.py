@@ -108,6 +108,24 @@ class ConfigErrorExit(unittest.TestCase):
                 self.refused((BASE + named).encode(),
                              lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
 
+    def test_doctor_preserves_hints_when_configuration_is_invalid(self):
+        for past in (False, True):
+            for existing in (False, True):
+                with self.subTest(past=past, existing=existing), Home() as home:
+                    cfg = home.write(".agentkit/config.toml", "unfinished = [")
+                    if past:
+                        home.write(".agentkit/runs/past/run.json", {
+                            "state": "pass", "reported": True, "started_at": 1.0, "finished_at": 2.0})
+                    if existing:
+                        home.write(".agentkit/state/closed-runs.json", "{")
+                    before = home.tree()
+                    done = home.ak("doctor")
+                    self.assertEqual(done.code, 2, done.err)
+                    self.assertTrue(done.err.startswith(f"ak doctor: {cfg}: "), done.err)
+                    self.assertEqual(done.err.count("\n"), 1, done.err)
+                    self.assertNotIn("Traceback", done.err)
+                    self.assertEqual(home.tree(), before)
+
     def test_a_file_that_is_not_toml_is_one_line_after_the_file(self):
         def one_line(prefix, err):
             self.assertTrue(err.startswith(prefix), err)

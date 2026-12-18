@@ -10633,6 +10633,7 @@ def doctor(argv):
     tick, hung = tick_health()
     print(f"tick  {tick}", flush=True)
     from . import closed_runs
+    cfg = config.load()    # a configuration error must leave even the diagnostic's hint alone
     now = time.time()
     recent = closed_runs.pending(now - 86400, remember=True)
     runs, stuck = runs_health(recent, now)
@@ -10641,7 +10642,6 @@ def doctor(argv):
     from . import night_review
     print(night_review.doctor_line(), flush=True)
     from . import machines
-    cfg = config.load()
     print("\n".join(f"machine  {machine}" for machine in machines.known()), flush=True)
     wrong, catalogs = [], {}
 
