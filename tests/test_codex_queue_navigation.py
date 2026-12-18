@@ -255,28 +255,27 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
 
     def test_delayed_reply(self):
-        clipped, sizes = COMPOSER[:4], ("Which size?", "Which shape?", "Which colour?", "Which port?")
-        three = [WORKING, "• Queued follow-up inputs", "  ? 3 questions", "    shift+← to answer", *COMPOSER]
-        frame = [None]
+        clipped, frame, ids = COMPOSER[:4], [None], []
+        queue = lambda n: [WORKING, "• Queued follow-up inputs", f"  ? {n} questions", "    shift+← to answer", *COMPOSER]
         tmux = lambda *a, **_k: frame[0] if a[:2] == ("display-message", "-p") and "#{pane_height}" in a[4] else (0, "")
         self.status, look = "delivered", lambda name, pane=None, **kw: self.looked(name, pane, **kw)[0]
-        keep = lambda ids, lo, hi: [watch.keep(SEAT, sizes[n], question_id=ids[n]) for n in range(lo, hi)]
+        keep = lambda *ns: [watch.keep(SEAT, f"Which item {n}?", question_id=ids[n]) for n in ns]
+        draw = lambda n: self.assertEqual(look("queue", queue(n), attached=True), "needs you")
+        reply = lambda *ns: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids[n] for n in ns])
+        # After three confirmed, none comes back with a fourth id pending at the smaller capture or kept
+        # since, no reply, a reply recorded before it, more drawn since, the whole composer or controls
+        # in the frame; two drawn before the reply to the third is recorded, the last, keep both.
+        cases = ((lambda: (keep(3), draw(2), reply(2, 3)), clipped, 4), (lambda: (draw(2), keep(3), reply(1, 2)), clipped, 4),
+                 (lambda: draw(2), clipped, 4), (lambda: (reply(2), draw(1), reply(0)), clipped, 4),
+                 (lambda: (draw(1), draw(2), reply(2)), clipped, 4), (lambda: (draw(2), reply(2)), COMPOSER, 9),
+                 (lambda: (draw(2), reply(2)), PANES["open-last"], 7), (lambda: (draw(2), reply(2)), clipped, 4))
         with patch.object(orch, "launch_pane", return_value="%7"), patch.object(orch, "tmux_out", side_effect=tmux):
-            # Codex draws two of three before the reply to the third is recorded. None comes back with
-            # a fourth id pending at that capture or kept since, no reply, or the whole composer drawn.
-            for call, (pending, kept, replied, rows, height) in enumerate((
-                    (4, 4, (2, 3), clipped, 4), (3, 4, (1, 2), clipped, 4), (3, 3, (), clipped, 4),
-                    (3, 3, (2,), COMPOSER, 9), (3, 3, (2,), clipped, 4))):
-                ids = [codex.question_id(f"call_{call}", n) for n in range(4)]
-                watch.seat_write(SEAT, unasked=None), keep(ids, 0, 3)
-                self.assertEqual(look("three", three, attached=True), "needs you")
-                keep(ids, 3, pending)
-                self.assertEqual(look("queued", attached=True), "needs you")
-                keep(ids, pending, kept)
-                replied and notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids[n] for n in replied])
+            for call, (steps, rows, height) in enumerate(cases):
+                ids[:] = [codex.question_id(f"call_{call}", n) for n in range(4)]
+                watch.seat_write(SEAT, unasked=None), keep(0, 1, 2), draw(3), steps()
                 frame[0] = (0, f"<height {height}>\n" + "\n".join(rows) + f"\n<height {height}>")
-                self.assertEqual((look("short", rows), self.posts), ("needs you" if call == 4 else "working", []), call)
-            self.assertEqual((look("clipped", clipped), self.posts, self.card_event()["question_ids"],
+                self.assertEqual((look("short", clipped), self.posts), ("needs you" if call == 7 else "working", []), call)
+            self.assertEqual((look("short", clipped), self.posts, self.card_event()["question_ids"],
                               self.card_event()["question_rule"]),
                              ("needs you", ["🙋 Needs you · " + SEAT], ids[:2], notify.QUEUED_RULE))
 
