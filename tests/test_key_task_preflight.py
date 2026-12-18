@@ -11,6 +11,7 @@ fakeadapter.py that count every turn.
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 import unittest
@@ -18,6 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.relaunch import relaunched
 
 SPLIT_IT = ("4 done-when checks: a task has at most 3, one behaviour a reviewer holds in one "
             "read; split it")
@@ -111,11 +113,12 @@ class RefusedTasks(unittest.TestCase):
         for case, title in titles.items():
             with self.subTest(case):
                 run_dir = self.run_dir[case]
-                lines = (run_dir / "result.md").read_text().splitlines()
+                result = (run_dir / "result.md").read_text()
+                lines = result.splitlines()
                 self.assertEqual(lines[0], f"# ERROR (0 of 0) — {title}")
-                for line in ("VERDICT: none", "## Why this run stopped", self.state[case]["error"],
-                             f"relaunch: ak run {run_dir / 'task.md'}"):
+                for line in ("VERDICT: none", "## Why this run stopped", self.state[case]["error"]):
                     self.assertIn(line, lines)
+                self.assertEqual(relaunched(result), os.fsencode(run_dir / "task.md"))
 
     def test_run_status_json_lists_each_refused_run_as_its_record_says(self):
         done = self.home.ak("run", "status", "--json")
