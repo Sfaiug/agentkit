@@ -336,8 +336,21 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(len(history.owner(0, self.now + 1000)) - asked_before, 3)
         said("Use   README.md?", self.now + 1)
         self.assertEqual(state()[1], [up_id, low_id, extra_id])
-        notify.answered(SEAT, self.now + 2, typed=self.now + 2, replies=[up_id])
+        notify.answered(SEAT, self.now + 2, typed=self.now - 8, replies=[up_id])
         self.assertEqual(state()[1], [low_id, extra_id])
+
+        # Plain repeat between a newer native card and Stop still lets the newer card win and retry.
+        notify.clear(SEAT)
+        watch.keep(SEAT, "Use README.md?", question_id=low_id)
+        flush()
+        self.now += 2
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        said("Use README.md?", self.now + 1)
+        self.now += 2
+        flush()
+        self.assertEqual(state(), (["Use README.md?"], [up_id]))
+        self.assertTrue(notify._queue_asked(SEAT, {"status": "pending", "question_rule": notify.QUEUED_RULE,
+                                                   "question_ids": [up_id]}))
 
         # Plain variant kept before standing plain gets a native id in the same Stop stays separate.
         notify.clear(SEAT)
@@ -352,21 +365,48 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(state(), (["Use readme.md?"], []))
 
         # Pre-Stop reply before an intervening plain publish and trailing plain after exact native
-        # copies both clear cleanly; plain exact repeat after reopen survives the next Stop.
+        # copies clear cleanly with one wait from first ask; reopen plain repeats survive both Stop
+        # and replies to another card.
         notify.clear(SEAT)
         watch.keep(SEAT, "Use README.md?", question_id=up_id)
         said("Use README.md?", self.now + 2)
         watch.turn_ended(SEAT)
         self.assertTrue(notify.answered(SEAT, self.now + 4, typed=self.now + 1, replies=[up_id]))
         self.assertIsNone(notify.last(SEAT))
+        self.now += 10
+        t0 = self.now
         watch.keep(SEAT, "Use README.md?", question_id=low_id)
         self.now += 1
         watch.keep(SEAT, "Use README.md?", question_id=up_id)
         self.now += 1
         watch.keep(SEAT, "Use README.md?")
-        self.assertTrue(notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[up_id]))
+        self.assertTrue(notify.answered(SEAT, t0 + 4, typed=t0 + 3, replies=[up_id]))
         flush()
         self.assertIsNone(notify.last(SEAT))
+        self.assertEqual(history.owner(t0, t0 + 5), [(t0, "asked", None), (t0 + 3, "answered", 3)])
+        self.now = t0 + 10
+        t1 = self.now
+        said("Use README.md?", t1)
+        self.now = t1 + 1
+        watch.keep(SEAT, "Use README.md?", question_id=low_id)
+        self.now = t1 + 2
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        self.now = t1 + 3
+        watch.keep(SEAT, "Use README.md?")
+        self.now = t1 + 4
+        watch.keep(SEAT, "Which port?", question_id=extra_id)
+        self.assertTrue(notify.answered(SEAT, t1 + 6, typed=t1 + 5, replies=[up_id, extra_id]))
+        self.assertEqual(tuple(sum(r[1] == k for r in history.owner(t1, t1 + 8)) for k in ("asked", "answered")), (2, 2))
+        self.now = t1 + 10
+        watch.keep(SEAT, "Use README.md?", question_id=up_id)
+        self.now += 1
+        watch.asking_again(SEAT, watch.ASKED_LINE)
+        said("Use README.md?", self.now + 1)
+        self.now += 2
+        watch.keep(SEAT, "Which port?", question_id=extra_id)
+        self.assertTrue(notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[extra_id]))
+        self.assertEqual(state()[0], ["Use README.md?"])
+        notify.clear(SEAT)
         watch.keep(SEAT, "Use README.md?", question_id=up_id)
         flush()
         self.now += 5
