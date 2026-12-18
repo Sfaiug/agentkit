@@ -24,6 +24,9 @@ def _visible_title(pane):
     if not isinstance(pane, str) or not pane:
         return None, False
     lines = pane.splitlines()
+    if len(lines) == 4:
+        return (title, True) if (BLANK.fullmatch(lines[0]) and HIGHLIGHT.fullmatch(lines[2])
+                                 and BLANK.fullmatch(lines[3]) and (title := _blue(lines[1]))) else (None, False)
     try:
         state, rule, evidence = watch.screen_state("codex", pane)
     except config.Error:
@@ -38,8 +41,6 @@ def _visible_title(pane):
             p -= 1
         k = shown[p] if hi == 1 and p >= 0 else -1
         return (title, False) if k >= 0 and (title := _blue(lines[k])) and not (k > 0 and _blue(lines[k - 1])) else (None, False)
-    if len(lines) == 4 and BLANK.fullmatch(lines[0]) and HIGHLIGHT.fullmatch(lines[2]) and BLANK.fullmatch(lines[3]):
-        return (title, True) if (title := _blue(lines[1])) else (None, False)
     return None, False
 
 
@@ -52,9 +53,7 @@ def _call_key(qid):
 
 
 def _matches_title(text, title):
-    return text == title or (text.startswith(prefix := title + " Options: ") and all(
-        part.startswith(f"{n}. ") and part[len(f"{n}. "):].strip()
-        for n, part in enumerate(text[len(prefix):].split(" · "), 1)))
+    return text == title or (text.startswith(prefix := title + " Options: 1. ") and bool(text[len(prefix):].strip()))
 
 
 def skipped(record, unasked, *, blocking=True):
@@ -79,20 +78,23 @@ def observer(seat, capture, receipt=None):
         except (OSError, config.Error):
             return None
         unasked = (state := watch.seat_read(name)).get("unasked")
-        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
+        all_kept = watch.questions_kept(unasked)
+        kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
         title, clipped = _visible_title(capture()) if kept else (None, False)
         if not title:
             return None
-        allowed = {qid for key in ("queued_questions", "clipped_questions", "queued_group")
-                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
-                   if isinstance(ids, list) for qid in ids if isinstance(qid, str) and qid}
-        if clipped:
-            calls = {key for qid in skipped(record, unasked, blocking=False) if (key := _call_key(qid))}
-            allowed |= {q["id"] for q in kept if _call_key(q["id"]) in calls}
-        matches = {q["id"] for q in kept if q["id"] in allowed and _matches_title(q["text"], title)}
-        if len(matches) != 1:
+        matches = {q.get("id") for q in all_kept if _matches_title(q["text"], title)}
+        if len(matches) != 1 or not isinstance((qid := next(iter(matches))), str) or not qid:
             return None
-        qid, kept_ids, launch = next(iter(matches)), {q["id"] for q in kept}, record["codex_launch"]
+        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
+                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
+                   if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
+        if clipped and qid not in allowed:
+            calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
+            allowed |= {q["id"] for q in kept if _call_key(q["id"]) in calls}
+        if qid not in allowed:
+            return None
+        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
         def save():
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:

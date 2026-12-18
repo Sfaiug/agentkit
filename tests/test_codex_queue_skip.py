@@ -35,9 +35,7 @@ class CodexQueueSkip(Sandbox):
     def observe(self, rows, seat=SEAT, receipt=None, run=True):
         with patch.dict(os.environ, {codex.RECEIPT_ENV: str(receipt or self.receipt)}):
             action = codex.skip_observer(seat, lambda: None if rows is None else "\n".join(rows) + "\n")()
-        if run and action:
-            action()
-        return action
+        return (action(), action)[1] if run and action else action
 
     def test_full_scrolled_clipped_and_sibling_after_lost_group(self):
         self.seat(unasked=UNASKED, queued_questions=[Q_SHAPE, Q_COLOR])
@@ -54,24 +52,28 @@ class CodexQueueSkip(Sandbox):
             self.assertIsNotNone(self.observe(rows))
         self.seat(unasked=UNASKED)    # group lost: 4 rows allows only a same-[tool, call] sibling
         for bad in ([*FULL[:2], "  \x1b[38;5;75mWhich color?\x1b[39m   ", *FULL[3:]],
-                    [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small ", "\x1b[0m "]):
+                    [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small ", "\x1b[0m "],
+                    [FULL[2], FULL[4], FULL[8], " "]):    # unsupported 4-row expanded layout
             self.assertIsNone(self.observe(bad))
         self.assertIsNotNone(self.observe([" ", "  \x1b[38;5;75mWhich color?", "\x1b[39m  \x1b[1;7m› 1. Red ", "\x1b[0m "]))
         self.assertEqual(codex_skip.skipped(rec, UNASKED), [Q_SHAPE, Q_COLOR])
 
     def test_literal_options_negatives_rename_lost_claim_and_lock(self):
         q_opt = codex.question_id("call-3", 0)
-        opts = {"questions": [{"id": q_opt, "text": codex.question_line({"title": "Use Options: fast", "options": ["Yes", "No"]})}]}
-        self.seat(unasked=opts, queued_questions=[q_opt])
+        for title, opts_list in (("Use Options: fast", ["Yes", "No"]), ("Which shape?", ["Circle · Oval", "Square"]),
+                                 ("Which shape?", ["Circle · 2. Oval", "Square"])):
+            opts = {"questions": [{"id": q_opt, "text": codex.question_line({"title": title, "options": opts_list})}]}
+            self.seat(unasked=opts, queued_questions=[q_opt])
+            self.assertIsNotNone(self.observe([*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", *FULL[3:]]))
+            self.assertEqual(codex_skip.skipped(config.session_records()[SEAT], opts), [q_opt])
         for bad in (COLLAPSED, None, [*FULL[:2], "  \x1b[38;5;75mUse\x1b[39m   ", *FULL[3:]],
                     ["• Queued follow-up inputs", "  Use Options: fast", "  › 1. Yes", "  enter submit   ^] skip   shift+→ main prompt"]):
             self.assertIsNone(self.observe(bad))
-        self.assertIsNotNone(self.observe([*FULL[:2], "  \x1b[38;5;75mUse Options: fast\x1b[39m   ", *FULL[3:]]))
-        self.assertEqual(codex_skip.skipped(config.session_records()[SEAT], opts), [q_opt])
-        for raw in (json.dumps({"unasked": {"questions": [{"id": Q_SHAPE, "text": "Which shape?"}, {"id": Q_COLOR, "text": "Which shape?"}]},
-                                "queued_questions": [Q_SHAPE, Q_COLOR]}), "{corrupt"):
+        dup = {"questions": [{"id": Q_SHAPE, "text": "Which shape?"}, {"id": Q_COLOR, "text": "Which shape?"}]}
+        for raw, rows in ((json.dumps({"unasked": dup, "queued_questions": [Q_SHAPE]}), FULL),
+                          (json.dumps({"unasked": dup, "clipped_questions": [Q_SHAPE]}), CLIP_SPLIT), ("{corrupt", FULL)):
             config.seat_state_path(SEAT).write_text(raw)
-            self.assertIsNone(self.observe(FULL))
+            self.assertIsNone(self.observe(rows))
         config.rename_session(SEAT, "beta")
         self.seat("beta", unasked=UNASKED, queued_questions=[Q_SHAPE])
         with self.receipt.open("r+") as held:
@@ -81,11 +83,16 @@ class CodexQueueSkip(Sandbox):
         self.assertIsNotNone(pending := self.observe(FULL, run=False))
         self.assertIsNotNone(self.observe(FULL))
         self.assertEqual(codex_skip.skipped(config.session_records()["beta"], UNASKED), [Q_SHAPE])
-        codex.prepare("beta", self.root, None)    # lost claim: new launch receipt owns the seat
-        self.assertIsNone(self.observe(FULL, receipt=self.receipt))
+        self.receipt.unlink()
+        os.mkfifo(self.receipt)    # FIFO receipt must not block clipped read or action write
+        self.seat("beta", unasked=UNASKED)
+        self.assertIsNone(self.observe(CLIP_SPLIT))
+        pending()
         self.receipt.unlink()
         pending()
         self.assertFalse(self.receipt.exists())
+        codex.prepare("beta", self.root, None)    # lost claim: new launch receipt owns the seat
+        self.assertIsNone(self.observe(FULL, receipt=self.receipt))
 
 
 if __name__ == "__main__":

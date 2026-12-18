@@ -164,7 +164,10 @@ def read(record, *, blocking=True):
     path = path_for(record)
     if path:
         try:
-            with path.open() as fh:
+            flags = 0 if blocking else getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
+            with (path.open() if blocking else open(path, opener=lambda name, mode: os.open(name, mode | flags))) as fh:
+                if not blocking and not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    return {}
                 fcntl.flock(fh, fcntl.LOCK_SH | (0 if blocking else fcntl.LOCK_NB))
                 data = json.load(fh)
             if isinstance(data, dict) and data.get("launch") == record["codex_launch"]:
@@ -897,7 +900,7 @@ def side(event):
 @contextlib.contextmanager
 def _locked_receipt(path, *, blocking=True):
     """Lock an existing launch receipt in place; never follow a symlink or recreate a removed one."""
-    flags = getattr(os, "O_NOFOLLOW", 0)
+    flags = getattr(os, "O_NOFOLLOW", 0) | (0 if blocking else os.O_NONBLOCK)
     with open(path, "r+", encoding="utf-8",
               opener=lambda name, mode: os.open(name, mode | flags)) as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
