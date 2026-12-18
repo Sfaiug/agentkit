@@ -12,12 +12,17 @@ REPO = Path(__file__).resolve().parents[1]
 
 class ExcludePath(unittest.TestCase):
     def test_linked_worktree_under_ascii(self):
+        for encoding in ("ascii:surrogateescape", "utf-8"):
+            with self.subTest(stdout=encoding):
+                self.check_exclude(encoding)
+
+    def check_exclude(self, encoding):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         repo = root / os.fsdecode("acme-\ufffd".encode())
         wt = root / "linked"
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                   LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+                   LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", PYTHONIOENCODING=encoding)
 
         def git(cwd, *args):
             subprocess.run(["git", "-C", cwd, *args], env=env, check=True)
@@ -48,7 +53,10 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
             git(wt, "check-ignore", "-q", name)
         prepare()
         self.assertEqual(exclude.read_bytes(), first)
-        self.assertEqual((root / "log.txt").read_bytes().count(b"excluded build junk in "), 1)
+        log = (root / "log.txt").read_bytes()
+        self.assertEqual(log.count(b"excluded build junk in "), 1)
+        self.assertIn(rb"acme-\xef\xbf\xbd/.git/info/exclude", log)
+        self.assertIn(b"__pycache__/", log)
 
 
 if __name__ == "__main__":

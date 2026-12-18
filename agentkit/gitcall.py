@@ -1189,7 +1189,9 @@ def exclude_junk(wt, log):
     except (config.Error, OSError) as exc:
         raise config.Error(f"cannot exclude build junk in {wt}: {exc}; without that git would "
                            "hand the executor's own __pycache__ to the leftover sweep")
-    log(f"excluded build junk in {path}: {', '.join(missing)}")
+    # A strict stdout cannot print the surrogate escapes that name the file.
+    shown = os.fsencode(path).decode(sys.getfilesystemencoding(), "backslashreplace")
+    log(f"excluded build junk in {shown}: {', '.join(missing)}")
 
 
 def listing(work):
