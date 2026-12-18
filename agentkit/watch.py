@@ -2637,8 +2637,27 @@ def _question_ids(raw):
     return list(dict.fromkeys(qid for qid in ids if isinstance(qid, str) and qid)) if isinstance(ids, list) else []
 
 
+def _current_question_id(fact, when):
+    """[id, at] for a single-id current hook fact with no list of forms, else None."""
+    ids = fact.get("question_ids") if isinstance(fact, dict) and not isinstance(fact.get("forms"), list) else None
+    return [ids[0], when] if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0] else None
+
+
+def _current_question(name, harness, found, asked):
+    """[id, at] for a visible current hook question confirmed by one fresh `seat_fact` read."""
+    decision, hooked_at = found.get("hooked_event"), _stamp(found.get("hooked_at"))
+    if not decision or found.get("rule") != decision or hooked_at is None or decision not in marked_events(harness, "current"):
+        return None
+    try:
+        fact = seat_fact(name, harness)
+        got = hook_state(harness, fact)
+    except config.Error:
+        return None
+    return _current_question_id(fact, got[3]) if got == ("asking", decision, asked, hooked_at) else None
+
+
 def _hidden_question(name, harness, found):
-    """(text, since) for a listed question `classify` saw in another view, while `seat_fact` confirms it."""
+    """(text, since, identity) for a listed question `classify` saw in another view, while `seat_fact` confirms it."""
     seen = _question_ids(found.get("hidden_questions"))
     if not seen or found.get("hooked") != "working":
         return None
@@ -2657,8 +2676,9 @@ def _hidden_question(name, harness, found):
         if match is None:
             return None
         at = _stamp(match.get("at"))
-        return " ".join(str(match.get("text") or "").split()), (when if at is None else at)
-    return (" ".join(str(text or "").split()), when) if _question_ids(fact)[0] in confirmed else None
+        return " ".join(str(match.get("text") or "").split()), (when if at is None else at), None
+    return ((" ".join(str(text or "").split()), when, _current_question_id(fact, when))
+            if _question_ids(fact)[0] in confirmed else None)
 
 
 def _pane_frame(pane, server):
@@ -4074,13 +4094,15 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = (screen_question(harness, session, found)
-                  if card and found.get("authority") == "screen" else {})
+        source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
+                  else {"current_question": q} if card and found.get("authority") == "hook"
+                  and (q := _current_question(name, harness, found, asked)) else {})
         return {"word": "needs you", "reason": asked or "waiting for you",
                 "since": found.get("began"), "question": True, **source}
     if harness and not gone and (hidden := _hidden_question(name, harness, found)):
         return {"word": "needs you", "reason": hidden[0] or "waiting for you",
-                "since": hidden[1], "question": True}
+                "since": hidden[1], "question": True,
+                **({"current_question": hidden[2]} if card and hidden[2] else {})}
     if harness and not gone and not waiting and (clipped := _clipped_question(name, harness, found, record)):
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,

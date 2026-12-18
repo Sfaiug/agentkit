@@ -215,6 +215,37 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertNotIn("question_ids", card())
             self.assertEqual((self.look(CLIPPED)["word"], self.look(finished)["word"], self.card_pass()), ("needs you", "working", [CARD]))
 
+    def test_execution_fact(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        state = lambda card=True: watch.session_state(SEAT, now=self.now, session={"name": SEAT, "attached": False}, cfg=self.cfg, auth_out={}, gh_out={}, token_out={}, card=card)
+        put = lambda p, ms=10_005_000: self.write_db([(SESSION, "user", ms - 500, {"text": "Pick."}, ()), (SESSION, "assistant", ms, {"content": []}, (p,))])
+        want = [json.dumps(["sqlite", SESSION, "call_acme"]), 10_005.0]
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        self.write_db(OPEN)
+        self.assertEqual((self.look(CLIPPED)["word"], "current_question" in watch.seat_read(SEAT)), ("needs you", False))
+        with patch.object(watch, "seat_fact", wraps=watch.seat_fact) as reads:
+            self.assertEqual(("current_question" in state(False), reads.call_count, state(True).get("current_question"), reads.call_count), (False, 0, want, 1))
+        self.assertEqual((self.look(finished, looked=True)["word"], "current_question" in state(False), state(True).get("current_question")), ("needs you", False, want))
+        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        for part, ms in ((tool_part("running", 10_005_000, "Which size?"), 10_005_000), (tool_part("running", 10_006_000, "Which color?"), 10_006_000),
+                         (tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]}), 10_005_000)):
+            put(part, ms)
+            self.assertEqual(((got := state(True))["word"], "current_question" in got), ("needs you", False))
+        put({k: v for k, v in tool_part().items() if k != "id"})
+        self.assertEqual((self.look(CLIPPED)["word"], "current_question" in state(True)), ("needs you", False))
+        self.write_db(OPEN)
+        forms.write_text(json.dumps({SESSION: [{"id": "frm_1", "text": "Which color?", "at": 10_005.0}]}))
+        for pane in (CLIPPED, finished):
+            self.assertEqual((self.look(pane, looked=pane == finished)["word"], "current_question" in state(True)), ("needs you", False))
+        forms.unlink()
+        put(tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]}))
+        self.write_hook("PermissionRequest", at=10_006.0)
+        self.assertEqual(self.look("")["word"], "needs you")
+        with patch.object(watch, "seat_fact", wraps=watch.seat_fact) as reads:
+            self.assertEqual(("current_question" in state(True), reads.call_count), (False, 0))
+
     def test_answerable_across_tabs(self):
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
