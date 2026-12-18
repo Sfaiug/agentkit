@@ -15,6 +15,7 @@ from contextlib import redirect_stdout
 import fcntl
 import io
 import os
+from pathlib import Path
 import re
 import select
 import shutil
@@ -27,7 +28,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fixtures.akbin import _strays, _wait_gone
+from fixtures.akbin import _environ, _strays
 from fixtures.sandbox import Sandbox
 from agentkit import config, motion, notify, orch, statusbar, terminal, themes, update, watch
 from agentkit.guard import commands
@@ -231,6 +232,13 @@ class OnTmux(Sandbox):
     def stop_server(self):
         """Kill the server and wait for it and any background hook jobs it spawned to exit,
         so nothing writes into this sandbox's STATE while `tmp.cleanup()` removes it."""
+        mark = f"TMUX_TMPDIR={self.sockets}".encode()
+
+        def exited(fd, timeout=0):
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            return bool(poll.poll(timeout * 1000))
+
         pid = self.tmux("display-message", "-p", "#{pid}")[1].strip()
         if pid.isdigit():
             try:
@@ -238,23 +246,66 @@ class OnTmux(Sandbox):
             except ProcessLookupError:
                 fd = None
             try:
+                if fd is not None:
+                    try:
+                        env = _environ(Path("/proc", pid))
+                    except OSError:
+                        env = b""
+                    if env is None or mark not in env.split(b"\0"):
+                        os.close(fd)
+                        fd = None
                 self.tmux("kill-server")
                 if fd is not None:
-                    self.assertTrue(select.select([fd], [], [], 30)[0], "tmux server still up")
+                    self.assertTrue(exited(fd, 30), "tmux server still up")
             finally:
                 if fd is not None:
                     os.close(fd)
         else:
             self.tmux("kill-server")
         # `run-shell -b` hooks (e.g. `ak orch front`) outlive `kill-server` and write to HOME/STATE.
+        # Pin each stray by pidfd before re-verifying its environment, so PID reuse never kills an
+        # unrelated process and waiting on the pidfd finishes on exit, even for unreaped zombies.
+        deadline = time.monotonic() + 30
         while strays := [p for p in _strays(self.root, self.sockets) if p != os.getpid()]:
+            held, retry = [], False
             for stray in strays:
                 try:
-                    os.kill(stray, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            for stray in strays:
-                _wait_gone(stray)
+                    fd = os.pidfd_open(stray)
+                except OSError:
+                    retry = True
+                    continue
+                try:
+                    env = _environ(Path("/proc", str(stray)))
+                    if env is None or exited(fd):
+                        retry = True
+                    elif mark in env.split(b"\0"):
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        held.append(fd)
+                        fd = None
+                except OSError:
+                    retry = True
+                finally:
+                    if fd is not None:
+                        os.close(fd)
+            if held:
+                poll = select.poll()
+                for fd in held:
+                    poll.register(fd, select.POLLIN)
+                try:
+                    pending = set(held)
+                    while pending:
+                        left = deadline - time.monotonic()
+                        self.assertGreater(left, 0, "tmux hook process still up")
+                        for fd, _ in poll.poll(left * 1000):
+                            poll.unregister(fd)
+                            pending.discard(fd)
+                finally:
+                    for fd in held:
+                        os.close(fd)
+            elif retry and time.monotonic() < deadline:
+                time.sleep(0.001)
+            else:
+                break
 
     def tmux(self, *args, **_kw):
         done = subprocess.run([*self.argv, *args], env=self.env, cwd=self.sockets,
