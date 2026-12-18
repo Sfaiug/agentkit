@@ -1375,29 +1375,56 @@ def _shared_memory(readings):
 def _first_waiting_queued_at(now):
     """`queued_at` of the fresh `first_in_line` run when `.slots.queue` and its regular
     `run.json` consistently mark a waiting top-level run; None otherwise."""
+    def stamp(path, *, check_parent=False):
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            pst = os.lstat(path.parent) if check_parent else None
+            if pst is not None and not stat.S_ISDIR(pst.st_mode):
+                return None
+            return ((pst.st_dev, pst.st_ino) if pst is not None else None,
+                    st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        except OSError:
+            return None
+
     def read_dict(path, *, check_parent=False):
         try:
-            if (check_parent and path.parent.is_symlink()) or path.is_symlink():
+            if (before := stamp(path, check_parent=check_parent)) is None:
                 return None
             raw = config.read_regular(path)
+            if stamp(path, check_parent=check_parent) != before:
+                return None
             data = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict)
-            return (raw, data) if isinstance(data, dict) else None
+            return (before, raw, data) if isinstance(data, dict) else None
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             return None
+
     qpath = config.RUNS / ".slots.queue"
     if (qsnap := read_dict(qpath)) is None:
         return None
-    at, since, queue, running = (qsnap[1].get(k) for k in ("at", "since", "queue", "running"))
-    safe = lambda s: isinstance(s, str) and bool(s) and s not in (".", "..") and not any(c in s for c in "/\\\0")
+    try:
+        name_max = os.pathconf(config.RUNS, "PC_NAME_MAX")
+        name_max = name_max if name_max > 0 else 255
+    except (OSError, ValueError, AttributeError):
+        name_max = 255
+    def safe(s):
+        try:
+            return (isinstance(s, str) and bool(s) and s not in (".", "..")
+                    and not any(c in s for c in "/\\\0")
+                    and len(s.encode("utf-8")) <= name_max and len(os.fsencode(s)) <= name_max)
+        except (UnicodeEncodeError, ValueError):
+            return False
+    at, since, queue, running = (qsnap[2].get(k) for k in ("at", "since", "queue", "running"))
     if (not (run_record.finite_number(at) and run_record.finite_number(since) and 0 < since <= at <= now
              and type(running) is int and running >= 0 and isinstance(queue, list) and queue
              and all(safe(item) for item in queue) and len(set(queue)) == len(queue))
-            or now - at >= waiter.stale_after(len(queue) - 1, SLOT_POLL) + 3 * SLOT_POLL):
+            or now - at >= (stale := waiter.stale_after(len(queue) - 1, SLOT_POLL) + 3 * SLOT_POLL)):
         return None
     run_id, rpath = queue[0], config.RUNS / queue[0] / "run.json"
     if (rsnap := read_dict(rpath, check_parent=True)) is None:
         return None
-    state = rsnap[1]
+    state = rsnap[2]
     depth, queued_at = state.get("run_depth", 0), state.get("queued_at")
     has_pid, pid, ident = "pid" in state, state.get("pid"), state.get("process_identity")
     if (state.get("run_id") != run_id or (depth is not None and (type(depth) is not int or depth != 0))
@@ -1408,12 +1435,19 @@ def _first_waiting_queued_at(now):
         return None
     if ident is not None and (not isinstance(ident, dict)
             or not (isinstance(ident.get("boot"), str) and ident["boot"]
-                    and type(ident.get("ticks")) is int and ident["ticks"] >= 0)
-            or not isinstance(cur := host.process_identity(pid), dict)
+                    and type(ident.get("ticks")) is int and ident["ticks"] >= 0)):
+        return None
+    # Re-confirm `.slots.queue` and the head receipt, then live owner, stamps and freshness.
+    if read_dict(qpath) != qsnap or read_dict(rpath, check_parent=True) != rsnap:
+        return None
+    if ident is not None and (not isinstance(cur := host.process_identity(pid), dict)
             or cur.get("boot") != ident["boot"] or cur.get("ticks") != ident["ticks"]):
         return None
-    # Re-confirm `.slots.queue` and the head receipt so neither changed across the decision.
-    return float(queued_at) if read_dict(qpath) == qsnap and read_dict(rpath, check_parent=True) == rsnap else None
+    if stamp(qpath) != qsnap[0] or stamp(rpath, check_parent=True) != rsnap[0]:
+        return None
+    if not (run_record.finite_number(now2 := time.time()) and at <= now2 and now2 - at < stale):
+        return None
+    return float(queued_at)
 
 
 def _shared_cpu_free(readings, effective, landing_since):

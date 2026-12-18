@@ -182,14 +182,17 @@ class SharedDemandAdmission(unittest.TestCase):
         self.assertEqual([self.slots(since=s) for s in (None, 0, -5, True, "900", float("nan"), 1600)], [20] * 7)
         (target := self.root / "outside.json").write_text(json.dumps({"run_id": "r1", "state": "queued", "slot_waiting": True, "queued_at": 900}))
         old, q, rj, pid, me = self.now - 4.5 * gate.SLOT_POLL, config.RUNS / ".slots.queue", config.RUNS / "r1/run.json", 4242, {"boot": "b1", "ticks": 7}
+        long_name = "r" * (os.pathconf(config.RUNS, "PC_NAME_MAX") + 1)
         bad = ({"at": 800}, {"at": 1600}, {"at": 996, "queued_at": 999}, {"queued_at": 1600}, {"at": 999, "since": 1000}, {"queue": ["../escape"]},
-               {"queue": ["r" * 256]}, {"queue": ["r1", "r1"]}, {"at": old, "since": old - 1, "queued_at": 500, "queue": ["r1", None]}, {"running": -1},
+               {"queue": [long_name]}, {"queue": ["r1", long_name]}, {"at": old, "since": old - 1, "queued_at": old - 2, "queue": ["r1", long_name]},
+               {"queue": ["r1", "r1"]}, {"at": old, "since": old - 1, "queued_at": 500, "queue": ["r1", None]}, {"running": -1},
                {"run_id": "other"}, {"state": "running"}, {"state": "passed"}, {"slot_waiting": False}, {"run_depth": 1}, {"run_depth": True},
                {"run_depth": 0.0}, {"queued_at": None}, {"queued_at": 0}, {"queued_at": True}, {"queued_at": "900"}, {"pid": None}, {"pid": 0},
                {"pid": -1}, {"pid": True}, {"pid": "123"}, {"pid": 2**31}, {"pid": 2**40}, {"process_identity": me}, {"pid": pid, "process_identity": "bad"},
                {"pid": pid, "process_identity": {}}, {"pid": pid, "process_identity": {**me, "boot": "other"}}, {"pid": pid, "process_identity": {**me, "ticks": 8}},
                {"pid": 99999, "process_identity": me})
-        with patch.object(host, "process_identity", side_effect=lambda p: me if p == pid else None):
+        alive = True
+        with patch.object(host, "process_identity", side_effect=lambda p: me if alive and p == pid else None):
             for setup in (lambda: q.unlink(missing_ok=True), *(lambda kw=kw: self.write_waiter(**kw) for kw in bad),
                           lambda: (self.write_waiter(), q.write_text(q.read_text().replace('"queue":', '"queue": [], "queue":'))),
                           lambda: (self.write_waiter(), rj.write_text(rj.read_text().replace('"state":', '"state": "stopped", "state":'))),
@@ -201,9 +204,21 @@ class SharedDemandAdmission(unittest.TestCase):
             head_muts = (*(lambda d=d: rw(rj, d) for d in ({"state": "running", "slot_waiting": False}, {"state": "passed"},
                          {"queued_at": 950.0}, {"run_id": "other"}, {"slot_waiting": 1})), rj.unlink, lambda: rj.write_text("{"),
                          lambda: (rj.unlink(), rj.symlink_to(target)), lambda: (rj.unlink(), os.mkfifo(rj)))
-            for when, n, act in (*((q, 1, lambda nq=nq: rw(q, {"queue": nq})) for nq in ([], ["r2"])),
-                                 *((when, n, act) for when, n in ((rj, 1), (q, 2)) for act in head_muts)):
-                self.write_waiter()
+            exp = self.now - 4 * gate.SLOT_POLL
+            def drop_owner():
+                nonlocal alive
+                alive = False
+            races = (
+                *((q, 1, lambda nq=nq: rw(q, {"queue": nq}), {}) for nq in ([], ["r2"])),
+                *((when, n, act, {}) for when, n in ((rj, 1), (q, 2)) for act in head_muts),
+                (q, 2, lambda: rw(q, {"queue": [], "running": 2}), {}),
+                (rj, 2, lambda: rw(q, {"queue": [], "running": 2}), {}),
+                (q, 2, lambda: setattr(self, "now", self.now + 0.25), {"at": exp + 0.125, "since": exp, "queued_at": exp}),
+                (q, 2, drop_owner, {"pid": pid, "process_identity": me}),
+            )
+            for when, n, act, wkw in races:
+                self.now, alive = 1000.0, True
+                self.write_waiter(**wkw)
                 seen = 0
                 def mutate(path, *a, when=when, n=n, act=act):
                     nonlocal seen
@@ -213,6 +228,7 @@ class SharedDemandAdmission(unittest.TestCase):
                     return data
                 with patch.object(config, "read_regular", side_effect=mutate):
                     self.assertEqual((self.slots(), seen >= n), (20, True))
+            self.now, alive = 1000.0, True
             self.assertEqual([self.write_waiter(**ok) or self.slots() for ok in (
                 {"drop": ("run_depth",)}, {"run_depth": None}, {"pid": 12345}, {"pid": pid, "process_identity": me})], [9, 9, 9, 9])
         (self.worker_dir / "cpu.weight").write_text("40\n")
