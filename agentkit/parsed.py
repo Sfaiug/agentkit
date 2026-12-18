@@ -62,14 +62,12 @@ def read(path, parse, *, from_text=None, exclude=None):
     `other` still keeps that snapshot at the current stamp."""
     key = os.fspath(path), parse
     excl_key = (os.fspath(path), exclude[0]) if from_text is not None and exclude is not None else None
-    before_excl = excl_confirmations = None
+    before_excl = None
     with _LOCK:
         before, confirmations = _snapshot(key)
         before_hint = before.hint if before is not None else False
-        if excl_key is not None:
-            entry, count = _snapshot(excl_key)
-            if _same_snapshot(entry, exclude[1]):
-                before_excl, excl_confirmations = entry, count
+        if excl_key is not None and _same_snapshot((seen := _snapshot(excl_key))[0], exclude[1]):
+            before_excl = seen
     try:
         info = os.stat(path)
     except OSError:
@@ -79,7 +77,7 @@ def read(path, parse, *, from_text=None, exclude=None):
                                            if from_text is None
                                            else _snapshot(key) == (before, confirmations)):
                     del _KEPT[key]
-                if before_excl is not None and _snapshot(excl_key) == (before_excl, excl_confirmations):
+                if before_excl is not None and _snapshot(excl_key) == before_excl:
                     del _KEPT[excl_key]
         raise
     stamp = _stamp(info)
