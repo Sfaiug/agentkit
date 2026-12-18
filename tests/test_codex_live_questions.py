@@ -887,6 +887,18 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual((notify._card_read(SEAT)["word"], notify._read_event(ev_cmd["id"])["status"]),
                          ("working", "disabled"))
 
+        _ids, ev_summary = queue_stop("missing_summary")
+        saved = notice_path.read_text()
+        raw = json.loads(saved)
+        raw.pop("text")
+        notice_path.write_text(json.dumps(raw))
+        before = len(self.posts)
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(notify._read_event(ev_summary["id"])["status"], "pending")
+        retry()
+        self.assertEqual((notify._read_event(ev_summary["id"])["status"], len(self.posts)),
+                         ("delivered", before + 1))
+
         _ids, _ev_bad = queue_stop("damaged_json")
         raw = json.loads(notice_path.read_text())
         notice_path.write_text(json.dumps({"kind": raw["kind"], "time": raw["time"],

@@ -1257,8 +1257,7 @@ QUEUED_TITLE = "• Queued follow-up inputs"
 
 def notice_question_ids(notice):
     """Unresolved native request ids on a needs notice, in the order asked."""
-    notice = (_normalize_notice(notice) if isinstance(notice, dict) and notice.get("kind") == "needs"
-              and isinstance(notice.get("text"), str) and not resolved(notice) else None)
+    notice = _normalize_notice(notice) if isinstance(notice, dict) and not resolved(notice) else None
     ids = notice.get("question_ids") if notice else None
     return list(dict.fromkeys(
         qid for q in questions(notice) if isinstance(qid := ids.get(question_key(q)), str) and qid
@@ -1309,8 +1308,13 @@ def _queue_notice_open(session, card):
     """Whether `card` holds a pending/blocked confirmed queue event whose native ids still stand on
     the Stop notice; raises config.Error on an unreadable notice so transition defers retirement."""
     ids = _queue_event_ids(card, ("pending", "blocked"))
-    return bool(ids) and not set(ids).isdisjoint(
-        notice_question_ids(config._read_json(config.notify_path(session), shared=True)))
+    if not ids:
+        return False
+    notice = config._read_json(config.notify_path(session), shared=True)
+    try:
+        return not set(ids).isdisjoint(notice_question_ids(notice))
+    except (KeyError, AttributeError, TypeError):
+        return False
 
 
 def _carry_card(session, card):
