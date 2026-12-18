@@ -1493,7 +1493,7 @@ def first_place(state):
         mine, resolved = (state.get("started_at") or 0, state.get("run_id") or ""), {}
     except (config.Error, OSError, TypeError):
         return False
-    for _, other in run_record.runs():
+    for _, other in run_record.unended_or_snapshot():
         try:
             if ((other.get("started_at") or 0, other.get("run_id") or "") < mine
                     and _contender(other, seat, since, resolved)):

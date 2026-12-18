@@ -225,8 +225,8 @@ def line(turn):
     (`handback.start_followups`), on whose stack every one behind is checked excused none of
     the target's red (`holding`).  Joined 18th of 20, a repair was in neither of two passes
     that found the target red in more tests and moved nobody, checking 9 then 5 from the front
-    (16 Nov 2026).  Their records every reader's (`record.runs`), so only read."""
-    members = [(directory, state) for directory, state in record.runs()
+    (16 Nov 2026).  Their records every reader's, so only read."""
+    members = [(directory, state) for directory, state in record.unended_or_snapshot()
                if member(state) and state["waiting_on"]["line"] == turn.name]
     deliveries = {directory.name: state["waiting_on"]["land"] for directory, state in members
                   if green_delivery(state["waiting_on"])}

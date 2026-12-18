@@ -285,6 +285,16 @@ def matching(want, *, exclude=None):
             yield directory, state
 
 
+def unended():
+    """Every readable run outside ENDED, as it stands now even in a pass, in run_dirs order."""
+    return list(matching(lambda state: state.get("state") not in ENDED))
+
+
+def unended_or_snapshot():
+    """For readers that already exclude ended runs, share the menu's whole snapshot in a pass."""
+    return runs() if look.passing() else unended()
+
+
 def branches(repo):
     """Hides how a run's record holds its repository and branch, and what reading thousands costs:
     every branch a readable record of a run in `repo` holds, an ended run's too.
