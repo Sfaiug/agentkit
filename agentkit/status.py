@@ -532,6 +532,23 @@ def status_final_check(directory, state):
     return handback.final_check_line(state, cmds)
 
 
+def _host_header():
+    """The live host header, or a plain notice when host settings cannot be read."""
+    try:
+        return gate.host_status_line()
+    except config.Error as exc:
+        why = " ".join(str(exc).split())
+        return f"host: settings unavailable ({why})" if why else "host: settings unavailable"
+
+
+def _continue_line(state, directory):
+    """Optional continuation advice, omitted when unreadable host settings hide a legacy limit."""
+    try:
+        return transitions.continue_line(state, directory)
+    except config.Error:
+        return ""
+
+
 def status_details(directory, state, providers=None, cfg=None, index=None, owed=""):
     """The lines indented under one status row: result, record, workspace,
     and -- where the run waits -- why it stopped and what reopens it.
@@ -591,7 +608,7 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
             lines.append("  " + terminal.styled(living, "dim"))
         if ended:
             lines.append("  " + terminal.styled(ended, "dim"))
-    onward = transitions.continue_line(state, directory)
+    onward = _continue_line(state, directory)
     if onward:
         lines.append(f"  {onward}")
     if owed:
@@ -688,7 +705,7 @@ def cmd_status(argv):
                         "record": str(jobs.receipt_path(directory)),
                         "logs": str(directory / "log.txt")}}, indent=2))
                     return 0
-                print(gate.host_status_line())
+                print(_host_header())
                 alive = jobs.reap_job(directory, job)
                 shown = jobs.job_now(job, alive, transitions.report_config(), index)
                 print(jobs.job_block_line(shown))
@@ -718,7 +735,7 @@ def cmd_status(argv):
     if not machine:
         # The header reads the live host, so it prints only once the target
         # resolved: an unknown id errors without any host inspection.
-        print(gate.host_status_line())
+        print(_host_header())
         if seat:
             # an empty answer here is this seat's, never the host's
             print(f"seat {seat}'s runs only; ak orch list shows every seat's")
@@ -861,7 +878,7 @@ def cmd_status(argv):
                 print(f"  {checked}")
             for death in death_lines(state):
                 print(death)
-            onward = transitions.continue_line(state, d)
+            onward = _continue_line(state, d)
             if onward:
                 print(f"  {onward}")
     else:
