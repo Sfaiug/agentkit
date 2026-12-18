@@ -27,9 +27,9 @@ OLD_FIX_THE_COMMAND = (
     'run `ak hand-in blocked "<question>"`.')
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
-# As in Markdown, only a line of backticks closes the block, indented at most 3 spaces past
-# its opening line (`_checks` fills in the limit): a command or comment may hold ```.
-FENCE = r"```(?:bash|sh)?\n(.*?)^ {0,%d}`{3,}[ \t]*$"
+FENCE = re.compile(r"```(?:bash|sh)?\n")
+# A command or comment may hold ```: only a line of backticks closes the block (`_checks`).
+CLOSE = re.compile(r"^([ \t]*)`{3,}[ \t]*$", re.M)
 ONCE_MARKER = re.compile(r"#\s*once\s*$")
 # bash's own warning for a heredoc it never closes, from 3.2 (`bash: warning: …`) to 5.2
 # (`bash: line 1: warning: …`)
@@ -136,28 +136,36 @@ def decided(body):
 
 
 def _checks(body):
-    """The first real `## Done when`'s command block, as a match on body: False without a
-    block, None without the section.  The block is a backtick fence, so it starts on a line
-    that is unquoted and opens no other fence or comment, which would hold it as an example."""
+    """The first real `## Done when`'s command block, fences included, as a slice of body:
+    False without a block, None without the section.  The block is a backtick fence, so it
+    starts on a line that is unquoted and opens no other fence or comment, which would hold
+    it as an example."""
     start, end = next(_spans(body, "Done when"), (None, None))
     if start is None:
         return None
     for offset, line, quoted, opens in _lines(body[start:end]):
-        own = not quoted and opens[:1] in ("", "`")
-        fence = re.compile(FENCE % (len(line) - len(line.lstrip(" ")) + 3), re.S | re.M)
-        block = fence.search(body, start + offset, end) if own else None
-        if block and block.start() < start + offset + len(line):
-            return block
+        opener = not quoted and opens[:1] in ("", "`") and FENCE.search(line)
+        if not opener:
+            continue
+        # Markdown shows a backtick line 4 columns past the block's container as its text. The
+        # container starts at the opener after a list marker or 4+ columns under one, else at 0.
+        lead = line[:opener.start()].expandtabs(4)
+        deepest = 3 + (len(lead) if lead.strip() or len(lead) > 3 else 0)
+        close = next((c for c in CLOSE.finditer(body, start + offset + len(line), end)
+                      if len(c[1].expandtabs(4)) <= deepest), None)
+        if close:
+            return slice(start + offset + opener.start(), close.end())
     return False
 
 
 def done_when(body, path):
-    fence = _checks(body)
-    if fence is None:
+    block = _checks(body)
+    if block is None:
         raise config.Error(f"{path}: no `## Done when` section")
-    if not fence:
+    if not block:
         raise config.Error(f"{path}: `## Done when` has no ```bash fenced command block")
-    cmds = [l.strip() for l in fence.group(1).splitlines() if l.strip() and not l.strip().startswith("#")]
+    lines = body[block].splitlines()[1:-1]
+    cmds = [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
     if not cmds:
         raise config.Error(f"{path}: `## Done when` block is empty; done means commands that exit 0")
     return cmds
@@ -219,7 +227,7 @@ def task_points(body):
 def task_words(body):
     """Words outside the checks block: the fenced done-when commands are not prose."""
     block = _checks(body)
-    return len((body[:block.start()] + body[block.end():] if block else body).split())
+    return len((body[:block.start] + body[block.stop:] if block else body).split())
 
 
 def task_size(body, cmds):
