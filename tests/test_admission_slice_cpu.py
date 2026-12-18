@@ -159,11 +159,11 @@ class AdmissionSliceCpu(unittest.TestCase):
         check(average=2, total=7, full=4, some=7, used=12, held=19)
         verified(4, 12)
         self.assertIsNone(host._read_cgroup_file(None, linked / "cpu.pressure"))
-        # Only the ordinary group readings accept 0xff in a Latin-1 locale.
+        # Ordinary readings use the locale. Verified readings always require UTF-8.
         latin = encoding == "ISO-8859-1"
         pressure.write_bytes(body + b"\xff")
         if latin:
-            check(full=4, some=7, used=12, held=19)
+            check(average=2, total=7, full=4, some=7, used=12, held=19)
         else:
             check(used=12, held=12)
         verified(None, 12)

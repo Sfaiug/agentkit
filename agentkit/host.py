@@ -576,8 +576,8 @@ def _read_cgroup_file(dir_fd, name):
     return _read_regular(name, dir_fd, os.O_NOFOLLOW, "utf-8")
 
 
-def _read_counter(path, encoding="utf-8"):
-    return _read_regular(path, None, 0, encoding)
+def _read_counter(path, encoding=None):
+    return _read_regular(path, None, 0, encoding or locale.getpreferredencoding(False))
 
 
 def _slice_cpu_quota(cgroup):
@@ -720,9 +720,9 @@ def _cpu_usec(path, stalled="full"):
 def _group_text(file, verify):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
     if not verify:
-        return _read_counter(file, locale.getpreferredencoding(False)), None
-    if file.is_symlink():
         return _read_counter(file), None
+    if file.is_symlink():
+        return _read_counter(file, "utf-8"), None
     fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
     try:
         info = os.fstat(fd)
