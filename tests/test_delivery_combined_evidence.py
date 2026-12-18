@@ -216,6 +216,54 @@ class CombinedEvidence(unittest.TestCase):
                 {names[0]: (sha, 35.0), names[-1]: (sha, 35.0)},
                 {names[0]: ["reports.py"], names[-1]: ["reports.py"]}))
 
+    def test_damaged_row_keeps_healthy_overlap_and_live_proof(self):
+        self.append(fixture.prompt(20, "Keep daily reports and add a weekly digest."))
+        self.cfg["done_check"] = {"model": "astra"}
+        database = history.path()
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("PRAGMA page_size=512")
+            db.execute("VACUUM")
+        with closing(history._connect()) as db, db:
+            for pr, name in enumerate(("0", "a", "b", "z"), 1):
+                directory = config.RUNS / name
+                directory.mkdir()
+                sha = str(pr) * 40
+                (directory / "run.json").write_text(json.dumps({
+                    "run_id": name, "launched_session": "lagoon", "state": "pass",
+                    "merged": True, "merge_sha": sha, "live_at": 50,
+                    "pr": f"https://github.com/acme/reports/pull/{pr}"}))
+                path = "reports.py" if name in ("a", "b") else name * 1700
+                db.execute("INSERT INTO runs (run_id, started_at, finished_at, final_state, "
+                           "live_at, task_files, merge_sha) VALUES (?, 10, 20, 'pass', 50, ?, ?)",
+                           (name, json.dumps([path]), sha))
+                db.execute("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                           "VALUES (?, 'health', ?, 0, 25, 60)", (name, sha))
+            pages = [row[0] for row in db.execute(
+                "SELECT pageno FROM dbstat WHERE name='runs' AND pagetype='overflow'")]
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+        with database.open("r+b") as raw:
+            for page in pages:
+                raw.seek((page - 1) * 512)
+                raw.write(b"\xff" * 4)
+
+        def turn(_cfg, _model, _ask, workspace, out, **_kw):
+            rows = (workspace / "overlap.jsonl").read_text().splitlines()
+            self.assertEqual(list(map(json.loads, rows)), [
+                {"repo": "acme/reports", "path": "reports.py", "runs": ["a", "b"]}])
+            for name, expected in (("a", "60.0"), ("b", "60.0"), ("0", "unknown"), ("z", "unknown")):
+                lines = (workspace / "runs" / f"{name}.md").read_text().splitlines()
+                self.assertIn(f"verified_live_at: {expected}", lines)
+            out.mkdir()
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn"}, {"kind": "done"}])
+
+        with patch.object(done_check.time, "time", return_value=100.0), \
+                patch.object(history, "_connect", wraps=history._connect) as connect, \
+                patch.object(worker, "turn", side_effect=turn) as check:
+            done_check.gaps(self.cfg, "lagoon", self.record())
+        check.assert_called_once()
+        connect.assert_called_once_with(readonly=True)
+
     def test_missing_history_leaves_the_index_empty(self):
         runs = {name: {"merged": True, "merge_sha": name * 40,
                        "pr": f"https://github.com/acme/reports/pull/{name}"}

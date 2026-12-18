@@ -1850,6 +1850,30 @@ def _utf8_ids(run_ids):
                  and not any(0xD800 <= ord(ch) <= 0xDFFF for ch in run))
 
 
+def _query_batches(ids, step, read):
+    """Yield `(run_id, value)` from `read(batch)`, isolating any damaged row in a batch."""
+    def walk(batch):
+        seen = set()
+        try:
+            for item in read(batch):
+                seen.add(item[0])
+                yield item
+        except sqlite3.DatabaseError as exc:
+            # OperationalError (missing table/column) applies to the whole query, not one row.
+            if type(exc) is not sqlite3.DatabaseError or len(batch) <= 1:
+                return
+            remaining = [run for run in batch if run not in seen]
+            if len(remaining) == len(batch):
+                mid = len(remaining) // 2
+                yield from walk(remaining[:mid])
+                yield from walk(remaining[mid:])
+            elif remaining:
+                yield from walk(remaining)
+
+    for start in range(0, len(ids), step):
+        yield from walk(ids[start:start + step])
+
+
 def _task_files(db, run_ids):
     ids = _utf8_ids(run_ids)
     if not ids:
@@ -1857,8 +1881,8 @@ def _task_files(db, run_ids):
     limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
     # Read the stored bytes before SQLite can turn malformed UTF-16 into another path.
     encoding = db.execute("PRAGMA encoding").fetchone()[0]
-    for start in range(0, len(ids), limit):
-        batch = ids[start:start + limit]
+
+    def read(batch):
         for run, raw in db.execute(
                 "SELECT run_id, CAST(task_files AS BLOB) FROM runs "
                 "WHERE typeof(task_files)='text' "
@@ -1870,6 +1894,8 @@ def _task_files(db, run_ids):
             if isinstance(paths, list) and all(
                     isinstance(p, str) and p and "\0" not in p for p in paths):
                 yield run, paths
+
+    yield from _query_batches(ids, limit, read)
 
 
 def task_files(run_ids):
@@ -1887,12 +1913,11 @@ def _proven_live(db, run_ids, now):
     from . import delivery_latency
     ids = _utf8_ids(run_ids)
     if not ids or not (live := delivery_latency.proven(db)):
-        return {}
+        return
     # `:now` uses one variable slot, leaving `limit - 1` for run IDs per batch.
     step = max(1, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
-    found = {}
-    for start in range(0, len(ids), step):
-        batch = ids[start:start + step]
+
+    def read(batch):
         holders = ",".join(f":r{i}" for i in range(len(batch)))
         params = {f"r{i}": run for i, run in enumerate(batch)}
         params["now"] = now
@@ -1903,8 +1928,9 @@ def _proven_live(db, run_ids, now):
                 f"SELECT attempts.run_id, attempts.merge_sha, {live} AS live "
                 f"FROM runs AS attempts WHERE attempts.run_id IN ({holders}) LIMIT -1 OFFSET 0"
                 ") WHERE live IS NOT NULL", params):
-            found[run] = (sha, at)
-    return found
+            yield run, (sha, at)
+
+    yield from _query_batches(ids, step, read)
 
 
 def run_evidence(live_ids, file_ids=(), now=None):
@@ -1918,12 +1944,14 @@ def run_evidence(live_ids, file_ids=(), now=None):
             db.execute("BEGIN")
             if live_ids:
                 try:
-                    live = _proven_live(db, live_ids, time.time() if now is None else now)
+                    for run, proof in _proven_live(db, live_ids, time.time() if now is None else now):
+                        live[run] = proof
                 except sqlite3.Error:
                     pass
             if file_ids:
                 try:
-                    files = dict(_task_files(db, file_ids))
+                    for run, paths in _task_files(db, file_ids):
+                        files[run] = paths
                 except sqlite3.Error:
                     pass
     except (OSError, sqlite3.Error):
