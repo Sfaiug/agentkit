@@ -2247,7 +2247,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     a list on a quick set's every go (None on any other), those of them it hands as its own, not
     as named failed before, names the go in the log (`go_label`), and such a go exiting 0 that
     names a test both as run and as failed (`AK_FAILED`) is red as its runner's failure is, its
-    own exit kept in `raw`: whatever else it named, it reported that test failed.
+    own exit kept in `raw`, and passes nothing its tree holds: whatever else it named, as not
+    there too, it reported that test failed.
     `pieces`, a dict, gets each piece's exit as the runner saw it, by share -- None for one
     killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory -- so a caller
     decides from codes, never from what a piece printed.
@@ -2324,7 +2325,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                       and not killed and test in ran and test in failed])
         if absent is not None and only is not None:
             # the last go's, as a re-run decides
-            absent[:] = ([test for test in only if test in gone] if not killed
+            absent[:] = ([test for test in only if test in gone] if not killed and not both
                          and passes_what_it_holds(code, only, ran, failed, gone) else [])
         if lacked is not None and only is not None:
             lacked[:] = [test for test in only if test in gone and test not in ran]
