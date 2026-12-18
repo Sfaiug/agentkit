@@ -556,8 +556,7 @@ def suite_run(run_id, repo):
     """
     if sandbox(repo):
         return True
-    saved = record.saved(config.RUNS / str(run_id))
-    return sandbox(saved.get("repo") if saved else None)
+    return sandbox(record.saved_repo(config.RUNS / str(run_id)))
 
 
 def _repo_name(repo):
