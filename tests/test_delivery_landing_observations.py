@@ -200,9 +200,12 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                          over=("test_api.sh",), target_tree=target_tree)
         land._check_tree(first, state, scratch, "a" * 40, [SUITE], lambda _: None, SUITE,
                          target_tree=target_tree)
-        # A one-pass command generator must still execute and fail while recording its digest.
+        # Lazy generators are never consumed under the history lock: they run without deadlocking.
         missing = "test -f required.txt"
-        verdict = land._check_tree(first, state, scratch, own_tree, (c for c in (missing,)),
+        def planned():
+            history.start_run("plan-run", repo="acme")
+            yield missing
+        verdict = land._check_tree(first, state, scratch, own_tree, planned(),
                                    lambda _: None, None, target_tree=target_tree)
         self.assertIn("fix", verdict)
         self.assertEqual(self.checks[-1][0], [missing])
@@ -216,12 +219,9 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                 with self.assertRaises(exc_cls):
                     land._check_tree(first, state, scratch, own_tree, broken(), lambda _: None, None, **opts)
         self.assertEqual(len(self.checks), before_checks)
-        missing_d = hashlib.sha256(json.dumps([missing], separators=(",", ":")).encode()).hexdigest()
         self.assertEqual(
             self.rows("SELECT outcome, verification_shadow FROM landing_decisions ORDER BY rowid")[1:],
-            [("pass", None), ("pass", None), ("fail", json.dumps(
-                {"v": 1, "base": target_tree, "tree": own_tree, "commands": missing_d},
-                separators=(",", ":"))), *((None, None),) * 4])
+            [("pass", None), ("pass", None), ("fail", None), *((None, None),) * 4])
 
     def test_unwritable_history_cannot_stop_a_check(self):
         member = self.member("first")

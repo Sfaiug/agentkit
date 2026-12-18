@@ -297,7 +297,7 @@ def _streak(rows, repository, suite):
     return {path: (blob, seen) for path, (blob, seen) in found.items() if len(seen) > 1}
 
 
-def _shadow_payload(line, tree, head, shadow, capture=None):
+def _shadow_payload(line, tree, head, shadow):
     """Compact JSON {v:1,base,tree,commands} for an ordinary whole check, or None on invalid input."""
     if (type(line) is not str or not line.strip() or "\0" in line
             or type(shadow) is not tuple or len(shadow) != 3):
@@ -306,19 +306,11 @@ def _shadow_payload(line, tree, head, shadow, capture=None):
     if (not (_oid(base) and _oid(tree) and _oid(head))
             or type(candidate) is not str or candidate != tree
             or not (len(base) == len(tree) == len(head)) or head in (base, tree)
-            or isinstance(checks, (str, bytes, bytearray, memoryview, Mapping, Set))):
+            or type(checks) not in (list, tuple)):
         return None
-    try:
-        ordered = list(checks)
-    except record.StopRequested:
-        raise
-    except Exception as exc:
-        if capture is not None and type(checks) not in (list, tuple):
-            capture.append(type("_FailedChecks", (), {
-                "__iter__": lambda _self, err=exc: (_ for _ in ()).throw(err)})())
-        return None
-    if capture is not None:
-        capture.append(tuple(ordered))
+    # Only exact list/tuple sequences are hashed here: iterating arbitrary generators under
+    # the history writer lock can exhaust them before execution or deadlock on nested writes.
+    ordered = list(checks)
     if not all(type(cmd) is str and cmd.strip() and "\0" not in cmd for cmd in ordered):
         return None
     for cmd in ordered:
@@ -328,10 +320,10 @@ def _shadow_payload(line, tree, head, shadow, capture=None):
                       separators=(",", ":"), allow_nan=False)
 
 
-def _record_verification_shadow(db, row, stack, head, started, shadow, capture=None):
+def _record_verification_shadow(db, row, stack, head, started, shadow):
     """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
     line, run_id, tree, members, size = stack
-    payload = _shadow_payload(line, tree, head, shadow, capture)
+    payload = _shadow_payload(line, tree, head, shadow)
     if payload is None:
         return
     where = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND head_sha IS ? "
@@ -371,7 +363,7 @@ def _record_verification_shadow(db, row, stack, head, started, shadow, capture=N
                 db.execute(f"PRAGMA busy_timeout={int(saved[0])}")
 
 
-def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, capture=None):
+def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
     now = time.time()
 
     def write(db):
@@ -399,8 +391,7 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, captu
                 # Commit the required start row before optional observation work under the same lock.
                 db.commit()
                 try:
-                    _record_verification_shadow(
-                        db, row.lastrowid, stack, head, now, shadow, capture)
+                    _record_verification_shadow(db, row.lastrowid, stack, head, now, shadow)
                 except record.StopRequested:
                     raise
                 except Exception:
@@ -425,13 +416,11 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     """Keep the start even if killed. An interrupted check has no returned outcome."""
     from . import gate
     head = identity["head_sha"]
-    capture = []
     started = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
-                     decision, head, shadow=shadow, capture=capture)
+                     decision, head, shadow=shadow)
     row, stack, started_at = started or (None, None, None)
     after = _checks_mark() if collect and decision == "check" and started else None
-    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None,
-                             checks=capture[0] if capture else None)
+    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None)
     normal = False
     try:
         yield result

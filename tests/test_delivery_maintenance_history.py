@@ -273,7 +273,7 @@ class MaintenanceHistory(Sandbox):
             *((good, sh, "main") for sh in ("not-a-tuple", (base, tree))),
             *((good, (base, tree, c), "main") for c in (
                 None, "echo ok", b"echo ok", {"echo ok": 1}, {"echo ok"},
-                [123], ["   "], ["ok\0bad"], ["\ud800"], Boom())),
+                [123], ["   "], ["ok\0bad"], ["\ud800"], Boom(), (x for x in ("ok",)))),
         ]
         for idx, (ident, shadow, line) in enumerate(cases):
             self.run_check(at=10 + idx, identity=ident, shadow=shadow, line=line)
@@ -308,9 +308,9 @@ class MaintenanceHistory(Sandbox):
         # Stops propagate while leaving the already-committed start row intact and schema unchanged.
         ran = []
         for idx, exc in enumerate((KeyboardInterrupt("stop"), record.StopRequested("stop"))):
-            StopIter = type("StopIter", (), {"__iter__": lambda _s, e=exc: (_ for _ in ()).throw(e)})
-            with self.assertRaises(type(exc)):
-                self.run_check(at=40 + idx, identity=ident, shadow=(base, tree, StopIter()),
+            with (patch.object(landing_history, "_record_verification_shadow", side_effect=exc),
+                  self.assertRaises(type(exc))):
+                self.run_check(at=40 + idx, identity=ident, shadow=shadow,
                                body=lambda *_: ran.append(1))
         self.assertEqual((busy, full_errs, ran, "verification_shadow" in self.cols()),
                          ([sqlite3.SQLITE_BUSY], [sqlite3.SQLITE_FULL], [], False))

@@ -1422,8 +1422,6 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     shadow = None if over or target_tree is None else (target_tree, tree, checks)
     with landing_history.check(directory, state, identity, "check", batch,
                                collect=clean_timings is not None, shadow=shadow) as attempt:
-        if attempt.checks is not None:
-            checks = attempt.checks
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings)
