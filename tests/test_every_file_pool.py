@@ -389,7 +389,7 @@ class EveryFilePool(unittest.TestCase):
                     self.assertAlmostEqual(readings["free_mb"], 2300.0)
 
     def test_pressure_read_delay_does_not_skew_cpu_quota_or_stalls(self):
-        original_read = Path.read_text
+        original_read = host._read_counter
         for target, delay_on_read, cores, stall_pct, want_pool in (
                 ("cpu.pressure", 2, 2.0, 10.0, 1),
                 ("cpu.pressure", 1, 1.5, 10.0, 20),
@@ -410,23 +410,22 @@ class EveryFilePool(unittest.TestCase):
                     nonlocal now
                     now += seconds
 
-                def read_text(path, *args, **kwargs):
+                def read_counter(path, *args):
                     nonlocal reads
                     if path == part / target:
                         reads += 1
                         if reads == delay_on_read:
                             advance(0.05)
                     if path == part / "cpu.stat":
-                        return f"usage_usec {round(cores * now * 1_000_000)}\n"
+                        path.write_text(f"usage_usec {round(cores * now * 1_000_000)}\n")
                     if path == part / "cpu.pressure":
-                        return f"some avg10=0.00 total={round(stall_pct * now * 10000)}\n"
-                    return original_read(path, *args, **kwargs)
+                        path.write_text(f"some avg10=0.00 total={round(stall_pct * now * 10000)}\n")
+                    return original_read(path, *args)
 
                 with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                         patch.object(host, "PROC", proc), \
                         patch.object(host, "cpu_count", return_value=8), \
-                        patch.object(Path, "read_text", read_text), \
-                        patch.object(Path, "read_bytes", lambda path: read_text(path).encode()), \
+                        patch.object(host, "_read_counter", read_counter), \
                         patch.object(host.time, "sleep", side_effect=advance), \
                         patch.object(host.time, "monotonic", side_effect=lambda: now):
                     readings = host.host_readings(

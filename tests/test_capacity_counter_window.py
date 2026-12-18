@@ -64,12 +64,12 @@ class CounterWindow(unittest.TestCase):
         self.cg = Path(self.enterContext(tempfile.TemporaryDirectory(
             prefix=".ak-test-counter-window-", dir=REPO)))
         self.reads = Counter()
-        read_bytes = Path.read_bytes
+        read_counter = host._read_counter
 
-        def counted(path):
+        def counted(path, *args):
             self.reads[path] += 1
-            return read_bytes(path)
-        self.enterContext(patch.object(Path, "read_bytes", counted))
+            return read_counter(path, *args)
+        self.enterContext(patch.object(host, "_read_counter", counted))
 
     def tree(self, cases, end):
         """Each case's group and the counter file it reads, written as it stands at that end."""
