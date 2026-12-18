@@ -26,8 +26,10 @@ def window(checkout, checkpoint, tip, limit):
         return None
     count = min(limit, CEILING) + 1     # one beyond, to tell a longer line from an exact one
     try:
-        # A store of the other object format holds nothing these IDs name, so Git refuses them.
-        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256") as (git, _):
+        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256") as (git, matches_format):
+            # Alternates can lend a checkout another format's objects, so the IDs cannot name it.
+            if not matches_format():
+                return None
             # The checkout's commit-graph could stand in for a commit object that is gone.
             out = git("-c", "core.commitGraph=false", "log", "--first-parent",
                       f"--max-count={count}", "--format=%H %T", tip, "--")

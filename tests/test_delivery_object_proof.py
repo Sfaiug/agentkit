@@ -162,8 +162,13 @@ class ObjectProof(Sandbox):
         with patch.object(verification_history, "CEILING", 2):
             self.assertEqual([w("base", "tip", 10**9), w("main1", "tip", 10**9)], [None, line[1:]])
         if other := self.build_repo("repo-sha256", "sha256"):
-            self.assertEqual([c for c, _ in w(other["base"], other["tip"], at=other["repo"])], [other[k] for k in ("main1", "merged", "tip")])
-            self.assertIsNone(w("base", "tip", at=other["repo"]))
+            at, config = other["repo"], other["repo"] / ".git/config"
+            # Alternates lend this SHA-256 checkout the SHA-1 store's objects, which are still not its history.
+            (at / ".git/objects/info/alternates").write_text(f"{repo / '.git/objects'}\n")
+            self.assertEqual([c for c, _ in w(other["base"], other["tip"], at=at)], [other[k] for k in ("main1", "merged", "tip")])
+            self.assertEqual([w("base", "tip", at=at), w("tip", "tip", 1, at=at)], [None, None])
+            config.write_text(config.read_text().replace("sha256", "future"))
+            self.assertIsNone(w(other["base"], other["tip"], at=at))
         real, out = shutil.which("git"), "".join(f"{c} {t}\n" for c, t in reversed(line))
         shim = lambda code: self.shim(f"#!{sys.executable}\nimport os, sys, time\nif 'log' in sys.argv:\n    {code}\n"
                                       f"os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n")
@@ -173,6 +178,11 @@ class ObjectProof(Sandbox):
                 self.assertEqual(w("main1", "tip", 2), want)
         with shim("time.sleep(60)"), patch.object(gitcall, "local_cap", return_value=1), self.assertRaises(gitcall.Stopped):
             w("main1", "tip", 2)
+        # A shallow clone lacks merged's parents and says so: its history ends there, short of main1.
+        shallow = self.root / "shallow"
+        git(self.root, "clone", "-q", "--depth=2", "--branch=tip-tag", repo.as_uri(), str(shallow))
+        self.assertEqual([w("merged", "tip", 5, at=shallow), w("merged", "merged", 1, at=shallow), w("main1", "tip", 5, at=shallow)],
+                         [line[2:], [], None])
         # Neither the checkout's commit-graph, replace refs, grafts nor its place on disk decide the history.
         git(repo, "commit-graph", "write", "--reachable")
         git(repo, "replace", "--graft", tip, fx["base"], env=gitcall.STAMP)

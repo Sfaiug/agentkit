@@ -1,8 +1,8 @@
 """Read local Git objects even on Git versions that ignore GIT_NO_LAZY_FETCH.
 
 A private bare repository borrows only the checkout's object store (including its
-alternates). With no inherited configuration, refs or remotes, Git has no promisor
-to ask for a missing object.
+alternates) and shallow boundary. With no inherited configuration, refs or remotes,
+Git has no promisor to ask for a missing object.
 """
 
 from collections.abc import Iterable, Mapping
@@ -54,6 +54,10 @@ def reader(checkout, algorithm):
         (repo / "refs").mkdir()
         (repo / "objects/info").mkdir(parents=True)
         (repo / "objects/info/alternates").write_bytes(path + b"\n")
+        # A shallow checkout lacks the parents its boundary commits name. Git's record of
+        # that boundary only ever cuts history short, so a walk ends there instead of failing.
+        if retention.present(common / "shallow"):
+            (repo / "shallow").write_bytes(retention.read_bytes(common / "shallow"))
         if algorithm == "sha256":
             (repo / "config").write_bytes(b"[core]\nrepositoryformatversion = 1\n"
                                           b"[extensions]\nobjectformat = sha256\n")
