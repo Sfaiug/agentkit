@@ -13,7 +13,7 @@ from fixtures.live_runs import LiveRuns
 from agentkit import config, job, record, run, staffing, turns
 
 
-class JobDestination(LiveRuns):
+class JobDestinationFixture(LiveRuns):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {
@@ -46,6 +46,8 @@ class JobDestination(LiveRuns):
                                           lambda _: None)
         return directory, record.read_state(directory)
 
+
+class JobDestination(JobDestinationFixture):
     def test_destination_change_blocks_before_models_and_at_launch(self):
         for before, after in ((None, self.other), (self.repo, self.other),
                               (self.repo, "none"), ("none", self.repo)):

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import (box, config, deliver, gate, gitcall, handback, host, notify, orch, retention, run,
                staffing, task as taskfile, transitions, turns, watch)
-from . import land, record
+from . import land, local_clone, record
 
 JOB_PICKER_INTERVAL = 60  # the executor picker is re-run on every job tick, at most this often
 JOB_TICK = 2              # seconds between scheduler passes over the job receipt
@@ -325,6 +325,11 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=False):
 
 
 def write_job(infos, seat, opts, parallel):
+    destinations = {None: {"repo": None}}
+    for info in infos:
+        repo = info["checkout"]
+        if repo not in destinations:
+            destinations[repo] = {"repo": str(repo), "clone_id": local_clone.identity(repo, create=True)}
     job_dir = job_make_id(infos[0]["title"])
     job_dir.mkdir(parents=True)
     (job_dir / "log.txt").touch()
@@ -336,7 +341,7 @@ def write_job(infos, seat, opts, parallel):
            "tasks": [{"name": info["name"], "title": info["title"], "state": "queued",
                       "run_id": None, "executor": None, "reviewer": None,
                       "started_at": None, "finished_at": None, "task_file": str(info["path"]),
-                      "repo": str(info["checkout"]) if info["checkout"] else None,
+                      **destinations[info["checkout"]],
                       **info.get("reservation", {"plan_line": None})}
                      for info in infos]}
     save_job(job_dir, job)
@@ -832,8 +837,7 @@ def job_parked_pick(kept, state, providers):
 
 
 class RefusedTask(config.Error):
-    """A task no fresh run may start as written: one from a receipt before `after:` went, which
-    would lack what it waited for, or one whose file now asks for what a launch refuses."""
+    """A queued task whose receipt, file or checkout rules out a fresh run."""
 
 
 def job_checkout(task, text=None):
@@ -849,12 +853,19 @@ def job_checkout(task, text=None):
         raise
     except (config.Error, OSError, RuntimeError, ValueError) as exc:
         # A save in progress gives no answer. Launch checks the file again before copying it.
-        if text is None:
-            return saved
-        raise RefusedTask(str(exc)) from exc
+        if text is not None:
+            raise RefusedTask(str(exc)) from exc
+        current = saved
     if current != saved:
         raise RefusedTask(f"destination changed from {saved or 'scratch'} to {current or 'scratch'}. "
                           "Start a new job to use the new destination.")
+    if saved and "clone_id" in task:
+        try:
+            clone_id = local_clone.identity(saved)
+        except config.Error as exc:
+            raise RefusedTask(f"{exc}. Restore the queued clone or start a new job.") from exc
+        if clone_id != task["clone_id"]:
+            raise RefusedTask(f"The local clone at {saved} changed. Start a new job to use this clone.")
     return saved
 
 
