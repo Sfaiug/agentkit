@@ -162,15 +162,19 @@ class ObjectProof(Sandbox):
         with patch.object(verification_history, "CEILING", 2):
             self.assertEqual([w("base", "tip", 10**9), w("main1", "tip", 10**9)], [None, line[1:]])
         if other := self.build_repo("repo-sha256", "sha256"):
-            at = other["repo"]
+            at, config = other["repo"], other["repo"] / ".git/config"
             # Alternates lend this SHA-256 checkout the SHA-1 store's objects, which are still not its history.
             (at / ".git/objects/info/alternates").write_text(f"{repo / '.git/objects'}\n")
             self.assertEqual([c for c, _ in w(other["base"], other["tip"], at=at)], [other[k] for k in ("main1", "merged", "tip")])
             self.assertEqual([w("base", "tip", at=at), w("tip", "tip", 1, at=at)], [None, None])
+            config.write_text(config.read_text().replace("sha256", "future"))
+            self.assertIsNone(w(other["base"], other["tip"], at=at))
+        # Git takes the last of several known formats and refuses any value it does not know.
         config = (repo / ".git/config").read_text()
-        for value, want in (("sha1", line), ("future", None), ('" sha1 "', None), ('"sha1\\n"', None), ("future\n\tobjectFormat = sha1", None)):
-            (repo / ".git/config").write_text(f"{config}[extensions]\n\tobjectFormat = {value}\n")
-            self.assertEqual(w("base", "tip"), want, value)
+        for value, want in (("sha1", line), ("sha256\n\tobjectFormat = sha1", line), ("sha1\n\tobjectFormat = sha1", line), ("future", None),
+                            ('" sha1 "', None), ('"sha1\\n"', None), ("future\n\tobjectFormat = sha1", None)):
+            (repo / ".git/config").write_text(f"{config.replace('formatversion = 0', 'formatversion = 1')}[extensions]\n\tobjectFormat = {value}\n")
+            self.assertEqual([w("base", "tip"), w("tip", "tip", 1)], [want, want and []], value)
         (repo / ".git/config").write_text(config)
         real, out = shutil.which("git"), "".join(f"{c} {t}\n" for c, t in reversed(line))
         shim = lambda code: self.shim(f"#!{sys.executable}\nimport os, sys, time\nif 'log' in sys.argv:\n    {code}\n"

@@ -73,11 +73,11 @@ def reader(checkout, algorithm, shallow=()):
         git._context = (repo, env)
 
         def matches_format():
-            # Read the format as data, without loading the checkout's settings or includes.
-            result = git("config", "--file", str(common / "config"), "--no-includes",
-                         "--get-all", "extensions.objectFormat")
-            # Git refuses a checkout holding any value but a format's exact name; none is SHA-1.
-            return {0: result.stdout, 1: b"sha1\n"}.get(result.returncode) == f"{algorithm}\n".encode()
+            # Only Git holds its format rules (versions, repeats, unknown extensions); it reads
+            # them from this config file without includes. An explicit --git-dir skips discovery
+            # and its ownership check, so the global safe.directory this env drops is not needed.
+            result = git("--git-dir", str(common), "rev-parse", "--show-object-format")
+            return not result.returncode and result.stdout == f"{algorithm}\n".encode()
 
         yield git, matches_format
 
