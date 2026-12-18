@@ -6,8 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import gitcall
 
 
 class ExcludePath(unittest.TestCase):
@@ -57,6 +60,38 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
         self.assertEqual(log.count(b"excluded build junk in "), 1)
         self.assertIn(rb"acme-\xef\xbf\xbd/.git/info/exclude", log)
         self.assertIn(b"__pycache__/", log)
+
+    def test_carriage_return_rules_stay_intact_and_embedded_cr_still_excludes_junk(self):
+        cases = (
+            (b"local.env\r", ("local.env", "a.pyc", "__pycache__/item"), b"local.env\r\n#"),
+            (b"*.pyc\r*.swp\n", ("a.pyc", "a.swp"), b"*.pyc\r*.swp\n#"),
+            (b"local.env\r\n*.pyc\r\n", ("local.env", "a.pyc", "a.swp"),
+             b"local.env\r\n*.pyc\r\n#"),
+        )
+        for existing, ignored, prefix in cases:
+            with self.subTest(existing=existing):
+                root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+                env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+                self.enterContext(patch.dict(os.environ, env, clear=True))
+                subprocess.run(["git", "-C", root, "init", "-q"], check=True)
+                exclude = root / ".git/info/exclude"
+                exclude.write_bytes(existing)
+
+                logs = []
+                gitcall.exclude_junk(root, logs.append)
+                after = exclude.read_bytes()
+                self.assertTrue(after.startswith(prefix), after)
+                for name in ignored:
+                    (root / name).parent.mkdir(exist_ok=True)
+                    (root / name).touch()
+                    subprocess.run(["git", "-C", root, "check-ignore", "-q", name], check=True)
+                if existing == b"local.env\r\n*.pyc\r\n":
+                    self.assertEqual([line.removesuffix(b"\r") for line in after.split(b"\n")]
+                                     .count(b"*.pyc"), 1)
+                gitcall.exclude_junk(root, logs.append)
+                self.assertEqual(exclude.read_bytes(), after)
+                self.assertEqual(len(logs), 1)
 
 
 if __name__ == "__main__":
