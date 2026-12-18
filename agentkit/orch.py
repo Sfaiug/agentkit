@@ -3286,12 +3286,13 @@ def fetch_project(repo):
     the clone's own refspec follows, then `origin/HEAD` pointed again at the branch origin calls
     default, created where the checkout has none and moved where origin changed it.  Only
     `repo`'s own repository (`gitcall.project_env`): a path whose `.git` is gone or is none
-    fails."""
+    fails. Return the environment used to read the same refs after the pass."""
     from . import run
     env = gitcall.project_env(repo)
     run.fetch(repo, "--quiet", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*",
               check=True, env=env)
     run.git(repo, "remote", "set-head", "origin", "--auto", env=env)
+    return env
 
 
 def fetched(repo):
@@ -3369,8 +3370,7 @@ def _fetch_parallel(groups, workers, outcomes):
                     if stop.is_set():
                         return
                     try:
-                        fetch_project(repo)
-                        result = None
+                        result = fetch_project(repo)
                     except config.Error as exc:
                         result = str(exc)
                     except OSError:
@@ -3444,8 +3444,7 @@ def fetch_projects(fetched=None):
     def serial(items):
         for repo in items:
             try:
-                fetch_project(repo)
-                outcomes[repo] = None
+                outcomes[repo] = fetch_project(repo)
             except config.Error as exc:
                 outcomes[repo] = str(exc)
 
@@ -3473,12 +3472,12 @@ def fetch_projects(fetched=None):
                     grouped.setdefault(key, []).append(repo)
             flush()
     finally:
-        successful = [repo for repo in repos if outcomes.get(repo, False) is None]
+        successful = {repo: outcomes[repo] for repo in repos if isinstance(outcomes.get(repo), dict)}
         if fetched is not None:
             for repo in successful:
                 fetched.add(repo)
     verification.publish(successful)
-    failed = [outcomes[repo] for repo in repos if outcomes[repo] is not None]
+    failed = [outcomes[repo] for repo in repos if repo not in successful]
     if failed:
         raise config.Error("; ".join(failed))
 

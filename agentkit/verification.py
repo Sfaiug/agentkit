@@ -7,11 +7,12 @@ import time
 from . import config, gitcall, orch, record
 
 
-def _request(repo, previous):
+def _request(repo, env, previous):
     code, out, _ = gitcall.tool_run(
         ["git", "-C", str(repo), "for-each-ref", "--count=1",
          "--format=%(refname)%09%(symref)%09%(objectname)%09%(objecttype)", config.RULES_REF],
-        env=gitcall.local_checkout_env(repo), timeout=1, decode=gitcall.probe_decode)
+        env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL=""),
+        timeout=1, decode=gitcall.probe_decode)
     if code != 0 or not out:
         return
     # The ref pattern also matches descendants, and a direct ref has no default branch name.
@@ -28,21 +29,23 @@ def _request(repo, previous):
         return {"target": target, "tip": tip, "noticed": noticed}
 
 
-def publish(repos):
+def publish(fetched):
     """Replace the last pass as a whole so gaps break continuity, even on a partial fetch."""
     path = config.STATE / "verification.json"
     try:
-        raw = config.read_regular(path)
-        previous = json.loads(raw)
-    except (OSError, ValueError, RecursionError):
+        # A corrupt file must not exhaust the tick's memory or count as a valid prefix.
+        limit = max(4 << 20, len(fetched) * 4096)
+        raw = config.read_regular(path, limit + 1)
+        previous = json.loads(raw) if len(raw) <= limit else {}
+    except (OSError, ValueError, RecursionError, MemoryError):
         raw, previous = b"", {}
     if not isinstance(previous, dict):
         previous = {}
 
     requests = {}
-    for repo in repos:
+    for repo, env in fetched.items():
         try:
-            if row := _request(repo, previous.get(str(repo))):
+            if row := _request(repo, env, previous.get(str(repo))):
                 requests[str(repo)] = row
         except record.StopRequested:
             raise

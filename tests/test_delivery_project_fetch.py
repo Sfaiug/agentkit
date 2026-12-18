@@ -114,6 +114,20 @@ class ProjectFetch(Sandbox):
             self.assertIn(text, config.seat_rulebook(name))
         self.assertEqual(tuple(self.git(r, "rev-parse", "refs/remotes/origin/main") for r in (other, hub)), before_refs)
 
+    def test_shadow_reads_the_git_directory_and_configuration_used_by_fetch(self):
+        links, target = self.root / "links", self.root / "target"
+        up, _ = self.make_repo("acme", links / "acme", update="Changed.\n", branch="trunk")
+        self.make_repo("other", target / "acme")
+        (target / "deep").mkdir()
+        (links / "link").symlink_to(target / "deep")
+        alias = links / "link" / ".." / "acme"
+        self.seats(seat=alias)
+        tip = self.git(up, "rev-parse", "HEAD")
+        (self.root / ".gitconfig").write_text("[malformed\n")
+        self.assertEqual(self.run_fetch(1, patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull)), {alias})
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {
+            str(alias): {"target": "origin/trunk", "tip": tip, "noticed": 10000}})
+
     def test_shadow_coalesces_only_consecutive_observations_of_the_same_default_and_tip(self):
         up, repo = self.make_repo("acme", update="Changed.\n", branch="trunk")
 
@@ -141,7 +155,7 @@ class ProjectFetch(Sandbox):
     def test_broken_notice_times_start_fresh(self):
         _, repo = self.make_repo("acme")
         row = {"target": "origin/main", "tip": self.git(repo, "rev-parse", "origin/main")}
-        with patch.object(orch, "fetch_project", return_value=None):
+        with patch.object(orch, "fetch_project", gitcall.project_env):
             for bad in (True, "1", 0, -1, float("nan"), float("inf"), 10**400):
                 self.shadow.write_text(json.dumps({str(repo): dict(row, noticed=bad)}))
                 orch.fetch_projects()
@@ -152,7 +166,7 @@ class ProjectFetch(Sandbox):
         _, other = self.make_repo("acme-other")
         self.git(repo, "update-ref", "--no-deref", config.RULES_REF, "HEAD")
         self.git(repo, "update-ref", "refs/remotes/origin/blob", "HEAD:AGENTS.md")
-        with patch.object(orch, "fetch_project", return_value=None):
+        with patch.object(orch, "fetch_project", gitcall.project_env):
             for target in (None, "refs/heads/main", "refs/remotes/origin/blob"):
                 if target:
                     self.git(repo, "symbolic-ref", config.RULES_REF, target)
@@ -174,6 +188,25 @@ class ProjectFetch(Sandbox):
         self.assertEqual(self.shadow.read_bytes(), before)
         with self.assertRaises(record.StopRequested):
             self.run_fetch(1, patch.object(orch, "replace_file", side_effect=record.StopRequested))
+
+    def test_oversized_snapshot_is_replaced_without_masking_failed_fetch(self):
+        _, repo = self.make_repo("acme")
+        up, bad = self.make_repo("acme-other")
+        up.rename(self.root / "offline")
+        with self.shadow.open("wb") as file:
+            file.truncate(16 << 20)
+        read, sizes = config.read_regular, []
+
+        def measured(path, most=-1):
+            data = read(path, most)
+            if path == self.shadow:
+                sizes.append(len(data))
+            return data
+
+        with patch.object(config, "read_regular", measured), self.assertRaisesRegex(config.Error, bad.name):
+            self.run_fetch(1)
+        self.assertLess(sum(sizes), 16 << 20)
+        self.assertEqual(list(json.loads(self.shadow.read_bytes())), [str(repo)])
 
     def test_serial_fallbacks_thread_failure_emfile_interrupt_and_bound(self):
         _, repo_a = self.make_repo("acme-a")
