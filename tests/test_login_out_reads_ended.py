@@ -182,6 +182,20 @@ class LoginOutReadsEnded(unittest.TestCase):
         self.assertEqual(logins.ending(kept["openai"]["default"], self.first + 60),
                          "ended Fri 18 Dec 09:48")
 
+    def test_a_login_never_made_never_reads_as_ended_or_pages(self):
+        self.end("default", None, None)
+        self.auth("default", "no")
+        logins.remind(self.cfg, now=self.first)
+        self.assertIsNone(logins.ending(logins.read()["openai"]["default"], self.first))
+        self.assertEqual(self.posts, [])
+        # once it has been in (even with no owner or end recorded), a later `no` reads as ended
+        self.auth("default", "yes")
+        logins.refresh(self.cfg, now=self.first + 60)
+        self.auth("default", "no")
+        kept = logins.refresh(self.cfg, now=self.first + 120)
+        self.assertEqual(logins.ending(kept["openai"]["default"], self.first + 120),
+                         "ended Fri 18 Dec 09:49")
+
 
 if __name__ == "__main__":
     unittest.main()

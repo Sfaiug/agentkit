@@ -11,8 +11,10 @@ from when its harness's `auth seat` verb first refused it (`_auth`).  The tick a
 at most once an hour, answered or not, since a login's end moves only when somebody logs in
 again; but one whose meter is amber (`ending`) every time it runs, so a new login made
 elsewhere shows on the ak screen at the next tick.  It asks `auth seat` every time it runs,
-since that verb makes no network call; a refusal keeps `out_since` until `auth seat` says yes
-or `renewed` runs, and `ending` reads it as ended whether `ends` is null or still ahead.  One
+since that verb makes no network call; a refusal on a login that had been in keeps `out_since`
+until `auth seat` says yes (kept as null so a login without `login-end` stays known) or
+`renewed` runs, and `ending` reads it as ended whether `ends` is null or still ahead.  A login
+never made is left alone, so unused providers in config.toml never read as ended.  One
 made again on the ak screen is asked as it finishes (`renewed`), so its meter is grey as the
 screen comes back.  The tick and the ak screen ask and write one at a time (`_alone`): an ask
 that waited for the other's write came after it, so nothing either keeps is older than what it
@@ -123,13 +125,24 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _known_login(login):
+    """Whether this subscription has ever held a login: `auth seat` answered yes before
+    (`out_since` kept as None), or `login-end` named an owner, plan or end (now or earlier in
+    `known`)."""
+    return ("out_since" in login
+            or any(login.get(key) is not None for key in ("email", "ends", "plan"))
+            or bool(login.get("known")))
+
+
 def _auth(login, ok, now):
-    """Keep when `auth seat` first refused `login` (`out_since`), until it says yes; None
-    changes nothing."""
-    if ok is False:
+    """Keep when `auth seat` first refused a login that had been in (`out_since`), until it
+    says yes (None, so a login with no `login-end` stays known); None changes nothing.  A
+    refusal on a login never made is ignored, so unused providers never read as ended."""
+    if ok is True:
+        return login if "out_since" in login and login["out_since"] is None else {
+            **login, "out_since": None}
+    if ok is False and _known_login(login):
         return login if _number(login.get("out_since")) else {**login, "out_since": now}
-    if ok is True and "out_since" in login:
-        return {key: value for key, value in login.items() if key != "out_since"}
     return login
 
 
@@ -181,7 +194,7 @@ def renewed(cfg, provider, account, now=None):
         last = _kept(kept, provider, account)
         if answer:
             login = _answered(last, answer, time.time() if now is None else now, at, renewed=True)
-        elif "out_since" in last:
+        elif _number(last.get("out_since")):
             login = _auth(last, True, at)
         else:
             return
@@ -212,8 +225,8 @@ def _answered(last, answer, now, at, renewed=False):
     known = {} if new else {key: value for key, value in named.items() if key not in told}
     login = {**last, **answer, "checked_at": now}
     login.pop("known", None)
-    if renewed:
-        login.pop("out_since", None)
+    if renewed and "out_since" in login:
+        login["out_since"] = None
     return {**login, **({"replaced_at": at} if replaced else {}),
             **({"known": known} if known else {})}
 
