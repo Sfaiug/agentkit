@@ -9,6 +9,7 @@ import sys
 import termios
 import time
 import tty
+from collections import deque
 from pathlib import Path
 
 # A ceiling on queued bytes per direction, not a throughput limit. A slow reader
@@ -95,6 +96,48 @@ class EscDetector:
         return self.after
 
 
+class _SkipKeys:
+    """Keep only stream positions and the length of a possible paste marker."""
+
+    def __init__(self):
+        self.positions = deque()
+        self.written = self.matched = 0
+        self.paste = False
+
+    def read(self, data, queued):
+        if data == b'\x1d' and not self.paste:
+            self.positions.append(self.written + queued)
+        if not self.matched and 0x1b not in data:
+            return
+        for byte in data:
+            marker = _PASTE_END if self.paste else _PASTE_START
+            self.matched = self.matched + 1 if byte == marker[self.matched] else int(byte == 0x1b)
+            if self.matched == len(marker):
+                self.paste = not self.paste
+                self.matched = 0
+
+    @property
+    def marked(self):
+        return bool(self.positions) and self.positions[0] == self.written
+
+    def write(self, fd, data, skip):
+        # Start a new write at each skip so any positive count accepts that key.
+        action = None
+        if skip is not None:
+            following = 1 if self.marked else 0
+            if len(self.positions) > following:
+                data = data[:self.positions[following] - self.written]
+            if self.marked:
+                action = skip()
+        count = os.write(fd, data)
+        self.written += count
+        while self.positions and self.positions[0] < self.written:
+            self.positions.popleft()
+        if count and action is not None:
+            action()
+        return count
+
+
 class Relay:
     """`drop_overflow=False` stops reading stdin at a full queue rather than drop what Esc
     detection reads past it. `keep_input=True` keeps queued input and its EOF while the slave
@@ -104,6 +147,8 @@ class Relay:
                  keep_input=False, wake_fd=None):
         self.master, self.stdin, self.stdout = master, stdin, stdout
         self.output = output
+        self.skip = None
+        self._skips = _SkipKeys() if esc_wait is None and not keep_input else None
         self.esc = None if esc_wait is None else EscDetector(esc_wait)
         self.drop_overflow, self.keep_input, self.wake_fd = drop_overflow, keep_input, wake_fd
         self.input_open = self.master_open = self.writable = True
@@ -252,20 +297,20 @@ class Relay:
                     self.wake_fd = None    # its writer closed: waiting on it would spin
             except OSError:
                 pass
-        for fd, pending in ((self.master, self.to_owner), (self.stdin, self.to_child)):
-            if fd == self.stdin:
-                moved |= self._tick()
-                if self.esc and not self.writable:
-                    continue
-            if fd not in ready:
-                continue
-            size = BUFFER_LIMIT if fd == self.stdin and self.esc and self.drop_overflow else BUFFER_LIMIT - len(pending)
-            if size <= 0:
-                continue    # an Esc prefix the tick above let go filled the queue
+        if self.master in ready:
+            moved |= self._read(self.master, self.to_owner)
+        moved |= self._tick()
+        if self.stdin in ready and not (self.esc and not self.writable):
+            moved |= self._read(self.stdin, self.to_child)
+        return self._flush(master) or moved
+
+    def _read(self, fd, pending):
+        size = BUFFER_LIMIT if fd == self.stdin and self.esc and self.drop_overflow else BUFFER_LIMIT - len(pending)
+        if size > 0:
             try:
                 data = os.read(fd, size)
             except (BlockingIOError, InterruptedError):
-                continue
+                return False
             except OSError as exc:
                 if exc.errno != errno.EIO:
                     raise
@@ -281,6 +326,8 @@ class Relay:
             elif data:
                 if self.esc:
                     data = self.esc.feed(data, time.monotonic())
+                elif self._skips:
+                    self._skips.read(data, len(pending))
                 self._cancel() if self.cancelled else self._queue_child(data)
             else:
                 self.input_open = False
@@ -290,12 +337,30 @@ class Relay:
                 else:
                     self._eof_tail.extend(flushed)
                     self._eof_due = True
+            return True
+        return False
+
+    def _flush_redraw(self):
+        # A flush can free room for the rest of a redraw. Count only new output
+        # against the limit so a continuously drawing child can't starve input.
+        moved, remaining = False, BUFFER_LIMIT
+        while self.master_open and remaining > 0:
+            queued = len(self.to_owner)
+            moved |= self._read(self.master, self.to_owner)
+            remaining -= len(self.to_owner) - queued
+            if not self.to_owner or not self._flush(master=False):
+                break
             moved = True
+        return moved
+
+    def _flush(self, master):
+        moved = False
         # Write new reads in this poll too: leaving a draft only in our queue
         # hides it from terminal unread-input checks until the next poll.
         for fd, pending in ((self.stdout, self.to_owner), (self.master, self.to_child)):
             if fd == self.master and not (self.writable and master and self.master_open):
                 continue
+            skips = self._skips if fd == self.master else None
             while True:
                 # EOF is encoded at each try, in its reader's mode then: a slave reopened
                 # since stdin ended, or since the PTY refused it, may read in another. It
@@ -306,8 +371,13 @@ class Relay:
                 data = before + self._eof_bytes(before) if eof else before
                 if not data:
                     break
+                if skips and skips.marked and self.skip is not None:
+                    # An earlier key or interrupted write may have triggered a redraw.
+                    moved |= self._flush_redraw()
+                    if not self.master_open:
+                        break
                 try:
-                    count = os.write(fd, data)
+                    count = skips.write(fd, data, self.skip) if skips else os.write(fd, data)
                 except BlockingIOError:
                     break
                 except InterruptedError:

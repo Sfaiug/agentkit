@@ -47,6 +47,80 @@ class RelayTransport(unittest.TestCase):
             self.assertTrue(select.select([slave], [], [], 5)[0])
             self.assertEqual(os.read(slave, 1024), line)
 
+    def test_skip(self):
+        relay, (master, slave, _, owner, screen, _) = self.make()
+        self.assertIsNone(relay.skip)
+        key, skip, real = b'\x1b[1;2C', b'\x1d', os.write
+        captures, actions, sent = [], [], bytearray()
+        def capture():
+            frame = Relay.read_ready(screen)[0]
+            captures.append((bytes(sent), frame))
+            return lambda: actions.append((bytes(sent), frame))
+        relay.skip = capture
+        def write(fd, chunk):
+            nonlocal room, interrupt
+            if fd != master: return real(fd, chunk)
+            if not room: raise BlockingIOError
+            if interrupt:
+                interrupt = False
+                redraw(b'final')
+                raise InterruptedError
+            count = real(fd, chunk[:room])
+            sent.extend(chunk[:count]); room -= count
+            if sent == key: redraw(b'first')
+            return count
+        def redraw(frame):
+            real(slave, frame)
+            self.assertTrue(select.select([master], [], [], 5)[0])
+        room, interrupt = 2, False
+        with patch('agentkit.pty_relay.os.write', write):
+            real(owner, key); relay.poll(0)
+            real(owner, skip); relay.poll(0)
+            self.assertEqual((bytes(sent), captures), (key[:2], []))
+            room = len(key) - 2; relay.poll(0)
+            self.assertEqual((captures, actions), ([(key, b'first')], []))
+            redraw(b'next'); room, interrupt = 1, True; relay.poll(0)
+            self.assertEqual(captures, [(key, b'first'), (key, b'next'), (key, b'final')])
+            self.assertEqual(actions, [(key + skip, b'final')])
+            mixed = [skip + b'x', b'y' + skip, b'\x1b[20', b'0~', skip, b'\x1b[2', b'01~']
+            for chunk in mixed:
+                relay.skip = None if chunk in (b'0~', b'01~') else capture
+                real(owner, chunk); relay.poll(0, master=False)
+            real(owner, skip); relay.poll(0, master=False)
+            relay.skip = capture    # installed after the first skip was queued
+            real(owner, skip); relay.poll(0, master=False)
+            before = key + skip + b''.join(mixed)
+            expected = before + skip * 2
+            room = len(expected)
+            self.assertEqual(self.deliver(relay, slave, len(expected)), expected)
+            self.assertEqual(captures[3:], [(before, b''), (before + skip, b'')])
+            self.assertEqual(actions[1:], [(before + skip, b''), (expected, b'')])
+
+    def test_skip_flushes_the_rest_of_a_redraw_when_stdout_recovers(self):
+        relay, (master, slave, _, owner, screen, sink) = self.make()
+        real, frames, blocked = os.write, [], True
+        relay.skip = lambda: frames.append(Relay.read_ready(screen)[0])
+        relay.to_owner.extend(b'old')
+        os.write(slave, b'next')
+        self.assertTrue(select.select([master], [], [], 5)[0])
+        os.write(owner, b'\x1d')
+        def stall(fd, data):
+            nonlocal blocked
+            if fd == sink and blocked:
+                blocked = False
+                raise BlockingIOError
+            return real(fd, data)
+        with patch('agentkit.pty_relay.BUFFER_LIMIT', 4), patch('agentkit.pty_relay.os.write', stall):
+            self.assertEqual(self.deliver(relay, slave, 1), b'\x1d')
+        self.assertEqual(frames, [b'oldnext'])
+
+    def test_skip_is_only_for_plain_input(self):
+        for options in ({'esc_wait': 0.05}, {'keep_input': True}):
+            relay, (_, slave, _, owner, _, _) = self.make(**options)
+            relay.skip = self.fail
+            os.write(owner, b'\x1d')
+            self.assertEqual(self.deliver(relay, slave, 1), b'\x1d')
+
     def test_lossless_input_waits_for_room_and_keeps_escapes_whole(self):
         relay, (master, slave, _, owner, _, _) = self.make(esc_wait=0.05, drop_overflow=False)
         data, real, calls = os.urandom(512 * 1024).replace(b'\x1b', b'x'), os.write, [0]
