@@ -28,14 +28,29 @@ CHANGE = "COALESCE(NULLIF(attempts.change, ''), attempts.run_id)"
 # reads it whole in any encoding.
 GIT_ID = ("typeof({0}) = 'text' AND length({0}) IN (40, 64) "
           "AND trim({0}, '0123456789abcdefABCDEF') = '' AND trim({0}, '0') <> ''")
-# A passing attempt's live moment: the later of its receipt and the end of its first passing
-# `health` check of that run and merge (in either case), after the run's finish and ending by
-# `now` (so each moment finite); none without that check.  `{checks}` is the table read, by run
-# where indexed (`history._check_tables`).
-PROVEN = ("MAX(live_at, (SELECT MIN(finished_at) FROM {checks} "
+# An attempt's live moment, NULL unless it passed, finishing no earlier than its finite start, with
+# a real merge and a receipt from its finish through `now`: the later of that receipt and the end
+# of its first passing `health` check of that run and merge (in either case), after the run's
+# finish and ending by `now` (so each moment finite); none without that check.  `{checks}` is the
+# table read (`proven`).
+PROVEN = (f"CASE WHEN attempts.final_state = 'pass' AND {GIT_ID.format('attempts.merge_sha')} "
+          "AND abs(attempts.started_at) < 9e999 AND attempts.started_at <= attempts.finished_at "
+          "AND attempts.finished_at <= attempts.live_at AND attempts.live_at <= :now "
+          "THEN MAX(attempts.live_at, (SELECT MIN(finished_at) FROM {checks} "
           "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha COLLATE NOCASE "
           f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.finished_at <= started_at "
-          "AND started_at <= finished_at AND finished_at <= :now))")
+          "AND started_at <= finished_at AND finished_at <= :now)) END")
+
+
+def proven(db):
+    """`PROVEN` reading `db`'s checks by run where indexed (`history._check_tables`); None where
+    its history keeps no merges or probes, so proves nothing live."""
+    runs = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
+    if {"started_at", "final_state", "live_at", "finished_at", "merge_sha"} <= runs and {
+            "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks:
+        return PROVEN.format(checks=history._check_tables(db)[0])
+    return None
 
 
 def summary(seconds):
@@ -72,21 +87,17 @@ def measure(db, since, until, now, project=None):
         first = ", first_approved_at, first_approved_head" if {
             "first_approved_at", "first_approved_head"} <= columns else ""
         own = f" UNION ALL SELECT run_id{first} FROM attempts" if first else ""
-        checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
-        probed = {"final_state", "live_at", "finished_at", "merge_sha"} <= columns and {
-            "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks
-        proof = ", final_state, live_at, finished_at, merge_sha" if probed else ""
+        live = proven(db)
+        proof = ", final_state, live_at, finished_at, merge_sha" if live else ""
         # the window's changes' live moments, joined once to their first approvals: a correlated
         # MIN would read every attempt again for each change, and only these attempts' probes
         # are read; a history lacking merges or probes proves none live, keeping the cohort
-        tail = (f", lives AS (SELECT firsts.id, {PROVEN.format(checks=history._check_tables(db)[0])} AS live "
+        tail = (f", lives AS (SELECT firsts.id, {live} AS live "
                 f"FROM firsts JOIN attempts ON {CHANGE} = firsts.id "
-                f"WHERE final_state = 'pass' AND {GIT_ID.format('merge_sha')} "
-                "AND started_at <= finished_at AND finished_at <= live_at "
-                "AND live_at <= :now AND live_at >= approved) "
+                "WHERE live_at >= approved) "
                 "SELECT approved, MIN(live) FROM firsts "
                 "LEFT JOIN lives ON lives.id = firsts.id GROUP BY firsts.id"
-                if probed else " SELECT approved, NULL FROM firsts")
+                if live else " SELECT approved, NULL FROM firsts")
         rows = db.execute(
             f"WITH attempts AS (SELECT run_id, started_at, change{proof}{first} "
             f"FROM runs WHERE abs(started_at) < 9e999{scope}), "

@@ -1494,32 +1494,39 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint):
 
 
 def dones(since, until):
-    """The dones in the inclusive range as `(at, began, live, answered)`.
-    `live` is the last confirmation once every run has a known ending, at least one passed
-    and every pass is live. Otherwise it is None.
+    """The dones in the inclusive range as `(at, began, live, answered)`, from one snapshot.
+    `live` is the last of its runs' moments verified live by `until` (`delivery_latency.PROVEN`)
+    once every run has a known ending by `until`, at least one passed and every pass is verified.
+    Otherwise it is None, as in a history keeping no done runs, merges or probes.
     `answered` sums that conversation's answered waits between began and done, zero
     with none, None before owner rows named conversations. None where the database cannot answer."""
+    from . import delivery_latency
     try:
         with _LOCK:
             connection = _connect(readonly=True)
             try:
+                connection.execute("BEGIN")
                 # a read connection makes no table: a history no write has met since done_runs
-                # came still shows its dones, none of them known live
-                live = ("(SELECT CASE WHEN SUM(runs.finished_at IS NULL "
-                        f"OR runs.final_state = '{UNKNOWN}' "
-                        "OR (runs.final_state = 'pass' AND runs.live_at IS NULL)) THEN NULL "
-                        "ELSE MAX(CASE WHEN runs.final_state = 'pass' THEN runs.live_at END) END "
-                        "FROM done_runs LEFT JOIN runs USING (run_id) "
-                        "WHERE done_runs.conversation = dones.conversation AND done_runs.at = dones.at)"
-                        if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone()
-                        else "NULL")
+                # came still shows its dones, none of them known live, as does one keeping no
+                # merges or probes
+                proven = (connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone()
+                          and delivery_latency.proven(connection))
+                # each attempt proven once, as the LIMIT keeps SQLite from copying `live` into both its uses
+                lives = (f"SELECT conversation, at, CASE WHEN SUM(finished_at <= :now AND final_state <> '{UNKNOWN}' "
+                         "AND (final_state <> 'pass' OR live IS NOT NULL)) = COUNT(*) THEN MAX(live) END AS live "
+                         f"FROM (SELECT conversation, at, final_state, finished_at, {proven} AS live "
+                         "FROM done_runs LEFT JOIN runs AS attempts USING (run_id) "
+                         "WHERE at BETWEEN :since AND :now LIMIT -1 OFFSET 0) GROUP BY conversation, at"
+                         if proven else "SELECT NULL AS conversation, NULL AS at, NULL AS live")
                 answers = ("(SELECT COALESCE(SUM(waited), 0) FROM owner WHERE kind = 'answered' "
                            "AND owner.conversation = dones.conversation "
                            "AND owner.at >= dones.began AND owner.at <= dones.at)"
                            if "conversation" in {row[1] for row in connection.execute("PRAGMA table_info(owner)")}
                            else "NULL")
-                return connection.execute(f"SELECT at, began, {live}, {answers} FROM dones WHERE at >= ? AND at <= ?",
-                                          (since, until)).fetchall()
+                return connection.execute(f"SELECT at, began, live, {answers} FROM dones "
+                                          f"LEFT JOIN ({lives}) USING (conversation, at) "
+                                          "WHERE at BETWEEN :since AND :now",
+                                          {"since": since, "now": until}).fetchall()
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
