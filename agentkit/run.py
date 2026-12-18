@@ -764,14 +764,18 @@ def claimed_plan_lines(seat):
 
 
 def claim_plan_line(seat, path, cmds, taken, repo=None):
-    line = plan.served_line(seat, cmds, exclude=taken, repo=repo)
+    return claim_plan_match(seat, path, cmds, taken, repo)[0]
+
+
+def claim_plan_match(seat, path, cmds, taken, repo=None):
+    line, check = plan.served_match(seat, cmds, exclude=taken, repo=repo)
     if line in taken:
         raise config.Error(f"{path.name}: {taken[line]} already serves {line}; add a separate open "
                            'plan line with ak plan add "<outcome>" --check \'<focused-check>\' '
                            "and put that same check in ## Done when")
     if line:
         taken[line] = path.name
-    return line
+    return line, check
 
 
 def served_line_refusal(task_path, cmds, repo=None):
@@ -3616,7 +3620,6 @@ def main(argv):
     queued_child = queued_child if queued_child and queued(Path(queued_child)) else None
     seat = config.current_session() if positional and not queued_child and from_seat() else None
     taken = claimed_plan_lines(seat)
-    plan_lines = {}
     # a launch's own child holds what its launch read: nothing refuses it for a line landed since
     for task in positional if not queued_child else ():
         path = Path(task).expanduser()
@@ -3633,10 +3636,9 @@ def main(argv):
             meta, body, _ = taskfile.parse_task(path)
             cmds = taskfile.done_when(body, path)
             repo = task_repo(meta, path)
-            line = claim_plan_line(seat, path, cmds, taken, repo=repo)
-            if line:
-                plan_lines[path.resolve()] = line
-            elif len(taskfile.group_commands(cmds)[0]) <= taskfile.MAX_CHECKS:
+            if claim_plan_line(seat, path, cmds, taken, repo=repo):
+                continue
+            if len(taskfile.group_commands(cmds)[0]) <= taskfile.MAX_CHECKS:
                 refusal = missing_plan_line(path)
             elif len(positional) > 1:
                 # A job must settle even a fourth check that turns out to be its landing suite
@@ -3674,7 +3676,7 @@ def main(argv):
                            f"[--anyway] [--first] [--no-worktree] [--no-merge] [--bg]: {alone} "
                            "needs more than one task file")
     if not opts["--review-pr"] and len(positional) > 1:
-        job_dir, job = jobs.job_create(cfg, positional, opts, parallel, plan_lines=plan_lines)
+        job_dir, job = jobs.job_create(cfg, positional, opts, parallel, plan_lines=bool(seat))
         if opts["--bg"]:
             return jobs.spawn_job_bg(job_dir)
         log = jobs.job_logger(job_dir)
