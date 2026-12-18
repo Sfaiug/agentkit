@@ -705,40 +705,57 @@ def _cpu_usec(path, stalled="full"):
     """Cumulative microseconds, or None where unread: a cgroup's on a CPU (`cpu.stat`
     `usage_usec`), or, for a cgroup's `cpu.pressure`, those it stood still for want of one
     (`full` `total`: none of its threads ran; `some`: one ready had none)."""
+    return _usec_read(path, stalled)[0]
+
+
+def _usec_read(path, stalled="full"):
+    """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
+    else None: its one row holding the count once, in decimal, below 2**64.  Anything else, a
+    second row, a near name or a sign, still reads as it always has, but holds no exact count."""
+    pressure = path.name == "cpu.pressure"
+    name, exact = ((f"{stalled} ", rf"{stalled}(?: (?!total=)\S+)* total=([0-9]{{1,20}})")
+                   if pressure else ("usage_usec", "usage_usec ([0-9]{1,20})"))
     try:
-        if path.name == "cpu.pressure":
-            for line in path.read_text().splitlines():
-                if line.startswith(f"{stalled} "):
-                    return float(line.rsplit("total=", 1)[1])
-            return None
-        for line in (path / "cpu.stat").read_text().splitlines():
-            if line.startswith("usage_usec"):
-                return float(line.split()[1])
+        rows = [line for line in (path if pressure else path / "cpu.stat").read_text().splitlines()
+                if line.startswith(name)]
+        value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
-        return None
-    return None
+        return None, None
+    count = int(match[1]) if len(rows) == 1 and (match := re.fullmatch(exact, rows[0])) else None
+    return value, count if count is not None and count < 2 ** 64 else None
+
+
+class _Rates(dict):
+    """Each cgroup's CPU use in cores over one window; `steady` names those whose count read exact
+    at both ends (`_usec_read`) and did not step back, as one made again in the window does."""
+    steady = frozenset()
 
 
 def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
     """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window.
 
     Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
+    A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
-    first_rates = {cgroup: value for cgroup in cgroups if (value := _cpu_usec(cgroup)) is not None}
+    first_rates = {cgroup: read for cgroup in cgroups
+                   if (read := _usec_read(cgroup))[0] is not None}
     rates_start = time.monotonic() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
     stalls_start = time.monotonic() if first_stalls else None
     if not first_rates and not first_stalls:
-        return {}, None
+        return _Rates(), None
     time.sleep(delay)
-    second_rates = {cgroup: _cpu_usec(cgroup) for cgroup in first_rates}
+    second_rates = {cgroup: _usec_read(cgroup) for cgroup in first_rates}
     rates_elapsed = time.monotonic() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
     stalls_elapsed = time.monotonic() - stalls_start if first_stalls else 0
-    rates = ({cgroup: max(0.0, (second_rates[cgroup] - value) / (rates_elapsed * 1000000))
-              for cgroup, value in first_rates.items() if second_rates[cgroup] is not None}
-             if rates_elapsed > 0 else {})
+    rates = _Rates({cgroup: max(0.0, (second_rates[cgroup][0] - value) / (rates_elapsed * 1000000))
+                    for cgroup, (value, _) in first_rates.items()
+                    if second_rates[cgroup][0] is not None} if rates_elapsed > 0 else {})
+    rates.steady = frozenset(
+        cgroup for cgroup in rates if (start := first_rates[cgroup][1]) is not None
+        and (end := second_rates[cgroup][1]) is not None and start <= end)
     stalls = ([(second_stalls[path] - value) / (stalls_elapsed * 10000)
                for path, value in first_stalls.items()
                if second_stalls[path] is not None and second_stalls[path] >= value]
@@ -753,7 +770,8 @@ def _cpu_rates(cgroups, delay=0.1):
     Two samples around a tenth of a second of sleep: the rate over the
     measured window.  A single sample is cumulative since the cgroup was made, which says
     nothing live; dividing by the measured elapsed rather than the requested sleep keeps
-    a delayed wakeup from overestimating.  A cgroup unreadable at either sample is left out.
+    a delayed wakeup from overestimating.  A cgroup unreadable at either sample is left out,
+    and only `steady` ones (`_Rates`) are exact.
     """
     return _sample_cpu(cgroups, delay=delay)[0]
 
