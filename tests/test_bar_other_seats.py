@@ -28,7 +28,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fixtures.akbin import _environ, _strays
+from fixtures import akbin
 from fixtures.sandbox import Sandbox
 from agentkit import config, motion, notify, orch, statusbar, terminal, themes, update, watch
 from agentkit.guard import commands
@@ -248,7 +248,7 @@ class OnTmux(Sandbox):
             try:
                 if fd is not None:
                     try:
-                        env = _environ(Path("/proc", pid))
+                        env = akbin._environ(Path("/proc", pid))
                     except OSError:
                         env = b""
                     if env is None or mark not in env.split(b"\0"):
@@ -263,36 +263,37 @@ class OnTmux(Sandbox):
         else:
             self.tmux("kill-server")
         # `run-shell -b` hooks (e.g. `ak orch front`) outlive `kill-server` and write to HOME/STATE.
-        # Pin each stray by pidfd before re-verifying its environment, so PID reuse never kills an
+        # Pin each stray by pidfd before reading its environment, so PID reuse never kills an
         # unrelated process and waiting on the pidfd finishes on exit, even for unreaped zombies.
-        retry_deadline = None
-        while strays := [p for p in _strays(self.root, self.sockets) if p != os.getpid()]:
-            held, retry = [], False
-            for stray in strays:
-                try:
-                    fd = os.pidfd_open(stray)
-                except OSError:
-                    retry = True
-                    continue
-                try:
-                    env = _environ(Path("/proc", str(stray)))
-                    if env is None or exited(fd):
-                        retry = True
-                    elif mark in env.split(b"\0"):
-                        signal.pidfd_send_signal(fd, signal.SIGKILL)
-                        held.append(fd)
-                        fd = None
-                except OSError:
-                    retry = True
-                finally:
-                    if fd is not None:
-                        os.close(fd)
-            if held:
-                retry_deadline = None
-                poll = select.poll()
-                for fd in held:
-                    poll.register(fd, select.POLLIN)
-                try:
+        entries, exec_deadline = None, None
+        while True:
+            held, execing = [], []
+            try:
+                for entry in Path("/proc").glob("[0-9]*") if entries is None else entries:
+                    stray = int(entry.name)
+                    if stray == os.getpid():
+                        continue
+                    try:
+                        fd = os.pidfd_open(stray)
+                    except OSError:
+                        continue
+                    try:
+                        env = akbin._environ(entry)
+                        if env is None:
+                            execing.append(entry)
+                        elif mark in env.split(b"\0") and not exited(fd):
+                            signal.pidfd_send_signal(fd, signal.SIGKILL)
+                            held.append(fd)
+                            fd = None
+                    except OSError:
+                        pass
+                    finally:
+                        if fd is not None:
+                            os.close(fd)
+                if held:
+                    poll = select.poll()
+                    for fd in held:
+                        poll.register(fd, select.POLLIN)
                     wait_deadline = time.monotonic() + 30
                     pending = set(held)
                     while pending:
@@ -302,14 +303,17 @@ class OnTmux(Sandbox):
                             pending.discard(fd)
                         if pending and not ready:
                             self.fail("tmux hook process still up")
-                finally:
-                    for fd in held:
-                        os.close(fd)
-            elif retry:
-                if retry_deadline is None:
-                    retry_deadline = time.monotonic() + 30
-                if time.monotonic() >= retry_deadline:
+            finally:
+                for fd in held:
+                    os.close(fd)
+            if held:
+                entries = None
+            elif execing:
+                if exec_deadline is None:
+                    exec_deadline = time.monotonic() + 2
+                if time.monotonic() >= exec_deadline:
                     break
+                entries = execing
                 time.sleep(0.001)
             else:
                 break
