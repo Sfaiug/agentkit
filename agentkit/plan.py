@@ -426,36 +426,51 @@ def fails(tree, cmd, env):
                                 stderr=subprocess.STDOUT, start_new_session=True)
 
     def stop():
-        nonlocal proc
         if proc is not None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             proc.wait()
-            proc = None
 
+    # Even a cancellation raised inside another handler must break the wait.
+    # Defer it only during cleanup, including submission to the worker.
+    handlers = {}
     interrupted = None
+    cleaning = False
+
+    def cancel(signum, frame):
+        nonlocal interrupted
+        try:
+            handlers[signum](signum, frame)
+        except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted = interrupted or exc
+            if not cleaning:
+                raise
+
     try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            handler = signal.getsignal(sig)
+            if callable(handler) and threading.current_thread() is threading.main_thread():
+                handlers[sig] = handler
+                signal.signal(sig, cancel)
         with ThreadPoolExecutor(1) as pool:
             # submit can queue work before registering the new thread for shutdown.
             pool.submit(lambda: None).result()
-            # Queue cleanup behind any interrupted spawn. Python runs signal handlers
-            # on the main thread, so another Ctrl-C cannot split the worker's kill and wait.
-            while True:
-                try:
-                    pool.submit(stop if interrupted else spawn).result()
-                    break
-                except (KeyboardInterrupt, SystemExit) as exc:
-                    interrupted = interrupted or exc
-        if interrupted is None:
-            proc.wait(timeout=CHECK_LIMIT)
-            return proc.returncode != 0
-    except subprocess.TimeoutExpired:
-        raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
-                           "an unfinished check proves nothing") from None
+            try:
+                pool.submit(spawn).result()
+                proc.wait(timeout=CHECK_LIMIT)
+                return proc.returncode != 0
+            except subprocess.TimeoutExpired:
+                raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
+                                   "an unfinished check proves nothing") from None
+            finally:
+                cleaning = True
+                pool.submit(stop).result()
     finally:
-        stop()
+        for sig, handler in handlers.items():
+            if signal.getsignal(sig) is cancel:  # SIGTERM's handler can leave it ignored
+                signal.signal(sig, handler)
         if interrupted is not None:
             raise interrupted
 
