@@ -18,7 +18,6 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, gate, host, orch, record  # noqa: E402
 
 SUITE, COST = "echo $AK_SHARD", (1.0, 410)
-PSI_ROW = "avg10=0.00 avg60=0.00 avg300=0.00 total={}\n"
 
 
 class SharedDemandAdmission(unittest.TestCase):
@@ -30,12 +29,11 @@ class SharedDemandAdmission(unittest.TestCase):
         for p in (self.proc, self.repo, self.worker_dir, self.run_scope, *(self.root / n for n in ("home", "runs", "state"))):
             p.mkdir(parents=True, exist_ok=True)
         for p, t in ((self.worker_dir / "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n"), (self.run_scope / "cpu.weight", "40\n"),
-                     (self.proc / "loadavg", "0.00 0.00 0.00 1/100 1\n"),
-                     (self.proc / "meminfo", "MemTotal: 67108864 kB\nMemAvailable: 67108864 kB\n"),
-                     (self.root / "cgroup", "0::/agentkit.slice/agentkit-runs.slice/lander.scope\n")):
+                     (self.proc / "loadavg", "0.00 0.00 0.00 1/100 1\n"), (self.root / "cgroup", "0::/agentkit.slice/agentkit-runs.slice/lander.scope\n"),
+                     (self.proc / "meminfo", "MemTotal: 67108864 kB\nMemAvailable: 67108864 kB\n")):
             p.write_text(t)
-        env = {k: v for k, v in os.environ.items() if k not in ("AK_HOST_READINGS", "AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_MAX_RUNS")}
-        self.enterContext(patch.dict(os.environ, env | {"HOME": str(self.root / "home"), "AK_CGROUP_ROOT": str(self.cgroups), "AK_CGROUP_FILE": str(self.root / "cgroup")}, clear=True))
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items() if k not in ("AK_HOST_READINGS", "AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_MAX_RUNS")}
+                                     | {"HOME": str(self.root / "home"), "AK_CGROUP_ROOT": str(self.cgroups), "AK_CGROUP_FILE": str(self.root / "cgroup")}, clear=True))
         real_open = os.open
         def nonblocking(path, flags, *a, **kw):
             if isinstance(path, (str, bytes, os.PathLike)) and (p := Path(os.fsdecode(path))).is_relative_to(self.root) and p.is_fifo() and not flags & os.O_NONBLOCK:
@@ -59,7 +57,7 @@ class SharedDemandAdmission(unittest.TestCase):
         for path, rate in self.rates.items():
             self.totals[path] += rate * delay * 1e6
             (path if path.name == "cpu.pressure" else path / "cpu.stat").write_text(
-                f"some {PSI_ROW.format(0)}full {PSI_ROW.format(round(self.totals[path]))}"
+                f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total={round(self.totals[path])}\n"
                 if path.name == "cpu.pressure" else f"usage_usec {round(self.totals[path])}\n")
 
     def set_rates(self, *, check=0.0, run=6.0, wait=4.0, seats=0.0, outside=0.0, ak=None):
@@ -70,12 +68,10 @@ class SharedDemandAdmission(unittest.TestCase):
         self._advance(0.0)
 
     def write_waiter(self, *, queued_at=900.0, at=None, since=995.0, queue=None, running=1, drop=(), **extra):
-        if (d := config.RUNS / "r1").is_symlink():
-            d.unlink()
+        (d := config.RUNS / "r1").is_symlink() and d.unlink()
         d.mkdir(exist_ok=True)
         run = {k: v for k, v in {"run_id": "r1", "state": "queued", "slot_waiting": True, "run_depth": 0, "queued_at": queued_at, **extra}.items() if k not in drop}
-        for p, data in ((config.RUNS / ".slots.queue", {"at": self.now if at is None else at, "running": running, "since": since, "queue": ["r1"] if queue is None else queue}),
-                        (d / "run.json", run)):
+        for p, data in ((config.RUNS / ".slots.queue", {"at": self.now if at is None else at, "running": running, "since": since, "queue": ["r1"] if queue is None else queue}), (d / "run.json", run)):
             p.unlink(missing_ok=True)
             p.write_text(json.dumps(data))
 
@@ -96,35 +92,26 @@ class SharedDemandAdmission(unittest.TestCase):
     def others(self, count, cost=COST):
         with ExitStack() as stack:
             with gate._place_costs():
-                start = gate._heavy_max_existing() + 1
-                for i in range(start, start + count):
-                    fh = stack.enter_context(gate.gate_lock(self.repo, i).open("a"))
-                    fcntl.flock(fh, fcntl.LOCK_EX)
+                for i in range(s := gate._heavy_max_existing() + 1, s + count):
+                    fcntl.flock(fh := stack.enter_context(gate.gate_lock(self.repo, i).open("a")), fcntl.LOCK_EX)
                     gate._say_cost(fh, cost)
             yield
 
     def test_simulated_cgroup_demand_sharing_lending_and_reconsideration(self):
-        cases = (  # 21 simulated cgroup cases: wait-age split, lending, seats, outside, quotas, one/many cores
-            ("equal-20", 9, dict(run=6, wait=4)), ("older-check-20", 14, dict(since=700, q_at=980, run=6, wait=4)),
-            ("older-run-20", 4, dict(since=980, q_at=700, run=10, wait=5)), ("ratio-2-to-1", 12, dict(since=800, run=6, wait=4)),
-            ("zero-ages-equal", 9, dict(since=1000, q_at=1000, run=6, wait=4)), ("lend-unused", 14, dict(run=2, wait=1, seats=1)),
-            ("seats-eat-lend", 11, dict(run=2, wait=1, seats=4)), ("seats-clamped-zero", 15, dict(run=2, wait=1, ak=1)),
-            ("slice-quota-10", 4, dict(run=5, wait=3, cmax="1000000 100000\n")), ("outside-4", 7, dict(run=6, wait=4, outside=4)),
-            ("cpuset-10", 7, dict(since=700, q_at=980, run=4, wait=2, cset="0-9\n")), ("uncontested-no-stall", 20, dict(run=8, wait=0)),
-            ("run-zero-stalling", 9, dict(run=0, wait=9)), ("already-using-5", 4, dict(check=5, run=6, wait=4)),
-            ("already-at-target", 1, dict(check=9, run=6, wait=4)), ("check-using-with-lend", 10, dict(check=4, run=2, wait=1, seats=1)),
-            ("one-core-min-progress", 1, dict(cpus=1, cost=(0.5, 410), run=0.4, wait=0.3)),
-            ("one-core-older-check", 1, dict(cpus=1, cost=(0.5, 410), since=700, q_at=980, run=0.2, wait=0.2)),
-            ("many-cores-equal", 28, dict(cpus=64, run=20, wait=15)), ("many-cores-older-check", 44, dict(cpus=64, since=700, q_at=980, run=20, wait=15)),
-            ("many-cores-older-run", 12, dict(cpus=64, since=980, q_at=700, run=30, wait=20)))
-        for label, want, spec in cases:
+        for label, want, o in (  # 21 simulated cgroup cases: wait-age split, lending, seats, outside, quotas, one/many cores
+                ("equal-20", 9, dict(run=6, wait=4)), ("older-check-20", 14, dict(since=700, q_at=980, run=6, wait=4)), ("older-run-20", 4, dict(since=980, q_at=700, run=10, wait=5)),
+                ("ratio-2-to-1", 12, dict(since=800, run=6, wait=4)), ("zero-ages-equal", 9, dict(since=1000, q_at=1000, run=6, wait=4)), ("lend-unused", 14, dict(run=2, wait=1, seats=1)),
+                ("seats-eat-lend", 11, dict(run=2, wait=1, seats=4)), ("seats-clamped-zero", 15, dict(run=2, wait=1, ak=1)), ("slice-quota-10", 4, dict(run=5, wait=3, cmax="1000000 100000\n")),
+                ("outside-4", 7, dict(run=6, wait=4, outside=4)), ("cpuset-10", 7, dict(since=700, q_at=980, run=4, wait=2, cset="0-9\n")), ("uncontested-no-stall", 20, dict(run=8, wait=0)),
+                ("run-zero-stalling", 9, dict(run=0, wait=9)), ("already-using-5", 4, dict(check=5, run=6, wait=4)), ("already-at-target", 1, dict(check=9, run=6, wait=4)),
+                ("check-using-with-lend", 10, dict(check=4, run=2, wait=1, seats=1)), ("one-core-min-progress", 1, dict(cpus=1, cost=(0.5, 410), run=0.4, wait=0.3)),
+                ("one-core-older-check", 1, dict(cpus=1, cost=(0.5, 410), since=700, q_at=980, run=0.2, wait=0.2)), ("many-cores-equal", 28, dict(cpus=64, run=20, wait=15)),
+                ("many-cores-older-check", 44, dict(cpus=64, since=700, q_at=980, run=20, wait=15)), ("many-cores-older-run", 12, dict(cpus=64, since=980, q_at=700, run=30, wait=20))):
             with self.subTest(label):
-                o = dict(spec)
-                self.cpus, self.cost, self.samples = o.pop("cpus", 20), o.pop("cost", COST), 0
+                self.cpus, self.cost, self.samples, since = o.pop("cpus", 20), o.pop("cost", COST), 0, o.pop("since", 900)
                 self.write_waiter(queued_at=o.pop("q_at", 900))
                 for fname, key in (("cpu.max", "cmax"), ("cpuset.cpus.effective", "cset")):
                     (self.runs_dir / fname).unlink(missing_ok=True) if (t := o.pop(key, None)) is None else (self.runs_dir / fname).write_text(t)
-                since = o.pop("since", 900)
                 self.set_rates(**o)
                 self.assertEqual((self.slots(since=since), self.samples), (want, 1))
         self.cpus, self.cost = 20, COST
@@ -168,31 +155,25 @@ class SharedDemandAdmission(unittest.TestCase):
     def test_snapshots_kept_injection_and_invalid_queue_or_signals(self):
         snap = {"cpus": 20, "free_mb": 65536, "mem_total_mb": 65536, "slice_cpu_used": 6, "kept_cpu": 0,
                 "outside_cpu_used": 0, "building_cpu_used": 6, "building_cpu_waited": 4, "seats_cpu_used": 0}
-        for patch_s, kept, since, q_at, want in (
-                ({}, 0.0, 900, 900, 9), ({}, 0.0, 700, 980, 14), ({"building_cpu_used": 10, "building_cpu_waited": 5}, 0.0, 980, 700, 4),
-                ({"kept_cpu": 5}, 5.0, 900, 900, 4), ({"outside_cpu_used": 4}, 0.0, 900, 900, 7), ({"slice_cpu_quota": 10}, 0.0, 900, 900, 4),
-                ({"cpus": 4, "building_cpu_used": 2, "building_cpu_waited": 1}, 0.0, 900, 900, 1), ({"cpus": 4, "building_cpu_used": 0.4, "building_cpu_waited": 0.2}, 0.0, 900, 900, 3),
-                ({"cpus": 64, "building_cpu_used": 20, "building_cpu_waited": 15}, 0.0, 900, 900, 28), ({"cpus": 64, "building_cpu_used": 4, "building_cpu_waited": 2, "seats_cpu_used": 2}, 0.0, 900, 900, 49),
-                *((p, 0.0, 900, 900, 20) for p in ({"kept_cpu": None}, {"kept_cpu": ...}, {"seats_cpu_used": -1},
-                    {"seats_cpu_used": None}, {"outside_cpu_used": None}, {"slice_cpu_quota": "bad"}, {"building_cpu_waited": 0}))):
+        for patch_s, want, *opt in (
+                ({}, 9), ({}, 14, 0.0, 700, 980), ({"building_cpu_used": 10, "building_cpu_waited": 5}, 4, 0.0, 980, 700), ({"kept_cpu": 5}, 4, 5.0), ({"outside_cpu_used": 4}, 7),
+                ({"slice_cpu_quota": 10}, 4), ({"cpus": 4, "building_cpu_used": 2, "building_cpu_waited": 1}, 1), ({"cpus": 4, "building_cpu_used": 0.4, "building_cpu_waited": 0.2}, 3),
+                ({"cpus": 64, "building_cpu_used": 20, "building_cpu_waited": 15}, 28), ({"cpus": 64, "building_cpu_used": 4, "building_cpu_waited": 2, "seats_cpu_used": 2}, 49),
+                *((p, 20) for p in ({"kept_cpu": None}, {"kept_cpu": ...}, {"seats_cpu_used": -1}, {"seats_cpu_used": None}, {"outside_cpu_used": None}, {"slice_cpu_quota": "bad"}, {"building_cpu_waited": 0}))):
+            kept, since, q_at = (*opt, *(0.0, 900, 900)[len(opt):])
             self.write_waiter(queued_at=q_at)
-            raw = {k: v for k, v in (snap | patch_s).items() if v is not ...}
-            with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(raw)}), patch.object(host, "kept_cpu", return_value=kept):
+            with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({k: v for k, v in (snap | patch_s).items() if v is not ...})}), patch.object(host, "kept_cpu", return_value=kept):
                 self.assertEqual(self.slots(since=since), want)
         self.assertEqual([self.slots(since=s) for s in (None, 0, -5, True, "900", float("nan"), 1600)], [20] * 7)
         (target := self.root / "outside.json").write_text(json.dumps({"run_id": "r1", "state": "queued", "slot_waiting": True, "queued_at": 900}))
-        old, q, rj, pid, me = self.now - 4.5 * gate.SLOT_POLL, config.RUNS / ".slots.queue", config.RUNS / "r1/run.json", 4242, {"boot": "b1", "ticks": 7}
+        old, exp, q, rj, pid, me, live = self.now - 4.5 * gate.SLOT_POLL, self.now - 4 * gate.SLOT_POLL, config.RUNS / ".slots.queue", config.RUNS / "r1/run.json", 4242, {"boot": "b1", "ticks": 7}, [True]
         long_name = "r" * (os.pathconf(config.RUNS, "PC_NAME_MAX") + 1)
-        bad = ({"at": 800}, {"at": 1600}, {"at": 996, "queued_at": 999}, {"queued_at": 1600}, {"at": 999, "since": 1000}, {"queue": ["../escape"]},
-               {"queue": [long_name]}, {"queue": ["r1", long_name]}, {"at": old, "since": old - 1, "queued_at": old - 2, "queue": ["r1", long_name]},
-               {"queue": ["r1", "r1"]}, {"at": old, "since": old - 1, "queued_at": 500, "queue": ["r1", None]}, {"running": -1},
-               {"run_id": "other"}, {"state": "running"}, {"state": "passed"}, {"slot_waiting": False}, {"run_depth": 1}, {"run_depth": True},
-               {"run_depth": 0.0}, {"queued_at": None}, {"queued_at": 0}, {"queued_at": True}, {"queued_at": "900"}, {"pid": None}, {"pid": 0},
-               {"pid": -1}, {"pid": True}, {"pid": "123"}, {"pid": 2**31}, {"pid": 2**40}, {"process_identity": me}, {"pid": pid, "process_identity": "bad"},
-               {"pid": pid, "process_identity": {}}, {"pid": pid, "process_identity": {**me, "boot": "other"}}, {"pid": pid, "process_identity": {**me, "ticks": 8}},
-               {"pid": 99999, "process_identity": me})
-        alive = True
-        with patch.object(host, "process_identity", side_effect=lambda p: me if alive and p == pid else None):
+        bad = ({"at": 800}, {"at": 1600}, {"at": 996, "queued_at": 999}, {"at": 999, "since": 1000}, {"running": -1}, {"run_id": "other"}, {"state": "running"}, {"state": "passed"}, {"slot_waiting": False}, {"process_identity": me},
+               *({"queue": v} for v in (["../escape"], [long_name], ["r1", long_name], ["r1", q.name], ["r1", "r1"])),
+               *({"at": old, "since": old - 1, "queued_at": old - 2, "queue": ["r1", t]} for t in (long_name, q.name, None)),
+               *({"run_depth": v} for v in (1, True, 0.0)), *({"queued_at": v} for v in (None, 0, True, "900", 1600)), *({"pid": v} for v in (None, 0, -1, True, "123", 2**31, 2**40)),
+               *({"pid": p, "process_identity": i} for p, i in ((pid, "bad"), (pid, {}), (pid, {**me, "boot": "other"}), (pid, {**me, "ticks": 8}), (99999, me))))
+        with patch.object(host, "process_identity", side_effect=lambda p: me if live[0] and p == pid else None):
             for setup in (lambda: q.unlink(missing_ok=True), *(lambda kw=kw: self.write_waiter(**kw) for kw in bad),
                           lambda: (self.write_waiter(), q.write_text(q.read_text().replace('"queue":', '"queue": [], "queue":'))),
                           lambda: (self.write_waiter(), rj.write_text(rj.read_text().replace('"state":', '"state": "stopped", "state":'))),
@@ -204,31 +185,22 @@ class SharedDemandAdmission(unittest.TestCase):
             head_muts = (*(lambda d=d: rw(rj, d) for d in ({"state": "running", "slot_waiting": False}, {"state": "passed"},
                          {"queued_at": 950.0}, {"run_id": "other"}, {"slot_waiting": 1})), rj.unlink, lambda: rj.write_text("{"),
                          lambda: (rj.unlink(), rj.symlink_to(target)), lambda: (rj.unlink(), os.mkfifo(rj)))
-            exp = self.now - 4 * gate.SLOT_POLL
-            def drop_owner():
-                nonlocal alive
-                alive = False
-            races = (
-                *((q, 1, lambda nq=nq: rw(q, {"queue": nq}), {}) for nq in ([], ["r2"])),
-                *((when, n, act, {}) for when, n in ((rj, 1), (q, 2)) for act in head_muts),
-                (q, 2, lambda: rw(q, {"queue": [], "running": 2}), {}),
-                (rj, 2, lambda: rw(q, {"queue": [], "running": 2}), {}),
-                (q, 2, lambda: setattr(self, "now", self.now + 0.25), {"at": exp + 0.125, "since": exp, "queued_at": exp}),
-                (q, 2, drop_owner, {"pid": pid, "process_identity": me}),
-            )
-            for when, n, act, wkw in races:
-                self.now, alive = 1000.0, True
+            for when, n, act, wkw in (
+                    *((q, 1, lambda nq=nq: rw(q, {"queue": nq}), {}) for nq in ([], ["r2"])),
+                    *((w, n, act, {}) for w, n in ((rj, 1), (q, 2)) for act in head_muts),
+                    *((w, 2, lambda: rw(q, {"queue": [], "running": 2}), {}) for w in (q, rj)),
+                    (q, 2, lambda: setattr(self, "now", self.now + 0.25), {"at": exp + 0.125, "since": exp, "queued_at": exp}),
+                    (q, 2, lambda: live.__setitem__(0, False), {"pid": pid, "process_identity": me})):
+                self.now, live[0], seen = 1000.0, True, 0
                 self.write_waiter(**wkw)
-                seen = 0
                 def mutate(path, *a, when=when, n=n, act=act):
                     nonlocal seen
-                    data = orig(path, *a)
-                    if path == when and (seen := seen + 1) == n:
+                    if (data := orig(path, *a)) is not None and path == when and (seen := seen + 1) == n:
                         act()
                     return data
                 with patch.object(config, "read_regular", side_effect=mutate):
                     self.assertEqual((self.slots(), seen >= n), (20, True))
-            self.now, alive = 1000.0, True
+            self.now, live[0] = 1000.0, True
             self.assertEqual([self.write_waiter(**ok) or self.slots() for ok in (
                 {"drop": ("run_depth",)}, {"run_depth": None}, {"pid": 12345}, {"pid": pid, "process_identity": me})], [9, 9, 9, 9])
         (self.worker_dir / "cpu.weight").write_text("40\n")

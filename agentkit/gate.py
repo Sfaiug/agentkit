@@ -1375,45 +1375,33 @@ def _shared_memory(readings):
 def _first_waiting_queued_at(now):
     """`queued_at` of the fresh `first_in_line` run when `.slots.queue` and its regular
     `run.json` consistently mark a waiting top-level run; None otherwise."""
-    def stamp(path, *, check_parent=False):
+    def stamp(path, parent=False):
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode):
-                return None
-            pst = os.lstat(path.parent) if check_parent else None
-            if pst is not None and not stat.S_ISDIR(pst.st_mode):
-                return None
-            return ((pst.st_dev, pst.st_ino) if pst is not None else None,
-                    st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+            st, pst = os.lstat(path), os.lstat(path.parent) if parent else None
+            return (((pst.st_dev, pst.st_ino) if pst else None, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+                    if stat.S_ISREG(st.st_mode) and (pst is None or stat.S_ISDIR(pst.st_mode)) else None)
         except OSError:
             return None
-
-    def read_dict(path, *, check_parent=False):
+    def read_dict(path, parent=False):
         try:
-            if (before := stamp(path, check_parent=check_parent)) is None:
-                return None
-            raw = config.read_regular(path)
-            if stamp(path, check_parent=check_parent) != before:
-                return None
-            data = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict)
+            before = stamp(path, parent)
+            raw = None if before is None else config.read_regular(path)
+            data = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict) if raw is not None and stamp(path, parent) == before else None
             return (before, raw, data) if isinstance(data, dict) else None
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             return None
-
-    qpath = config.RUNS / ".slots.queue"
-    if (qsnap := read_dict(qpath)) is None:
+    if (qsnap := read_dict(qpath := config.RUNS / ".slots.queue")) is None:
         return None
     try:
-        name_max = os.pathconf(config.RUNS, "PC_NAME_MAX")
-        name_max = name_max if name_max > 0 else 255
+        name_max = max(0, os.pathconf(config.RUNS, "PC_NAME_MAX")) or 255
     except (OSError, ValueError, AttributeError):
         name_max = 255
     def safe(s):
         try:
-            return (isinstance(s, str) and bool(s) and s not in (".", "..")
-                    and not any(c in s for c in "/\\\0")
-                    and len(s.encode("utf-8")) <= name_max and len(os.fsencode(s)) <= name_max)
-        except (UnicodeEncodeError, ValueError):
+            return (isinstance(s, str) and bool(s) and not s.startswith(".")
+                    and not any(c in s for c in "/\\\0") and len(s.encode()) <= name_max and len(os.fsencode(s)) <= name_max
+                    and (not (p := config.RUNS / s).exists() and not p.is_symlink() or stat.S_ISDIR(os.lstat(p).st_mode)))
+        except (OSError, UnicodeEncodeError, ValueError):
             return False
     at, since, queue, running = (qsnap[2].get(k) for k in ("at", "since", "queue", "running"))
     if (not (run_record.finite_number(at) and run_record.finite_number(since) and 0 < since <= at <= now
@@ -1421,33 +1409,24 @@ def _first_waiting_queued_at(now):
              and all(safe(item) for item in queue) and len(set(queue)) == len(queue))
             or now - at >= (stale := waiter.stale_after(len(queue) - 1, SLOT_POLL) + 3 * SLOT_POLL)):
         return None
-    run_id, rpath = queue[0], config.RUNS / queue[0] / "run.json"
-    if (rsnap := read_dict(rpath, check_parent=True)) is None:
+    if (rsnap := read_dict(rpath := config.RUNS / queue[0] / "run.json", True)) is None:
         return None
     state = rsnap[2]
-    depth, queued_at = state.get("run_depth", 0), state.get("queued_at")
-    has_pid, pid, ident = "pid" in state, state.get("pid"), state.get("process_identity")
-    if (state.get("run_id") != run_id or (depth is not None and (type(depth) is not int or depth != 0))
+    depth, queued_at, has_pid, pid, ident = state.get("run_depth", 0), state.get("queued_at"), "pid" in state, state.get("pid"), state.get("process_identity")
+    if (state.get("run_id") != queue[0] or (depth is not None and (type(depth) is not int or depth != 0))
             or state.get("state") != "queued" or state.get("slot_waiting") is not True
             or not (run_record.finite_number(queued_at) and 0 < queued_at <= at)
             or (not has_pid and ident is not None)
-            or (has_pid and (type(pid) is not int or not 0 < pid < 2**31))):
-        return None
-    if ident is not None and (not isinstance(ident, dict)
-            or not (isinstance(ident.get("boot"), str) and ident["boot"]
-                    and type(ident.get("ticks")) is int and ident["ticks"] >= 0)):
+            or (has_pid and (type(pid) is not int or not 0 < pid < 2**31))
+            or (ident is not None and not (isinstance(ident, dict) and isinstance(ident.get("boot"), str)
+                and ident["boot"] and type(ident.get("ticks")) is int and ident["ticks"] >= 0))):
         return None
     # Re-confirm `.slots.queue` and the head receipt, then live owner, stamps and freshness.
-    if read_dict(qpath) != qsnap or read_dict(rpath, check_parent=True) != rsnap:
-        return None
-    if ident is not None and (not isinstance(cur := host.process_identity(pid), dict)
-            or cur.get("boot") != ident["boot"] or cur.get("ticks") != ident["ticks"]):
-        return None
-    if stamp(qpath) != qsnap[0] or stamp(rpath, check_parent=True) != rsnap[0]:
-        return None
-    if not (run_record.finite_number(now2 := time.time()) and at <= now2 and now2 - at < stale):
-        return None
-    return float(queued_at)
+    return (float(queued_at) if read_dict(qpath) == qsnap and read_dict(rpath, True) == rsnap
+            and (ident is None or (isinstance(cur := host.process_identity(pid), dict)
+                 and cur.get("boot") == ident["boot"] and cur.get("ticks") == ident["ticks"]))
+            and stamp(qpath) == qsnap[0] and stamp(rpath, True) == rsnap[0]
+            and run_record.finite_number(now2 := time.time()) and at <= now2 and now2 - at < stale else None)
 
 
 def _shared_cpu_free(readings, effective, landing_since):
