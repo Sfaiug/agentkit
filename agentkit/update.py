@@ -1672,10 +1672,99 @@ def start(name):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def _spent_path(name):
+    """Where `name`'s spent-window deadline lives under config.STATE."""
+    return config.STATE / HARNESS_GATES / name / "spent_until"
+
+
 def _spent_until(name):
     """When the window `name`'s seat check last found spent resets (`upgrade`), 0 for none."""
-    text = _read_regular(config.STATE / HARNESS_GATES / name / "spent_until")
+    text = _read_regular(_spent_path(name))
     return _parse_epoch(text or "") or 0
+
+
+def _probe_model(cfg, name):
+    """The model entry for a spent-window probe of `name`, or None where it has no `[check]`.
+
+    Uses the manifest's `[check]` model and effort, or for a multi-provider harness
+    (`[providers]`) its configured model so the probe asks the spent login rather than another
+    provider's.
+    """
+    manifest = config.manifest(name)
+    check = manifest.get("check")
+    if not isinstance(check, dict) or any(
+            not isinstance(check.get(k), str) or not check[k].strip()
+            for k in ("model", "effort")) or check["model"] == config.DEFAULT_MODEL:
+        return None
+    block = check
+    if manifest.get("providers"):
+        defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
+        orch_name = defaults.get("orchestrator")
+        names = dict.fromkeys([*([orch_name] if isinstance(orch_name, str) else ()),
+                               *(defaults.get("workers") or ()),
+                               *(defaults.get("reviewers") or ()),
+                               *config.offered(cfg)])
+        entries = config.model_entries(cfg)
+        for model_name in names:
+            if model_name in entries and entries[model_name].get("harness") == name:
+                try:
+                    chosen = config.model(cfg, model_name)
+                except config.Error:
+                    continue
+                if all(isinstance(chosen.get(k), str) and chosen[k].strip()
+                       for k in ("model", "effort", "provider")):
+                    block = chosen
+                    break
+    entries = config.model_entries(cfg).values()
+    previous = next((e for e in entries if e.get("harness") == name
+                     and e.get("model") == block["model"]), None)
+    previous = previous or next((e for e in entries if e.get("harness") == name), {})
+    provider = block.get("provider") or previous.get("provider", name)
+    return {"harness": name, "model": block["model"], "effort": block["effort"],
+            "provider": provider}
+
+
+def _probe_spent(name, now, log):
+    """Ask one `[check]` turn on `name`'s installed release; return the next reset on a usage
+    refusal, else 0 so the upgrade starts and the gate judges it."""
+    from . import turns     # here, not at the top: turns imports this module
+    try:
+        cfg = config.load()
+        entry = _probe_model(cfg, name)
+        if entry is None:
+            return 0
+        provider = entry["provider"]
+        accounts = config.accounts(cfg, provider)
+        account = (config.DEFAULT_ACCOUNT if config.DEFAULT_ACCOUNT in accounts
+                   else accounts[0] if accounts else None)
+        providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+        models = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
+        mine = {**cfg, "models": {**models, name: entry},
+                "providers": {**providers,
+                              provider: (providers[provider]
+                                         if isinstance(providers.get(provider), dict)
+                                         else {"mode": "subscription"})}}
+        config.ensure_dirs()
+        with tempfile.TemporaryDirectory(prefix=f"upgrade-probe-{name}-", dir=config.TMP,
+                                         ignore_cleanup_errors=True) as tmp:
+            workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
+            workspace.mkdir()
+            out.mkdir()
+            code, text, _, killed, _ = worker.turn(
+                mine, name, "Reply OK.\n", workspace, out, role="executor-scratch",
+                env={**config.account_env(account), "AGENTKIT_UNKEPT": "1"},
+                limit=FETCH_CAP, log=log)
+            if killed or turns.cannot_run(code, text, turns.tail(out / "stderr.log"), out, name):
+                return 0
+            said = turns.harness_said(out, text, name, failures_only=code == 0)
+            if not turns.ran_dry(code, said, name, refusal=code == 0 and bool(said)):
+                return 0
+            reading = usage.account_reading(usage._cached_provider(provider), account)
+            until = usage._refusal_mark(mine, provider, reading, turns.try_again_at(said, name),
+                                        name, said, now)["exhausted_until"]
+            return until if usage._format_clock(until) else now + usage.DRY_FOR
+    except (config.Error, worker.LoginExpired, OSError, ValueError):
+        return 0
 
 
 def _waits_for_spent(name, installed, newest, until, log):
@@ -1710,7 +1799,9 @@ def keep_current(log, now=None):
     did.  A login its gates would not outlast (`_waits_for_login`) holds it the same way, till an
     ask finds it again with that login lasting: an installer takes what its channel holds then,
     which only such an ask has just read.  A seat check its gate found spent holds any release
-    till that window resets (`_waits_for_spent`); the next ask after starts it, its day up or not.
+    till that window resets (`_waits_for_spent`); once past it, the next ask probes that login
+    with one `[check]` turn before starting anything, extending the hold on a usage refusal and
+    starting the upgrade otherwise, its day up or not.
     """
     if agentkit_dir().resolve() != config.REPO:
         return
@@ -1765,6 +1856,17 @@ def keep_current(log, now=None):
         held = go and left_as_is()
         waits = go and not held and _waits_for_login(
             "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
+        if until and go and not (held or waits):
+            if probed := _probe_spent(name, now, log):
+                probed = float(f"{probed:.0f}")
+                _write_state(_spent_path(name), f"{probed:.0f}")
+                _waits_for_spent(name, installed, newest, probed, log)
+                go = False
+            elif (current := _spent_until(name)) > now:
+                _waits_for_spent(name, installed, newest, current, log)
+                go = False
+            elif current == until:
+                _unlink(_spent_path(name))
         asked[name] = {**entry, "asked": now, "found": newest,
                        **({"tried": newest, "started": now} if go and not (held or waits) else {})}
         record.write_text(json.dumps(asked))
@@ -2056,8 +2158,7 @@ def upgrade(plan, before):
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
     for seat in seat_red & resets.keys():   # retried once that window resets (`keep_current`)
-        _write_state(config.STATE / HARNESS_GATES / seat.removeprefix("6h ") / "spent_until",
-                     f"{resets[seat]:.0f}")
+        _write_state(_spent_path(seat.removeprefix("6h ")), f"{resets[seat]:.0f}")
     # A moved harness's unproven seat check belongs only to that harness's notice, and one
     # skipped for a dated spent window waits instead of counting a red; ordinary gate
     # regressions still go to the whole plan as before.
