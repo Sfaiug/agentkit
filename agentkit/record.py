@@ -305,9 +305,9 @@ def _read_named(path):
 
 
 def saved_repo(run_dir):
-    """Share the pass's saved record, otherwise reuse compact fields only if already kept."""
+    """Share the pass's saved record, otherwise reuse a whole or compact record if kept."""
     path = run_dir / "run.json"
-    if look.passing() or parsed.kept(path, _named) is None:
+    if look.passing() or (parsed.kept(path, _state) is None and parsed.kept(path, _named) is None):
         state = saved(run_dir)
     else:
         state = _read_named(path)

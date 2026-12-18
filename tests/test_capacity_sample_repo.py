@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox, parses
-from agentkit import history, look, parsed, record
+from agentkit import gate, history, look, parsed, record
 
 REAL = "/home/fixture/projects/acme"
 SUITE = "/home/.agentkit/tmp/qa/acme"
@@ -38,6 +38,17 @@ class CapacitySampleRepo(Sandbox):
         self.assertEqual(record.branches(REAL), {"ak/done", "ak/failed"})
         self.sample(300)
         self.sample(300)
+
+    def test_admission_reuses_whole_receipts_under_the_slot_lock(self):
+        self.measured("done", 200)
+        path = self.measured("suite", 800, SUITE)
+        with gate.admission():
+            self.sample(200)
+        self.assertEqual(record.branches(REAL), {"ak/done"})
+        with gate.admission():
+            self.sample(200)
+            self.replace(path, SUITE, REAL)
+            self.sample(500, "suite")
 
     def test_unreadable_or_missing_repo_does_not_exclude_a_measurement(self):
         self.measured("broken", 200).write_text("{")
