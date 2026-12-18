@@ -204,7 +204,14 @@ REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT
 # why it was weighed down or conceded, and a dispute's `outcome`, upheld or conceded. A finding
 # ends where its last row (same run, path and proof) does: fixed by its replay, or still a
 # finding at the budget.  `inside_fix` says whether its line is inside the fixer's last change
-# (`prompts.inside_fix`), NULL on a row from before that column.
+# (`prompts.inside_fix`), NULL on a row from before that column.  For newly submitted findings
+# (handed as `finding` and not replayed, even when weighed down), `base_comparison` classifies
+# a demonstrably failing candidate command (`hand_in.proof_failed`) against base as
+# `base_exit_0`, `both_failed_same_exit` (which says nothing about cause), or
+# `both_failed_different_exit` (NULL when incomplete, killed, or unusable), and
+# `citation_status` independently keeps whether the existing checked citation (`prompts.cite`,
+# matching wording alone) was `present`, `unverified`, or `absent`; replays, unrelated kinds
+# and legacy rows keep both NULL.
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS findings (
     run_id TEXT,
@@ -223,7 +230,8 @@ CREATE TABLE IF NOT EXISTS findings (
     at REAL
 )
 """
-FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
+FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
+                      ("citation_status", "TEXT"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1296,25 +1304,58 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
                 for index, row in enumerate(kept)]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
-                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, "
+                "base_comparison, citation_status, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
 
 
+def _base_comparison(evidence):
+    """Compare a demonstrably failing candidate command against its base proof (`None` when
+    incomplete, killed, or unusable).  Equal exits say nothing about the underlying cause."""
+    if (not isinstance(evidence, dict) or not isinstance(evidence.get("run"), str)
+            or not evidence["run"].strip()):
+        return None
+    if type(evidence.get("returncode")) is not int or not hand_in.proof_failed(evidence):
+        return None
+    base = evidence.get("base")
+    if not isinstance(base, dict) or type(base.get("returncode")) is not int or base.get("killed"):
+        return None
+    if base["returncode"] == 0:
+        return "base_exit_0"
+    if not hand_in.proof_failed(base):
+        return None
+    return ("both_failed_same_exit" if base["returncode"] == evidence["returncode"]
+            else "both_failed_different_exit")
+
+
+def _citation_status(row):
+    """Whether a newly submitted finding's existing checked citation (`prompts.cite`) was
+    `present`, `unverified`, or `absent`.  A match proves wording alone."""
+    if "requirement" not in row or row["requirement"] is None:
+        return "absent"
+    return "present" if row.get("cited") == "present" else "unverified"
+
+
 def _finding(row):
-    """A record's `findings` columns from `path` to `inside_fix`.  Its exit on base is its proof's
-    `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in from
-    before the task (`before`) and proven with no base part (`prompts.weigh_review`), never one
-    on a reviewed commit that is base's own.  A record whose kind weighing left alone was handed
-    in as that kind."""
+    """A record's `findings` columns from `path` to `citation_status`.  Its exit on base is its
+    proof's `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in
+    from before the task (`before`) and proven with no base part (`prompts.weigh_review`), never
+    one on a reviewed commit that is base's own.  A record whose kind weighing left alone was
+    handed in as that kind.  Newly submitted findings (handed as `finding` and not replayed) also
+    keep `base_comparison` and `citation_status` independently."""
     evidence = row["evidence"]
+    handed = row.get("handed", row["kind"])
     on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
-    return (row["path"], row["line"], row.get("handed", row["kind"]), row["kind"],
+    new_finding = handed == "finding" and not row.get("replayed")
+    return (row["path"], row["line"], handed, row["kind"],
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
-            row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"), row.get("outcome"),
-            row.get("inside_fix"))
+            row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"),
+            row.get("outcome"), row.get("inside_fix"),
+            _base_comparison(evidence) if new_finding else None,
+            _citation_status(row) if new_finding else None)
 
 
 def reviewed_runs(harness, model):
@@ -2144,8 +2185,14 @@ def run_findings(run_id):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
-                return [dict(row) for row in connection.execute(
-                    "SELECT * FROM findings WHERE run_id=? ORDER BY round, rowid", (run_id,))]
+                rows = []
+                for raw in connection.execute(
+                        "SELECT * FROM findings WHERE run_id=? ORDER BY round, rowid", (run_id,)):
+                    row = dict(raw)
+                    for name, _ in FINDING_MIGRATIONS:
+                        row.setdefault(name, None)
+                    rows.append(row)
+                return rows
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
