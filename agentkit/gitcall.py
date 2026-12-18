@@ -552,18 +552,19 @@ def repo_line(meta, task_path):
                            "does not have") from None
 
 
+def base_env(repo):
+    """Pin the checkout but keep the caller's URL rewrites for both fetch and set-head."""
+    return {name: value for name, value in project_env(repo).items()
+            if name not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")}
+
+
 def default_base(repo, log):
     """The repository's default branch -- what `origin/HEAD` points at -- as `origin/<branch>`.
 
     Not the current branch: a run started while something else is checked out still belongs on,
-    and merges into, the branch the repo calls default.  Asked of `repo`'s own repository
-    (`project_env`): a checkout whose `.git` went away fails here rather than setting the
-    `origin/HEAD` of one it sits inside or an inherited GIT_DIR names.  The caller's `-c`
-    settings stay, as the fetch before this had them: a remote that fetch reached through a
-    URL rewrite answers `set-head` too.
+    and merges into, the branch the repo calls default.
     """
-    env = {name: value for name, value in project_env(repo).items()
-           if name not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")}
+    env = base_env(repo)
     for attempt in (1, 2):
         head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
                    check=False, env=env)
