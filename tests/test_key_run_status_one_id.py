@@ -168,6 +168,10 @@ class OneRun(unittest.TestCase):
             self.assertEqual(missing.err, f"ak run: no such run: 20261020-0900-nosuch "
                                           f"(looked in {runs})\n")
 
+            ordinary = home.ak("run", "status")
+            self.assertEqual((ordinary.code, ordinary.out), (2, ""))
+            self.assertIn("config.toml", ordinary.err)
+
             home.write(".agentkit/config.toml", valid_config)
             listed = home.ak("run", "status")
             self.assertEqual(listed.code, 0, listed.err)
