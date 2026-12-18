@@ -58,32 +58,42 @@ class RelayTransport(unittest.TestCase):
             return lambda: actions.append((bytes(sent), frame))
         relay.skip = capture
         def write(fd, chunk):
+            nonlocal room, interrupt
             if fd != master: return real(fd, chunk)
-            if not room[0]: raise BlockingIOError
-            count = real(fd, chunk[:room[0]])
-            sent.extend(chunk[:count]); room[0] -= count
+            if not room: raise BlockingIOError
+            if interrupt:
+                interrupt = False
+                redraw(b'final')
+                raise InterruptedError
+            count = real(fd, chunk[:room])
+            sent.extend(chunk[:count]); room -= count
+            if sent == key: redraw(b'first')
             return count
         def redraw(frame):
             real(slave, frame)
             self.assertTrue(select.select([master], [], [], 5)[0])
-        room = [2]
+        room, interrupt = 2, False
         with patch('agentkit.pty_relay.os.write', write):
             real(owner, key); relay.poll(0)
             real(owner, skip); relay.poll(0)
             self.assertEqual((bytes(sent), captures), (key[:2], []))
-            redraw(b'first'); room[0] = len(key) - 2; relay.poll(0)
+            room = len(key) - 2; relay.poll(0)
             self.assertEqual((captures, actions), ([(key, b'first')], []))
-            redraw(b'next'); room[0] = 1; relay.poll(0)
-            self.assertEqual(captures, [(key, b'first'), (key, b'next')])
-            self.assertEqual(actions, [(key + skip, b'next')])
+            redraw(b'next'); room, interrupt = 1, True; relay.poll(0)
+            self.assertEqual(captures, [(key, b'first'), (key, b'next'), (key, b'final')])
+            self.assertEqual(actions, [(key + skip, b'final')])
             mixed = [skip + b'x', b'y' + skip, b'\x1b[20', b'0~', skip, b'\x1b[2', b'01~']
-            for chunk in mixed + [skip, skip]:
+            for chunk in mixed:
+                relay.skip = None if chunk in (b'0~', b'01~') else capture
                 real(owner, chunk); relay.poll(0, master=False)
+            real(owner, skip); relay.poll(0, master=False)
+            relay.skip = capture    # installed after the first skip was queued
+            real(owner, skip); relay.poll(0, master=False)
             before = key + skip + b''.join(mixed)
             expected = before + skip * 2
-            room[0] = len(expected)
+            room = len(expected)
             self.assertEqual(self.deliver(relay, slave, len(expected)), expected)
-            self.assertEqual(captures[2:], [(before, b''), (before + skip, b'')])
+            self.assertEqual(captures[3:], [(before, b''), (before + skip, b'')])
             self.assertEqual(actions[1:], [(before + skip, b''), (expected, b'')])
 
     def test_skip_is_only_for_plain_input(self):
