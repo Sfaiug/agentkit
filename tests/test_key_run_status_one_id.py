@@ -68,6 +68,20 @@ class OneRun(unittest.TestCase):
         self.assertIsInstance(self.record(self.failed)[LOOKED], (int, float))
         self.assertIn("✓ done", self.row(self.status(), self.failed))
 
+    def test_a_review_cap_too_long_for_decimal_still_shows_paths_and_the_next_round(self):
+        worktree = self.home.path / ".agentkit/wt/fix-cap"
+        worktree.mkdir(parents=True)
+        run_id = self.ended("fix-cap", state="fail", verdict="FAIL", worktree=str(worktree),
+                            rounds=1, round_summaries=[{"verdict": "FAIL"}],
+                            policy={"review_rounds": hex(10 ** 640)}, tree_stopped=[None, None])
+        folder = self.runs / run_id
+        for view in ((), ("--plain",)):
+            with self.subTest(view=view):
+                done = self.home.ak("run", "status", run_id, *view, env={"PYTHONINTMAXSTRDIGITS": "640"})
+                self.assertEqual(done.code, 0, done.err)
+                self.assertIn(f"  result: {folder}/result.md", done.out)
+                self.assertIn(f"  continue: ak run resume {run_id} --rounds 2", done.out.splitlines())
+
     def test_a_passed_run_is_marked_by_its_first_look_even_as_json(self):
         self.assertNotIn(LOOKED, self.record(self.passed))
         shown = json.loads(self.status(self.passed, "--json"))
