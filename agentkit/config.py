@@ -2711,13 +2711,19 @@ def active_session(cfg):
     return {"name": name, **selection} if selection else None
 
 
-def read_regular(path, most=-1):
-    """The bytes of the regular file at `path`, `most` of them at most; OSError for anything
-    else there.  Opened without waiting, so that a named pipe there holds up no reader."""
+@contextmanager
+def open_regular(path):
+    """Open a regular file without waiting, so a named pipe there holds up no reader."""
     with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
         if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             raise OSError(f"{path} is no regular file")
         os.set_blocking(file.fileno(), True)
+        yield file
+
+
+def read_regular(path, most=-1):
+    """The bytes of the regular file at `path`, `most` of them at most; OSError for anything else."""
+    with open_regular(path) as file:
         return file.read(most)
 
 

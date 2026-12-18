@@ -1,17 +1,18 @@
-"""Independent project rule fetches overlap while shared Git stores stay serial."""
+"""Project fetches overlap across Git stores and publish the defaults seen in each pass."""
 
 from contextlib import ExitStack
-import errno, os, subprocess, threading, unittest
+import errno, json, os, subprocess, threading, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, host, orch
+from agentkit import config, gitcall, host, orch, record
 
 
 class ProjectFetch(Sandbox):
     def setUp(self):
         super().setUp(); config.CODE.mkdir(parents=True, exist_ok=True); self._seq = 0
+        self.shadow = config.STATE / "verification.json"
 
     def git(self, cwd, *args):
         return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Acme", "-c", "user.email=acme@example.com", *args], check=True, capture_output=True, text=True).stdout.strip()
@@ -98,17 +99,126 @@ class ProjectFetch(Sandbox):
         traced, st = self.trace_fetch()
         real_common = gitcall.common_dir
         probe = lambda r, *a, **kw: (_ for _ in ()).throw(gitcall.Stopped("timeout")) if r == wt_y else real_common(r, *a, **kw)
-        keep, fetched = self.root / "caller-entry", {self.root / "caller-entry"}
+        fetched = {other, bad_remote}
         env = {"GIT_DIR": str(other / ".git"), "GIT_COMMON_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
         with self.assertRaises(config.Error) as raised:
             self.run_fetch(16, patch.dict(os.environ, env), patch.object(gitcall, "common_dir", probe), traced, fetched=fetched)
         names = ("a-bad-remote", "c-gone-git", "d-missing")
         self.assertEqual([next((n for n in names if n in m), "") for m in str(raised.exception).split("; ")], list(names))
-        self.assertEqual(([st["seen"][r] for r in (child, gone, wt_y)], fetched), ([1, 1, 1], {keep, wt_y, ok_1, ok_2}))
+        self.assertEqual(([st["seen"][r] for r in (child, gone, wt_y)], fetched), ([1, 1, 1], {other, bad_remote, wt_y, ok_1, ok_2}))
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {
+            str(r): {"target": "origin/main", "tip": self.git(r, "rev-parse", "origin/main"), "noticed": 10000}
+            for r in (wt_y, ok_1, ok_2)})
         self.assertLess(st["order"].index(wt_y), st["order"].index(ok_1))
         for name, text in (("s_y", "Ok one."), ("s_z", "Ok two.")):
             self.assertIn(text, config.seat_rulebook(name))
         self.assertEqual(tuple(self.git(r, "rev-parse", "refs/remotes/origin/main") for r in (other, hub)), before_refs)
+
+    def test_shadow_reads_the_git_directory_and_configuration_used_by_fetch(self):
+        links, target = self.root / "links", self.root / "target"
+        self.make_repo("other", links / "acme", update="Other.\n", branch="release")
+        up, _ = self.make_repo("acme", target / "acme", update="Changed.\n", branch="trunk")
+        (target / "deep").mkdir()
+        (links / "link").symlink_to(target / "deep")
+        alias = links / "link" / ".." / "acme"
+        self.seats(seat=alias)
+        tip = self.git(up, "rev-parse", "HEAD")
+        (self.root / ".gitconfig").write_text("[malformed\n")
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull):
+            self.assertEqual(self.run_fetch(1), {alias})
+            self.assertEqual(self.git(alias, "rev-parse", config.RULES_REF), tip)
+            self.assertEqual(self.git(links / "acme", "symbolic-ref", config.RULES_REF), "refs/remotes/origin/main")
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {
+            str(alias): {"target": "origin/trunk", "tip": tip, "noticed": 10000}})
+
+    def test_shadow_coalesces_only_consecutive_observations_of_the_same_default_and_tip(self):
+        up, repo = self.make_repo("acme", update="Changed.\n", branch="trunk")
+
+        def check(now, target, noticed):
+            self.run_fetch(1, patch.object(time, "time", return_value=now))
+            self.assertEqual(json.loads(self.shadow.read_bytes()), {
+                str(repo): {"target": target, "tip": self.git(up, "rev-parse", "HEAD"), "noticed": noticed}})
+
+        self.shadow.write_bytes(b"{")
+        check(10, "origin/trunk", 10)
+        self.assertNotEqual(self.git(repo, "rev-parse", "HEAD"), self.git(up, "rev-parse", "HEAD"))
+        with patch.object(orch, "replace_file", wraps=orch.replace_file) as write:
+            check(20, "origin/trunk", 10)
+            write.assert_not_called()
+        self.git(up, "checkout", "-qb", "release/next")
+        check(30, "origin/release/next", 30)
+        self.git(up, "commit", "--allow-empty", "-qm", "external")
+        check(40, "origin/release/next", 40)
+        parked = repo.rename(self.root / "parked")
+        orch.fetch_projects()
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {})
+        parked.rename(repo)
+        check(50, "origin/release/next", 50)
+
+    def test_broken_notice_times_start_fresh(self):
+        _, repo = self.make_repo("acme")
+        row = {"target": "origin/main", "tip": self.git(repo, "rev-parse", "origin/main")}
+        with patch.object(orch, "fetch_project", gitcall.project_env):
+            for bad in (True, "1", 0, -1, float("nan"), float("inf"), 10**400):
+                self.shadow.write_text(json.dumps({str(repo): dict(row, noticed=bad)}))
+                orch.fetch_projects()
+                self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): dict(row, noticed=10000)})
+
+    def test_only_a_symbolic_origin_head_naming_a_commit_can_request_verification(self):
+        _, repo = self.make_repo("acme")
+        _, other = self.make_repo("acme-other")
+        self.git(repo, "update-ref", "--no-deref", config.RULES_REF, "HEAD")
+        self.git(repo, "update-ref", "refs/remotes/origin/blob", "HEAD:AGENTS.md")
+        with patch.object(orch, "fetch_project", gitcall.project_env):
+            for target in (None, "refs/heads/main", "refs/remotes/origin/blob"):
+                if target:
+                    self.git(repo, "symbolic-ref", config.RULES_REF, target)
+                self.assertEqual(self.run_fetch(1), {repo, other})
+                self.assertEqual(list(json.loads(self.shadow.read_bytes())), [str(other)])
+
+    def test_failed_publication_preserves_fetch_results_errors_and_previous_snapshot(self):
+        _, repo = self.make_repo("acme")
+        up, bad = self.make_repo("acme-other")
+        self.run_fetch(1)
+        before = self.shadow.read_bytes()
+        up.rename(self.root / "offline")
+        fetched = set()
+        with patch.object(orch, "replace_file", side_effect=OSError("full")) as write:
+            with self.assertRaisesRegex(config.Error, bad.name):
+                self.run_fetch(1, fetched=fetched)
+            write.assert_called_once()
+        self.assertEqual(fetched, {repo})
+        self.assertEqual(self.shadow.read_bytes(), before)
+        with self.assertRaises(record.StopRequested):
+            self.run_fetch(1, patch.object(orch, "replace_file", side_effect=record.StopRequested))
+
+    def test_unchanged_notice_survives_a_large_drop_in_fetched_projects(self):
+        up, repo = self.make_repo("acme")
+        offline, bad = self.make_repo("acme-other")
+        offline.rename(self.root / "offline")
+        row = {"target": "origin/main", "tip": self.git(up, "rev-parse", "HEAD"), "noticed": 1234}
+        archived = {f"/archive/{i}/{'a' * 200}": row for i in range(15000)}
+        self.shadow.write_bytes(json.dumps({**archived, str(repo): row}, sort_keys=True).encode())
+        with self.assertRaisesRegex(config.Error, bad.name):
+            self.run_fetch(1)
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): row})
+
+        # A corrupt tail invalidates the matching entry without reading the whole file.
+        with self.shadow.open("r+b", buffering=0) as file:
+            size = file.truncate(16 << 20)
+            open_regular = config.open_regular
+
+            def measured(path):
+                # The duplicate shares its offset even after the reader closes it.
+                if path == self.shadow:
+                    return os.fdopen(os.dup(file.fileno()), "rb")
+                return open_regular(path)
+
+            with patch.object(config, "open_regular", measured), self.assertRaisesRegex(config.Error, bad.name):
+                self.run_fetch(1)
+            self.assertGreater(file.tell(), 0)
+            self.assertLess(file.tell(), size)
+        self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): dict(row, noticed=10000)})
 
     def test_serial_fallbacks_thread_failure_emfile_interrupt_and_bound(self):
         _, repo_a = self.make_repo("acme-a")
