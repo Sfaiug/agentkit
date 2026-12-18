@@ -310,8 +310,9 @@ def branches(repo):
                 held = parsed.read(path, _named, from_text=lambda text: _named(_parsed_or_none(text)))
             except (OSError, UnicodeDecodeError, RecursionError):
                 continue
-        if held is not None and held.get("repo") == repo:
-            taken.add(held.get("branch"))
+        # A branch that is no name, a damaged record's, reserves none and stops no other.
+        if held is not None and held.get("repo") == repo and isinstance(held.get("branch"), str):
+            taken.add(held["branch"])
     return taken
 
 
