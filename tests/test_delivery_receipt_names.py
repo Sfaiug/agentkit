@@ -35,11 +35,15 @@ if mode == "record":
     saved = record.read_state(run_dir)
     assert os.fsencode(saved["repo"]) == os.fsencode(repo)
     history.start_run("c-run", repo=repo, started_at=10)
+    started = history.get("c-run")
     history.update_run("c-run", repo=repo, task_words=450)
+    updated = history.get("c-run")
     history.finish_run("c-run", repo=repo, final_state="pass", verdict="PASS",
                        rounds_used=3, finished_at=20, rules_bytes=88)
     row = history.get("c-run")
-    out = {"repo": row["repo"], "final_state": row["final_state"], "verdict": row["verdict"],
+    out = {"started": [started["repo"], started["final_state"]],
+           "updated": [updated["repo"], updated["task_words"], updated["final_state"]],
+           "repo": row["repo"], "final_state": row["final_state"], "verdict": row["verdict"],
            "rounds_used": row["rounds_used"], "task_words": row["task_words"],
            "rules_bytes": row["rules_bytes"], "size": history.size_summary(repo),
            "rules": history.rules_size(repo)}
@@ -75,6 +79,25 @@ class DeliveryReceiptNames(unittest.TestCase):
         record.save_state(run_dir, {"run_id": run_id, "repo": repo_path, "state": "pass"})
         return record.read_state(run_dir)
 
+    def record_run(self, run_id, repo_path, expected_repo, *, rounds, rules, started_at=10,
+                   finished_at=20, update_field=("task_words", 450)):
+        key, value = update_field
+        history.start_run(run_id, repo=repo_path, started_at=started_at)
+        started = history.get(run_id)
+        self.assertIsNotNone(started)
+        self.assertEqual((started["repo"], started["final_state"]), (expected_repo, "running"))
+        history.update_run(run_id, repo=repo_path, **{key: value})
+        updated = history.get(run_id)
+        self.assertEqual((updated["repo"], updated[key], updated["final_state"]),
+                         (expected_repo, value, "running"))
+        history.finish_run(run_id, repo=repo_path, final_state="pass", verdict="PASS",
+                           rounds_used=rounds, finished_at=finished_at, rules_bytes=rules)
+        row = history.get(run_id)
+        self.assertEqual((row["repo"], row["final_state"], row["verdict"],
+                          row["rounds_used"], row[key], row["rules_bytes"]),
+                         (expected_repo, "pass", "PASS", rounds, value, rules))
+        return row
+
     def test_undecodable_folder_keeps_run_result_and_stays_separate_from_replacement_character(self):
         bad_raw, bad_path = self.make_dir(b"acme-caf\xe9")
         _, fffd_path = self.make_dir("acme-caf\ufffd".encode("utf-8"))
@@ -83,15 +106,7 @@ class DeliveryReceiptNames(unittest.TestCase):
         self.assertEqual(saved["repo"], bad_path)
         self.assertEqual(os.fsencode(saved["repo"]), bad_raw)
 
-        history.start_run("bad", repo=bad_path, started_at=10)
-        history.update_run("bad", repo=bad_path, task_words=450)
-        history.finish_run("bad", repo=bad_path, final_state="pass", verdict="PASS",
-                           rounds_used=2, finished_at=20, rules_bytes=123)
-        bad_row = history.get("bad")
-        self.assertEqual(
-            (bad_row["repo"], bad_row["final_state"], bad_row["verdict"],
-             bad_row["rounds_used"], bad_row["task_words"], bad_row["rules_bytes"]),
-            (None, "pass", "PASS", 2, 450, 123))
+        self.record_run("bad", bad_path, None, rounds=2, rules=123)
 
         # Landing and red-test queries take labels directly and must not match unknown-repo rows.
         checked = (config.RUNS / "bad", 1, "landing", "a" * 40)
@@ -103,15 +118,8 @@ class DeliveryReceiptNames(unittest.TestCase):
         self.assertFalse(history.has_landing_check(bad_label))
         self.assertEqual(history.landing_checks(bad_label), [])
 
-        history.start_run("fffd", repo=fffd_path, started_at=10)
-        history.update_run("fffd", repo=fffd_path, task_words=500)
-        history.finish_run("fffd", repo=fffd_path, final_state="pass", verdict="PASS",
-                           rounds_used=4, finished_at=25, rules_bytes=77)
-        fffd_row = history.get("fffd")
-        self.assertEqual(
-            (fffd_row["repo"], fffd_row["final_state"], fffd_row["verdict"],
-             fffd_row["rounds_used"], fffd_row["task_words"], fffd_row["rules_bytes"]),
-            ("acme-caf\ufffd", "pass", "PASS", 4, 500, 77))
+        self.record_run("fffd", fffd_path, "acme-caf\ufffd", rounds=4, rules=77,
+                        finished_at=25, update_field=("task_words", 500))
 
         self.assertIsNone(history.size_summary(bad_path))
         self.assertIsNone(history.rules_size(bad_path))
@@ -120,10 +128,7 @@ class DeliveryReceiptNames(unittest.TestCase):
         self.assertEqual(history.finished_repos(), ["acme-caf\ufffd"])
 
         # Lone non-surrogateescape surrogate also gets the unknown key and matches no summary.
-        history.start_run("surr", repo="/tmp/acme-\ud800", started_at=10)
-        history.finish_run("surr", repo="/tmp/acme-\ud800", final_state="pass", verdict="PASS",
-                           rounds_used=6, finished_at=30, rules_bytes=11)
-        self.assertIsNone(history.get("surr")["repo"])
+        self.record_run("surr", "/tmp/acme-\ud800", None, rounds=6, rules=11, finished_at=30)
         self.assertIsNone(history.size_summary("/tmp/acme-\ud800"))
         self.assertIsNone(history.rules_size("/tmp/acme-\ud800"))
 
@@ -142,6 +147,8 @@ class DeliveryReceiptNames(unittest.TestCase):
 
         recorded = run_c_locale("record")
         self.assertEqual(recorded, {
+            "started": ["acme-caf\u00e9", "running"],
+            "updated": ["acme-caf\u00e9", 450, "running"],
             "repo": "acme-caf\u00e9", "final_state": "pass", "verdict": "PASS",
             "rounds_used": 3, "task_words": 450, "rules_bytes": 88,
             "size": [3, 3, None], "rules": 88})
@@ -150,10 +157,8 @@ class DeliveryReceiptNames(unittest.TestCase):
         self.assertEqual(history.size_summary(utf8_path), (3, 3, None))
         self.assertEqual(history.rules_size(utf8_path), 88)
 
-        history.start_run("utf8-run", repo=utf8_path, started_at=25)
-        history.update_run("utf8-run", repo=utf8_path, task_points=5)
-        history.finish_run("utf8-run", repo=utf8_path, final_state="pass", verdict="PASS",
-                           rounds_used=1, finished_at=30, rules_bytes=99)
+        self.record_run("utf8-run", utf8_path, "acme-caf\u00e9", rounds=1, rules=99,
+                        started_at=25, finished_at=30, update_field=("task_points", 5))
         self.assertEqual(history.size_summary(utf8_path), (2, 3, 1))
         self.assertEqual(history.rules_size(utf8_path), 99)
 
@@ -168,14 +173,10 @@ class DeliveryReceiptNames(unittest.TestCase):
         _, nfc_path = self.make_dir(b"caf\xc3\xa9")
         nfd_surrogate = f"{self.root}/" + b"cafe\xcc\x81".decode("ascii", "surrogateescape")
 
-        history.start_run("nfd", repo=nfd_path, started_at=10)
-        history.finish_run("nfd", repo=nfd_path, final_state="pass", verdict="PASS",
-                           rounds_used=2, finished_at=20, rules_bytes=40)
-        history.start_run("nfc", repo=nfc_path, started_at=10)
-        history.finish_run("nfc", repo=nfc_path, final_state="pass", verdict="PASS",
-                           rounds_used=5, finished_at=20, rules_bytes=50)
-        self.assertEqual(history.get("nfd")["repo"], "cafe\u0301")
-        self.assertEqual(history.get("nfc")["repo"], "caf\u00e9")
+        self.record_run("nfd", nfd_path, "cafe\u0301", rounds=2, rules=40,
+                        update_field=("task_words", 200))
+        self.record_run("nfc", nfc_path, "caf\u00e9", rounds=5, rules=50,
+                        update_field=("task_words", 200))
         self.assertEqual(history.size_summary(nfd_path), (2, None, None))
         self.assertEqual(history.size_summary(nfd_surrogate), (2, None, None))
         self.assertEqual(history.rules_size(nfd_surrogate), 40)
@@ -184,14 +185,8 @@ class DeliveryReceiptNames(unittest.TestCase):
 
         # Filesystem root keeps its existing empty folder key, separate from unknown (None).
         _, bad_path = self.make_dir(b"acme-\xe9")
-        history.start_run("bad", repo=bad_path, started_at=10)
-        history.finish_run("bad", repo=bad_path, final_state="pass", verdict="PASS",
-                           rounds_used=9, finished_at=20, rules_bytes=99)
-        history.start_run("root", repo="/", started_at=10)
-        history.update_run("root", repo="/", task_words=450)
-        history.finish_run("root", repo="/", final_state="pass", verdict="PASS",
-                           rounds_used=2, finished_at=20, rules_bytes=55)
-        self.assertEqual(history.get("root")["repo"], "")
+        self.record_run("bad", bad_path, None, rounds=9, rules=99)
+        self.record_run("root", "/", "", rounds=2, rules=55)
         self.assertEqual(history.size_summary("/"), (2, 2, None))
         self.assertEqual(history.rules_size("/"), 55)
         self.assertEqual(history.size_summary(""), (2, 2, None))
@@ -201,14 +196,7 @@ class DeliveryReceiptNames(unittest.TestCase):
         child_raw, child_path = self.make_dir(b"parent-\xe9", b"acme")
         saved = self.save_record("bad-parent", child_path)
         self.assertEqual(os.fsencode(saved["repo"]), child_raw)
-        history.start_run("bad-parent", repo=child_path, started_at=10)
-        history.update_run("bad-parent", repo=child_path, task_words=450)
-        history.finish_run("bad-parent", repo=child_path, final_state="pass", verdict="PASS",
-                           rounds_used=3, finished_at=20, rules_bytes=66)
-        row = history.get("bad-parent")
-        self.assertEqual((row["repo"], row["final_state"], row["verdict"],
-                          row["rounds_used"], row["task_words"], row["rules_bytes"]),
-                         ("acme", "pass", "PASS", 3, 450, 66))
+        self.record_run("bad-parent", child_path, "acme", rounds=3, rules=66)
         self.assertEqual(history.size_summary(child_path), (3, 3, None))
         self.assertEqual(history.size_summary("acme"), (3, 3, None))
         self.assertEqual(history.rules_size(child_path), 66)
