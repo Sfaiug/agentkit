@@ -3166,12 +3166,15 @@ def answered_kept(name, replies, at):
     with seat_lock(name):
         data = seat_read(name)
         kept = questions_kept(data.get("unasked"))
-        latest = {notify.question_key(q["text"]): q.get("id") for q in kept}
+
+        def words(q):       # a change of case in a title or option can name a different file
+            return tuple(q["text"].split())
+        latest = {words(q): q.get("id") for q in kept}
 
         def answers(reply, q):
             return q.get("at", at) < at and any(
                 notify.replied([reply], q["text"], card)
-                for card in (q.get("id"), latest[notify.question_key(q["text"])]))
+                for card in (q.get("id"), latest[words(q)]))
         answered = [q for q in kept if any(answers(reply, q) for reply in replies)]
         before = notify.again(answered)
         first = next((q for q in answered if q.get("asked_again") == before), None)
@@ -3182,8 +3185,9 @@ def answered_kept(name, replies, at):
             return []
         _seat_put(name, data, {"unasked": _kept([q for q in kept if q not in answered])})
     notice = notify.last(name)
+    renewed = {notify.question_key(q["text"]): q.get("id") for q in kept}
     noticed = [reply for reply in replies if notice and notify.card_answered(
-        notice, [reply], at, latest, before if first and answers(reply, first) else -math.inf)]
+        notice, [reply], at, renewed, before if first and answers(reply, first) else -math.inf)]
     asked = {}
     for q in answered:
         key = notify.question_key(lead(q)["text"])
