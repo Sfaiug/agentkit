@@ -74,8 +74,7 @@ class LoginWords(unittest.TestCase):
             with self.subTest(name):
                 head, reason = self.why(name)
                 self.assertEqual(head, f"{name}  needs you")
-                self.assertIn("claude login expired", reason)
-                self.assertIn("run /login", reason)    # claude's own remedy, from its manifest
+                self.assertEqual(reason, "claude login expired: open it and run /login")
         self.assertEqual(self.why("kappa")[0], "kappa  idle")    # codex's login is not claude's
 
     def test_only_a_login_recorded_as_refused_blocks_a_seat(self):
@@ -83,10 +82,8 @@ class LoginWords(unittest.TestCase):
                                   "codex": {"ok": False, "at": time.time() - 300,
                                             "why": "401"}})
         self.assertEqual(self.why("acme"), ("acme  idle", "-"))
-        head, reason = self.why("kappa")
-        self.assertEqual(head, "kappa  needs you")
-        self.assertIn("codex login expired", reason)
-        self.assertIn("run codex login", reason)
+        self.assertEqual(self.why("kappa"),
+                         ("kappa  needs you", "codex login expired: log in again from ak"))
 
     def test_a_logged_out_github_needs_you_on_every_seat(self):
         self.tick_found(gh_out={"at": time.time() - 300})
