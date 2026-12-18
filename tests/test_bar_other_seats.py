@@ -15,7 +15,9 @@ from contextlib import redirect_stdout
 import fcntl
 import io
 import os
+from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import struct
@@ -26,6 +28,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from fixtures import akbin
 from fixtures.sandbox import Sandbox
 from agentkit import config, motion, notify, orch, statusbar, terminal, themes, update, watch
 from agentkit.guard import commands
@@ -224,8 +227,96 @@ class OnTmux(Sandbox):
         self.env = {**os.environ, "TMUX_TMPDIR": str(self.sockets), "TERM": "xterm-256color"}
         self.env.pop("TMUX", None)
         self.argv = ["tmux", "-S", "agentkit-test"]
-        self.addCleanup(subprocess.run, [*self.argv, "kill-server"], env=self.env,
-                        cwd=self.sockets, capture_output=True)
+        self.addCleanup(self.stop_server)
+
+    def stop_server(self):
+        """Kill the server and wait for it and any background hook jobs it spawned to exit,
+        so nothing writes into this sandbox's STATE while `tmp.cleanup()` removes it."""
+        mark = f"TMUX_TMPDIR={self.sockets}".encode()
+
+        def exited(fd, timeout=0):
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            return bool(poll.poll(timeout * 1000))
+
+        pid = self.tmux("display-message", "-p", "#{pid}")[1].strip()
+        if pid.isdigit():
+            try:
+                fd = os.pidfd_open(int(pid))
+            except ProcessLookupError:
+                fd = None
+            try:
+                if fd is not None:
+                    try:
+                        env = akbin._environ(Path("/proc", pid))
+                    except OSError:
+                        env = b""
+                    if env is None or mark not in env.split(b"\0"):
+                        os.close(fd)
+                        fd = None
+                self.tmux("kill-server")
+                if fd is not None:
+                    self.assertTrue(exited(fd, 30), "tmux server still up")
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        else:
+            self.tmux("kill-server")
+        # `run-shell -b` hooks (e.g. `ak orch front`) outlive `kill-server` and write to HOME/STATE.
+        # Pin each stray by pidfd before reading its environment, so PID reuse never kills an
+        # unrelated process and waiting on the pidfd finishes on exit, even for unreaped zombies.
+        entries, exec_deadline = None, None
+        while True:
+            held, execing = [], []
+            try:
+                for entry in Path("/proc").glob("[0-9]*") if entries is None else entries:
+                    stray = int(entry.name)
+                    if stray == os.getpid():
+                        continue
+                    try:
+                        fd = os.pidfd_open(stray)
+                    except OSError:
+                        continue
+                    try:
+                        env = akbin._environ(entry)
+                        if env is None:
+                            execing.append(entry)
+                        elif mark in env.split(b"\0") and not exited(fd):
+                            signal.pidfd_send_signal(fd, signal.SIGKILL)
+                            held.append(fd)
+                            fd = None
+                    except OSError:
+                        pass
+                    finally:
+                        if fd is not None:
+                            os.close(fd)
+                if held:
+                    poll = select.poll()
+                    for fd in held:
+                        poll.register(fd, select.POLLIN)
+                    wait_deadline = time.monotonic() + 30
+                    pending = set(held)
+                    while pending:
+                        ready = poll.poll(max(0, wait_deadline - time.monotonic()) * 1000)
+                        for fd, _ in ready:
+                            poll.unregister(fd)
+                            pending.discard(fd)
+                        if pending and not ready:
+                            self.fail("tmux hook process still up")
+            finally:
+                for fd in held:
+                    os.close(fd)
+            if held:
+                entries = None
+            elif execing:
+                if exec_deadline is None:
+                    exec_deadline = time.monotonic() + 2
+                if time.monotonic() >= exec_deadline:
+                    break
+                entries = execing
+                time.sleep(0.001)
+            else:
+                break
 
     def tmux(self, *args, **_kw):
         done = subprocess.run([*self.argv, *args], env=self.env, cwd=self.sockets,
