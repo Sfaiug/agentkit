@@ -303,7 +303,8 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         self.stack.enter_context(patch.object(orch, "start_in_slice", side_effect=start))
         self.stack.enter_context(patch.object(run, "spawn_bg", SPAWN_BG))
         wait = gate.wait_for_slot
-        for case in ("restored", "replaced", "broken", "recovered"):
+        early = ("recovered", "started")    # no check to inherit: refused before any wait
+        for case in ("restored", "replaced", "broken", *early):
             with self.subTest(case=case):
                 self.clear()
                 env.clear()
@@ -312,7 +313,12 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 run_dir, = record.run_dirs()
                 task = run_dir / "task.md"
                 saved = task.read_text()
-                record.save_state(run_dir, run.interrupt(record.read_state(run_dir), "fixture"))
+                state = run.interrupt(record.read_state(run_dir), "fixture")
+                if case == "started":
+                    state.update(worktree=str(self.alpha), branch="main", base="main",
+                                 base_sha=self.base, rounds=1, round_summaries=[], findings="",
+                                 executor="opus", reviewer="astra")
+                record.save_state(run_dir, state)
                 self.assertEqual(run.main(["resume", run_dir.name, "--bg"]), 0)
                 task.unlink()
 
@@ -336,8 +342,8 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                         run.spawn_bg(run_dir, ["resume", run_dir.name],
                                      expected=record.read_state(run_dir))
                 error, waits, setups = child(admit)
-                self.assertEqual((waits, setups), {"broken": (1, 0), "recovered": (0, 0)}.get(case, (1, 1)))
-                self.assertEqual(isinstance(error, FileNotFoundError), case == "recovered")
+                self.assertEqual((waits, setups), (case not in early, case in ("restored", "replaced")))
+                self.assertEqual(isinstance(error, FileNotFoundError), case in early)
                 self.assertEqual(record.read_state(run_dir)["state"], "error")
 
     def test_saved_plan_links_stay_taken(self):

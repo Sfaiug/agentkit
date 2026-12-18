@@ -1121,7 +1121,7 @@ def launch_for_seat(directory, state, origin, cfg=None, opts=None, task_file=Non
 def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
     """Start `ak run <argv>` detached, from the record it reads under the recovery lock.
 
-    `checked` tells a resume's child that its launcher made `resume_run`'s check of the task.
+    `checked` tells an unstarted run's child that its launcher made `resume_run`'s task check.
 
     `park_as` is for a pass that parked the run itself and stamped its own retry: a launch
     that never starts puts that record back as read, inside the same hold that wrote the
@@ -2245,9 +2245,9 @@ def resume_run(argv):
     wt = Path(state["worktree"]) if not unstarted else None
     if wt is not None and not wt.is_dir():
         raise config.Error(f"{run_id}: its worktree {wt} is gone; there is nothing to resume")
-    # A child whose launcher made this check leaves the task to its work (`loop`), so one away
-    # only while it waits ends nothing. The tick restarts a dead waiter with no check made: that
-    # child makes it here, or a task gone for good would keep its place ahead of every follower.
+    # An unstarted run's child whose launcher made this check leaves the task to its work
+    # (`loop`), so one away only while it waits ends nothing. Every other child makes it here, as
+    # one the tick starts for a dead waiter: a task gone for good must not hold up its followers.
     checked = child and os.environ.get(_RESUME_CHECKED_ENV) == str(run_dir)
     if not state.get("review_pr") and not checked:
         _, body, _ = taskfile.parse_task(run_dir / "task.md")
@@ -2344,11 +2344,11 @@ def resume_run(argv):
         if n_rounds is not None:
             opts["--rounds"] = str(n_rounds)
     if background:
-        return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=True)
+        return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=unstarted)
     if (not child and not state.get("no_merge") and not state.get("scratch")
             and foreground_cli(run_dir)):
         offset = (run_dir / "log.txt").stat().st_size
-        spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=True)
+        spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
     with gate.slot_lock(), run_record.recovery_lock(run_dir):
         if run_record.read_state(run_dir) != expected:
