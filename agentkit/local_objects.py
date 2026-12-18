@@ -37,11 +37,11 @@ def _valid_head(head):
 
 
 @contextmanager
-def reader(checkout, algorithm):
+def reader(checkout, algorithm, shallow=()):
     checkout = retention.resolved_directory(checkout)
-    common = retention.common_directory(checkout)
+    own, common = retention.git_directory(checkout), retention.common_directory(checkout)
     # HEAD belongs to the individual worktree, even when refs and objects are shared.
-    if not _valid_head(retention.git_directory(checkout) / "HEAD") or not (common / "refs").is_dir():
+    if not _valid_head(own / "HEAD") or not (common / "refs").is_dir():
         raise ValueError("incomplete Git checkout")
     # Each line names one alternate. Never turn a checkout name into a second store.
     path = os.fsencode(retention.resolved_directory(common / "objects"))
@@ -54,6 +54,10 @@ def reader(checkout, algorithm):
         (repo / "refs").mkdir()
         (repo / "objects/info").mkdir(parents=True)
         (repo / "objects/info/alternates").write_bytes(path + b"\n")
+        # Git reads none of a shallow commit's parents, so a walk ends there even where they
+        # are absent. Even an empty file would make Git treat every read as shallow.
+        if shallow:
+            (repo / "shallow").write_text("".join(f"{oid}\n" for oid in shallow))
         if algorithm == "sha256":
             (repo / "config").write_bytes(b"[core]\nrepositoryformatversion = 1\n"
                                           b"[extensions]\nobjectformat = sha256\n")
@@ -69,10 +73,12 @@ def reader(checkout, algorithm):
         git._context = (repo, env)
 
         def matches_format():
-            # Read the format as data, without loading the checkout's settings or includes.
-            result = git("config", "--file", str(common / "config"), "--no-includes",
-                         "--default", "sha1", "--get", "extensions.objectFormat")
-            return not result.returncode and result.stdout.strip() == algorithm.encode()
+            # Only Git holds its format rules (versions, repeats, unknown extensions). Asked in this
+            # checkout's own Git directory, not the primary checkout's, it answers as it would here;
+            # an explicit --git-dir needs no safe.directory, which this env's lack of global config
+            # could not supply.
+            result = git("--git-dir", str(own), "rev-parse", "--show-object-format")
+            return not result.returncode and result.stdout == f"{algorithm}\n".encode()
 
         yield git, matches_format
 
