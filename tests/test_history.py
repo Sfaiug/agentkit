@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, history, run, status, transitions, turns, usage  # noqa: E402
-from agentkit import gitcall, record, roundloop, seat_tokens, staffing
+from agentkit import gitcall, hand_in, prompts, record, roundloop, seat_tokens, staffing
 
 
 class HistoryTests(unittest.TestCase):
@@ -851,6 +852,189 @@ class HistoryTests(unittest.TestCase):
         earlier = turn("executor-1", 100, {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(earlier), {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(later), {"anvil-1": 1_000_000, "easel-2": 3_000_000})
+
+    def test_review_proof_and_citation_observations(self):
+        # Legacy database from before `base_comparison` and `citation_status` existed.
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.SCHEMA)
+            db.execute(history.REVIEWS_SCHEMA)
+            db.execute(history.FINDINGS_SCHEMA)
+            db.execute("INSERT INTO runs (run_id) VALUES ('r1')")
+            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'legacy')")
+            db.execute("INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, "
+                       "proof, commit_exit, base_exit, at) VALUES "
+                       "('r1', 'legacy', 1, 'api.py', 1, 'finding', 'finding', 'old-cmd', 1, 0, 1)")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
+        self.assertNotIn("base_comparison", columns)
+        self.assertNotIn("citation_status", columns)
+        before = history.path().read_bytes()
+        self.assertEqual([(row["proof"], row["base_comparison"], row["citation_status"])
+                          for row in history.run_findings("r1")], [("old-cmd", None, None)])
+        self.assertEqual(history.path().read_bytes(), before)
+
+        wt = self.home / "repo"
+        wt.mkdir()
+        gitcall.git(wt, "init", "-qb", "main")
+        gitcall.git(wt, "config", "user.name", "Fixture")
+        gitcall.git(wt, "config", "user.email", "fixture@example.invalid")
+        (wt / "api.py").write_text("unchanged = 1\nchanged = 'base'\n")
+        gitcall.git(wt, "add", ".")
+        gitcall.git(wt, "commit", "-qm", "base")
+        base = gitcall.git(wt, "rev-parse", "HEAD")
+        (wt / "api.py").write_text("unchanged = 1\nchanged = 'branch'\n")
+        gitcall.git(wt, "add", ".")
+        gitcall.git(wt, "commit", "-qm", "branch")
+        head = gitcall.git(wt, "rev-parse", "HEAD")
+
+        asked = "Keep the mode as base has it."
+        missing_cite = "Not in the task."
+        unusable_cite = "Unverified line."
+        run_dir = self.home / "runs" / "r1"
+        (run_dir / "round-2").mkdir(parents=True)
+        (run_dir / "task.md").write_text(
+            f"---\nrounds: 2\n---\n# Fix API\n\n## Goal\n{asked}\n\n## Done when\n```bash\ntrue\n```\n")
+        lp = run.Loop({}, run_dir, {"run_id": "r1", "base": "main", "base_sha": base, "rounds": 2,
+                                    "executor": "opus", "reviewer": "astra", "round_summaries": []},
+                      {}, lambda _: None, wt, "", [], "")
+        lp.rnd = 2
+
+        outcomes = {
+            ("cmd-clean", head): (2, False), ("cmd-clean", base): (0, False),
+            ("cmd-same", head): (3, False), ("cmd-same", base): (3, False),
+            ("cmd-diff", head): (4, False), ("cmd-diff", base): (1, False),
+            ("cmd-killed-base", head): (5, False), ("cmd-killed-base", base): (0, True),
+            ("cmd-unusable-base", head): (6, False), ("cmd-unusable-base", base): (127, False),
+            ("cmd-note-same", head): (8, False), ("cmd-note-same", base): (8, False),
+            ("cmd-preexisting", base): (2, False),
+            ("cmd-promoted", head): (2, False), ("cmd-promoted", base): (0, False),
+        }
+
+        def fake_proof(_lp, command, _log, revision=None, _tests_from=None):
+            code, killed = outcomes[(command, revision)]
+            return {"returncode": code, "output": "", "killed": killed}
+
+        def rec(kind, line, cmd=None, rc=None, *, quote=None, req=None, before_proof=None):
+            ev = {"quote": quote} if quote is not None else {"run": cmd, "returncode": rc, "output": ""}
+            row = {"kind": kind, "path": "api.py", "line": line, "what": "w", "why": "y", "evidence": ev}
+            if req is not None:
+                row["requirement"] = req
+            if before_proof is not None:
+                row["before"] = before_proof
+            return row
+
+        submitted_rows = [
+            rec("finding", 2, "cmd-clean", 2, req=asked),
+            rec("finding", 1, "cmd-same", 3, req=missing_cite),
+            rec("finding", 2, "cmd-diff", 4),
+            rec("finding", 1, "cmd-killed-base", 5, req=asked),
+            rec("finding", 2, "cmd-unusable-base", 6, req=unusable_cite),
+            rec("finding", 2, "cmd-note-same", 7),
+            rec("finding", 2, quote="changed = 'branch'"),
+            rec("follow-up", 1, "cmd-preexisting", 2, before_proof="unchanged = 1"),
+            rec("follow-up", 2, "cmd-promoted", 2),
+            {"kind": "done"},
+        ]
+        replayed = [
+            (rec("finding", 2, "cmd-replay-fail", 2, req=asked),
+             {"run": "cmd-replay-fail", "commit": head, "returncode": 2, "output": "", "killed": False}, True),
+            (rec("finding", 2, "cmd-replay-fixed", 2, req=asked),
+             {"run": "cmd-replay-fixed", "commit": head, "returncode": 0, "output": "", "killed": False}, False),
+        ]
+        with patch.object(prompts, "proof_on", side_effect=fake_proof):
+            weighed = prompts.weigh_review(lp, hand_in.Review(submitted_rows), head, replayed=replayed)
+            uncited = prompts.weigh_review(
+                lp, hand_in.Review([{k: v for k, v in r.items() if k != "requirement"}
+                                    for r in submitted_rows]),
+                head, replayed=[(
+                    {k: v for k, v in r.items() if k != "requirement"}, now, failing)
+                    for r, now, failing in replayed])
+
+        own = hand_in.Review([r for r in weighed.records if not r.get("replayed")])
+        uncited_own = hand_in.Review([r for r in uncited.records if not r.get("replayed")])
+        self.assertEqual(weighed.verdict, "FAIL")
+        self.assertEqual((len(own.findings), len(own.preexisting), len(own.notes)), (4, 2, 3))
+        self.assertEqual(weighed.verdict, uncited.verdict)
+        self.assertEqual((len(own.findings), len(own.preexisting), len(own.notes)),
+                         (len(uncited_own.findings), len(uncited_own.preexisting), len(uncited_own.notes)))
+        self.assertEqual([(r.get("handed", r["kind"]), r["kind"]) for r in weighed.records],
+                         [(r.get("handed", r["kind"]), r["kind"]) for r in uncited.records])
+
+        dispute = {"kind": "dispute", "path": "api.py", "line": 2, "what": "w", "why": "y",
+                   "evidence": {"run": "true", "commit": head, "returncode": 0, "output": ""},
+                   "outcome": "conceded", "conceded": "agreed"}
+        review = {"harness": "codex", "model": "crux", "effort": "medium"}
+        history.record_review("r1", "rev-2", **review, blocking=len(own.findings),
+                              followup=len(own.preexisting), note=len(own.notes), round=2,
+                              verdict=weighed.verdict, records=[*weighed.records, dispute])
+        # Repeated receipt keeps the original counts, verdict, and finding rows.
+        history.record_review("r1", "rev-2", **review, blocking=99, followup=99, note=99,
+                              round=2, verdict="PASS", records=[dispute])
+        # Interrupted, incomplete, killed, and unusable comparisons stay unknown independently.
+        edge_rows = [
+            {"kind": "finding", "path": "api.py", "line": 2, "requirement": asked, "cited": "present",
+             "evidence": {"run": "cand-killed", "returncode": 1, "killed": True,
+                          "base": {"sha": base, "returncode": 0, "killed": False}}},
+            {"kind": "finding", "path": "api.py", "line": 2,
+             "evidence": {"run": "cand-pass", "returncode": 0, "killed": False,
+                          "base": {"sha": base, "returncode": 0, "killed": False}}},
+            {"kind": "finding", "path": "api.py", "line": 2,
+             "evidence": {"run": "cand-126", "returncode": 126, "killed": False,
+                          "base": {"sha": base, "returncode": 0, "killed": False}}},
+            {"kind": "finding", "path": "api.py", "line": 2, "requirement": asked, "cited": "present",
+             "evidence": {"run": "no-base", "returncode": 1, "killed": False}},
+            {"kind": "finding", "path": "api.py", "line": 2, "requirement": asked,
+             "cited": "ak could not read the task",
+             "evidence": {"run": "base-incomplete", "returncode": 1, "killed": False,
+                          "base": {"sha": base}}},
+            {"kind": "finding", "path": "api.py", "line": 2,
+             "evidence": {"run": "base-126", "returncode": 2, "killed": False,
+                          "base": {"sha": base, "returncode": 126, "killed": False}}},
+            {"kind": "finding", "path": "api.py", "line": 2,
+             "evidence": {"run": "base-signal", "returncode": 2, "killed": False,
+                          "base": {"sha": base, "returncode": -15, "killed": False}}},
+            {"kind": "finding", "path": "api.py", "line": 2,
+             "evidence": {"run": "base-killed-fail", "returncode": 2, "killed": False,
+                          "base": {"sha": base, "returncode": 2, "killed": True}}},
+        ]
+        history.record_review("r1", "rev-3", **review, blocking=0, followup=0, note=len(edge_rows),
+                              round=3, verdict="PASS", records=edge_rows)
+        # Observations survive run cleanup without storing task text.
+        shutil.rmtree(run_dir)
+
+        saved_reviews = {row["review_id"]: row for row in history.reviews()["r1"]}
+        self.assertEqual((saved_reviews["rev-2"]["blocking"], saved_reviews["rev-2"]["followup"],
+                          saved_reviews["rev-2"]["note"], saved_reviews["rev-2"]["verdict"]),
+                         (4, 2, 3, "FAIL"))
+        rows = history.run_findings("r1")
+        self.assertEqual(
+            [(row["review_id"], row["handed"], row["kind"], row["proof"],
+              row["base_comparison"], row["citation_status"]) for row in rows],
+            [
+                ("legacy", "finding", "finding", "old-cmd", None, None),
+                ("rev-2", "finding", "finding", "cmd-clean", "base_exit_0", "present"),
+                ("rev-2", "finding", "follow-up", "cmd-same", "both_failed_same_exit", "unverified"),
+                ("rev-2", "finding", "finding", "cmd-diff", "both_failed_different_exit", "absent"),
+                ("rev-2", "finding", "note", "cmd-killed-base", None, "present"),
+                ("rev-2", "finding", "finding", "cmd-unusable-base", None, "unverified"),
+                ("rev-2", "finding", "note", "cmd-note-same", "both_failed_same_exit", "absent"),
+                ("rev-2", "finding", "note", "changed = 'branch'", None, "absent"),
+                ("rev-2", "follow-up", "follow-up", "cmd-preexisting", None, None),
+                ("rev-2", "follow-up", "finding", "cmd-promoted", None, None),
+                ("rev-2", "finding", "finding", "cmd-replay-fail", None, None),
+                ("rev-2", "finding", "note", "cmd-replay-fixed", None, None),
+                ("rev-2", "dispute", "dispute", "true", None, None),
+                ("rev-3", "finding", "finding", "cand-killed", None, "present"),
+                ("rev-3", "finding", "finding", "cand-pass", None, "absent"),
+                ("rev-3", "finding", "finding", "cand-126", None, "absent"),
+                ("rev-3", "finding", "finding", "no-base", None, "present"),
+                ("rev-3", "finding", "finding", "base-incomplete", None, "unverified"),
+                ("rev-3", "finding", "finding", "base-126", None, "absent"),
+                ("rev-3", "finding", "finding", "base-signal", None, "absent"),
+                ("rev-3", "finding", "finding", "base-killed-fail", None, "absent"),
+            ])
+        stored_text = " ".join(str(value) for row in rows for value in row.values() if value is not None)
+        for text in (asked, missing_cite, unusable_cite):
+            self.assertNotIn(text, stored_text)
 
 
 if __name__ == "__main__":
