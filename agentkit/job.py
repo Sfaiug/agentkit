@@ -259,17 +259,28 @@ def job_source(path):
 
 
 def job_repo(meta, path):
-    repo = run.task_repo(meta, path)
-    # Single runs allow Git to name a worktree outside the launch directory. A job
-    # must not mark that checkout on the strength of inherited settings alone.
     overrides = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IMPLICIT_WORK_TREE"}
-    if (repo and not meta.get("repo") and not overrides.isdisjoint(os.environ)
-            and not run.task_project(None, str(path))):
-        top = gitcall.git(".", "rev-parse", "--show-toplevel",
-                          env=dict.fromkeys(overrides), decode=os.fsdecode)
-        if Path(top.removesuffix("\n")).resolve() != repo:
-            raise config.Error(f"{path}: Git overrides point outside the launch checkout. "
-                               "Clear them or set repo: in the task.")
+    if meta.get("repo") or overrides.isdisjoint(os.environ):
+        return run.task_repo(meta, path)
+    # A project appearing during Git discovery must not validate an inherited checkout.
+    if project := run.task_project(None, str(path)):
+        return project.resolve()
+    if not gate._has_git_checkout("."):
+        return None
+
+    def top(env=None):
+        return gitcall.git(".", "rev-parse", "--show-toplevel", env=env, decode=os.fsdecode)
+
+    checkout = top(dict.fromkeys(overrides))
+    if checkout != top():
+        raise config.Error(f"{path}: Git overrides point outside the launch checkout. "
+                           "Clear them or set repo: in the task.")
+    repo = Path(checkout.removesuffix("\n")).resolve()
+    raw = os.fsencode(repo)
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise config.Error(f"Git checkout path is not valid UTF-8: {raw!r}") from None
     return repo
 
 
@@ -863,7 +874,9 @@ def job_checkout(task, text=None):
     saved = run.receipt_repo(task)
     try:
         pairs, _ = taskfile.front_matter(path, job_source(path) if text is None else text)
-        current = job_repo(dict(pairs), path)
+        # A path-only receipt may have deliberately inherited its checkout.
+        resolve = job_repo if "clone_id" in task else run.task_repo
+        current = resolve(dict(pairs), path)
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, RuntimeError, ValueError) as exc:

@@ -20,6 +20,16 @@ class JobClone(JobDestinationFixture):
         self.assertFalse((other / local_clone.MARK).exists())
         self.assertEqual(job.job_dirs(), [])
 
+    def test_an_appearing_project_cannot_authorize_an_unrelated_clone(self):
+        other = self.other / ".git"
+        with chdir(self.repo), patch.dict(os.environ, GIT_DIR=str(other), GIT_WORK_TREE=str(self.other)), \
+                patch.object(run, "task_project", side_effect=[None, self.repo]):
+            with self.assertRaises(config.Error):
+                self.queue(None)
+            self.queue(None)
+        self.assertEqual(self.step["repo"], str(self.repo))
+        self.assertFalse((other / local_clone.MARK).exists())
+
     def test_replacement_during_admission_blocks_the_next_fetch_or_allocation(self):
         checkout = self.root / "current"
         self.git(self.root, "clone", "-q", self.repo, checkout)
@@ -122,6 +132,15 @@ class JobClone(JobDestinationFixture):
         _, state = self.start()
         self.assertEqual(state["repo"], str(self.repo))
         self.assertFalse(mark.exists())
+
+    def test_old_implicit_step_keeps_its_inherited_checkout(self):
+        self.queue(self.repo)
+        del self.step["clone_id"]
+        self.write(None)
+        with chdir(self.root), patch.dict(os.environ, GIT_DIR=str(self.repo / ".git"),
+                                         GIT_WORK_TREE=str(self.repo)):
+            _, state = self.start()
+        self.assertEqual(state["repo"], str(self.repo))
 
 
 if __name__ == "__main__":
