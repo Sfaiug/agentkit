@@ -20,7 +20,7 @@ def line(what, project, check=CHECK):
     return plan.compose(what, f"check: `{check}`", project, "2026-12-03 09:00", None)
 
 
-class DeliveryProjectMatch(LiveRuns):
+class ProjectMatchFixture(LiveRuns):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {
@@ -85,6 +85,8 @@ class DeliveryProjectMatch(LiveRuns):
     def make_job(self, *tasks, plan_lines=None):
         return jobs.job_create(self.cfg, tasks, {"--in-order": True}, None, plan_lines=plan_lines)
 
+
+class DeliveryProjectMatch(ProjectMatchFixture):
     def test_single_and_job_selection(self):
         s1, s2 = self.write_task("s1.md", "none"), self.write_task("s2.md", "none", OTHER)
         for task, want in ((self.b_md, (self.b_line, str(self.beta), False)),
