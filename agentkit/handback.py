@@ -7,7 +7,9 @@ project a run files under, the follow-ups a merged run starts, and the recovery
 a run offers after a kill or a memory cap.
 """
 
+import codecs
 import fcntl
+import locale
 import os
 import re
 import shlex
@@ -16,7 +18,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +28,8 @@ from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts,
 DECISION_MOST = 399     # under 400 characters: one read tells a seat what it decides
 RESULT_NAMES = "launch the fix the result names"
 UNSAID = "The result says why."     # a decision line's why where not even its first sentence fits
+NOTICES = "\n## Seat notice\n\n"     # where result.md's report ends and its saved notices begin
+OPENING_END = re.compile(f"\n\n|(?={re.escape(NOTICES)})")   # its blank line, else the notices a torn opening runs into
 
 
 QUEUED_GRACE = 30               # old launchers did not record the background child's identity
@@ -189,6 +193,69 @@ def result_done_when(cmds, state=None):
     return marked
 
 
+def _decoded(raw):
+    """result.md's text, whatever wrote it, its line ends `\n`; its very end is where a write is torn."""
+    text = _utf8(raw, final=False)
+    if text is None:            # an older ak in another locale may have added some of its lines
+        *lines, last = re.split(rb"\r\n?|\n", raw)
+        text = "\n".join([*map(_decoded_line, lines), _decoded_line(last, final=False)])
+    return re.sub(r"\r\n?", "\n", text)
+
+
+def _decoded_line(line, final=True):
+    """UTF-8, else the locale's encoding as an older ak wrote it, else UTF-8 with what is not replaced."""
+    text = _utf8(line, final)
+    if text is None:
+        try:
+            text = codecs.getincrementaldecoder(locale.getencoding())().decode(line, final)
+        except (LookupError, UnicodeDecodeError):
+            text = codecs.getincrementaldecoder("utf-8")("replace").decode(line, final)
+    return text
+
+
+def _utf8(raw, final):
+    """`raw` as UTF-8, else None. Short of `final`, a character cut short at its end is dropped, unless
+    all before it is ASCII and its bytes are strictly one whole character of the locale's encoding, as
+    an older ak wrote `Café` in ISO-8859-1: a cut `—` there would read as two wrong characters."""
+    with suppress(UnicodeDecodeError):
+        text = codecs.getincrementaldecoder("utf-8")().decode(raw, final)
+        if text.isascii() and (cut := raw[len(text):]):
+            with suppress(LookupError, UnicodeDecodeError):
+                if len(whole := cut.decode(locale.getencoding())) == 1:
+                    return text + whole
+        return text
+    return None
+
+
+def _as_saved(text):
+    """`text` as `_decoded` reads it back: a path's undecodable bytes as they read, its line ends `\n`."""
+    try:
+        raw = text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        raw = text.encode("utf-8", "replace")   # a lone surrogate a saved record can hold
+    return _decoded(raw)
+
+
+def _read_result(run_dir):
+    try:
+        return (run_dir / "result.md").read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _publish(result, raw, text, added=""):
+    """result.md, read as `raw`, made `text` then `added`, in UTF-8 whatever the locale: `added`
+    appended, as ever, to a UTF-8 file that already reads as `text`, CRLF or not; else all of it
+    replaced at once, so a torn or older locale's file becomes one UTF-8 text, a failed write
+    leaving the one before."""
+    text = _as_saved(text)
+    if re.sub(rb"\r\n?", b"\n", raw) == text.encode():
+        with result.open("ab") as fh:
+            fh.write(_as_saved(added).encode())
+    else:
+        orch.replace_file(result, _as_saved(text + added).encode())
+
+
 def save_result(run_dir, text=None, *, notices=(), opening=None):
     """Publish a report or save its full notices without a rebuild losing them.
 
@@ -196,34 +263,25 @@ def save_result(run_dir, text=None, *, notices=(), opening=None):
     can deliver a notice. Read its saved section only at publication, under the same lock.
     """
     with delivery_lock(run_dir):
-        result = run_dir / "result.md"
-        try:
-            saved = result.read_text()
-        except FileNotFoundError:
-            saved = ""
-        heading = "\n## Seat notice\n\n"
+        raw = _read_result(run_dir)
+        saved = _decoded(raw)
         if opening is not None:
-            saved = opening + "\n\n" + (saved if saved.startswith(heading) else saved.partition("\n\n")[2])
-            result.write_text(saved)
-        _, boundary, kept = saved.partition(heading)
-        if text is None:
-            missing = [part for part in notices if part and part not in kept]
-            if missing:
-                with result.open("a") as output:
-                    output.write(heading + "\n\n".join(missing) + "\n")
-        else:
-            result.write_text(text + boundary + kept)
+            saved = opening + "\n\n" + "".join(OPENING_END.split(saved, 1)[1:])
+        _, boundary, kept = saved.partition(NOTICES)
+        if text is not None:
+            _publish(run_dir / "result.md", raw, text + boundary + kept)
+        elif missing := [part for part in map(_as_saved, notices) if part and part not in kept]:
+            _publish(run_dir / "result.md", raw, saved, NOTICES + "\n\n".join(missing) + "\n")
+        elif opening is not None:
+            _publish(run_dir / "result.md", raw, saved)
 
 
 def result_opening(run_dir, state, cfg=None):
     """The full decision or today's heading, under the delivery lock so a newer NOT LIVE wins."""
     if state.get("merged"):
-        try:
-            saved = (run_dir / "result.md").read_text()
-        except FileNotFoundError:
-            saved = ""
+        saved = _decoded(_read_result(run_dir))
         if saved.startswith("# NOT LIVE "):
-            return saved.partition("\n\n")[0]
+            return OPENING_END.split(saved, 1)[0]
     outcome = transitions.delivery(state, cfg)
     decided = decision_line(state, run_dir, outcome, save=False, report=True)
     if decided:
@@ -266,7 +324,7 @@ def write_result(run_dir, state, cmds, log=None, cfg=None):
             # the diff-stat section names it, and the remedy goes to the log with everything else
             stat = f"(cannot read the diff: {exc})"
             if log is not None:
-                log(f"ERROR {exc}")
+                _logged(run_dir, log, f"ERROR {exc}")
         except config.Error as exc:
             stat = f"(cannot read the diff: {exc})"   # the report never depends on git working
         parts += [f"branch: {state['branch']}",
@@ -1455,9 +1513,9 @@ def record_decision(run_dir, state, reason, merged=False):
             # The worktree is gone, so the diff stat cannot be produced again: keep the result
             # as it was written and add what has happened to it since.
             with delivery_lock(run_dir):
-                if note not in result.read_text():
-                    with result.open("a") as fh:
-                        fh.write(f"\n## The maintainer decided\n\n{note}\n")
+                raw = result.read_bytes()
+                if _as_saved(note) not in (saved := _decoded(raw)):
+                    _publish(result, raw, saved, f"\n## The maintainer decided\n\n{note}\n")
     except (config.Error, OSError, KeyError):
         pass          # the note is on the run; a result we cannot rewrite from here is not news
     return state
@@ -2156,7 +2214,17 @@ def record_result(run_dir, state, log=None, cfg=None):
                 state.get("error") or "no reason was recorded", "", f"relaunch: {again}{suffix}", "",
                 followup_report(state)]))
     except OSError:
-        pass
-    else:
-        if log is not None and state.get("error"):
-            log(f"ERROR {state['error']}")
+        pass                            # the log below still says why
+    if log is not None and state.get("error"):
+        _logged(run_dir, log, f"ERROR {state['error']}")
+
+
+def _logged(run_dir, log, line):
+    """`log(line)`, else `line` escaped straight into the run's log.txt: a terminal that cannot
+    print it, as a C locale's, or a full or closed one never keeps it from a log that can take
+    it, and a full log only loses it, never stopping the cleanup that follows."""
+    try:
+        log(line)
+    except (ValueError, OSError):       # UnicodeEncodeError is a ValueError, as a closed stream's is
+        with suppress(OSError), (run_dir / "log.txt").open("a", encoding="ascii", errors="backslashreplace") as fh:
+            fh.write(f"[{datetime.now():%H:%M:%S}] {line}\n")
