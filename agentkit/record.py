@@ -257,37 +257,31 @@ def _parsed_or_none(text):
         return None
 
 
-def _match_one(directory, want):
-    path = directory / "run.json"
-    named = parsed.kept(path, _named)
-    exclude = (_named, named) if named is not None and not (named[1] is not None and want(named[1])) else None
-    fresh = None
-
-    def parse(text):
-        nonlocal fresh
-        fresh = _parsed_or_none(text)
-        return fresh
-
-    try:
-        state = parsed.read(path, _state, from_text=parse, exclude=exclude)
-    except (OSError, ValueError, RecursionError):
-        return None
-    if state is not None and want(state):
-        return state
-    if isinstance(state, dict) and state is fresh:
-        parsed.move(path, _state, state, _named, _named(state), before=named)
-    return None
-
-
 def matching(want, *, exclude=None):
     """Each readable run's (directory, record) for which `want` holds, in `run_dirs` order,
     skipping `exclude`. `want` decides from `_NAMED_FIELDS` and is rechecked on the complete
     record before yielding, so unrelated receipts stay compact and callers never see partials."""
     excluded = Path(exclude).name if exclude is not None else None
+    deciding = False
+
+    def wanted(state):
+        # A caller's exception (including truth conversion) isn't a failed read.
+        nonlocal deciding
+        deciding = True
+        answer = bool(want(state))
+        deciding = False
+        return answer
+
     for directory in run_dirs():
         if excluded is not None and directory.name == excluded:
             continue
-        if (state := _match_one(directory, want)) is not None:
+        try:
+            state = parsed.read(directory / "run.json", _state, from_text=_parsed_or_none, select=(_named, wanted))
+        except (OSError, ValueError, RecursionError):
+            if deciding:
+                raise
+            continue
+        if state is not None:
             yield directory, state
 
 
