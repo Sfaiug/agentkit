@@ -560,6 +560,14 @@ def suite_run(run_id, repo):
     return sandbox(saved.get("repo") if saved else None)
 
 
+def _repo_name(repo):
+    """Checkout folder name as SQLite text, or None when it has no UTF-8 spelling."""
+    try:
+        return Path(repo).name.encode("utf-8", "surrogateescape").decode("utf-8")
+    except (TypeError, UnicodeError):
+        return None
+
+
 def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
               started_at=None, session=None, task_words=None, task_points=None,
               task_checks=None, task_files=None, orchestrator=None, orchestrator_effort=None,
@@ -588,7 +596,7 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
     # A repository is known by its folder name, the same on every machine that keeps this history, so two
     # different repositories of one name share their rows: a hook-up asked for early, a quick set's extra test.
     # Owner, 10 Dec 2026, asked whether ak should refuse the second one: "Leave it", as none of theirs share one.
-    repo = Path(repo).name if repo else None
+    repo = _repo_name(repo) if repo else None
     values = (run_id, repo, executor, reviewer, rounds_used, "running", None, started_at,
               None, 0.0, 0.0, 0.0, 0.0, None, None, None, None, session,
               task_words, task_points, task_checks, task_files, orchestrator, 0.0, 0.0, 0.0, 0.0,
@@ -693,7 +701,7 @@ def _update(connection, run_id, fields):
             fields[key] = (config._text(fields[key]) if key.endswith("_model")
                            else config._word(fields[key]))
     if "repo" in fields and fields["repo"]:
-        fields["repo"] = Path(fields["repo"]).name
+        fields["repo"] = _repo_name(fields["repo"])
     columns = ", ".join(f"{key}=?" for key in fields)
     values = [fields[key] for key in fields]
     connection.execute(f"UPDATE runs SET {columns} WHERE run_id=?", [*values, run_id])
@@ -2011,6 +2019,9 @@ def size_summary(repo, limit=SUMMARY_TASKS):
     and over those with more than SUMMARY_POINTS numbered goal points.  Each is None
     where no finished run qualifies, and the whole answer is None where none finished.
     """
+    name = _repo_name(repo)
+    if name is None:
+        return None
     _ensure_migrated()
     try:
         with _LOCK:
@@ -2021,7 +2032,7 @@ def size_summary(repo, limit=SUMMARY_TASKS):
                     "WHERE repo=? AND finished_at IS NOT NULL AND rounds_used IS NOT NULL "
                     "AND (kind='task' OR kind IS NULL) "
                     f"AND {REAL_WORK} "
-                    "ORDER BY finished_at DESC LIMIT ?", (Path(repo).name, limit)).fetchall()
+                    "ORDER BY finished_at DESC LIMIT ?", (name, limit)).fetchall()
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
@@ -2045,6 +2056,9 @@ def size_medians(rows):
 def rules_size(repo):
     """The bytes of `repo`'s AGENTS.md its last finished run was handed (`gitcall.rules_bytes` at
     its base, 0 where it was handed none), or None where no finished run recorded one."""
+    name = _repo_name(repo)
+    if name is None:
+        return None
     _ensure_migrated()
     try:
         with _LOCK:
@@ -2053,7 +2067,7 @@ def rules_size(repo):
                 row = connection.execute(
                     "SELECT rules_bytes FROM runs WHERE repo=? AND finished_at IS NOT NULL "
                     f"AND rules_bytes IS NOT NULL AND {REAL_WORK} "
-                    "ORDER BY finished_at DESC LIMIT 1", (Path(repo).name,)).fetchone()
+                    "ORDER BY finished_at DESC LIMIT 1", (name,)).fetchone()
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
