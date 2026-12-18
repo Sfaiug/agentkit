@@ -27,6 +27,14 @@ class PrivateGitState(unittest.TestCase):
         repo.git("init", "-q", str(nested))
         (nested / ".git/HEAD").unlink()
         (nested / "src").mkdir()
+        inherited = {"GIT_DIR": str(linked / ".git")}
+        unreadable = {
+            home.path: inherited,
+            nested: inherited,
+            nested / "src": inherited,
+            linked / "src": {"GIT_CEILING_DIRECTORIES": str(linked)},
+            linked: {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"},
+        }
         for how in ("merge", "cherry-pick", "rebase"):
             with self.subTest(how=how):
                 result = home.run("git", how, "main", cwd=linked)
@@ -38,15 +46,13 @@ class PrivateGitState(unittest.TestCase):
                         for workspace in (linked, linked / "src", alias / ".."):
                             with self.subTest(workspace=workspace):
                                 self.assertTrue(machine_turn._stopped(workspace))
-                        with patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(linked)):
-                            self.assertFalse(machine_turn._stopped(linked / "src"))
-                    with patch.dict(os.environ, GIT_DIR=str(linked / ".git")):
+                    with patch.dict(os.environ, inherited):
                         self.assertFalse(machine_turn._stopped(repo.path))
-                        for unreadable in (home.path, nested, nested / "src"):
-                            with self.subTest(unreadable=unreadable):
-                                with self.assertRaises(config.Error):
-                                    gitcall.in_progress(unreadable, how)
-                                self.assertFalse(machine_turn._stopped(unreadable))
+                    for workspace, env in unreadable.items():
+                        with self.subTest(unreadable=workspace), patch.dict(os.environ, env):
+                            with self.assertRaises(config.Error):
+                                gitcall.in_progress(workspace, how)
+                            self.assertFalse(machine_turn._stopped(workspace))
                 finally:
                     repo.git("-C", str(linked), how, "--abort")
                 self.assertFalse(machine_turn._stopped(linked))
