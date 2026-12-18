@@ -419,7 +419,7 @@ def _api(state, opts, endpoint):
     if path == "graphql" and "updateRefs" in asked:
         host = _one(opts, "--hostname")
         if host is not None and not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", p)
-                                        for p in host.split(".")):
+                                        for p in host.removesuffix(".").split(".")):
             raise Refused("error parsing `--hostname`: invalid hostname")
         if state.get("fail_deletes"):
             raise Refused("gh: Server Error (HTTP 500)")
