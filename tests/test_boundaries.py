@@ -167,12 +167,13 @@ RULES = [
     # life, to answer one question a query in record.py answers from the fields it needs, kept
     # compact while their files do not change (`record.branches`, a new worktree's names).  The
     # fewer callers scan, the less each process holds and the fewer places a change in how
-    # records are kept must reach.  From 58 when written to 53 after landing line ranking.
+    # records are kept must reach.  From 58 when written to 53 after landing line ranking;
+    # 47 once admission counted only runs not ended (`record.unended`).
     {"name": "full run scans",
      "flags": (),
      "pattern": r"\b(record|run_record)\.(runs|runs_now|run_dirs)\(",
      "home": ("agentkit/record.py",),
-     "max": 53},
+     "max": 47},
     # A run's writer owns the temporary files and recovery lock it leaves on disk.
     {"name": "run record write",
      "flags": (),
