@@ -2188,7 +2188,7 @@ def _shown_run(only, ran, failed):
     beside it, or one holding a test of `only`, shows nothing: a sibling runs, and a file loads,
     where a test is gone."""
     return [test for test in failed if any(_in_tests(name, [test]) or _in_tests(
-        name, only) and _in_tests(test, [name]) for name in ran)]
+        test, [name]) and _in_tests(name, only) for name in ran)]
 
 
 def _after_passed_alone(passed, failed):
@@ -2359,8 +2359,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             output.write(f"[named as not there (AK_NOT_THERE) though run (AK_RAN): "
                          f"{' '.join(clash)}]\n".encode())
             code = code or 1
-        live = replayed is not None and [test for test in failed if not _in_tests(test, [
-            name for name in gone if name not in ran])] + _shown_run(only, replayed + ran, failed)
+        lost = gone and [test for test in gone if test not in ran]
+        live = replayed is not None and [test for test in failed if not _in_tests(
+            test, lost)] + _shown_run(only, replayed + ran, failed)
         if live and not code:
             output.write(f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(live))}]\n"
                          .encode())
@@ -2379,7 +2380,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if seen is not None and ran is not None:
             seen[:] = ran
         if missing is not None and gone is not None:
-            missing[:] = [test for test in gone if test not in ran]
+            missing[:] = lost
         if failures is not None:
             failures[:] = failed
         if named is not None and code > 0:
