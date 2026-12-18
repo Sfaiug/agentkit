@@ -710,19 +710,25 @@ def _cpu_usec(path, stalled="full"):
 
 def _usec_read(path, stalled="full"):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
-    else None: its one row holding the count once, in decimal, below 2**64.  Anything else, a
-    second row, a near name or a sign, still reads as it always has, but holds no exact count."""
+    else None: every row in the kernel's own form and ending in a newline, the counter's row
+    once, its count below 2**64.  Anything else still reads as it always has, but holds no
+    exact count."""
     pressure = path.name == "cpu.pressure"
-    name, exact = ((f"{stalled} ", rf"{stalled}(?: (?!total=)\S+)* total=([0-9]{{1,20}})")
-                   if pressure else ("usage_usec", "usage_usec ([0-9]{1,20})"))
+    avg = r"[0-9]+\.[0-9]{2}"
+    name, key, form = ((f"{stalled} ", "(?:some|full) ",
+                        rf"avg10={avg} avg60={avg} avg300={avg} total=([0-9]{{1,20}})")
+                       if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
-        rows = [line for line in (path if pressure else path / "cpu.stat").read_text().splitlines()
-                if line.startswith(name)]
+        # Untranslated, so a carriage return cannot pass for the end of a row.
+        with (path if pressure else path / "cpu.stat").open(newline="") as file:
+            text = file.read()
+        rows = [line for line in text.splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
         return None, None
-    count = int(match[1]) if len(rows) == 1 and (match := re.fullmatch(exact, rows[0])) else None
-    return value, count if count is not None and count < 2 ** 64 else None
+    exact = (len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
+             and re.fullmatch(name + form, rows[0]))
+    return value, int(exact[1]) if exact and int(exact[1]) < 2 ** 64 else None
 
 
 class _Rates(dict):

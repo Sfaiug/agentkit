@@ -18,13 +18,19 @@ TOP = 2 ** 64 - 1
 STAT = "user_usec 7\nusage_usec {}\nnr_periods 0\n"      # unrelated rows beside it are ignored
 FULL = ("some avg10=1.00 avg60=2.00 avg300=3.00 total={0}\n"
         "full avg10=0.00 avg60=0.00 avg300=0.00 total={0}\n")
-# Bodies whose count reads 2000000 as it always has, yet not as one exact kernel count.
+ROW = "full avg10=0.00 avg60=0.00 avg300=0.00 "
+# Bodies whose count reads 2000000 as it always has, yet holds no exact kernel count.
 AMBIGUOUS = [("cpu.stat", body) for body in (
-    "usage_usec 2000000\nusage_usec 2000000\n", "usage_usec 2000000 1\n", "usage_usecs 2000000\n",
-    "usage_usec 2e6\n", "usage_usec 2_000_000\n", "usage_usec +2000000\n", "usage_usec ２000000\n",
+    STAT.format(2000000) * 2, STAT.format(2000000) + " usage_usec 9\n", "usage_usecs 2000000\n",
+    "usage_usec 2000000 1\n", "usage_usec 2000000\r\n", "usage_usec 2000000\fx\n",
+    "nr_periods\nusage_usec 2000000\n", "usage_usec 2e6\n", "usage_usec 2_000_000\n",
+    "usage_usec +2000000\n", "usage_usec \uff12000000\n",
 )] + [("cpu.pressure", body) for body in (
-    FULL.format(2000000) + "full total=2000000\n", "full avg10=0.00 total=1 total=2000000\n",
-    "full avg10=0.00 subtotal=2000000\n", "full avg10=0.00 total=2000000.0\n",
+    FULL.format(2000000) + "full\n", FULL.format(2000000) + "full: total=9\n",
+    FULL.format(2000000) + ROW.replace(" ", "\t", 1) + "total=9\n",
+    ROW + "total=1 total=2000000\n", ROW + "total =9 total=2000000\n",
+    ROW + "subtotal=9 total=2000000\n", "full avg10=0.00 avg60=0.00 avg300 total=2000000\n",
+    ROW + "total=2000000.0\n", ROW + "total=2000000\r\n",
 )]
 # Each counter's file, its body before and after the window (None: unread), the rate in cores
 # over the two seconds measured (None: left out), and whether it is steady.
@@ -55,12 +61,13 @@ class CounterWindow(unittest.TestCase):
         self.cg = Path(self.enterContext(tempfile.TemporaryDirectory(
             prefix=".ak-test-counter-window-", dir=REPO)))
         self.reads = Counter()
-        read_text = Path.read_text
+        opened = Path.open
 
-        def counted(path, *args, **kw):
-            self.reads[path] += 1
-            return read_text(path, *args, **kw)
-        self.enterContext(patch.object(Path, "read_text", counted))
+        def counted(path, mode="r", *args, **kw):
+            if mode == "r":
+                self.reads[path] += 1
+            return opened(path, mode, *args, **kw)
+        self.enterContext(patch.object(Path, "open", counted))
 
     def tree(self, cases, end):
         """Each case's group and the counter file it reads, written as it stands at that end."""
