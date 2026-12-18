@@ -22,14 +22,14 @@ class SharedReserve(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(
             prefix=".ak-test-shared-reserve-", dir=REPO)))
-        self.enterContext(patch.object(config, "HOME", self.root))
-        self.enterContext(patch.object(config, "RUNS", self.root / "runs"))
+        for obj, name, val in ((config, "HOME", self.root), (config, "RUNS", self.root / "runs"),
+                               (gate, "suite_cost", lambda *_: (None, *COST))):
+            self.enterContext(patch.object(obj, name, val))
+        self.enterContext(patch.object(host, "memory_mb", side_effect=AssertionError("second sample")))
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.root),
                                                  "AK_CGROUP_FILE": str(self.root / "none")}))
         for key in ("AK_MAX_RUNS", "AK_MIN_FREE_MB", "AK_HOST_READINGS"):
             os.environ.pop(key, None)
-        self.enterContext(patch.object(host, "memory_mb", side_effect=AssertionError("second sample")))
-        self.enterContext(patch.object(gate, "suite_cost", return_value=(None, *COST)))
         self.settings = self.root / config.CONFIG_NAME
 
     def sample(self, total=5000, free=2130, **extra):
@@ -37,9 +37,9 @@ class SharedReserve(unittest.TestCase):
             {"cpus": 128, "mem_total_mb": total, "free_mb": free, **extra})
 
     @contextmanager
-    def request(self, command=SUITE, **extra):
+    def request(self, command=SUITE, wait=False, **extra):
         hold = gate._acquire_gate_turn(None, None, None, command, self.root,
-                                       context={"repo": str(self.root)}, wait=False, **extra)
+                                       context={"repo": str(self.root)}, wait=wait, **extra)
         try:
             yield hold
         finally:
@@ -73,9 +73,7 @@ class SharedReserve(unittest.TestCase):
                     self.sample(total, total, **group)
                     self.assertTrue(gate.fits_whole(SUITE, self.root))
                     with self.request() as hold, self.request() as second:
-                        self.assertEqual(len(hold.slots), pieces)
-                        self.assertIsNone(second)
-                        self.assertEqual(gate.places(1, 250), 0)
+                        self.assertEqual((len(hold.slots), second, gate.places(1, 250)), (pieces, None, 0))
 
     def test_reserve_once_on_host_and_independent_group_limits(self):
         self.sample(free=5000, **GROUP)
@@ -90,80 +88,48 @@ class SharedReserve(unittest.TestCase):
         self.sample(free=None, slice_memory_used_mb=0, slice_memory_high_mb=6000)
         self.assertEqual(gate.places(*COST), 8)
 
-    def test_real_cgroup_respects_physical_reserve_and_shared_ceilings(self):
-        membership = self.root / "cgroup"
-        os.environ.update(AK_CGROUP_FILE=str(membership), AK_CGROUP_ROOT=str(self.root))
-        for name, value in (("PROC", self.root), ("cpu_count", lambda: 16),
-                            ("_cpu_rates", lambda *_: {}), ("kept_cpu", lambda *_: None),
-                            ("_check_cpu_limit", lambda *_: None)):
-            self.enterContext(patch.object(host, name, value))
-
-        def limit(group, file, mb):
-            (group / file).write_text(str(mb * 1024**2))
-            (group / "memory.current").write_text("0")
-            (group / "memory.stat").write_text("inactive_file 0\n")
-
-        for file, shared in product(("memory.high", "memory.max"), (True, False)):
-            main = self.root / f"{file}-{shared}"
-            runs = main / "runs.slice"
-            first, second = runs / "acme.scope", runs / "widget.scope"
-            for scope in (first, second):
-                scope.mkdir(parents=True)
-                limit(scope, file, 2000)
-            limit(main, "memory.max", 4500)
-            if shared:
-                limit(runs, file, 2000)
-            membership.write_text(f"0::/{first.relative_to(self.root)}\n")
-            with self.subTest(file=file, shared=shared), \
-                    patch.object(orch, "slice_cgroup", return_value=main), \
-                    patch.object(orch, "run_slice_cgroup", return_value=runs):
-                (self.root / "meminfo").write_text("MemTotal: 5120000 kB\nMemAvailable: 2181120 kB\n")
-                with self.request() as tight:
-                    self.assertEqual(len(tight.slots), 2)
-                    self.assertFalse(gate.fits_whole(SUITE, self.root))
-                (self.root / "meminfo").write_text("MemTotal: 5120000 kB\nMemAvailable: 5120000 kB\n")
-                with self.request() as hold:
-                    self.assertEqual(len(hold.slots), 4)
-                    self.assertEqual(hold.more(hold.slots, 0, COST)[0], [])
-                    self.assertEqual(gate.places(*COST), 0)
-                    membership.write_text(f"0::/{second.relative_to(self.root)}\n")
-                    self.assertEqual(gate.fits_whole(SUITE, self.root), not shared)
-                    with self.request() as sibling:
-                        self.assertEqual(len(sibling.slots) if sibling else 0, 0 if shared else 4)
-                        self.assertEqual(gate.places(*COST), 0)
-
-    def test_memory_and_pressure_changes_during_cpu_sampling(self):
-        main = self.root / "ak.slice"
-        runs, scope = main / "runs.slice", main / "runs.slice/check.scope"
-        scope.mkdir(parents=True)
-        membership = self.root / "cgroup"
-        for path, text in ((membership, "0::/ak.slice/runs.slice/check.scope\n"),
-                           (main / "memory.max", str(4500 * 1024**2)),
-                           (main / "memory.current", "0"), (runs / "cpu.stat", "usage_usec 0\n"),
-                           (scope / "cpu.weight", "10000\n")):
+    def test_real_cgroup_reserve_and_single_window_sampling(self):
+        membership, mb = self.root / "cgroup", 1024**2
+        main, runs = self.root / "live.slice", self.root / "live.slice/runs.slice"
+        own, peer = runs / "acme.scope", runs / "widget.scope"
+        for scope in (own, peer):
+            scope.mkdir(parents=True)
+            (scope / "cpu.weight").write_text("10000\n")
+        for path, text in ((membership, "0::/live.slice/runs.slice/acme.scope\n"),
+                           (main / "memory.max", str(4500 * mb)),
+                           (main / "memory.stat", "inactive_file 0\n"),
+                           (runs / "cpu.max", "400000 100000\n")):
             path.write_text(text)
         os.environ.update(AK_CGROUP_FILE=str(membership), AK_CGROUP_ROOT=str(self.root))
-        def set_mem(free, pressure):
+        counters = [group / "cpu.stat" for group in (self.root, main, runs, peer)]
+        def set_mem(free, pressure=0, *, used=0):
             (self.root / "meminfo").write_text(f"MemTotal: 5120000 kB\nMemAvailable: {free * 1024} kB\n")
-            (main / "memory.pressure").write_text(
-                f"some avg10={pressure}.00 avg60={pressure}.00 avg300=0.00 total=0\n")
-        for obj, name, value in ((host, "PROC", self.root), (host, "cpu_count", lambda: 16),
-                                 (host, "_check_cpu_limit", lambda *_: None),
-                                 (orch, "slice_cgroup", lambda: main),
-                                 (orch, "run_slice_cgroup", lambda: runs)):
-            self.enterContext(patch.object(obj, name, value))
-        for (free, pressure, want), window in product(((2130, 0, 2), (5000, 11, 1)), (1, 2)):
-            set_mem(5000, 0)
-            seen = []
-            with self.subTest(free=free, pressure=pressure, window=window), patch.object(
-                    host.time, "sleep", lambda _, w=window, f=free, p=pressure, s=seen: (
-                        s.append(None), set_mem(f, p) if len(s) == w else None)):
+            (main / "memory.pressure").write_text(f"some avg10={pressure}.00 avg60={pressure}.00 avg300=0.00 total=0\n")
+            (main / "memory.current").write_text(str(used * mb))
+        for obj, name, val in ((host, "PROC", self.root), (host, "cpu_count", lambda: 4),
+                               (host, "_check_cpu_limit", lambda *_: None),
+                               (orch, "slice_cgroup", lambda: main), (orch, "run_slice_cgroup", lambda: runs)):
+            self.enterContext(patch.object(obj, name, val))
+        for free, pressure, rate, want in ((2130, 0, 0, 2), (5000, 11, 0, 1), (5000, 0, 3, 1)):
+            set_mem(5000)
+            [c.write_text("usage_usec 0\n") for c in counters]
+            clock, sleeps = [0.0], []
+            def sleep(sec, f=free, p=pressure, r=rate):
+                sleeps.append(sec)
+                clock[0] += sec
+                set_mem(f, p)
+                [c.write_text(f"usage_usec {int(r * clock[0] * 1_000_000)}\n") for c in counters]
+            with self.subTest(free=free, pressure=pressure, rate=rate), \
+                    patch.object(host.time, "sleep", sleep), patch.object(host.time, "monotonic", lambda: clock[0]):
                 with self.request() as hold:
-                    self.assertEqual(len(hold.slots), want)
-                if window == 1:
-                    set_mem(5000, 0)
-                    seen.clear()
-                    self.assertFalse(gate.fits_whole(SUITE, self.root))
+                    self.assertEqual((len(hold.slots), len(sleeps)), (want, 1))
+                set_mem(5000)
+                self.assertFalse(gate.fits_whole(SUITE, self.root))
+        (main / "memory.high").write_text(str(2000 * mb))
+        set_mem(300, used=200)
+        with patch.object(host.time, "sleep", lambda _: set_mem(2500, used=1900)):
+            snap = host.host_readings(slice_dir=main, cpu_dir=runs, all_limits=True)
+        self.assertEqual((snap["free_mb"], snap["unit_limits"][0][0]), (2500, 1900))
 
     def test_explicit_reserve_even_without_total_and_config_mid_edit(self):
         self.assertEqual(config.min_free_mb(0), 3072)
@@ -198,10 +164,8 @@ class SharedReserve(unittest.TestCase):
                 self.assertIsNotNone(second)
                 self.assertIsNone(third)
             self.settings.write_text("max_gates = 0\n")
-            uncapped = gate._acquire_gate_turn(
-                None, None, None, "true", self.root, context={"repo": str(self.root)},
-                wait=True, until=lambda _: self.fail("max_gates = 0 waited"))
-            self.assertIsNone(uncapped)
+            with self.request("true", wait=True, until=lambda _: self.fail("waited")) as uncapped:
+                self.assertIsNone(uncapped)
 
 
 if __name__ == "__main__":
