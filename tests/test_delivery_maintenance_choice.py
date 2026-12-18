@@ -65,7 +65,8 @@ class MaintenanceChoice(unittest.TestCase):
         self.db.commit()
         old = care_claim.ticket(self.db, "main")
         self.assertEqual(old, (2, "main", "leader", T2, head(T2), '["base", "leader", "work"]', 2,
-                               "check", 1.0, 2.0, "pass", 0, 3, slow({UNICODE: (A, 600.0)}, total=100000.0)))
+                               "check", 1.0, 2.0, "pass", 0, 3,
+                               slow({UNICODE: (A, 600.0)}, total=100000.0)))
         self.assertEqual(self.claims(key()), (None, None))
         self.db.execute("INSERT INTO landing_decisions (line, decision) VALUES ('main', 'hold')")
         self.assertFalse(self.claim("theirs", ticket=old))
@@ -79,10 +80,9 @@ class MaintenanceChoice(unittest.TestCase):
             self.db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=2")
             self.db.commit()
             self.assertFalse(self.claim("unmeasured"))
-            self.db.execute("UPDATE landing_decisions SET decision='check', outcome='pass', maintenance=? "
-                            "WHERE rowid=2", old[-1:])
+            self.db.execute("UPDATE landing_decisions SET decision='check', outcome='pass', "
+                            "maintenance=? WHERE rowid=2", old[-1:])
         self.db.commit()
-        self.assertNotIn("care_key", {c[1] for c in self.db.execute("PRAGMA table_info(landing_decisions)")})
         self.assertTrue(self.claim("staged", ticket=old))
         self.assertEqual(self.claims(key()), ((key(), "staged"), "staged"))
         self.assertFalse(care_claim.reserve(self.db, "main", old, "fedcba987654", "k2", "other"))
@@ -98,52 +98,77 @@ class MaintenanceChoice(unittest.TestCase):
         self.assertFalse(self.claim("child", prior, request="k3"))
         self.assertTrue(self.claim("side", prior, request="k2"))
         self.assertEqual(self.claims(key(), "k2"), (("k2", "side"), "child", "side"))
+        self.assertEqual(self.db.execute("SELECT care_key, care_child FROM landing_decisions "
+                                         "WHERE coalesce(care_key, care_child) NOTNULL").fetchall(),
+                         [(key(), "child"), ("k2", "side")])
 
-    def test_an_interrupted_request_or_first_migration_changes_nothing(self):
+    def test_an_interrupted_request_is_whole_or_absent_and_the_next_finishes_it(self):
         self.passes(T1, T2)
         ticket = care_claim.ticket(self.db, "main")
-        state = lambda: [self.db.execute(f"SELECT * FROM {t}").fetchall()
-                         for t in ("landing_decisions", "sqlite_master")]
-        for child, prior in (("staged", None), ("child", (key(), "staged", "unused"))):
+        pristine = self.enterContext(closing(sqlite3.connect(":memory:")))
+        for child, prior, before in (("staged", None, None),
+                                     ("child", (key(), "staged", "unused"), (key(), "staged"))):
+            self.db.backup(pristine)
             for stop in count(1):
-                before, ticks = state(), count(1)
-                # Only steps in the request's own transaction stop it, the commit's included.
-                self.db.set_progress_handler(lambda: self.db.in_transaction and next(ticks) == stop, 1)
-                claimed = self.claim(child, prior, ticket=ticket)
-                self.db.set_progress_handler(None, 0)
-                if claimed:
+                for persistent in (False, True):
+                    pristine.backup(self.db)
+                    ticks = count(1)
+                    self.db.set_progress_handler(
+                        lambda: (n := next(ticks)) == stop or persistent and n > stop, 1)
+                    claimed = self.claim(child, prior, ticket=ticket)
+                    self.db.set_progress_handler(None, 0)
+                    self.assertFalse(self.db.in_transaction)
+                    if not claimed:
+                        # A first request may stop between a column and its index: no read can tell.
+                        self.assertEqual(before and self.claims(), before and (before,))
+                        self.assertTrue(self.claim(child, prior, ticket=ticket))
+                    self.assertEqual(self.claims(), ((key(), child),))
+                if next(ticks) <= stop:
                     break
-                self.assertEqual((state(), self.db.in_transaction), (before, False))
-            self.assertGreater(stop, 50)
-            self.assertEqual(care_claim.held(self.db, REPO), (key(), child))
 
     def test_unrelated_landings_cost_a_request_no_scan(self):
         self.passes(T1, T2)
         self.assertTrue(self.claim("a"))
         self.db.execute("ANALYZE")
         self.db.executemany("INSERT INTO landing_decisions (line, decision) VALUES (?, ?)",
-                            [("other", "check"), ("main", "probe"), ("main", "narrow"), ("other", "hold")] * 10000)
+                            [("other", "check"), ("main", "probe"), ("main", "narrow"),
+                             ("other", "hold")] * 10000)
         self.db.commit()
-        # A scan takes a step per landing; a whole request took about 320 (SQLite 3.46).
+        # A scan takes a step per landing; a whole request took about 700 (SQLite 3.46).
         self.db.set_progress_handler(lambda: 1, 1000)
         self.assertTrue(self.claim("b", (key(), "a", "unused")))
 
-    def test_a_missing_index_takes_no_claim_and_reads_cannot_tell(self):
+    def test_no_report_yet_or_an_index_built_otherwise_takes_no_claim(self):
+        self.db.execute("ALTER TABLE landing_decisions DROP COLUMN maintenance")
+        self.db.execute(landing_history._REPLAY_INDEX)
+        self.db.execute("INSERT INTO landing_decisions (line, decision, started_at) "
+                        "VALUES ('main', 'hold', 1)")
+        self.db.commit()
+        self.assertEqual(care_claim.ticket(self.db, "main"),
+                         (1, "main", *[None] * 5, "hold", 1.0, *[None] * 5))
+        self.assertFalse(self.claim("a"))
+        self.db.execute(COLUMN)
         self.passes(T1, T2)
-        self.assertTrue(self.claim("a"))
         ticket = care_claim.ticket(self.db, "main")
         self.db.execute("DROP INDEX ak_landing_batch_replay")
-        self.assertRaises(sqlite3.OperationalError, care_claim.ticket, self.db, "main")
-        self.assertFalse(self.claim("b", (key(), "a", "unused"), ticket=ticket))
-        self.db.execute(landing_history._REPLAY_INDEX)
-        for index in ("ak_care_child", "ak_care_key", "ak_care_repository"):
-            self.db.execute(f"DROP INDEX {index}")
-            self.assertFalse(self.claim("b", (key(), "a", "unused")))
-        self.assertRaises(sqlite3.OperationalError, care_claim.held, self.db, REPO)
+        for replay in ("CREATE INDEX ak_landing_batch_replay ON landing_decisions(line)",
+                       landing_history._REPLAY_INDEX):
+            self.assertRaises(sqlite3.OperationalError, care_claim.ticket, self.db, "main")
+            self.assertFalse(self.claim("a", ticket=ticket))
+            self.db.execute("DROP INDEX IF EXISTS ak_landing_batch_replay")
+            self.db.execute(replay)
+        self.db.execute("DROP INDEX ak_care_key")
+        self.db.execute("CREATE UNIQUE INDEX ak_care_key ON landing_decisions(line, care_key) "
+                        "WHERE care_key IS NOT NULL")
+        self.assertFalse(self.claim("a"))
         self.assertRaises(sqlite3.OperationalError, care_claim.asked, self.db, key())
+        self.db.execute("DROP INDEX ak_care_key")
+        self.assertTrue(self.claim("a"))
+        self.assertEqual(self.claims(key()), ((key(), "a"), "a"))
 
     def test_competing_requests_take_one_claim_and_none_waits_for_a_writer(self):
         self.passes(T1, T2)
+        self.assertTrue(self.claim("staged"))
         path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "history.db")
         self.db.execute("VACUUM INTO ?", (path,))
         # As every ak writer opens history.db; this one keeps its WAL open throughout.
@@ -151,9 +176,10 @@ class MaintenanceChoice(unittest.TestCase):
         ticket, children = care_claim.ticket(self.db, "main"), [f"child-{i}" for i in range(12)]
         start = threading.Barrier(len(children))
 
-        def request(child, prior=None):
+        def request(child, prior=(key(), "staged", "unused")):
             with closing(sqlite3.connect(path, timeout=600)) as db:
-                return care_claim.reserve(db, "main", ticket, REPO, key(), child, prior), db.in_transaction
+                claimed = care_claim.reserve(db, "main", ticket, REPO, key(), child, prior)
+                return claimed, db.in_transaction
 
         with ThreadPoolExecutor(len(children)) as pool:
             outcomes = list(pool.map(lambda child: (start.wait(), request(child))[1], children))
