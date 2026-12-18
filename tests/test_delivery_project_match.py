@@ -11,8 +11,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.live_runs import LiveRuns
-from agentkit import box, config, gate, gitcall, handback, job as jobs, plan, record, run
+from agentkit import box, config, gate, gitcall, handback, job as jobs, orch, plan, record, run
 
+SPAWN_BG = run.spawn_bg
 SEAT, CHECK, OTHER, SUITE = "fix-api", "test -f api.txt", "test -f web.txt", "test -f suite.txt"
 
 
@@ -278,6 +279,66 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                     with self.assertRaises(exc):
                         call()
                 self.assertEqual((record.run_dirs(), jobs.job_dirs()), ([], []))
+
+    def test_detached_resume_handoff(self):
+        replaced = type("Replaced", (BaseException,), {})
+        children, env = [], {}
+
+        def start(argv, _unit, child_env, *_args, **_kw):
+            children.append((argv[argv.index("run") + 1:], child_env))
+            return os.getpid()
+
+        def child(admit):
+            """The last child started, at its slot: (what it raised, its waits, its setups)."""
+            argv, child_env = children[-1]
+            with patch.dict(os.environ, env or child_env, clear=True), \
+                    patch.object(gate, "wait_for_slot", side_effect=admit) as waited, \
+                    patch.object(run.gc, "before_run", side_effect=config.Error("setup")) as setup:
+                with self.assertRaises((config.Error, OSError, replaced)) as ended:
+                    run.main(argv)
+            return ended.exception, waited.call_count, setup.call_count
+
+        for name in ("announce", "stop_run_tree"):
+            self.stack.enter_context(patch.object(run, name))
+        self.stack.enter_context(patch.object(orch, "start_in_slice", side_effect=start))
+        self.stack.enter_context(patch.object(run, "spawn_bg", SPAWN_BG))
+        wait = gate.wait_for_slot
+        for case in ("restored", "replaced", "broken", "recovered"):
+            with self.subTest(case=case):
+                self.clear()
+                env.clear()
+                with patch.object(run, "spawn_bg", return_value=0):
+                    self.assertEqual(run.main([str(self.a_md), "--bg"]), 0)
+                run_dir, = record.run_dirs()
+                task = run_dir / "task.md"
+                saved = task.read_text()
+                record.save_state(run_dir, run.interrupt(record.read_state(run_dir), "fixture"))
+                self.assertEqual(run.main(["resume", run_dir.name, "--bg"]), 0)
+                task.unlink()
+
+                def admit(*args, **kwargs):
+                    if case == "replaced" and not env:      # a waiter's exec keeps its environment
+                        env.update(os.environ)
+                        raise replaced
+                    task.write_text(saved.replace(CHECK, "") if case == "broken" else saved)
+                    with patch.object(gate, "claim_slot", side_effect=claim):
+                        return wait(*args, **kwargs)
+
+                def claim(state, _limit):
+                    state.update(state="running", slot_waiting=False)
+                    return True
+
+                if case == "replaced":
+                    self.assertIsInstance(child(admit)[0], replaced)
+                if case == "recovered":
+                    # The checked child died in line: the tick starts another, with no check made.
+                    with patch.dict(os.environ, children[-1][1]):
+                        run.spawn_bg(run_dir, ["resume", run_dir.name],
+                                     expected=record.read_state(run_dir))
+                error, waits, setups = child(admit)
+                self.assertEqual((waits, setups), {"broken": (1, 0), "recovered": (0, 0)}.get(case, (1, 1)))
+                self.assertEqual(isinstance(error, FileNotFoundError), case == "recovered")
+                self.assertEqual(record.read_state(run_dir)["state"], "error")
 
     def test_saved_plan_links_stay_taken(self):
         gone = self.root / "deleted-checkout"
