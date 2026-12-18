@@ -507,7 +507,7 @@ def _slice_cpu_stat(slice_dir):
         return None
     try:
         text = (slice_dir / "cpu.stat").read_text()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     counters = {}
     for line in text.splitlines():
@@ -837,14 +837,8 @@ def _building(runs):
     return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
 
 
-def _yielding(cgroup_file=None, cgroup_root=None):
-    """The cgroups that yield the CPU to this process, or None where it takes none from them.
-
-    The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
-    top weight gets nearly all the CPU its lower-weighted siblings would use; siblings at its
-    own weight share alike, and nothing outside its parent yields.  None at any lower own
-    weight, or where the cgroups cannot be read.
-    """
+def _beside(cgroup_file=None, cgroup_root=None):
+    """This process's top-weight cgroup and its siblings' weights, including unread ones."""
     own = process_cgroup(cgroup_file=cgroup_file)
     if not own:
         return None
@@ -856,8 +850,53 @@ def _yielding(cgroup_file=None, cgroup_root=None):
                     if sibling.name != path.name and sibling.is_dir()]
     except OSError:
         return None
-    return [sibling for sibling in siblings
-            if (weight := _cpu_weight(sibling)) is not None and weight < CPU_WEIGHT_MAX]
+    return path, {sibling: _cpu_weight(sibling) for sibling in siblings}
+
+
+def _yielding(beside):
+    """The cgroups that yield the CPU to this process, or None where it takes none from them.
+
+    The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
+    top weight gets nearly all the CPU its lower-weighted siblings would use; siblings at its
+    own weight share alike, and nothing outside its parent yields.  None at any lower own
+    weight, or where the cgroups cannot be read.
+    """
+    if beside is None:
+        return None
+    return [scope for scope, weight in beside[1].items()
+            if weight is not None and weight < CPU_WEIGHT_MAX]
+
+
+def _priority_layout(beside, whole, slice_dir, runs):
+    """The same layout at both ends lets one set of siblings stand for the builders and
+    those yielding. A directory recreated under the same name can already count higher."""
+    if beside is None or slice_dir is None:
+        return None
+    caller, weights = beside
+    if any(weight not in range(CPU_WEIGHT_MAX + 1) for weight in weights.values()):
+        return None
+    try:
+        root = whole.resolve(strict=True)
+
+        def group(path):
+            # Only the configured root may be an alias. Follow links before interpreting '..'.
+            real = path.resolve(strict=True)
+            if path.absolute() not in (real, whole.absolute() / real.relative_to(root)):
+                raise ValueError
+            return real
+
+        parent, home = group(slice_dir), group(runs)
+        if parent not in home.parents or group(caller).parent != home:
+            return None
+        identities = {}
+        for path in (root, parent, home, caller, *weights):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                return None
+            identities[path] = info.st_dev, info.st_ino
+        return beside, identities
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def _kept_from_rates(rates, slice_dir, lower):
@@ -877,7 +916,7 @@ def kept_cpu(slice_dir, delay=0.1):
     """
     if os.environ.get("AK_HOST_READINGS") and not os.environ.get("AK_CGROUP_ROOT"):
         return None
-    lower = _yielding() if slice_dir is not None else None
+    lower = _yielding(_beside()) if slice_dir is not None else None
     if lower is None:
         return None
     target = Path(slice_dir)
@@ -903,7 +942,7 @@ def cpu_room():
             name = "procs_running"
         wanted = _reading(readings, name)
         return None if wanted is None else (_reading(readings, "cpus", "nproc") or 1) - wanted
-    yielding = _yielding()
+    yielding = _yielding(_beside())
     if yielding is None:
         if not _counts_every_thread():
             return None
@@ -1176,6 +1215,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     would charge a check what runs outside them and read the same use twice;
     `priority` counts lower-weighted siblings' CPU use as this process's own (`_yielding`) in
     the same sample window, so neither CPU nor memory headroom goes stale across a second sleep.
+    With steady counts and an unchanged runs layout, `kept_cpu` excludes the yielding builders
+    and `seats_cpu_used` excludes all runs from the containing slice's use.
     """
     if source is not None:
         readings = source() if callable(source) else source
@@ -1210,14 +1251,19 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         if own is not None:
             pressure_paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
     cpu_used = outside = cpu_pressure = None
-    building = (None, None)
+    building = shared = (None, None)
     if cpu_dir is not None:
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
-        scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
+        beside = _beside(cgroup_file, cgroup_root) if priority else None
+        lower = _yielding(beside)
+        layout = _priority_layout(beside, whole, slice_dir, cpu_dir)
+        if layout is not None:
+            scopes = lower
+        else:
+            scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
         stalls = [scope / "cpu.pressure" for scope in scopes]
-        lower = _yielding(cgroup_file, cgroup_root) if priority else None
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
             *(lower or ()), *scopes, *stalls))]
@@ -1234,6 +1280,10 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                         sum(rates[stall] for stall in stalls))
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
+        if (layout is not None and set(targets) <= getattr(rates, "steady", set())
+                and layout == _priority_layout(_beside(cgroup_file, cgroup_root),
+                                               whole, slice_dir, cpu_dir)):
+            shared = cpu_used, max(0.0, rates[slice_dir] - rates[cpu_dir])
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
                 and not cpu_dir.exists()):
@@ -1283,6 +1333,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     readings["slice_cpu_quota"] = cpu_quota
     readings["slice_cpu_used"] = cpu_used
     readings["outside_cpu_used"] = outside
+    if priority:
+        readings["kept_cpu"], readings["seats_cpu_used"] = shared
     # What the runs building ran on a CPU, and stood still waiting for one, in cores.
     readings["building_cpu_used"], readings["building_cpu_waited"] = building
     if mem is not None:
