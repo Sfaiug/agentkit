@@ -76,6 +76,9 @@ EVERYTHING_SPENT = {**{name: {"meters": [{"name": "weekly_all", "used": 100,
                                           "resets_at": time.time() + 86400}]}
                        for name in ("anthropic", "meta", "xai", "google", "mimo")},
                     "openai": {"meters": [{"name": "weekly_all", "used": 100}]}}
+# under the new row on SPENT: who builds and reviews, as its roles alone (`under`), then that
+# its orchestrator is used up
+CREW, WARNING = "build and review:", "Opus 5.5 is used up; this session starts on it anyway"
 
 
 class Screen:
@@ -198,6 +201,19 @@ class Screen:
     def send(self, keys):
         os.write(self.master, keys)
 
+    def week(self, used, provider="anthropic"):
+        """`provider`'s week reads `used` percent used in the dry run's usage cache, written as a
+        probe landing writes it: whole, under its lock.  None is a reading nobody can judge."""
+        cache = self.home / ".agentkit" / "state" / "usage.json"
+        with open(cache.with_suffix(".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            blob = json.loads(cache.read_text())
+            blob["providers"][provider]["meters"] = [{
+                "name": "weekly_all", "used": used, "resets_at": time.time() + 3 * 86400}]
+            fresh = cache.with_name("usage.new")
+            fresh.write_text(json.dumps(blob))
+            fresh.replace(cache)
+
     def leave(self):
         self.send(b"\x1b")
         self.case.assertEqual(self.proc.wait(15), 0, self.text()[-3000:])
@@ -205,6 +221,14 @@ class Screen:
 
 def highlighted(lines):
     return next(line for line in lines if line.startswith("›"))
+
+
+def under(lines):
+    """What the highlighted row has open under it: each line down to the keys, its crew line as
+    the roles alone (`CREW`): which models hold them is the marks' tests' to say."""
+    at = lines.index(highlighted(lines))
+    return [CREW if line.strip().startswith(CREW) else line.strip()
+            for line in lines[at + 1:-1] if line.strip()]
 
 
 def models(lines):
@@ -295,6 +319,51 @@ class NewSessionScreen(unittest.TestCase):
         # Opus stays marked alongside Astra so the new session and [defaults] keep both.
         screen.start()
         screen.saw("<created new opus opus,astra opus,astra>")
+        screen.leave()
+
+    def test_the_row_warns_while_its_orchestrator_is_used_up_and_enter_still_starts_it(self):
+        screen = Screen(self, providers=SPENT)
+        screen.menu()
+        screen.send(b"n")
+        self.assertEqual(under(screen.born()), [CREW, WARNING])
+        screen.send(TAB)
+        screen.picker()
+        screen.send(DOWN * 2 + SPACE)              # Astra, with usage left, orchestrates
+        screen.picker(lambda lines: full("astra") in highlighted(lines)
+                      and marks(highlighted(lines)).startswith("●"))
+        mark = len(screen.text())
+        screen.send(ESC)
+        self.assertEqual(under(screen.born(after=mark)), [CREW])
+        screen.send(TAB)
+        screen.picker()
+        screen.send(DOWN + SPACE)
+        screen.picker(lambda lines: full("opus") in highlighted(lines)
+                      and marks(highlighted(lines)).startswith("●"))
+        mark = len(screen.text())
+        screen.send(ESC)
+        self.assertEqual(under(screen.born(after=mark)), [CREW, WARNING])
+        screen.start()
+        screen.saw("<created new opus")
+        screen.leave()
+
+    def test_the_open_row_warns_as_its_meter_reads_not_as_it_opened(self):
+        screen = Screen(self, providers=SPENT, dry_run=True)
+        screen.menu()
+        screen.send(b"n")
+        self.assertEqual(under(screen.born()), [CREW, WARNING])
+        # its week opens again, is read badly and fills, then another's is read badly: the row
+        # says of each what its own meter does, on the draw that shows it
+        for used, whose, meter, said in ((10, "anthropic", "90% left", [CREW]),
+                                         (None, "anthropic", "bad reading", [CREW]),
+                                         (100, "anthropic", "empty until", [CREW, WARNING]),
+                                         (None, "meta", "bad reading", [CREW, WARNING])):
+            mark = len(screen.text())
+            screen.week(used, whose)
+            self.assertEqual(under(screen.drawn(meter, after=mark)), said)
+        screen.start()
+        text = screen.saw("would attach new")
+        self.assertIn("would start new: opus, ", text)
+        screen.menu(after=text.index("would attach new"))
         screen.leave()
 
     def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):
