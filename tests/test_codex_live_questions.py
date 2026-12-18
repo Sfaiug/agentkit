@@ -774,6 +774,175 @@ class CodexLiveQuestions(Sandbox):
             self.fact["event"] = "UserPromptSubmit"
             notify.clear(SEAT), self.assertEqual(self.looked("worked-on")[0], "working")
 
+    def test_pending_returns(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        notice_path = config.notify_path(SEAT)
+        real_read = config.parsed.read
+
+        def queue_stop(call, status="pending"):
+            ids = [codex.question_id(call, 0), codex.question_id(call, 1)]
+            watch.seat_write(SEAT, unasked=None, closed_by_owner=None, stopped_at=None)
+            notice_path.unlink(missing_ok=True)
+            self.fact["event"] = "UserPromptSubmit"
+            self.looked("worked-on")
+            watch.keep(SEAT, "Which size?", question_id=ids[0])
+            watch.keep(SEAT, "Which shape?", question_id=ids[1])
+            self.status = status
+            self.looked("queued"), self.looked("queued")
+            ev = self.card_event()
+            self.assertEqual((ev["status"], ev["question_ids"]), (status, ids))
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                notify.ask_kept(SEAT)
+            self.fact["event"] = "Stop"
+            return ids, ev
+
+        def retry(sink=None):
+            self.status, self.now = "delivered", self.now + 100000
+            with patch.dict(os.environ, {notify.SINK_ENV: sink} if sink else {}):
+                notify.retry_pending(log=lambda _: None)
+
+        # Corrupt Stop notice during working poll defers retirement for pending and blocked events,
+        # never sends while unreadable, and lets retry_pending deliver after recovery.
+        for status, sink in (("pending", None), ("blocked", "http://127.0.0.1/fixed")):
+            _ids, ev = queue_stop(f"corrupt_{status}", status)
+            saved = notice_path.read_text()
+            notice_path.write_text("{")
+            logs = []
+            before = len(self.posts)
+            self.assertEqual(self.looked("worked-on", log=logs.append)[0], "working")
+            self.assertEqual(notify._read_event(ev["id"])["status"], status)
+            self.assertTrue(logs)
+            retry(sink)
+            self.assertEqual((notify._read_event(ev["id"])["status"], len(self.posts)), (status, before))
+            notice_path.write_text(saved)
+            self.assertEqual(self.looked("worked-on")[0], "working")
+            retry(sink)
+            self.assertEqual((notify._read_event(ev["id"])["status"], len(self.posts)),
+                             ("delivered", before + 1))
+
+        # I/O failure on notify_path defers (working, idle, and second-read failure recovering by
+        # the authoritative check); a successfully read withdrawal (resolved notice) retires normally.
+        _ids, ev = queue_stop("io_fail")
+        def fail_io(path, parse, **kw):
+            if os.fspath(path) == os.fspath(notice_path):
+                raise OSError("io")
+            return real_read(path, parse, **kw)
+        with patch.object(config.parsed, "read", side_effect=fail_io):
+            self.assertEqual(self.looked("worked-on", log=lambda _: None)[0], "working")
+            self.assertEqual(self.looked("idle", pane=COMPOSER, log=lambda _: None)[0], "idle")
+        self.assertEqual(notify._read_event(ev["id"])["status"], "pending")
+        reads = [0]
+        def fail_second(path, parse, **kw):
+            if os.fspath(path) == os.fspath(notice_path):
+                reads[0] += 1
+                if reads[0] == 2:
+                    raise OSError("transient")
+            return real_read(path, parse, **kw)
+        with patch.object(config.parsed, "read", side_effect=fail_second):
+            self.assertEqual(notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False}), 0)
+        self.assertEqual((reads[0], notify._read_event(ev["id"])["status"], notify._card_read(SEAT)["word"]),
+                         (3, "pending", "needs you"))
+        raw = json.loads(notice_path.read_text())
+        notice_path.write_text(json.dumps({**raw, "answered_at": raw["time"] + 1}) + "\n")
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(notify._read_event(ev["id"])["status"], "disabled")
+
+        # Explicitly closed and done still retire even when the Stop notice is unreadable.
+        _ids, ev_closed = queue_stop("closed")
+        notice_path.write_text("{")
+        orch.mark_owner_closed(SEAT)
+        self.assertEqual(notify.transition(SEAT, now=self.now, seat={"name": SEAT, "resumable": True}), 0)
+        self.assertEqual((notify._card_read(SEAT)["word"], notify._read_event(ev_closed["id"])["status"]),
+                         ("idle", "disabled"))
+        _ids, ev_done = queue_stop("done")
+        notice_path.write_text("{")
+        with patch.object(watch, "session_state",
+                          return_value={"word": "done", "reason": "done", "since": self.now}):
+            self.assertEqual(notify.transition(SEAT, now=self.now, seat={"name": SEAT}), 0)
+        self.assertEqual((notify._card_read(SEAT)["word"], notify._read_event(ev_done["id"])["status"]),
+                         ("done", "disabled"))
+
+        # Explicit `ak notify needs` is unaffected by the poll guard; a damaged Stop notice missing
+        # `text` does not crash `tick_cards` or block later seats.
+        _ids, ev_cmd = queue_stop("explicit_cmd")
+        live = {"name": SEAT, "attached": False}
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", return_value="\n".join(PANES["worked-on"]) + "\n"):
+            self.assertEqual(watch.announce_state(live, cfg=self.cfg, look=True,
+                                                  auth_out={}, gh_out={}, token_out={})["word"], "working")
+        wrote, real_record = [False], notify.record
+        def record_then_fail(*a, **kw):
+            real_record(*a, **kw)
+            wrote[0] = True
+        def fail_after_write(path, parse, **kw):
+            if wrote[0] and os.fspath(path) == os.fspath(notice_path):
+                raise OSError("transient")
+            return real_read(path, parse, **kw)
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": ""}), \
+                patch.object(notify, "record", side_effect=record_then_fail), \
+                patch.object(config.parsed, "read", side_effect=fail_after_write):
+            self.assertEqual(notify.main(["needs", "--session", SEAT, "Which color?"]), 0)
+        self.assertEqual((notify._card_read(SEAT)["word"], notify._read_event(ev_cmd["id"])["status"]),
+                         ("working", "disabled"))
+
+        _ids, ev_summary = queue_stop("missing_summary")
+        saved = notice_path.read_text()
+        raw = json.loads(saved)
+        raw.pop("text")
+        notice_path.write_text(json.dumps(raw))
+        before = len(self.posts)
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(notify._read_event(ev_summary["id"])["status"], "pending")
+        retry()
+        self.assertEqual((notify._read_event(ev_summary["id"])["status"], len(self.posts)),
+                         ("delivered", before + 1))
+
+        _ids, _ev_bad = queue_stop("damaged_json")
+        raw = json.loads(notice_path.read_text())
+        notice_path.write_text(json.dumps({"kind": raw["kind"], "time": raw["time"],
+                                           "question_ids": raw["question_ids"]}))
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", return_value="\n".join(PANES["worked-on"]) + "\n"):
+            self.assertEqual(watch.announce_state(live, cfg=self.cfg, look=True,
+                                                  auth_out={}, gh_out={}, token_out={})["word"], "working")
+        other = "fix-ui"
+        config.save_session(self.cfg, other, "astra", ["astra"], {"cwd": str(self.root)})
+        with patch.object(orch, "listing", return_value=[live, {"name": other, "attached": False}]):
+            notify.tick_cards(log=lambda _: None)
+        self.assertEqual(notify._card_read(other).get("word"), "idle")
+
+        # Valid working frame without a Stop notice retires the pending event; the same question
+        # reappearing delivers once after a fresh minute and does not duplicate.
+        watch.seat_write(SEAT, unasked=None, closed_by_owner=None, stopped_at=None)
+        notice_path.unlink(missing_ok=True)
+        self.fact["event"] = "UserPromptSubmit"
+        self.looked("worked-on")
+        ids = [codex.question_id("fresh", 0), codex.question_id("fresh", 1)]
+        watch.keep(SEAT, "Which size?", question_id=ids[0])
+        watch.keep(SEAT, "Which shape?", question_id=ids[1])
+        self.status = "pending"
+        self.looked("queued"), self.looked("queued")
+        stale = self.card_event()
+        self.assertEqual((stale["status"], stale["question_ids"]), ("pending", ids))
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(notify._read_event(stale["id"])["status"], "disabled")
+        self.status = "delivered"
+        before = len(self.posts)
+        self.assertEqual(self.looked("queued")[0], "needs you")
+        self.assertEqual(len(self.posts), before)
+        self.now -= 1
+        self.assertEqual(self.looked("queued")[0], "needs you")
+        self.assertEqual(len(self.posts), before)
+        self.assertEqual(self.looked("queued")[0], "needs you")
+        self.assertEqual((len(self.posts), self.card_event()["status"], self.card_event()["question_ids"]),
+                         (before + 1, "delivered", ids))
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+        retry()
+        self.assertEqual(len(self.posts), before + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

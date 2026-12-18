@@ -1288,17 +1288,33 @@ def _queue_asked(session, event):
         [q["id"] for q in kept] + notice_question_ids(notice))
 
 
-def _queue_card_open(session, card, *, notice=None):
-    """Whether `card` holds a confirmed queue event with an id still in `unasked` or `notice`."""
+def _queue_event_ids(card, statuses):
     if card.get("word") != "needs you" or not isinstance(card.get("episode"), str) or not card["episode"]:
-        return False
+        return []
     event = _read_event(_card_key(card["episode"]))
     ids = event.get("question_ids") if isinstance(event, dict) else None
-    return bool(isinstance(ids, list) and event.get("kind") == "needs"
-                and event.get("status") in ("pending", "blocked", "delivered")
-                and event.get("question_rule") == QUEUED_RULE
-                and not {q for q in ids if isinstance(q, str) and q}.isdisjoint(
-                    [*_pending_question_ids(session), *notice_question_ids(notice)]))
+    return ([q for q in ids if isinstance(q, str) and q]
+            if isinstance(ids, list) and event.get("kind") == "needs"
+            and event.get("status") in statuses and event.get("question_rule") == QUEUED_RULE else [])
+
+
+def _queue_card_open(session, card, *, notice=None):
+    """Whether `card` holds a confirmed queue event with an id still in `unasked` or `notice`."""
+    ids = _queue_event_ids(card, ("pending", "blocked", "delivered"))
+    return bool(ids) and not set(ids).isdisjoint([*_pending_question_ids(session), *notice_question_ids(notice)])
+
+
+def _queue_notice_open(session, card):
+    """Whether `card` holds a pending/blocked confirmed queue event whose native ids still stand on
+    the Stop notice; raises config.Error on an unreadable notice so transition defers retirement."""
+    ids = _queue_event_ids(card, ("pending", "blocked"))
+    if not ids:
+        return False
+    notice = config._read_json(config.notify_path(session), shared=True)
+    try:
+        return not set(ids).isdisjoint(notice_question_ids(notice))
+    except (KeyError, AttributeError, TypeError):
+        return False
 
 
 def _carry_card(session, card):
@@ -1678,7 +1694,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                 current["since"] = answer.get("since")
             elif answer is not None:
                 began = None
-            answer = current
+            poll, answer = answer is None, current
             since = answer.get("since")
             since = since if isinstance(since, (int, float)) and math.isfinite(since) else at
             word = answer["word"]
@@ -1695,6 +1711,10 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # A needs you whose question still stands keeps its episode through a turn a run's
             # result opens: the same question, asked again at that turn's stop, is no news.
             kept = card.get("word") == "needs you" and word == "working" and asked is not None
+            if (poll and not kept and card.get("word") == "needs you"
+                    and word not in ("needs you", "done")
+                    and not watch.seat_closed_by_owner(name)):
+                kept = _queue_notice_open(name, card)
             if card.get("word") != word and not kept or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
                     and card.get("completed") != completion):
