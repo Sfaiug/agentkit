@@ -749,14 +749,22 @@ def _usec_read(path, stalled="full", identities=None):
         same = identities is None or (identity is not None
                                       and identities.get(file.parent) == identity)
         rows = [line for line in (text or "").splitlines() if line.startswith(name)]
-        value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
+        raw = rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1]
+        value = float(raw)
     except (OSError, ValueError, IndexError):
         return None, None
     if not math.isfinite(value):
         return None, None
+    try:
+        # Keep kernel u64 integers exact so large counters subtract cleanly before float division.
+        whole = int(raw)
+    except ValueError:
+        whole = None
+    if whole is not None and 0 <= whole < 2 ** 64:
+        value = whole
     exact = (same and len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
              and re.fullmatch(name + form, rows[0]))
-    return value, int(exact[1]) if exact and int(exact[1]) < 2 ** 64 else None
+    return value, value if exact and isinstance(value, int) else None
 
 
 class _Rates(dict):
