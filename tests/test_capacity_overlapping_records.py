@@ -13,7 +13,7 @@ from fixtures.sandbox import Sandbox, parses
 from agentkit import config, open_runs, parsed, record
 
 
-class OverlappingRecords(Sandbox):
+class RecordReads(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.object(parsed, "FRESH", 0))
@@ -88,6 +88,8 @@ class OverlappingRecords(Sandbox):
         self.assertEqual(stamp, parsed._stamp(info))
         self.assertEqual(parsed.written(self.path, record._state, state), info.st_mtime_ns)
 
+
+class OverlappingRecords(RecordReads):
     def test_paused_reader_with_old_descriptor_preserves_newer_read(self):
         newer = []
         with self.on_stat() as stats, parses() as names, self.on_open(
