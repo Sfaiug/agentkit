@@ -25,21 +25,6 @@ class _Entry:
     confirmations: int = 0
 
 
-class _Kept(tuple):
-    """A `(stamp, value)` snapshot from `kept`, recording the entry and hit count it observed."""
-
-    def __new__(cls, entry):
-        self = super().__new__(cls, (entry.stamp, entry.value))
-        self._entry, self._confirmations = entry, entry.confirmations
-        return self
-
-
-def _same_snapshot(entry, snapshot):
-    if isinstance(snapshot, _Kept):
-        return entry is snapshot._entry and entry.confirmations == snapshot._confirmations
-    return entry is not None and entry.stamp == snapshot[0] and entry.value is snapshot[1]
-
-
 def _match(found, stamp, before=None, *, promote=True):
     # A forgotten snapshot can still answer the lookup, but only a live hit needs protecting.
     if found is not None and found.stamp == stamp:
@@ -56,29 +41,29 @@ def _snapshot(key):
     return entry, entry.confirmations if entry is not None else 0
 
 
-def read(path, parse, *, from_text=None, exclude=None):
-    """`parse(path)` while the file's stat is unchanged. With `from_text(text)`, stamp the
-    opened file; with `exclude=(other, snapshot)`, skip parsing when `parse` has no entry and
-    `other` still keeps that snapshot at the current stamp."""
+def read(path, parse, *, from_text=None, select=None):
+    """Reuse `parse(path)` while its stat is unchanged. With `from_text`, stamp the opened file.
+    With `select=(compact, want)`, keep just `compact(value)` for a rejected parse. A compact
+    hit can rule out a record without opening it when there is no whole entry."""
     key = os.fspath(path), parse
-    excl_key = (os.fspath(path), exclude[0]) if from_text is not None and exclude is not None else None
-    before_excl = None
+    compact_key = (key[0], select[0]) if select is not None else None
     with _LOCK:
         before, confirmations = _snapshot(key)
         before_hint = before.hint if before is not None else False
-        if excl_key is not None and _same_snapshot((seen := _snapshot(excl_key))[0], exclude[1]):
-            before_excl = seen
+        shown = _snapshot(compact_key) if select is not None else (None, 0)
+    compact = shown[0]
+    ruled_out = compact is not None and (compact.value is None or not select[1](compact.value))
     try:
         info = os.stat(path)
     except OSError:
-        if before is not None or before_excl is not None:
+        if before is not None or ruled_out:
             with _LOCK:
                 if before is not None and (_KEPT.get(key) is before and before.hint == before_hint
                                            if from_text is None
                                            else _snapshot(key) == (before, confirmations)):
                     del _KEPT[key]
-                if before_excl is not None and _snapshot(excl_key) == before_excl:
-                    del _KEPT[excl_key]
+                if ruled_out and _snapshot(compact_key) == shown:
+                    del _KEPT[compact_key]
         raise
     stamp = _stamp(info)
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
@@ -99,15 +84,12 @@ def read(path, parse, *, from_text=None, exclude=None):
             if mature:
                 _KEPT[key] = _Entry(stamp, value)
         return value
-    else:
-        with _LOCK:
-            if match := _match(_KEPT.get(key), stamp, before):
-                return match.value
-            if (excl_key is not None and before is None and key not in _KEPT
-                    and stamp == exclude[1][0]
-                    and (kept := _KEPT.get(excl_key)) is not None
-                    and kept.value is exclude[1][1] and _match(kept, stamp) is not None):
-                return None
+    with _LOCK:
+        hit = _match(_KEPT.get(key), stamp, before)
+        if (ruled_out and before is None and key not in _KEPT
+                and _KEPT.get(compact_key) is compact and _match(compact, stamp)):
+            return None
+    if hit is None:
         # Stamp and age-check the opened descriptor across the read so a same-tick or in-place
         # rewrite cannot pair old or torn bytes with a matching stamp.
         with path.open() as source:
@@ -124,28 +106,63 @@ def read(path, parse, *, from_text=None, exclude=None):
                 except OSError:
                     info = None
         value = from_text(text)
-        if info is None:
-            return value
-        stamp = _stamp(info)
-        if _stamp(after) != stamp:
-            return value
+        stamp = _stamp(info) if info is not None else None
+        if stamp is not None and _stamp(after) != stamp:
+            stamp = None
+        if select is not None and stamp is not None:
+            with _LOCK:
+                hit = _match(_KEPT.get(key), stamp, before)
+    if hit is not None:
+        value = hit.value
+    # Decide before publishing so two exclusions cannot confirm one another's temporary whole.
+    refused = select is not None and value is not None and not select[1](value)
+    if hit is not None or stamp is None:
+        return None if refused else value
+    seen = {key: (before, confirmations)}
+    if select is not None:
+        seen[compact_key] = shown
+    if refused:
+        _publish(path, key, seen, stamp, mature, select[0](value), compact_key)
+        return None
+    answer = _publish(path, key, seen, stamp, mature, value, key)
+    if select is not None and answer is not value and answer is not None and not select[1](answer):
+        return None
+    return answer
+
+
+def _publish(path, key, seen, stamp, mature, value, into):
+    """A selection guards both entries, even when keeping the whole."""
+    before = seen[key][0]
+
+    def store():
+        if into != key:
+            # Only a successful compact publication can retire an untouched, outdated whole.
+            if before is not None and _snapshot(key) == seen[key]:
+                del _KEPT[key]
+            if _match(_KEPT.get(into), stamp):
+                return
+        _KEPT[into] = _Entry(stamp, value)
+
     with _LOCK:
-        found, hits = _snapshot(key)
-        if match := _match(found, stamp, before):
+        # A compact hit still needs the checks below if there is an old whole to retire.
+        if (into == key or before is None) and (match := _match(_KEPT.get(into), stamp, before)):
             return match.value
-        if not hits or (found is before and hits == confirmations):
-            if mature and (found is None or found is before or found.hint):
-                _KEPT[key] = _Entry(stamp, value)
+        if not mature:
             return value
-    if not mature:
-        return value
-    # Another reader confirmed a different stamp while we read; recheck which one the path names.
+        now = {each: _snapshot(each) for each in seen}
+        found, hits = now[key]
+        if into == key and not hits and found is not None and found is not before and not found.hint:
+            return value
+        if now == seen or (len(seen) == 1 and not hits):
+            store()
+            return value
+    # Another reader kept or confirmed a different file. Recheck the path and both entries.
     latest = _restat(path)
     with _LOCK:
-        if match := _match(_KEPT.get(key), stamp):
+        if into == key and (match := _match(_KEPT.get(key), stamp)):
             return match.value
-        if latest == stamp and _snapshot(key) == (found, hits):
-            _KEPT[key] = _Entry(stamp, value)
+        if latest == stamp and {each: _snapshot(each) for each in seen} == now:
+            store()
     return value
 
 
@@ -178,7 +195,7 @@ def kept(path, parse):
     key = os.fspath(path), parse
     with _LOCK:
         found = _KEPT.get(key)
-        return _Kept(found) if found is not None else None
+        return (found.stamp, found.value) if found is not None else None
 
 
 def written(path, parse, value):
@@ -203,18 +220,3 @@ def keep(path, parse, stamp, value):
     key, entry = (os.fspath(path), parse), _Entry(tuple(stamp), value, hint=True)
     with _LOCK:
         _KEPT.setdefault(key, entry)
-
-
-def move(path, source, value, target, compact, *, before=None):
-    """Move a freshly parsed `source` entry holding `value` to `compact` under `target` at the
-    same stamp, leaving hints, confirmed hits and newer `target` entries intact."""
-    source_key, target_key = (os.fspath(path), source), (os.fspath(path), target)
-    with _LOCK:
-        found = _KEPT.get(source_key)
-        if found is None or found.value is not value or found.hint or found.confirmations:
-            return False
-        del _KEPT[source_key]
-        existing = _KEPT.get(target_key)
-        if existing is None or (before is not None and _same_snapshot(existing, before)):
-            _KEPT[target_key] = _Entry(found.stamp, compact)
-        return True

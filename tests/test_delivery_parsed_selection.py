@@ -13,7 +13,7 @@ BULK, PR, EIO = 20_000, "https://example.invalid/pr/7", OSError(errno.EIO, "io")
 _boom = lambda exc=EIO: (_ for _ in ()).throw(exc)
 
 
-class DeliveryParsedSelection(Sandbox):
+class Selection(Sandbox):
     def setUp(self):
         super().setUp()
         for ctx in (patch.dict(parsed._KEPT, clear=True), patch.object(parsed, "FRESH", 0)):
@@ -62,6 +62,8 @@ class DeliveryParsedSelection(Sandbox):
     def fail_second_stat(self, path):
         return self.on_stat(path, lambda n: _boom() if n >= 2 else None)
 
+
+class DeliveryParsedSelection(Selection):
     def test_cold_unrelated_compact_branch_reuse_and_single_match_read(self):
         others = [self.receipt(f"other-{n:02}", repo=f"{self.root}/other-{n}")[1] for n in range(12)]
         self.receipt("ended", state="pass")
@@ -85,6 +87,10 @@ class DeliveryParsedSelection(Sandbox):
         for warm in ("whole", "compact"):
             run_dir, path = self.receipt(f"warm-{warm}", forget=True, state="running", pr=PR, notes="payload")
             self.assertTrue(record.read_state(run_dir, shared=True) if warm == "whole" else f"ak/warm-{warm}" in record.branches(self.repo) and parsed.kept(path, record._state) is None)
+            if warm == "compact":
+                with self.fail_on(os, "stat", path):
+                    self.assertEqual(self.notes(name=run_dir.name), [])
+                self.assertIsNotNone(parsed.kept(path, record._named))
             with self.fail_second_stat(path) as statted:
                 self.assertEqual((*self.traced(lambda: self.notes(name=run_dir.name)), statted.count(run_dir.name)),
                                  ([(run_dir, "payload")], [run_dir.name] * int(warm == "compact"), 1))
@@ -140,7 +146,7 @@ class DeliveryParsedSelection(Sandbox):
             gone.unlink()
             self.assertEqual((self.notes(name=f"gone-{state}"), parsed.kept(gone, key)), ([], None))
 
-    def test_concurrent_races_stale_exclusions_and_move_guards(self):
+    def test_concurrent_races_stale_exclusions_and_descriptor_hits(self):
         run_dir, path = self.receipt("race", state="running", pr=PR, change="a", notes="A")
         real_parse, swapped, branches = record._parsed, [], lambda: record.branches(self.repo)
         with patch.object(record, "_parsed", lambda t: (not swapped and (swapped.append(True), self.receipt("race", state="running", pr=PR, change="b", notes="B"), self.assertEqual(record.read_state(run_dir, shared=True)["notes"], "B")), real_parse(t))[1]):
@@ -172,12 +178,22 @@ class DeliveryParsedSelection(Sandbox):
         real_named, confirmed = record._named, []
         with patch.object(record, "_named", lambda s: (not confirmed and confirmed.append(record.read_state(run_dir, shared=True)), real_named(s))[1]):
             self.assertEqual((self.receipt("race", forget=True, state="pass", notes="hit") and self.notes(), parsed.kept(path, record._state)[1] is confirmed[0]), ([], True))
-        hinted = {"state": "pass"}
-        self.forget(path), parsed.keep(path, record._state, parsed._stamp(path.stat()), hinted)
-        self.assertEqual((parsed.move(path, record._state, hinted, record._named, {"state": "pass"}), parsed.kept(path, record._state)[1] is hinted), (False, True))
         swap, old, live = run_dir / "swap", self.root / "old.json", self.root / "live.json"
         point = lambda target: (swap.symlink_to(target), swap.replace(path))
         old.write_text(json.dumps({"repo": self.repo, "branch": "ak/old", "state": "pass"}))
+        # The stat misses but the descriptor names the kept file again.
+        live.write_text("{}")
+        real_open = Path.open
+        for hint in (False, True):
+            self.forget(path), point(old)
+            whole = {"state": "pass"} if hint else record.read_state(run_dir, shared=True)
+            if hint:
+                parsed.keep(path, record._state, parsed._stamp(path.stat()), whole)
+            point(live)
+            with patch.object(Path, "open", lambda t, *a, **kw: (t == path and point(old), real_open(t, *a, **kw))[1]):
+                self.assertEqual(self.notes(), [])
+            with self.fail_on(Path, "open", path):
+                self.assertIs(record.read_state(run_dir, shared=True), whole)
         for live_state in ("pass", "running"):
             live.write_text(json.dumps({"repo": self.repo, "branch": "ak/live", "state": live_state, "pr": PR}))
             self.forget(path), point(live), self.assertEqual(branches(), {"ak/live"})
