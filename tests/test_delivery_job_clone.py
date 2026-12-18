@@ -20,6 +20,21 @@ class JobClone(JobDestinationFixture):
         self.assertFalse((other / local_clone.MARK).exists())
         self.assertEqual(job.job_dirs(), [])
 
+    def test_inherited_worktree_distinguishes_a_bare_repo_from_scratch(self):
+        bare = self.root / "acme.git"
+        self.git(self.root, "clone", "-q", "--bare", self.repo, bare)
+        plain = self.root / "plain"
+        plain.mkdir()
+        with patch.dict(os.environ, GIT_WORK_TREE=str(self.repo), GIT_CEILING_DIRECTORIES=str(self.root)):
+            with chdir(bare), self.assertRaises(config.Error):
+                self.queue(None)
+            self.assertEqual(job.job_dirs(), [])
+            with chdir(plain):
+                self.queue(None)
+                _, state = self.start()
+            self.assertTrue(state["scratch"])
+        self.assertFalse((self.repo / ".git" / local_clone.MARK).exists())
+
     def test_an_appearing_project_cannot_authorize_an_unrelated_clone(self):
         other = self.other / ".git"
         with chdir(self.repo), patch.dict(os.environ, GIT_DIR=str(other), GIT_WORK_TREE=str(self.other)), \

@@ -265,16 +265,24 @@ def job_repo(meta, path):
     # A project appearing during Git discovery must not validate an inherited checkout.
     if project := run.task_project(None, str(path)):
         return project.resolve()
-    if not gate._has_git_checkout("."):
-        return None
 
     def top(env=None):
-        return gitcall.git(".", "rev-parse", "--show-toplevel", env=env, decode=os.fsdecode)
+        try:
+            return gitcall.git(".", "rev-parse", "--show-toplevel", env=env, decode=os.fsdecode)
+        except gitcall.Stopped:
+            raise
+        except config.Error:
+            # A bare repository can supply a worktree without a .git entry. Ask Git first.
+            if gate._has_git_checkout("."):
+                raise
+            return None
 
     checkout = top(dict.fromkeys(overrides))
     if checkout != top():
         raise config.Error(f"{path}: Git overrides point outside the launch checkout. "
                            "Clear them or set repo: in the task.")
+    if checkout is None:
+        return None
     repo = Path(checkout.removesuffix("\n")).resolve()
     raw = os.fsencode(repo)
     try:
