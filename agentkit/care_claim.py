@@ -14,9 +14,9 @@ from .landing_history import REPLAY, SCHEMA
 _CLAIM = "care_repository", "care_key", "care_child"
 # Every column SCHEMA declares, then the report a passing check adds.
 _TICKET = ("rowid", *re.findall(r"^ +(\w+)", SCHEMA, re.M), "maintenance")
-# What each index must find from its key alone.
-_LOOKUP = {"ak_landing_batch_replay": f"line=:line AND {REPLAY} AND rowid>:rowid",
-           **{f"ak_{column}": f"{column}=:{column}" for column in _CLAIM}}
+# Each index, the one column it must be keyed by, and what it must find from that key alone.
+_LOOKUP = {"ak_landing_batch_replay": ("line", f"line=:line AND {REPLAY} AND rowid>:rowid"),
+           **{f"ak_{column}": (column, f"{column}=:{column}") for column in _CLAIM}}
 _ACTIVE = "FROM landing_decisions INDEXED BY ak_care_repository WHERE care_repository=:repository"
 # Free unless some landing holds it, aside from the active one when an unused prior refunds it.
 _FREE = ("AND NOT EXISTS (SELECT 1 FROM landing_decisions INDEXED BY ak_care_{0} WHERE care_{0}=:{0} "
@@ -35,7 +35,7 @@ _RESERVE = (
     + " AND decision='check' AND outcome='pass' AND maintenance IS NOT NULL "
     "AND (care_key IS NULL OR :unused AND care_repository=:repository)) "
     "AND NOT EXISTS (SELECT 1 FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-    f"WHERE {_LOOKUP['ak_landing_batch_replay']}) " + _FREE.format("key") + _FREE.format("child"))
+    f"WHERE {_LOOKUP['ak_landing_batch_replay'][1]}) " + _FREE.format("key") + _FREE.format("child"))
 
 
 def ticket(db, line):
@@ -68,17 +68,21 @@ def _find(db, column, value, fields):
         return found[0] if found else None
 
 
-def _has(db, name, kind="table_info"):
-    return bool(_rows(db, f"SELECT 1 FROM pragma_{kind}('landing_decisions') WHERE name=?", (name,)))
+def _has(db, column):
+    return bool(_rows(db, "SELECT 1 FROM pragma_table_info('landing_decisions') WHERE name=?",
+                      (column,)))
 
 
 def _seeks(db, *indexes):
-    # A same-named index built another way makes SQLite read and filter rows: a Column step.
+    # A same-named index built another way seeks less of its lookup, or reads and filters rows:
+    # a Column step.
     for index in indexes:
-        plan = _rows(db, f"EXPLAIN SELECT rowid FROM landing_decisions INDEXED BY {index} "
-                     f"WHERE {_LOOKUP[index]}", dict.fromkeys(_TICKET + _CLAIM, ""))
-        if any(step[1] == "Column" for step in plan):
-            raise sqlite3.OperationalError(f"{index} cannot find {_LOOKUP[index]} by its key")
+        column, where = _LOOKUP[index]
+        if (_rows(db, "SELECT count(*), sum(name IS ?) FROM pragma_index_info(?)", (column, index))
+                != [(1, 1)] or any(step[1] == "Column" for step in _rows(
+                    db, f"EXPLAIN SELECT rowid FROM landing_decisions INDEXED BY {index} WHERE {where}",
+                    dict.fromkeys(_TICKET + _CLAIM, "")))):
+            raise sqlite3.OperationalError(f"{index} cannot find {where} by its key")
 
 
 def _rows(db, sql, args):
@@ -102,22 +106,29 @@ def reserve(db, line, row, repository, key, child, prior=None):
     except sqlite3.Error:
         return False
     level, changes = db.isolation_level, db.total_changes
-    # Each statement commits alone: the next request makes any column or index one left unmade.
+    # The request itself is one statement outside any transaction.
     db.isolation_level = None
     try:
         # Never wait: a busy writer may be another checkout taking this very request.
         db.execute("PRAGMA busy_timeout=0")
-        for column in _CLAIM:
-            if not _has(db, f"ak_{column}", "index_list"):
-                if not _has(db, column):
-                    db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT")
+        if not _has(db, _CLAIM[0]):
+            # All columns and indexes or none, so no read finds a column without its index.
+            db.execute("BEGIN IMMEDIATE")
+            for column in _CLAIM:
+                db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT")
                 db.execute(f"CREATE INDEX ak_{column} ON landing_decisions({column}) "
                            f"WHERE {column} IS NOT NULL")
+            db.execute("COMMIT")
         _seeks(db, *_LOOKUP)
         db.execute(_RESERVE, args)
     except sqlite3.Error:
         pass
     finally:
+        # An interruption can stop ROLLBACK too, but then also a write, and SQLite undoes it all.
+        for undo in (db.rollback, lambda: db.execute("UPDATE landing_decisions SET line=line WHERE 0")):
+            if db.in_transaction:
+                with suppress(sqlite3.Error):
+                    undo()
         db.isolation_level = level
         with suppress(sqlite3.Error):
             db.execute(f"PRAGMA busy_timeout={wait}")

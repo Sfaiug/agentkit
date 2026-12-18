@@ -119,8 +119,7 @@ class MaintenanceChoice(unittest.TestCase):
                     self.db.set_progress_handler(None, 0)
                     self.assertFalse(self.db.in_transaction)
                     if not claimed:
-                        # A first request may stop between a column and its index: no read can tell.
-                        self.assertEqual(before and self.claims(), before and (before,))
+                        self.assertEqual(self.claims(), (before,))
                         self.assertTrue(self.claim(child, prior, ticket=ticket))
                     self.assertEqual(self.claims(), ((key(), child),))
                 if next(ticks) <= stop:
@@ -152,19 +151,25 @@ class MaintenanceChoice(unittest.TestCase):
         ticket = care_claim.ticket(self.db, "main")
         self.db.execute("DROP INDEX ak_landing_batch_replay")
         for replay in ("CREATE INDEX ak_landing_batch_replay ON landing_decisions(line)",
-                       landing_history._REPLAY_INDEX):
+                       "CREATE INDEX ak_landing_batch_replay ON landing_decisions(line, started_at) "
+                       f"WHERE {landing_history.REPLAY}", landing_history._REPLAY_INDEX):
             self.assertRaises(sqlite3.OperationalError, care_claim.ticket, self.db, "main")
             self.assertFalse(self.claim("a", ticket=ticket))
             self.db.execute("DROP INDEX IF EXISTS ak_landing_batch_replay")
             self.db.execute(replay)
+        self.assertTrue(self.claim("a"))
         self.db.execute("DROP INDEX ak_care_key")
         self.db.execute("CREATE UNIQUE INDEX ak_care_key ON landing_decisions(line, care_key) "
                         "WHERE care_key IS NOT NULL")
-        self.assertFalse(self.claim("a"))
+        # Statistics of a long history make SQLite skip-scan it line by line rather than refuse it.
+        self.db.executescript("ANALYZE ak_landing_batch_replay; INSERT INTO sqlite_stat1 VALUES "
+                              "('landing_decisions', 'ak_care_key', '100000 50000 1'); "
+                              "ANALYZE sqlite_schema")
+        self.assertFalse(self.claim("b", (key(), "a", "unused")))
         self.assertRaises(sqlite3.OperationalError, care_claim.asked, self.db, key())
         self.db.execute("DROP INDEX ak_care_key")
-        self.assertTrue(self.claim("a"))
-        self.assertEqual(self.claims(key()), ((key(), "a"), "a"))
+        self.assertFalse(self.claim("b", (key(), "a", "unused")))
+        self.assertEqual(care_claim.held(self.db, REPO), (key(), "a"))
 
     def test_competing_requests_take_one_claim_and_none_waits_for_a_writer(self):
         self.passes(T1, T2)
