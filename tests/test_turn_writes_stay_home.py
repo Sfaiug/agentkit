@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import box, config, worker
+from agentkit import box, config, gitcall, worker
 
 
 ADAPTER = r'''import fcntl, json, multiprocessing, os, pty, socket, subprocess, sys, tempfile
@@ -123,6 +123,9 @@ class TurnWritesStayHome(unittest.TestCase):
         self.cfg = {"models": {"w": {"harness": "acme", "model": "fixture", "effort": "low",
                                     "provider": "acme"}}, "providers": {"acme": {}}}
         self.git(self.repo, "init", "-qb", "main")
+        # Match ak's repository preparation so `git commit` does not daemonize
+        # `git maintenance run --auto --detach` past the turn's exit.
+        gitcall.no_auto_gc(self.repo)
         self.git(self.repo, "config", "user.name", "Fixture")
         self.git(self.repo, "config", "user.email", "fixture@localhost")
         (self.repo / "base.txt").write_text("base\n")
