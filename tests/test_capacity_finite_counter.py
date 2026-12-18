@@ -285,6 +285,25 @@ class FiniteCpuCounter(unittest.TestCase):
             self.assertNotIn("since", state["seat_cores"][quiet.name])
         self.assertNotIn(bad_stat.name, state["seat_cores"])
 
+        # Legacy decimal integers spanning ±10^308 across ticks must not raise OverflowError and
+        # abort warnings for healthy seats behind them.
+        span_state, span_owed = {}, []
+        with patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock)}), \
+                patch.object(front, "scopes", return_value={bad_stat: "acme-bad", busy_ok: "acme-busy"}), \
+                patch.object(front, "seat_now", side_effect=lambda name: name), \
+                patch.object(host, "cpu_ticks", return_value={}), \
+                patch.object(watch, "seat_read", return_value={}), \
+                patch.object(watch, "owe_line",
+                             side_effect=lambda name, _run, _payload: span_owed.append(name)):
+            for tick, bad_usage in enumerate((-(10 ** 308), 0, 10 ** 308)):
+                clock.write_text(f"{100 + 180 * tick}\n")
+                write_stat(bad_stat, bad_usage)
+                (bad_stat / "cpu.pressure").unlink(missing_ok=True)
+                write_stat(busy_ok, tick * 180_000_000)
+                (busy_ok / "cpu.pressure").unlink(missing_ok=True)
+                cores.tell(span_state, lambda _line: None)
+        self.assertIn("acme-busy", span_owed)
+
     def test_a_nonfinite_reading_an_older_watcher_saved_starts_a_fresh_measurement(self):
         seats, clock = self.root / "seats", self.root / "cores-clock"
         steady = seats / "agentkit-seat-acme-steady-0000aaaa.scope"

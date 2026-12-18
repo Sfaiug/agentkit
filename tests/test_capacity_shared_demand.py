@@ -222,8 +222,7 @@ class SharedDemandAdmission(unittest.TestCase):
             for before in (0, 2 ** 53):
                 for extra in (0, 1):
                     with self.subTest(label=label, before=before, extra_usec=extra):
-                        self.cpus, self.affinity, self.cost, self.samples, self.clock = (
-                            cpus, set(range(max(64, cpus))), COST, 0, uptime_ns)
+                        self.cpus, self.cost, self.samples, self.clock = cpus, COST, 0, uptime_ns
                         for d in (self.slice_dir, self.runs_dir):
                             (d / "cpu.max").unlink(missing_ok=True)
                         if quota_dir is not None:
