@@ -6,12 +6,13 @@ import json
 from pathlib import Path
 import random
 import statistics
+import subprocess
 import sys
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import batch_replay, verification_queue
+from agentkit import batch_replay
 
 M = 60
 NOW = 2_000_000_000
@@ -39,7 +40,7 @@ class BatchWindow(unittest.TestCase):
     def test_the_replay_loads_nothing_else_of_agentkit(self):
         # The rest of agentkit reads the checkout and the home as it loads.
         self.assertEqual({name for name in sys.modules if name.startswith("agentkit")},
-                         {"agentkit", "agentkit.batch_replay", "agentkit.verification_queue"})
+                         {"agentkit", "agentkit.batch_replay"})
 
     def test_one_arrival_two_minutes_into_a_twenty_minute_suite_saves_sixteen_minutes(self):
         joined = [OPEN, hold(T + 30 * M, "a"), hold(T + 32 * M, "a", "b"),
@@ -172,9 +173,20 @@ def _ref_next_check(events, now, max_lag):
 
 
 class VerificationQueue(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from agentkit import verification_queue
+        cls.nc = staticmethod(verification_queue.next_check)
+
     def test_snapshot_types_rejected_without_inspection_or_invocation(self):
+        loaded = subprocess.check_output(
+            [sys.executable, "-c",
+             "import sys; import agentkit.verification_queue; "
+             "print(','.join(sorted(m for m in sys.modules if m.startswith('agentkit'))))"],
+            cwd=REPO, text=True).strip()
+        self.assertEqual(loaded, "agentkit,agentkit.verification_queue")
         a, touched = _sha(1), []
-        sig = inspect.signature(verification_queue.next_check)
+        sig = inspect.signature(self.nc)
         self.assertEqual([(p.name, p.default) for p in sig.parameters.values()],
                          [(n, inspect.Parameter.empty) for n in ("events", "now", "max_lag")])
 
@@ -204,11 +216,11 @@ class VerificationQueue(unittest.TestCase):
             ([], True, 5), ([], 2, BadInt(5)), ([], 2, BadFloat(5.0)), ([], 2, True),
         ]
         for events, now, lag in cases:
-            self.assertEqual(verification_queue.next_check(events, now, lag), (None, None, True))
+            self.assertEqual(self.nc(events, now, lag), (None, None, True))
         self.assertEqual(touched, [])
 
     def test_rules_edge_cases_widths_precision_and_no_truncation(self):
-        nc = verification_queue.next_check
+        nc = self.nc
         a, b, c, a64, b64 = _sha(1), _sha(2), _sha(3), _sha(1, 64), _sha(2, 64)
         self.assertEqual(nc([], 10, 5), (None, None, False))
         self.assertEqual(nc([], 0.5, 0.25), (None, None, False))
@@ -233,7 +245,7 @@ class VerificationQueue(unittest.TestCase):
         self.assertEqual(nc(long_events, 700, 1000), (_sha(599), 1, True))
 
     def test_malformed_out_of_order_and_invalid_transitions_fail_closed(self):
-        nc = verification_queue.next_check
+        nc = self.nc
         a, b = _sha(1), _sha(2)
         bad = [
             ([], 0, 5), ([], -0.0, 5), ([], -1, 5), ([], float("nan"), 5), ([], float("inf"), 5),
@@ -265,7 +277,7 @@ class VerificationQueue(unittest.TestCase):
                 self.assertEqual(nc(events, now, lag), (None, None, True))
 
     def test_interleavings_match_independent_reference(self):
-        nc = verification_queue.next_check
+        nc = self.nc
         commits, checked = [_sha(i) for i in range(1, 4)], 0
 
         def walk(trace, next_idx, backlog, seen, active, ts):
