@@ -17,7 +17,7 @@ import time
 from itertools import accumulate
 from pathlib import Path
 
-from . import config, gitcall, history, host, record as run_record, task as taskfile, turns
+from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile, turns
 
 
 RESUME_VISIBLE = 3600           # ak run status names a mid-turn resume in the age column for this long
@@ -703,10 +703,71 @@ def judged_in_integration(state, run_dir=None):
             and ("head_sha" in last or "tree_sha" in last))
 
 
+REBASE_REVIEW_NOTE = re.compile(r"done-when or review after the rebase of \S(?:.*\S)? did not pass")
+
+
+def _rejected_rebased_review(state, run_dir=None):
+    """A recorded blocking FAIL from a separate post-rebase re-review after a passed round,
+    with recovery pending, saved budget left, and the reviewed checkout still in place."""
+    repo, wt, branch = state.get("repo"), state.get("worktree"), state.get("branch")
+    merge_note = state.get("merge_note")
+    if (state.get("state") != "fail" or state.get("verdict") != "FAIL"
+            or state.get("scratch") or state.get("own_pr") or state.get("merged")
+            or state.get("review_pending") or state.get("merge_method") == "merge"
+            or run_record.no_review(state) or stands_on_dependency(state)
+            or not all(isinstance(v, str) and v for v in (repo, wt, branch, merge_note, state.get("run_id")))
+            or not REBASE_REVIEW_NOTE.fullmatch(merge_note)
+            or not needs_recovery(state) or not _integration_fail_guards(state, run_dir)):
+        return False
+    summaries, rounds = state.get("round_summaries"), state.get("rounds")
+    if (not isinstance(summaries, list) or not summaries
+            or type(rounds) is not int or len(summaries) >= rounds):
+        return False
+    last = summaries[-1]
+    last_head = last.get("head_sha") if isinstance(last, dict) else None
+    if not (isinstance(last, dict) and last.get("verdict") == "PASS"
+            and last.get("done_when") is True
+            and isinstance(last_head, str) and last_head):
+        return False
+    review = state.get("review")
+    head = review.get("head_sha") if isinstance(review, dict) else None
+    if not (isinstance(review, dict)
+            and type(review.get("returncode")) is int and review["returncode"] == 0
+            and review.get("done_when") is True
+            and review.get("verdict") == "FAIL"
+            and review.get("overridden") is None
+            and not review.get("no_review")
+            and isinstance(head, str) and head and head != last_head
+            and review.get("reviewed_head_sha", head) == head
+            and state.get("reviewed_sha") == head):
+        return False
+    records = state.get("review_records")
+    if not (isinstance(records, list)
+            and all(isinstance(row, dict) and isinstance(row.get("kind"), str) for row in records)
+            and hand_in.Review(records).verdict == "FAIL"):
+        return False
+    if not run_record.kept_policy(state).get("review_rounds"):
+        return False
+    if len(summaries) >= lineage_cap(state, run_dir or config.RUNS / state["run_id"]):
+        return False
+    if wt == repo:
+        return False
+    try:
+        with gitcall.repository_lock(wt, blocking=False) as (env, common):
+            if (os.path.samefile(wt, repo)
+                    or not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))
+                    or os.path.samefile(gitcall.git_dir(wt, env=env), common)):
+                return False
+            return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
+                    and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
+    except (gitcall.RepositoryBusy, gitcall.Stopped, config.Error, OSError):
+        return False
+
+
 def continue_line(state, run_dir=None):
     """The way on from a FAIL at its round budget, an integration FAIL below it,
-    a judged FAIL after the rebase with rounds left, a reviewer that never answered,
-    or a run parked `stalled`."""
+    a judged FAIL after the rebase with rounds left, a recorded post-rebase rejection
+    pending recovery, a reviewer that never answered, or a run parked `stalled`."""
     if state.get("state") == "stalled" and state.get("run_id"):
         return f"continue: ak run resume {state['run_id']}"
     if not state.get("run_id"):
@@ -726,6 +787,8 @@ def continue_line(state, run_dir=None):
     if failed_in_integration(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"
     if judged_in_integration(state, run_dir):
+        return f"continue: ak run resume {state['run_id']}"
+    if _rejected_rebased_review(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"
     return ""
 
