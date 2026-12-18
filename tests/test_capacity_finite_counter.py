@@ -149,7 +149,8 @@ class FiniteCpuCounter(unittest.TestCase):
             self.assertEqual(host._usec_read(bad_full / "cpu.pressure"), (None, None))
             self.assertEqual(host._usec_read(bad_full / "cpu.pressure", "some"), (None, None))
         for body, want in (("usage_usec 2e6\n", 2e6), ("usage_usec -2000000\n", -2e6),
-                           ("usage_usec 2_000_000\n", 2e6), (f"usage_usec {2 ** 64}\n", float(2 ** 64))):
+                           ("usage_usec 2_000_000\n", 2e6), (f"usage_usec {2 ** 64}\n", float(2 ** 64)),
+                           (f"usage_usec {'0' * 5000}1\n", 1.0)):
             legacy.mkdir(parents=True, exist_ok=True)
             (legacy / "cpu.stat").write_text(body)
             self.assertEqual(host._usec_read(legacy), (want, None))
@@ -183,12 +184,18 @@ class FiniteCpuCounter(unittest.TestCase):
         self.assertEqual((rates, rates.steady), ({exact: 2.0, legacy: 2.0}, {exact}))
         self.assertAlmostEqual(stalled, 5.0)
 
-        # Overflow during division over a tiny elapsed interval is omitted; a finite backward
-        # reset across extreme values still reads as 0.0 (unsteady) and keeps a peer CPU hold.
+        # Overflow during division over a tiny elapsed interval or extreme integer delta is omitted;
+        # a finite backward reset across extreme values still reads as 0.0 (unsteady) and keeps a peer CPU hold.
         write_stat(exact, 0)
         with patch.object(host.time, "sleep", side_effect=lambda _: write_stat(exact, 10 ** 15)), \
                 patch.object(host.time, "monotonic_ns", side_effect=[0.0, 1e-311]):
             rates = host._cpu_rates([exact], delay=0.1)
+        self.assertEqual((rates, rates.steady), ({}, set()))
+        huge = "1" + "0" * 308
+        write_stat(legacy, f"-{huge}")
+        with patch.object(host.time, "sleep", side_effect=lambda _: write_stat(legacy, huge)), \
+                patch.object(host.time, "monotonic_ns", side_effect=[0, 1_000_000_000]):
+            rates = host._cpu_rates([legacy], delay=0.1)
         self.assertEqual((rates, rates.steady), ({}, set()))
         for before, after in ((("1e308", 0), ("-1e308", 0)), ((0, "1e308"), (0, "-1e308"))):
             proc, hcg, parent, runs, run_ok, run_bad, membership = self._host_tree()
@@ -237,9 +244,13 @@ class FiniteCpuCounter(unittest.TestCase):
             write_stat(bad_stat, bad)
             write_pressure(bad_stat / "cpu.pressure", some=7_000_000)
             self.assertIsNone(host.cpu_held_usec(bad_stat))
-        write_stat(bad_stat, "1e308")
-        write_pressure(bad_stat / "cpu.pressure", some="1e308")
-        self.assertIsNone(host.cpu_held_usec(bad_stat))
+        for used, some in (("1e308", "1e308"), ("1" + "0" * 308, "1" + "0" * 308)):
+            write_stat(bad_stat, used)
+            write_pressure(bad_stat / "cpu.pressure", some=some)
+            self.assertIsNone(host.cpu_held_usec(bad_stat))
+        write_stat(busy_ok, 2 ** 53)
+        write_pressure(busy_ok / "cpu.pressure", some=1)
+        self.assertEqual(host.cpu_held_usec(busy_ok), 2 ** 53 + 1)
 
         clock = self.root / "cores-clock"
         state, logs, owed = {}, [], []

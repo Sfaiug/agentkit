@@ -219,32 +219,39 @@ class SharedDemandAdmission(unittest.TestCase):
             ("priority-quota", True, 32, self.slice_dir, "2000000 100000\n", dict(check=5, run=6, wait=4), "check", 4),
         )
         for label, landing, cpus, quota_dir, quota_text, rates, bump, want in cases:
-            for extra in (0, 1):
-                with self.subTest(label=label, extra_usec=extra):
-                    self.cpus, self.cost, self.samples, self.clock = cpus, COST, 0, uptime_ns
-                    for d in (self.slice_dir, self.runs_dir):
-                        (d / "cpu.max").unlink(missing_ok=True)
-                    if quota_dir is not None:
-                        (quota_dir / "cpu.max").write_text(quota_text)
-                    self.set_rates(**rates)
-                    bumped = {self.cgroups} if bump == "outside" else {
-                        self.worker_dir, self.runs_dir, self.slice_dir, self.cgroups}
+            for before in (0, 2 ** 53):
+                for extra in (0, 1):
+                    with self.subTest(label=label, before=before, extra_usec=extra):
+                        self.cpus, self.affinity, self.cost, self.samples, self.clock = (
+                            cpus, set(range(max(64, cpus))), COST, 0, uptime_ns)
+                        for d in (self.slice_dir, self.runs_dir):
+                            (d / "cpu.max").unlink(missing_ok=True)
+                        if quota_dir is not None:
+                            (quota_dir / "cpu.max").write_text(quota_text)
+                        self.set_rates(**rates)
+                        bumped = {self.cgroups} if bump == "outside" else {
+                            self.worker_dir, self.runs_dir, self.slice_dir, self.cgroups}
 
-                    def advance(_delay, bumped=bumped, extra=extra):
-                        self.samples += 1
-                        self.clock += interval_ns
-                        for path, rate in self.rates.items():
-                            total = int(rate) * interval_us + (extra if path in bumped else 0)
-                            (path if path.name == "cpu.pressure" else path / "cpu.stat").write_text(
-                                f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
-                                f"full avg10=0.00 avg60=0.00 avg300=0.00 total={total}\n"
-                                if path.name == "cpu.pressure" else f"usage_usec {total}\n")
+                        def write_counters(elapsed_us, bumped=bumped, before=before, extra=extra):
+                            for path, rate in self.rates.items():
+                                total = before + int(rate) * elapsed_us + (extra if elapsed_us and path in bumped else 0)
+                                (path if path.name == "cpu.pressure" else path / "cpu.stat").write_text(
+                                    f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                                    f"full avg10=0.00 avg60=0.00 avg300=0.00 total={total}\n"
+                                    if path.name == "cpu.pressure" else f"usage_usec {total}\n")
 
-                    with ExitStack() as stack:
-                        stack.enter_context(patch.object(host.time, "sleep", advance))
-                        if not landing:
-                            stack.enter_context(patch.object(gate, "_gate_waiter_before", return_value=False))
-                        self.assertEqual((self.slots(landing=landing), self.samples), (want - extra, 1))
+                        write_counters(0)
+
+                        def advance(_delay, write_counters=write_counters):
+                            self.samples += 1
+                            self.clock += interval_ns
+                            write_counters(interval_us)
+
+                        with ExitStack() as stack:
+                            stack.enter_context(patch.object(host.time, "sleep", advance))
+                            if not landing:
+                                stack.enter_context(patch.object(gate, "_gate_waiter_before", return_value=False))
+                            self.assertEqual((self.slots(landing=landing), self.samples), (want - extra, 1))
 
 
 if __name__ == "__main__":

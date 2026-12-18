@@ -749,14 +749,20 @@ def _usec_read(path, stalled="full", identities=None):
         same = identities is None or (identity is not None
                                       and identities.get(file.parent) == identity)
         rows = [line for line in (text or "").splitlines() if line.startswith(name)]
-        value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
+        raw = rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1]
+        value = float(raw)
     except (OSError, ValueError, IndexError):
         return None, None
     if not math.isfinite(value):
         return None, None
+    try:
+        # Keep integer counters exact so large cumulative values subtract cleanly before float division.
+        value = int(raw)
+    except ValueError:
+        pass
     exact = (same and len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
              and re.fullmatch(name + form, rows[0]))
-    return value, int(exact[1]) if exact and int(exact[1]) < 2 ** 64 else None
+    return value, value if exact and value < 2 ** 64 else None
 
 
 class _Rates(dict):
@@ -790,7 +796,10 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
         for cgroup, (value, _) in first_rates.items():
             end = second_rates[cgroup][0]
             if end is not None:
-                rate = 0.0 if end <= value else (end - value) / (rates_elapsed * 1000000)
+                try:
+                    rate = 0.0 if end <= value else (end - value) / (rates_elapsed * 1000000)
+                except OverflowError:
+                    continue
                 if math.isfinite(rate):
                     rates[cgroup] = rate
     rates.steady = frozenset(
@@ -831,7 +840,10 @@ def cpu_held_usec(cgroup):
     if used is None:
         return None
     held = used + (_cpu_usec(cgroup / "cpu.pressure", "some") or 0)
-    return held if math.isfinite(held) else None
+    try:
+        return held if math.isfinite(held) else None
+    except OverflowError:
+        return None
 
 
 def cpu_ticks(cgroup):
