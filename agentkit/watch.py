@@ -2661,11 +2661,21 @@ def _pane_frame(pane, server):
     return (height, captured) if height > 0 and strip_sgr(captured).strip() else None
 
 
+def _prompt_turn(name):
+    """(prompted_at, native_turn) of the current prompt latch for `name`."""
+    from . import plan as plan_mod
+    turn, _, data = plan_mod.prompt_latch(name)
+    return turn, config.native_turn(data.get("native_turn"))
+
+
 def _turn_questions(name, data=None):
-    """Kept native questions owned by the current prompt (`prompted_at`), not yet replied to."""
-    turn = prompted_at(name)
+    """Kept native questions owned by the current turn (native id when available, else
+    `prompted_at`), not yet replied to."""
+    turn, native = _prompt_turn(name)
+    current = native if native is not None else turn
     kept = [q for q in questions_kept((seat_read(name) if data is None else data).get("unasked"))
-            if isinstance(q.get("id"), str) and q["id"] and q.get("prompted_at") == turn]
+            if isinstance(q.get("id"), str) and q["id"]
+            and q.get("native_turn", q.get("prompted_at")) == current]
     if not kept:
         return []
     try:
@@ -3086,7 +3096,9 @@ def questions_kept(unasked):
         listed = [unasked]
     return [{"text": q["text"], "id": q.get("id"),
              **{key: q[key] for key in ("at", "ended", "asked_again", "prompted_at")
-                if _stamp(q.get(key)) is not None}}
+                if _stamp(q.get(key)) is not None},
+             **({"native_turn": native}
+                if (native := config.native_turn(q.get("native_turn"))) is not None else {})}
             for q in listed if isinstance(q, dict) and isinstance(q.get("text"), str)]
 
 
@@ -3102,9 +3114,11 @@ def keep(name, text, question_id=None):
     try:
         with seat_lock(name):
             data = seat_read(name)
+            turn, native = _prompt_turn(name)
             kept = [*questions_kept(data.get("unasked")),
                     {"text": text, "at": time.time(), "id": question_id,
-                     "asked_again": data.get("asked_again"), "prompted_at": prompted_at(name)}]
+                     "asked_again": data.get("asked_again"), "prompted_at": turn,
+                     **({"native_turn": native} if native is not None else {})}]
             _seat_put(name, data, {"unasked": _kept(kept), "wait": None})
     except (OSError, config.Error) as exc:
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)

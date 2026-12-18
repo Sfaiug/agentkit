@@ -4,11 +4,12 @@ Codex 0.178.0 captures (blank rows omitted, names invented) across 105 down to 2
 styled and plain, run through `test_codex_live_questions`'s sandbox and card pass.
 """
 
+import json
 import unittest
 from unittest.mock import patch
 
 from test_codex_live_questions import BARE, COMPOSER, CodexLiveQuestions, PANES, SEAT, WORKING
-from agentkit import config, notify, orch, watch
+from agentkit import config, looker, notify, orch, watch
 from agentkit.harness import codex
 
 BODY = ["• Queued follow-up inputs", "  2 of 3", "  Which shape?", "  › 1. Circle",
@@ -196,6 +197,62 @@ class CodexQueueNavigation(CodexLiveQuestions):
                              ("working", "needs you", "working"))
             watch.seat_write(SEAT, unasked={"text": "Old?", "questions": [{"text": "Old?", "at": 9950, "id": ids[4]}]})
             self.assertEqual((look("counting"), look("clipped", clipped)), ("needs you", "working"))
+
+    def test_same_turn_reply(self):
+        clipped, ids = COMPOSER[:4], [codex.question_id("call_1", n) for n in range(3)]
+        three = [WORKING, "• Queued follow-up inputs", "  ? 3 questions", "    shift+← to answer", *COMPOSER]
+        self.status, seat, frame = "delivered", {"name": SEAT, "attached": False}, [None]
+        look = lambda name, pane=None, **kw: self.looked(name, pane, **kw)[0]
+        reply_msg = lambda qid, q, ans: "<send_user_message_question_reply>" + json.dumps([
+            {"questionItemId": qid, "question": q, "answer": ans}]) + "</send_user_message_question_reply>"
+        tmux = lambda *a, **_k: (frame[0] or (0, "")) if a[:2] == ("display-message", "-p") and "#{pane_height}" in a[4] else (0, "")
+
+        def prompt(sid, tid, text):
+            self.now += 1
+            body = {"hook_event_name": "UserPromptSubmit", "prompt": text,
+                    **({"session_id": sid} if sid else {}), **({"turn_id": tid} if tid else {})}
+            at = looker.prompted(SEAT, text, "", "", "", json.dumps(body), lambda _: None, records=[])
+            self.fact = watch.hook_facts(SEAT)
+            return at
+
+        def state(card=False):
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(watch, "pane_text", side_effect=AssertionError("no capture")):
+                return watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg,
+                                           auth_out={}, gh_out={}, token_out={}, card=card)
+
+        clock = lambda: self.now
+        with patch.object(orch, "launch_pane", return_value="%7"), patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(config.time, "time", side_effect=clock), patch.object(watch.time, "time", side_effect=clock), \
+                patch.object(notify.time, "time", side_effect=clock):
+            first = prompt("acme", "turn_one", "Pick sizes")
+            for qid, q in zip(ids, ("Which size?", "Which shape?", "Which colour?")):
+                watch.keep(SEAT, q, question_id=qid)
+            self.assertEqual(look("three", three, attached=True), "needs you")
+            # Same-turn native reply advances the prompt latch stamp while keeping the remainder live.
+            self.assertGreater(prompt("acme", "turn_one", reply_msg(ids[2], "Which colour?", "Blue")), first)
+            notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids[2]])
+            self.assertEqual((look("queued", attached=True), watch.seat_read(SEAT)["queued_questions"]), ("needs you", ids[:2]))
+            frame[0] = (0, "<height 4>\n" + "\n".join(clipped) + "\n<height 4>")
+            self.assertEqual((look("clipped", clipped), self.posts), ("needs you", []))
+            self.assertEqual((look("clipped", clipped), self.posts, self.card_event()["question_ids"],
+                              self.card_event()["question_rule"]),
+                             ("needs you", ["🙋 Needs you · " + SEAT], ids[:2], notify.QUEUED_RULE))
+            # Second same-turn reply narrows while clipped with no duplicate; a different native turn releases.
+            prompt("acme", "turn_one", reply_msg(ids[1], "Which shape?", "Circle"))
+            notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids[1]])
+            self.assertEqual((state(True)["word"], state(True)["question_ids"], look("clipped", clipped), len(self.posts)),
+                             ("needs you", [ids[0]], "needs you", 1))
+            prompt("acme", "turn_two", "Next task")
+            self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
+            # Conversation scoping, last-answer release, and missing conversation id all prevent stale revival.
+            for idx, (sid, tid, last) in enumerate((("other", "turn_two", False), ("other", "turn_two", True), (None, "turn_two", False))):
+                qid = codex.question_id(f"call_{idx + 2}", 0)
+                watch.seat_write(SEAT, unasked=None), watch.keep(SEAT, f"Which item {idx}?", question_id=qid)
+                self.assertEqual((look("counting", attached=True), look("clipped", clipped, attached=True)), ("needs you", "needs you"))
+                prompt(sid, tid, reply_msg(qid, f"Which item {idx}?", "One") if last else "Other")
+                last and notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[qid])
+                self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
 
 
 def load_tests(loader, tests, pattern):

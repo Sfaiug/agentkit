@@ -3226,6 +3226,13 @@ def write_latch(latch, record):
     tmp.replace(latch)
 
 
+def native_turn(value):
+    """Conversation-scoped native turn identity `[session_id, turn_id]`, or None."""
+    pair = ((value.get("session_id"), value.get("turn_id")) if isinstance(value, dict)
+            else value if isinstance(value, (list, tuple)) and len(value) == 2 else ())
+    return list(pair) if len(pair) == 2 and all(isinstance(p, str) and p.strip() for p in pair) else None
+
+
 def title_path(name):
     """Where the seat's conversation title and how far it was read are kept between ticks."""
     return seat_file("title", name)
