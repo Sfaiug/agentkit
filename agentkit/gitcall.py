@@ -326,8 +326,15 @@ STOPS = {"rebase": ("rebase-merge", "rebase-apply"), "merge": ("MERGE_HEAD",),
 
 def in_progress(wt, *hows):
     """Is a `git <how>` of `hows` still sitting in the worktree, unfinished?"""
-    # A worker's workspace can be below the checkout root. Let git find it from -C.
-    own = git_dir(wt, env={**project_env(wt), "GIT_DIR": None})
+    # A workspace can be below the root. Git discovery can skip a broken .git
+    # and report an enclosing checkout's conflict instead.
+    here = Path(os.path.realpath(wt))
+    root = next((p for p in (here, *here.parents) if os.path.lexists(p / ".git")), here)
+    env = project_env(root)
+    own = git_dir(wt, env=env)
+    # From a subdirectory Git must also reach that root within its discovery limits.
+    if here != root and git_dir(wt, env={**env, "GIT_DIR": None}) != own:
+        raise config.Error(f"git found a different checkout from {wt}")
     return any((own / name).exists() for how in hows for name in STOPS[how])
 
 

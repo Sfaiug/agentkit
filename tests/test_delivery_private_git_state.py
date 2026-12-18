@@ -23,6 +23,10 @@ class PrivateGitState(unittest.TestCase):
         repo.git("worktree", "add", str(linked), "fix")
         alias = home.root / "alias"
         alias.symlink_to(linked / "src")
+        nested = linked / "nested"
+        repo.git("init", "-q", str(nested))
+        (nested / ".git/HEAD").unlink()
+        (nested / "src").mkdir()
         for how in ("merge", "cherry-pick", "rebase"):
             with self.subTest(how=how):
                 result = home.run("git", how, "main", cwd=linked)
@@ -34,11 +38,15 @@ class PrivateGitState(unittest.TestCase):
                         for workspace in (linked, linked / "src", alias / ".."):
                             with self.subTest(workspace=workspace):
                                 self.assertTrue(machine_turn._stopped(workspace))
+                        with patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(linked)):
+                            self.assertFalse(machine_turn._stopped(linked / "src"))
                     with patch.dict(os.environ, GIT_DIR=str(linked / ".git")):
                         self.assertFalse(machine_turn._stopped(repo.path))
-                        with self.assertRaises(config.Error):
-                            gitcall.in_progress(home.path, how)
-                        self.assertFalse(machine_turn._stopped(home.path))
+                        for unreadable in (home.path, nested, nested / "src"):
+                            with self.subTest(unreadable=unreadable):
+                                with self.assertRaises(config.Error):
+                                    gitcall.in_progress(unreadable, how)
+                                self.assertFalse(machine_turn._stopped(unreadable))
                 finally:
                     repo.git("-C", str(linked), how, "--abort")
                 self.assertFalse(machine_turn._stopped(linked))
