@@ -764,9 +764,8 @@ def _delete_target(url, current):
     try:
         parts = pr_parts(url) if sendable(url) else None
         web = urlsplit(url) if parts else None
-        host = web.hostname if web and web.port in (None, 443) else None
-        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p)
-                               for p in host.removesuffix(".").split(".")):
+        host = web.hostname.removesuffix(".") if web and web.hostname and web.port in (None, 443) else None
+        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", p) for p in host.split(".")):
             return None
         head, base = current["head"], current["base"]
         head_repo, base_repo = head["repo"], base["repo"]

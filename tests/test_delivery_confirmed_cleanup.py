@@ -101,10 +101,8 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
             if "graphql" in args:
                 self.assertTrue(kw.get("once"))
                 self.assertEqual(args, (
-                    "api", "--hostname", deliver.urlsplit(url).hostname, "graphql",
-                    "-f", f"query={EXPECTED_MUTATION}",
-                    "-f", f"repositoryId={repo()['node_id']}",
-                    "-f", f"name=refs/heads/{lp.state['branch']}",
+                    "api", "--hostname", deliver.urlsplit(url).hostname, "graphql", "-f", f"query={EXPECTED_MUTATION}",
+                    "-f", f"repositoryId={repo()['node_id']}", "-f", f"name=refs/heads/{lp.state['branch']}",
                     "-f", f"beforeOid={lp.state['delivery_sha']}", "-f", f"afterOid={'0' * 40}"))
                 asked.append("DELETE")
                 return 0, DELETED_OK
@@ -290,19 +288,17 @@ class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
                 self.assertEqual(logged, [f"WARN could not delete the head branch of {URL}: {reason}"] if reason else [])
 
     def test_delete_head_uses_pr_host_and_declines_uncertain_identity_or_unsupported_format(self):
-        for host, pinned in (("github.com", "github.com"), ("git.acme.test:443", "git.acme.test"),
-                             ("git.acme.test.", "git.acme.test.")):
+        for host, pinned in (("github.com", "github.com"), ("github.com.", "github.com"),
+                             ("git.acme.test:443", "git.acme.test"), ("git.acme.test.", "git.acme.test")):
             pr_url, side = f"https://{host}/{SLUG}/pull/1", {"repo": repo(host=host, node_id="R_host")}
             calls, logged = [], []
             with patch.object(gitcall, "gh", side_effect=lambda _, *a, **k: (calls.append((a, k)) or (0, DELETED_OK))), \
                     patch.object(deliver, "remote_tip", side_effect=AssertionError("read remote")):
-                deliver.delete_head(SimpleNamespace(run_dir=Path("run"), log=logged.append),
-                                    pr_url, answer(side, side))
+                deliver.delete_head(SimpleNamespace(run_dir=Path("run"), log=logged.append), pr_url, answer(side, side))
             self.assertEqual((logged, calls), ([], [(
-                ("api", "--hostname", pinned, "graphql",
-                 "-f", f"query={EXPECTED_MUTATION}", "-f", "repositoryId=R_host",
-                 "-f", f"name=refs/heads/{BRANCH}", "-f", f"beforeOid={DELIVERY}", "-f", f"afterOid={'0' * 40}"),
-                {"once": True})]))
+                ("api", "--hostname", pinned, "graphql", "-f", f"query={EXPECTED_MUTATION}",
+                 "-f", "repositoryId=R_host", "-f", f"name=refs/heads/{BRANCH}",
+                 "-f", f"beforeOid={DELIVERY}", "-f", f"afterOid={'0' * 40}"), {"once": True})]))
         no_id = {k: v for k, v in repo().items() if k != "node_id"}
         bad_cases = (
             (URL, answer({"repo": no_id}, {"repo": no_id})),
@@ -314,9 +310,9 @@ class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
             *((URL, answer({"sha": bad})) for bad in ("a" * 64, "0" * 40, "a" * 39, "A" * 40, None)),
             *((URL, answer({"ref": bad})) for bad in ("", "HEAD", "-x", "a..b", "main", 123)),
             *((bad_url, answer()) for bad_url in (
-                URL.replace("https", "http"), "https://[bad/acme/widgets/pull/1",
-                f"https://git.acme.test:8443/{SLUG}/pull/1",
-                f"https://git.acme.test:0/{SLUG}/pull/1", f"https://-bad.test/{SLUG}/pull/1")))
+                URL.replace("https", "http"), "https://[bad/acme/widgets/pull/1", f"https://git.acme.test:8443/{SLUG}/pull/1",
+                f"https://git.acme.test:0/{SLUG}/pull/1", f"https://-bad.test/{SLUG}/pull/1",
+                f"https://git.acme.test../{SLUG}/pull/1")))
         for url, current in bad_cases:
             with self.subTest(url=url, current=current):
                 logged = []
