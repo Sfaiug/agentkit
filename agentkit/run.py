@@ -70,6 +70,10 @@ def ignore_time_keys(run_dir, meta, log):
             log(line)
 
 
+class _CheckoutLookupFailed(config.Error):
+    """Git failed to identify a possible checkout. A later lookup cannot clear that failure."""
+
+
 def task_repo(meta, task_path, task_file=None):
     """`repo:` if the task names one, else the checkout its task folder is named for,
     else the git repository the `ak run` was invoked from.
@@ -98,10 +102,12 @@ def task_repo(meta, task_path, task_file=None):
         return checkout.resolve()
     code, out, err = tool_run(["git", "rev-parse", "--show-toplevel"], decode=os.fsdecode)
     if stopped(code, err):
-        # "no repository here" is an answer; a git that never gave one must not be read as it,
-        # or the work asked for in a checkout would quietly run in a scratch workspace instead
         raise Stopped(f"git rev-parse --show-toplevel failed: {err.strip()}")
     if code != 0:
+        if gate._has_git_checkout("."):
+            raise _CheckoutLookupFailed(
+                f"{task_path}: Git could not identify the checkout. "
+                "Fix the checkout or set repo: none in the task to use a scratch workspace.")
         return None
     repo = Path(out.removesuffix("\n")).resolve()
     raw = os.fsencode(repo)
@@ -1468,7 +1474,7 @@ def refused(run_dir, exc, log, cfg, printed=False):
 
 
 def launch_checkout(task_path=None, task_file=None, pr=None):
-    """The launch's checkout, or None; preflight records repository errors as before."""
+    """Refuse ambiguous discovery immediately. Preflight records other repository errors."""
     try:
         if pr:
             owner, name, _ = PR_PARTS.match(pr).groups()
@@ -1476,6 +1482,8 @@ def launch_checkout(task_path=None, task_file=None, pr=None):
         else:
             path = Path(task_path).expanduser().resolve()
             checkout = task_repo(taskfile.parse_task(path)[0], path, task_file)
+    except _CheckoutLookupFailed:
+        raise
     except Exception:
         checkout = None
     return checkout
