@@ -41,6 +41,21 @@ class Findings(Sandbox):
     def test_four_times_the_findings_cost_about_four_times_the_work(self):
         self.assertLess(self.steps(400), 8 * self.steps(100))
 
+    def test_each_run_is_recognised_once_per_read(self):
+        self.steps(3)
+        sandbox = {"repo": "/home/acme/.agentkit/tmp/shop"}
+        saved = {}
+        with patch.object(history.record, "saved", side_effect=lambda d: saved.get(d.name)) as read:
+            for hidden in ("fix-api-0", "fix-api-1"):
+                saved.clear()
+                saved[hidden] = sandbox
+                rows = history.findings(500, 2000)
+                self.assertEqual(len(rows), 10)
+                self.assertFalse(any(row["run_id"] == hidden for row in rows))
+                self.assertCountEqual([call.args[0].name for call in read.call_args_list],
+                                      ["fix-api-0", "fix-api-1", "fix-api-2"])
+                read.reset_mock()
+
 
 if __name__ == "__main__":
     unittest.main()
