@@ -3,6 +3,7 @@
 Black-box: AK_BIN runs in a Rig with a temporary HOME; no test suite is executed.
 """
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -68,8 +69,8 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         return done.out
 
-    def rows(self):
-        return {cells[0]: cells[1:] for line in self.report().splitlines()
+    def rows(self, cwd=None):
+        return {cells[0]: cells[1:] for line in self.report(cwd).splitlines()
                 if (cells := line.split()) and cells[0].startswith("tests/")}
 
     def test_each_file_has_its_last_time_and_outcomes_and_proposals_come_first(self):
@@ -119,6 +120,20 @@ class TestAudit(unittest.TestCase):
                 if line.startswith("tests/")}
         self.assertEqual(rows["tests/test_api.py"], ["8.0s", "0", "0", "0", "split"])
         self.assertEqual(rows["tests/test_other.py"], ["–", "1", "0", "0", "investigate", "flake"])
+
+    def test_reds_use_the_exact_checkout_label(self):
+        projects = {"widgets\ufffd": "replacement", "café": "plain", "café ": "spaced"}
+        with sqlite3.connect(self.db) as connection:
+            for label, run in projects.items():
+                connection.execute("INSERT INTO runs VALUES (?, ?)", (run, label))
+                connection.execute("INSERT INTO test_reds VALUES (?, 1, 'landing', 'tree', ?, 0, ?)",
+                                   (run, f"tests/test_{run}.py", AT))
+        for name, run in [*projects.items(), (os.fsdecode(b"widgets\xe9"), None)]:
+            with self.subTest(name=name):
+                checkout = self.rig.path.with_name(name)
+                self.rig.git("init", "-q", str(checkout))
+                expected = [f"tests/test_{run}.py"] if run else []
+                self.assertEqual(list(self.rows(checkout)), expected)
 
     def test_missing_ledger_and_a_ledger_from_before_test_reds_still_list_timings(self):
         with sqlite3.connect(self.db) as connection:
