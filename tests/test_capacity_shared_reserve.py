@@ -130,6 +130,27 @@ class SharedReserve(unittest.TestCase):
         with patch.object(host.time, "sleep", lambda _: set_mem(2500, used=1900)):
             snap = host.host_readings(slice_dir=main, cpu_dir=runs, all_limits=True)
         self.assertEqual((snap["free_mb"], snap["unit_limits"][0][0]), (2500, 1900))
+        set_mem(5000)
+        for file, shared in product(("memory.high", "memory.max"), (True, False)):
+            sub = self.root / f"{file}-{shared}"
+            sub_runs = sub / "runs.slice"
+            first, second = sub_runs / "acme.scope", sub_runs / "widget.scope"
+            for group, cap in ((sub, 4500), (first, 2000), (second, 2000), *((sub_runs, 2000),) * shared):
+                group.mkdir(parents=True, exist_ok=True)
+                (group / ("memory.max" if group == sub else file)).write_text(str(cap * mb))
+                (group / "memory.current").write_text("0")
+                (group / "memory.stat").write_text("inactive_file 0\n")
+            membership.write_text(f"0::/{first.relative_to(self.root)}\n")
+            with self.subTest(file=file, shared=shared), patch.object(host, "_cpu_rates", lambda *_: {}), \
+                    patch.object(host, "cpu_count", lambda: 16), \
+                    patch.object(orch, "slice_cgroup", return_value=sub), \
+                    patch.object(orch, "run_slice_cgroup", return_value=sub_runs), self.request() as hold:
+                self.assertEqual((len(hold.slots), hold.more(hold.slots, 0, COST)[0], gate.places(*COST)), (4, [], 0))
+                membership.write_text(f"0::/{second.relative_to(self.root)}\n")
+                self.assertEqual(gate.fits_whole(SUITE, self.root), not shared)
+                with self.request() as sibling:
+                    self.assertEqual(len(sibling.slots) if sibling else 0, 0 if shared else 4)
+                    self.assertEqual(gate.places(*COST), 0)
 
     def test_explicit_reserve_even_without_total_and_config_mid_edit(self):
         self.assertEqual(config.min_free_mb(0), 3072)
