@@ -1,0 +1,104 @@
+"""Record explicit Ctrl+] skips of a single visible blue Codex queued question on the launch receipt.
+
+Codex writes no reply or hook on skip. Before a standalone Ctrl+] reaches Codex, capture the launch
+pane, match one single-line blue title against kept questions, and store its id on the receipt (`skipped`).
+"""
+import contextlib, json, os, re
+from pathlib import Path
+from .. import config, watch
+from . import codex
+
+KEY = "skipped_questions"
+RESET = r"(?:\x1b\[(?:0|22|27|39|)m)"
+BLANK = re.compile(rf"^(?:{RESET}|[ ])*$")
+BLUE = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*38;5;75m([^\x1b]+?)[ ]*(?:{RESET}[ ]*)*$")
+HIGHLIGHT = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*(?:1;7|7;1|7)m› \d+\. [^\x1b\s][^\x1b]*?(?:{RESET}[ ]*)*$")
+OPTION = re.compile(r"^    \d+\. \S")
+
+
+def _blue(line):
+    return " ".join(m.group(1).split()) or None if (m := BLUE.fullmatch(line)) else None
+
+
+def _visible_title(pane):
+    if not isinstance(pane, str) or not pane:
+        return None, False
+    lines = pane.splitlines()
+    if len(lines) == 4:
+        return (title, True) if (BLANK.fullmatch(lines[0]) and HIGHLIGHT.fullmatch(lines[2])
+                                 and BLANK.fullmatch(lines[3]) and (title := _blue(lines[1]))) else (None, False)
+    try:
+        state, rule, evidence = watch.screen_state("codex", pane)
+    except config.Error:
+        state = rule = evidence = ""
+    if (state, rule) == ("asking", "asking.queued") and evidence.startswith("enter"):
+        shown = [i for i, row in enumerate(lines) if watch.strip_sgr(row).strip()]
+        p = next((p - 1 for p in range(len(shown) - 1, max(-1, len(shown) - 7), -1)
+                  if watch.strip_sgr(lines[shown[p]]).startswith("  enter")), -1)
+        hi = 0
+        while p >= 0 and (HIGHLIGHT.fullmatch(lines[shown[p]]) or OPTION.match(watch.strip_sgr(lines[shown[p]]))):
+            hi += bool(HIGHLIGHT.fullmatch(lines[shown[p]]))
+            p -= 1
+        k = shown[p] if hi == 1 and p >= 0 else -1
+        return (title, False) if k >= 0 and (title := _blue(lines[k])) and not (k > 0 and _blue(lines[k - 1])) else (None, False)
+    return None, False
+
+
+def _call_key(qid):
+    with contextlib.suppress(TypeError, ValueError):
+        tool, call, index = json.loads(qid)
+        if isinstance(tool, str) and tool and isinstance(call, str) and call and type(index) is int and index >= 0:
+            return tool, call
+    return None
+
+
+def _matches_title(text, title):
+    return text == title or (text.startswith(prefix := title + " Options: 1. ") and bool(text[len(prefix):].strip()))
+
+
+def skipped(record, unasked, *, blocking=True):
+    """Native question ids recorded skipped on this launch that still stand in `unasked`."""
+    kept = {q["id"] for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]} if isinstance(record, dict) else set()
+    raw = codex.read(record, blocking=blocking).get(KEY) if kept else None
+    return list(dict.fromkeys(qid for qid in raw if isinstance(qid, str) and qid in kept)) if isinstance(raw, list) else []
+
+
+def observer(seat, capture, receipt=None):
+    """Relay.skip callback for one Codex launch; records nothing on lost claim or ambiguity."""
+    path = os.environ.get(codex.RECEIPT_ENV) if receipt is None else receipt
+    if not (isinstance(path, (str, os.PathLike)) and (raw := os.fspath(path)) and "\x00" not in raw):
+        return None
+    receipt_path = Path(raw)
+    def observe():
+        try:
+            name, record = config.followed_session(seat)
+            expected = codex.path_for(record) if isinstance(record, dict) else None
+            if not expected or receipt_path.name != expected.name or expected.parent.resolve() != receipt_path.parent.resolve():
+                return None
+        except (OSError, config.Error):
+            return None
+        unasked = (state := watch.seat_read(name)).get("unasked")
+        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
+        title, clipped = _visible_title(capture()) if kept else (None, False)
+        if not title:
+            return None
+        matches = {q["id"] for q in kept if _matches_title(q["text"], title)}
+        if len(matches) != 1:
+            return None
+        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
+                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
+                   if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
+        if clipped and (qid := next(iter(matches))) not in allowed:
+            calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
+            allowed |= {q["id"] for q in kept if _call_key(q["id"]) in calls}
+        if (qid := next(iter(matches))) not in allowed:
+            return None
+        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        def save():
+            with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
+                with codex._locked_receipt(receipt_path, blocking=False) as data:
+                    if data is not None and data.get("launch") == launch:
+                        seen = [x for x in data.get(KEY) if isinstance(x, str) and x in kept_ids] if isinstance(data.get(KEY), list) else []
+                        data[KEY] = list(dict.fromkeys([*seen, qid]))
+        return save
+    return observe
