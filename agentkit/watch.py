@@ -9897,7 +9897,7 @@ def live_follower(run):
 
 
 class Census:
-    """Every run's (directory, record) (`record.runs`), shared by a live follower's threads:
+    """Runs that may still be going, shared by a live follower's threads:
     read when an ask first iterates it, so a run not yet live reads none, and taken by every ask
     within a LIVE_INTERVAL of that read; past it, one thread reads again while the others wait
     for it.  One read took a follower from 37 to 198 MB and 3 s of CPU, and a read for each ask
@@ -9909,24 +9909,31 @@ class Census:
     only tells its seat sooner."""
 
     def __init__(self):
-        self.lock, self.at, self.records = threading.Lock(), -math.inf, []
+        self.lock, self.at, self.records = threading.Lock(), None, []
+
+    def _read(self):
+        select = run_record.matching_or_snapshot if self.at is None else run_record.matching
+        # Keep only the directory of a going run. Even if its old retry window expires
+        # before the next ask, the run on disk may already be queued again.
+        return [(directory, None if transitions.going(state) else state)
+                for directory, state in select(transitions.may_be_going)]
 
     def __iter__(self):
         with self.lock:
             now = time.time()
-            if not 0 <= now - self.at < LIVE_INTERVAL:      # a clock set back reads again too
-                self.at, self.records = now, run_record.runs()
+            if self.at is None or not 0 <= now - self.at < LIVE_INTERVAL:  # clock set back too
+                self.at, self.records = now, self._read()
             records = self.records
         for directory, state in records:
-            if transitions.going(state):
-                state = run_record.read_state(directory, shared=True)
+            if state is None or transitions.going(state):
+                state = run_record.read_matching(directory, transitions.may_be_going)
             if state is not None:
                 yield directory, state
 
 
 def follow_live(run_dir, records=None):
     """One follower per run, bounded by the same window and probe timeout as the tick; its asks
-    read `records`, its follower's `Census`, else every run's record each.
+    read `records`, its follower's `Census`, else look for going runs each time.
 
     Health and its notice run here; updating agentkit's live checkout remains the tick's go_live.
     """

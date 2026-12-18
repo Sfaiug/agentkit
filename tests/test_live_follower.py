@@ -62,6 +62,16 @@ class LiveFollower(Sandbox):
         self.clock.sleep(TAKES.get((name, kind), 0))
         return self.clock.now >= UP.get((name, kind), float("inf")), "deploying"
 
+    def observe_census(self, done):
+        read = watch.Census._read
+
+        def observed(census):
+            records = read(census)
+            done()
+            return records
+
+        self.stack.enter_context(patch.object(watch.Census, "_read", observed))
+
     def test_a_slow_probe_moves_no_other_runs_times(self):
         """`live` and `red` keep the times each has followed alone: probed 15 s after its own
         last probe ends, `live` up at T0 + 40 and `red` until its window ends."""
@@ -86,15 +96,14 @@ class LiveFollower(Sandbox):
 
     def test_one_read_of_the_records_serves_every_run_an_interval(self):
         """Three runs live and owed their line by a seat owing work, `three` its ending too, their
-        windows ending 15 s apart: whichever asks first in an interval reads every run's record,
+        windows ending 15 s apart: whichever asks first in an interval reads the census,
         the rest take it, up to the last look that finds the last window past."""
         # its seat up and working, so `three`'s ending is handed back at each look and never in
         for module, name, fake in ((orch, "watching", lambda _name: True),
                                    (watch, "untyped", lambda *_a, **_kw: ("working", False))):
             self.stack.enter_context(patch.object(module, name, fake))
-        reads, every = [], record.runs
-        self.stack.enter_context(patch.object(
-            record, "runs", lambda: reads.append(self.clock.now) or every()))
+        reads = []
+        self.observe_census(lambda: reads.append(self.clock.now))
         config.plan_path(SEAT).write_text("- [ ] the parser parses\n")
         for at, name in enumerate(("one", "two", "three"), 1):
             (config.RUNS / name).mkdir()
@@ -122,7 +131,8 @@ class LiveFollower(Sandbox):
         other.mkdir()
         record.save_state(other, {"run_id": "other", "state": "running", "launched_session": SEAT,
                                   "plan_line": "verify api · written 2026-10-23 09:00"})
-        read, every, typed = threading.Event(), record.runs, []
+        read, typed = threading.Event(), []
+        self.observe_census(read.set)
 
         def probe(*_a, **_kw):
             self.assertTrue(read.wait(10), "seed never read the records")
@@ -131,7 +141,6 @@ class LiveFollower(Sandbox):
             return True, ""
 
         for module, name, fake in (
-                (record, "runs", lambda: (every(), read.set())[0]),
                 (watch, "health_command", probe),
                 (watch, "type_at_prompt", lambda seat, *_a, **_kw: typed.append(seat["name"]))):
             self.stack.enter_context(patch.object(module, name, fake))
