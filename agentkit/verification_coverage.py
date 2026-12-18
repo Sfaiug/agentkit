@@ -28,7 +28,7 @@ def outstanding(window, passes):
 
     `window` is a nonempty list of `(commit, required)` pairs in branch order, where every
     `commit` is a unique nonzero lowercase 40- or 64-character Git ID of consistent width and
-    `required` is a nonempty dict mapping non-blank action names to either None (opaque,
+    `required` is a nonempty dict mapping nonempty action names to either None (opaque,
     private to that commit) or a nonzero lowercase 64-character SHA-256 token.  `passes` maps
     a subset of those commits to tuples of distinct required names passed independently on
     that exact commit.
@@ -50,7 +50,7 @@ def outstanding(window, passes):
         if not isinstance(required, dict) or not required:
             return None
         for name, token in required.items():
-            if not (isinstance(name, str) and name.strip()):
+            if not (isinstance(name, str) and name):
                 return None
             if token is not None and not _hex_id(token, (64,)):
                 return None

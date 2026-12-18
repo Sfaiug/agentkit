@@ -60,6 +60,11 @@ class VerificationCoverage(unittest.TestCase):
         # Single-commit window works for both unpaid and complete cases.
         self.assertEqual(outstanding([(A, {"only": X})], {}), [(A, ("only",))])
         self.assertEqual(outstanding([(A, {"only": X})], {A: ("only",)}), [])
+        # Any nonempty string is a valid action name, including whitespace-only names.
+        for name, token in (("   ", X), ("\t\n", None)):
+            ws_window = [(A, {"full": None}), (B, {name: token})]
+            self.assertEqual(outstanding(ws_window, {A: ("full",)}), [(B, (name,))])
+            self.assertEqual(outstanding(ws_window, {A: ("full",), B: (name,)}), [])
 
     def test_churn_emits_each_unpaid_identity_once_at_earliest_occurrence(self):
         window = [
@@ -116,8 +121,6 @@ class VerificationCoverage(unittest.TestCase):
             [(A, None)],
             [(A, [("left", X)])],
             [(A, {"": X})],
-            [(A, {"   ": X})],
-            [(A, {"\t\n": None})],
             [(A, {None: X})],
             [(A, {123: X})],
             [(A, {"left": ""})],
