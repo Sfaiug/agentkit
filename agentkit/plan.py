@@ -476,9 +476,9 @@ def fails(tree, cmd, env):
 
 
 # a check naming one test by a plain path relative to its checkout: a tool run on that path
-# alone, or a leading guard on it, whatever runs after its ` && `
+# alone, or a leading guard on it, whatever runs after its `&&`; words parted by any spaces
 _TEST_PATH = r"\w[\w.-]*(?:/\w[\w.-]*)+"
-NAMED_TEST = re.compile(rf"test -[ef] ({_TEST_PATH})(?: && .+)?|\w[\w.+-]* ({_TEST_PATH})",
+NAMED_TEST = re.compile(rf"test +-[ef] +({_TEST_PATH})(?: +&& +.+)?|\w[\w.+-]* +({_TEST_PATH})",
                         re.ASCII)
 # fixed words: what the check named was seen only as missing, never as new
 NEW_TEST = ("This check's checkout lacked its test path. If the test is new, consider ak plan "

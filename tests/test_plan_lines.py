@@ -291,8 +291,9 @@ class PlanLines(Sandbox):
 
     def test_a_test_its_checkout_lacked_is_advised_under_a_new_open_line_alone(self):
         self.tests_on_main()
-        advised = ["sh tests/test_new.sh", "test -e pkg/api_test.go", "sh web/app.spec.ts",
-                   "test -f web/app.test.ts && test -e another:5"]
+        advised = ["sh tests/test_new.sh", "test -e pkg/api_test.go", "sh  web/app.spec.ts",
+                   "test -f web/app.test.ts && test -e another:5",
+                   "test  -f  web/app.test.ts  &&  true"]
         plain = ["sh tests/test_new.sh -k case", "sh 'tests/test_new.sh'", "sh test_new.sh",
                  "sh tests/test_new.sh::case", "test -f tests/../tests/test_new.sh",
                  "test -f linked/test_new.sh", "test -e tests/test_link.sh",
