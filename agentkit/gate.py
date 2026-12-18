@@ -2249,9 +2249,9 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
-              raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), chosen=None, blamed=False, clean_timings=None, inventory_seconds=None,
-              **kwargs):
+              raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
+              replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
+              inventory_seconds=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -2290,8 +2290,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
-    those of `only` it named as not there and not as run, however it ended; `seen` and `missing`,
-    lists, all tests it named as run (`AK_RAN`) and those it named as not there and not as run.
+    those of `only` it named as not there and not as run, however it ended; `seen`, `missing` and
+    `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
+    as run, and those it named as failed (`AK_FAILED`), whatever its exit.  `replayed`, a list on
+    the goes after an interrupted first go (`run_done_when`), what those before named as run: a
+    test it names as not there that it or they named as run, or a part of one so named, was there,
+    so that go tells nothing its tree lacks and is red where it exited 0.
     Every piece gets `times`, the file times recorded as the suite starts (`_record`), in the
     file AK_TIMES names: a record another suite changes meanwhile would cut a later piece's share
     differently.
@@ -2337,6 +2341,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             output.write(f"[named as run (AK_RAN) and as failed (AK_FAILED): {' '.join(both)}]\n"
                          .encode())
             code = 1
+        clash = replayed is not None and [test for test in gone if any(
+            _in_tests(name, [test]) for name in replayed + ran)]
+        if clash:
+            output.write(f"[named as not there (AK_NOT_THERE) though run (AK_RAN): "
+                         f"{' '.join(clash)}]\n".encode())
+            code = code or 1
         if confirmed is not None and only is not None:
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
                                 else [test for test in only if code and ran_to_end(code)
@@ -2344,13 +2354,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if absent is not None and only is not None:
             # the last go's, as a re-run decides
             absent[:] = ([test for test in only if test in gone] if not killed and not both
-                         and passes_what_it_holds(code, only, ran, failed, gone) else [])
+                         and not clash and passes_what_it_holds(code, only, ran, failed, gone)
+                         else [])
         if lacked is not None and only is not None:
             lacked[:] = [test for test in only if test in gone and test not in ran]
         if seen is not None and ran is not None:
             seen[:] = ran
         if missing is not None and gone is not None:
             missing[:] = [test for test in gone if test not in ran]
+        if failures is not None:
+            failures[:] = failed
         if named is not None and code > 0:
             named.extend(failed)
         if ran is not None:
@@ -3278,8 +3291,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     its file exists and no change fixes one its file lost; where that leaves none, no re-run goes,
     as a go of none would end green on nothing: the first go's red row stands, and where it passed
     all else its tree holds (`passes_what_it_holds`), which is none, the go is neither pass nor
-    fail, the list answering None where nothing else failed.  Otherwise, where the first go was not
-    killed and named failed tests (`AK_FAILED`) among those left or a part of one (`<test>::...`
+    fail, the list answering None where nothing else failed.  A first go killed or not ended by its
+    runner (`ran_to_end`) naming no failed test named what it reached, not what its tree lacks:
+    its re-run is handed them all, in order, and decides, unless it passed all else its tree holds
+    and named failed only tests it named as not there, none named as run on any go nor with a
+    part so named (`replayed`): the rest, if any, go once more.  Otherwise, where the first go was
+    not killed and named failed tests (`AK_FAILED`) among those left or a part of one (`<test>::...`
     or `<test>#...`) not named as not there and not as run (`AK_NOT_THERE`), the re-run is handed
     just those, as named, and those left it did not name as run (`AK_RAN`), as a runner stopping
     at its first failure never reaches them; where that re-run was handed less than those left
@@ -3347,7 +3364,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             whole = alone = flaked = None
             recorded = set()    # flaky tests already written for this command, so a later write
                                 # never duplicates one reported again on the whole go
-            lacked, seen, missing = ([], [], []) if chosen else (None, None, None)
+            lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
+            replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None else None
             first_attempt = True
@@ -3395,7 +3413,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         chosen=chosen_go,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
-                        absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
+                        absent=held, lacked=lacked, seen=seen, missing=missing,
+                        failures=failures, replayed=replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         inventory_seconds=inventory_seconds)
                     ended["exit"] = None if killed else code
@@ -3429,6 +3448,15 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         whole, None, PASSED_WITH_UNRUN if chosen_go else PASSED_ALONE)
                     del named[:]
                     continue
+                if replayed is not None:
+                    replayed += seen
+                    if held and set(failures) <= set(missing):
+                        # the first go to tell what its tree lacks, naming failed only what is not
+                        # there: the rest goes once more, and never again, as each of those ran here
+                        handed = [test for test in only if test not in held]
+                        how += f", lacking {' '.join(held)}"
+                        if handed:
+                            continue
                 if code == 0 or first_span is not None or split(cmd):
                     break
                 if killed:
@@ -3444,6 +3472,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     handed = [test for test in only if test not in lacked]
                     if not handed:
                         break
+                if chosen and not failures and (killed or not ran_to_end(code)):
+                    # it names what it reached, not what its tree lacks: all go again, in order
+                    handed, replayed = only, seen[:]
+                    continue
+                if lacked:
                     how += f", lacking {' '.join(lacked)}"
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
