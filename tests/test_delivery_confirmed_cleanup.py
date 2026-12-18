@@ -12,13 +12,22 @@ TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS), str(TESTS.parent)]
 from agentkit import config, deliver, gitcall, roundloop, watch
 from fixtures import akbin, akconfig, fakeadapter, fakegh, gitrig, taskfile
-from test_delivery_merge_facts import BRANCH, SHA as DELIVERY, SLUG, URL, answer, repo
+from test_delivery_merge_facts import BRANCH, SHA as DELIVERY, SLUG, URL, answer as _answer, repo as _repo
 from test_key_merge_call_only_merges import BRANCH as CLI_BRANCH, queued
+
+
+def repo(name=SLUG, host="github.com", **fields):
+    return _repo(name, host, **{"node_id": f"R_{name.lower()}", **fields})
+
+
+def answer(head=(), base=(), **fields):
+    return _answer({"repo": repo(), **dict(head)}, {"repo": repo(), **dict(base)}, **fields)
 
 JOINED = "fix/\U0001f469\u200d\U0001f4bb"
 LOCAL_FORK = {"full_name": "fork/widgets", "clone_url": "/one/fork/widgets.git"}
 BODILESS = {key: value for key, value in answer().items() if key != "body"}
-CLI_CASES = {"direct": None, "queued": None, "copy head": ("head",),
+DELETED_OK = json.dumps({"data": {"updateRefs": {"clientMutationId": None}}})
+CLI_CASES = {"direct": None, "advanced": None, "queued": None, "copy head": ("head",),
              "copy both": ("head", "base"), "other branch": {"head": {"ref": "release/next"}}}
 
 
@@ -34,6 +43,8 @@ class ReadAfterARealMerge(unittest.TestCase):
             copy = home.root / "copy" / f"{rig.slug}.git"
             rig.origin("clone", "-q", "--bare", ".", str(copy))
             rig.branch("release/next", {"keep.txt": "unmerged work\n"})
+            if name == "advanced":
+                gh.advance_on_merge()
             if name == "queued":
                 queued(gh, rig)
             if over is not None:
@@ -47,16 +58,35 @@ class ReadAfterARealMerge(unittest.TestCase):
     def test_real_cli_direct_queued_and_changed_merges(self):
         for name, (rig, gh, run_dir) in self.runs.items():
             with self.subTest(name):
-                calls = [argv[:3] if "-X" in argv else argv[:2] for _, argv in gh.asked()]
-                after, direct, pr = calls[calls.index(["pr", "merge"]) + 1:], name == "direct", gh.pr(1)
+                raw = [argv for _, argv in gh.asked()]
+                calls = [argv[:3] if "-X" in argv else argv[:2] for argv in raw]
+                idx = calls.index(["pr", "merge"]) + 1
+                after, direct, advanced, pr = calls[idx:], name == "direct", name == "advanced", gh.pr(1)
+                confirmed = direct or advanced
                 self.assertEqual(
                     (json.loads((run_dir / "run.json").read_text())["merged"], pr["state"], rig.branches(), after),
                     (True, "OPEN" if name == "queued" else "MERGED",
                      ["main", "release/next"] if direct else [CLI_BRANCH, "main", "release/next"],
                      [["api", f"repos/{rig.slug}/pulls/1"],
-                      *([["api", "-X", "PATCH"], ["api", "-X", "DELETE"]] if direct else [])]))
-                self.assertTrue("## How to revert" in pr["body"] if direct
+                      *([["api", "-X", "PATCH"], ["api", "graphql"]] if confirmed else [])]))
+                self.assertTrue("## How to revert" in pr["body"] if confirmed
                                 else pr["body"] == (run_dir / "pr-body.md").read_text())
+                if confirmed:
+                    delete = raw[idx + 2]
+                    self.assertEqual(delete, [
+                        "api", "graphql", "-f", f"query={deliver.DELETE_HEAD_MUTATION}",
+                        "-f", f"repositoryId={fakegh._repo_id(rig.slug)}",
+                        "-f", f"name=refs/heads/{CLI_BRANCH}",
+                        "-f", f"beforeOid={pr['merge']['head']}", "-f", f"afterOid={'0' * 40}"])
+                    warns = [line.split("] ", 1)[-1] for line in (run_dir / "log.txt").read_text().splitlines()
+                             if "WARN could not delete the head branch" in line]
+                    if advanced:
+                        self.assertEqual(rig.head(CLI_BRANCH), pr["merge"]["advanced"])
+                        self.assertNotEqual(pr["merge"]["advanced"], pr["merge"]["head"])
+                        self.assertEqual(warns, [
+                            f"WARN could not delete the head branch of {pr['url']}: no HTTP status to report"])
+                    else:
+                        self.assertEqual(warns, [])
 
 
 class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
@@ -66,12 +96,23 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
         lp = SimpleNamespace(state={"delivery_sha": DELIVERY, "branch": BRANCH, "merge_method": "squash", **state},
                              wt=Path("wt"), run_dir=Path("run"), cmds=[], write=lambda: None, log=logged.append)
 
-        def gh(_cwd, *args, **_kw):
+        def gh(_cwd, *args, **kw):
             self.assertTrue(found == "read" or lp.state.get("merged"))
-            asked.append(args[args.index("-X") + 1] if "-X" in args else "read")
-            if "-X" in args:
-                self.assertEqual(args[args.index("-X") + 2], f"repos/{SLUG}/pulls/1" if asked[-1] == "PATCH" else
-                                 f"repos/{SLUG}/git/refs/heads/{deliver.quote(lp.state['branch'], safe='')}")
+            prefix = deliver.pr_parts(url)[0]
+            self.assertEqual(args[:len(prefix)], prefix)
+            rest = args[len(prefix):]
+            if rest[0] == "graphql":
+                self.assertTrue(kw.get("once"))
+                self.assertEqual(rest, (
+                    "graphql", "-f", f"query={deliver.DELETE_HEAD_MUTATION}",
+                    "-f", f"repositoryId={repo()['node_id']}",
+                    "-f", f"name=refs/heads/{lp.state['branch']}",
+                    "-f", f"beforeOid={lp.state['delivery_sha']}", "-f", f"afterOid={'0' * 40}"))
+                asked.append("DELETE")
+                return 0, DELETED_OK
+            asked.append(rest[1] if rest[0] == "-X" else "read")
+            if rest[0] == "-X":
+                self.assertEqual(rest[:3], ("-X", "PATCH", f"repos/{SLUG}/pulls/1"))
             return read if asked[-1] == "read" else (0, "")
 
         git_side = origin if isinstance(origin, BaseException) else lambda *_a, **_k: origin
@@ -140,7 +181,9 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
 
     def test_http_502_retry_with_conflicting_fork_and_consistent_control(self):
         opened = lambda src: answer({"repo": src}, state="open", merged=False, mergeable=True, merge_commit_sha=None)
-        pull, ref = f"repos/{SLUG}/pulls/1", f"repos/{SLUG}/git/refs/heads/fix%2Fapi"
+        pull = f"repos/{SLUG}/pulls/1"
+        delete_call = ("graphql", f"repositoryId={repo()['node_id']}", f"name=refs/heads/{BRANCH}",
+                       f"beforeOid={DELIVERY}", f"afterOid={'0' * 40}")
         for mode in ("direct", "reviewed"):
             for recheck, consistent in ((repo(), True), (repo("other/widgets"), False)):
                 with self.subTest(mode=mode, consistent=consistent):
@@ -155,13 +198,17 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                     fake_git = lambda _c, *a, **_k: (repo()["clone_url"] if a == ("remote", "get-url", "origin")
                                                      else "" if a[:2] == ("rev-parse", "--verify") else DELIVERY)
 
-                    def fake_gh(_cwd, *args, **_kw):
+                    def fake_gh(_cwd, *args, **kw):
                         if "-X" in args:
                             idx = args.index("-X")
                             actions.append(args[idx + 1:idx + 3])
                             if args[idx + 1] == "PATCH":
                                 self.assertIn(f"git revert {answer()['merge_commit_sha']}", args[idx + 4])
                             return 0, ""
+                        if args[:2] == ("api", "graphql"):
+                            self.assertTrue(kw.get("once"))
+                            actions.append(("graphql", args[5], args[7], args[9], args[11]))
+                            return 0, DELETED_OK
                         actions.append(args[:3] if args[:2] == ("pr", "merge") else args[:2])
                         if args[:2] == ("pr", "merge"):
                             return (1, errors.pop(0)) if errors else (0, "")
@@ -178,7 +225,7 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                                         else deliver.push(lp) and deliver.do_merge(lp, URL, "origin/main"))
                     want = ([("api", pull)] if mode == "reviewed" else []) + [
                         ("pr", "merge", URL), ("api", pull), ("pr", "merge", URL), ("api", pull),
-                        *([("PATCH", pull), ("DELETE", ref)] if consistent else [])]
+                        *([("PATCH", pull), delete_call] if consistent else [])]
                     self.assertEqual((lp.state["merged"], bool(lp.state.get("delivery_conflict")), actions, reads),
                                      (True, not consistent, want, []))
                     self.assertEqual(any("WARN left the description and head branch" in line for line in logged),
@@ -211,15 +258,22 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
 class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
     def test_terminal_then_leading_http_status_else_one_constant(self):
         kept, gone, unread, quiet = (0, "a" * 40, ""), (0, "", ""), (1, "", "refused"), "no HTTP status to report"
+        gql_err = json.dumps({"data": {"updateRefs": None}, "errors": [{"message": "Reference cannot be updated"}]})
+        gql_partial = json.dumps({"data": {"updateRefs": {"clientMutationId": None}},
+                                  "errors": [{"message": "HTTP 500: private example"}]})
         cases = (((1, "gh: upstream HTTP 403 private example (HTTP 500)"), kept, "HTTP 500"),
                  ((1, '{"message": "Server Error"}gh: Server Error (HTTP 502)'), unread, "HTTP 502"),
                  ((1, "HTTP 404: Not Found (https://api.github.com/x)"), kept, "HTTP 404"),
                  ((1, "HTTP 599"), kept, "HTTP 599"),
                  *(((1, out), kept, quiet) for out in ("gh: HTTP 500: x", "x (HTTP 500) y", "x (HTTP 600)",
-                                                      "HTTP 399:", "HTTP 5000", "x (HTTP \u0665\u0660\u0660)", "")),
+                                                      "HTTP 399:", "HTTP 5000", "x (HTTP \u0665\u0660\u0660)",
+                                                      "", DELETED_OK)),
+                 *(((0, out), kept, quiet) for out in ("", "not json", "{}", '{"data":{"updateRefs":null}}',
+                                                      gql_err, gql_partial, "HTTP 500: private example")),
                  ((None, "x (HTTP 500)"), kept, quiet), ((1, "x (HTTP 500)"), OSError("git failed"), quiet),
                  (OSError("gh failed to start"), kept, quiet), (gitcall.Stopped("gh timed out"), kept, quiet),
-                 ((1, "gh: Reference does not exist (HTTP 422)"), gone, None), ((0, ""), kept, None))
+                 ((1, "gh: Reference does not exist (HTTP 422)"), gone, None),
+                 ((0, gql_err), gone, None), ((0, DELETED_OK), AssertionError("read remote"), None))
         act = lambda value: {"side_effect": value} if isinstance(value, BaseException) else {"return_value": value}
         for gh, tip, reason in cases:
             with self.subTest(gh=gh, tip=tip):
@@ -227,6 +281,47 @@ class AFailedDeleteWarnsOnlyItsStatus(unittest.TestCase):
                 with patch.object(gitcall, "gh", **act(gh)), patch.object(deliver, "remote_tip", **act(tip)):
                     deliver.delete_head(SimpleNamespace(run_dir=Path("run"), log=logged.append), URL, answer())
                 self.assertEqual(logged, [f"WARN could not delete the head branch of {URL}: {reason}"] if reason else [])
+
+    def test_delete_head_uses_pr_host_and_declines_uncertain_identity_or_unsupported_format(self):
+        ghe_url = f"https://git.acme.test:8443/{SLUG}/pull/1"
+        ghe_repo = repo(host="git.acme.test:8443", node_id="R_ghe")
+        calls, logged = [], []
+        with patch.object(gitcall, "gh", side_effect=lambda _, *a, **k: (calls.append((a, k)) or (0, DELETED_OK))), \
+                patch.object(deliver, "remote_tip", side_effect=AssertionError("read remote")):
+            deliver.delete_head(SimpleNamespace(run_dir=Path("run"), log=logged.append),
+                                ghe_url, answer({"repo": ghe_repo}, {"repo": ghe_repo}))
+        self.assertEqual((logged, len(calls)), ([], 1))
+        self.assertEqual(calls[0], (
+            ("api", "--hostname", "git.acme.test:8443", "graphql",
+             "-f", f"query={deliver.DELETE_HEAD_MUTATION}", "-f", "repositoryId=R_ghe",
+             "-f", f"name=refs/heads/{BRANCH}", "-f", f"beforeOid={DELIVERY}", "-f", f"afterOid={'0' * 40}"),
+            {"once": True}))
+        no_id = {k: v for k, v in repo().items() if k != "node_id"}
+        bad_cases = (
+            (URL, answer({"repo": no_id}, {"repo": no_id})),
+            (URL, answer({"repo": repo(node_id="R_head")}, {"repo": repo(node_id="R_base")})),
+            *((URL, answer({"repo": repo(node_id=bad)}, {"repo": repo(node_id=bad)}))
+              for bad in ("", " ", None, 123, "R_acme\n", "R_acme\0", "-R_acme", "bad id")),
+            (URL, answer({"repo": repo("fork/widgets", node_id="R_acme")}, {"repo": repo(node_id="R_acme")})),
+            (URL, answer({"repo": None})),
+            *((URL, answer({"sha": bad})) for bad in ("a" * 64, "0" * 40, "a" * 39, "A" * 40, None)),
+            *((URL, answer({"ref": bad})) for bad in ("", "HEAD", "-x", "a..b", "main", 123)),
+            *((bad_url, answer()) for bad_url in (
+                URL.replace("https", "http"), "https://[bad/acme/widgets/pull/1",
+                f"https://git.acme.test:0/{SLUG}/pull/1", f"https://-bad.test/{SLUG}/pull/1")))
+        for url, current in bad_cases:
+            with self.subTest(url=url, current=current):
+                logged = []
+                with patch.object(gitcall, "gh", side_effect=AssertionError("called gh")), \
+                        patch.object(deliver, "remote_tip", side_effect=AssertionError("read remote")):
+                    deliver.delete_head(SimpleNamespace(run_dir=Path("run"), log=logged.append), url, current)
+                self.assertEqual(logged, [f"WARN could not delete the head branch of {url}: no HTTP status to report"])
+        # Confirmed SHA-256 merge stays merged and keeps its revert note while declining 40-zero updateRefs.
+        sha256 = "a" * 64
+        calls, warned = CleanupNeedsTheDeliveryMerged().merge(
+            (0, json.dumps(answer({"sha": sha256}, merge_commit_sha="b" * 64))), delivery_sha=sha256)
+        self.assertEqual((calls, warned), (["read", "PATCH"], [
+            f"WARN could not delete the head branch of {URL}: no HTTP status to report"]))
 
 
 if __name__ == "__main__":

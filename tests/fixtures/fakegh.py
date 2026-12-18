@@ -17,11 +17,12 @@ if asked.  Anything else is refused, naming the call.
 `repo view` gives the viewer ADMIN on its own repositories and READ on others unless `grant`
 says, and `repo fork` makes its fork beside them.  `require` has a branch's ruleset require
 checks, `check` adds a check run to a commit, and `pr merge` refuses a required check that
-has not passed.  `auth status` and `api` answer too: user, graphql's protection and
-merge-body queries, search/issues, and under repos/<slug>/: the open pulls, a PR as the REST
-API has it and its reviews, branch rules, a commit's check runs and statuses, and a branch's
-delete, HTTP 422 for one already gone or 500 for any once `fail_branch_deletes`; after
-`delete_on_merge` a merge deletes its head branch itself, as a repository can be set to.
+has not passed.  `auth status` and `api` answer too: user, graphql's protection, merge-body and `updateRefs`
+branch-delete queries (HTTP 500 once `fail_branch_deletes`), search/issues, and under
+repos/<slug>/: the open pulls, a PR as the REST API has it and its reviews, branch rules,
+and a commit's check runs and statuses; after `delete_on_merge` a merge deletes its head
+branch itself, as a repository can be set to, and `advance_on_merge` moves it to a new
+commit before cleanup.
 `reply` scripts an answer ahead of all of it, or after GitHub `acted` on the call: LOGGED_OUT
 and OFFLINE are what gh says when it cannot reach GitHub.
 
@@ -40,6 +41,7 @@ with when it came where `asked` does.
         assert gh.pr(1)["merge"]["method"] == "squash" and "api.py" in rig.files()
 """
 
+import base64
 from contextlib import contextmanager
 import fcntl
 import json
@@ -50,7 +52,7 @@ import shlex
 import subprocess
 import sys
 import time
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 LOGGED_OUT = ("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, "
               "populate the GH_TOKEN environment variable with a GitHub API authentication "
@@ -146,6 +148,11 @@ class GitHub:
         with _locked(self.file) as state:
             state["delete_on_merge"] = True
 
+    def advance_on_merge(self):
+        """Another writer advances a merged PR's head branch to a new commit before cleanup."""
+        with _locked(self.file) as state:
+            state["advance_on_merge"] = True
+
     def restore(self):
         """Forget every `reply`: GitHub answers for itself again."""
         with _locked(self.file) as state:
@@ -182,6 +189,23 @@ def _git(where, *args, check=True, env=None):
 
 def _bare(slug):
     return REMOTES / f"{slug}.git"
+
+
+def _repo_id(slug):
+    return "R_" + base64.urlsafe_b64encode(slug.lower().encode()).decode().rstrip("=")
+
+
+def _slug_for_id(state, repo_id):
+    for slug in {*(pr["repo"] for pr in state["prs"]),
+                 *(pr["head"].split(":", 1)[0] for pr in state["prs"])}:
+        if _repo_id(slug) == repo_id:
+            return slug
+    for owner in REMOTES.iterdir() if REMOTES.is_dir() else ():
+        for bare in owner.iterdir() if owner.is_dir() else ():
+            slug = f"{owner.name}/{bare.name.removesuffix('.git')}"
+            if bare.name.endswith(".git") and _repo_id(slug) == repo_id:
+                return slug
+    return None
 
 
 def _tip(slug, branch):
@@ -279,7 +303,8 @@ def _rest(pr):
             "mergeable": graph["mergeable"] == "MERGEABLE" if pr["state"] == "OPEN" else None,
             "merge_commit_sha": (pr["mergeCommit"] or {}).get("oid"),
             **{side: {"ref": ref, "sha": sha,
-                      "repo": {"full_name": slug, "clone_url": str(_bare(slug))}}
+                      "repo": {"full_name": slug, "clone_url": str(_bare(slug)),
+                               "node_id": _repo_id(slug)}}
                for side, (slug, ref, sha) in sides.items()}}
 
 
@@ -326,6 +351,11 @@ def _merge(state, pr, opts):
     branch, own = pr["headRefName"], pr["head"].startswith(slug + ":")
     if own and state.get("delete_on_merge"):
         _git(_bare(slug), "update-ref", "-d", f"refs/heads/{branch}")
+    if own and state.get("advance_on_merge"):
+        later = _git(_bare(slug), "commit-tree", f"{sha}^{{tree}}", "-p", sha,
+                     "-m", "after merge", env=who)
+        _git(_bare(slug), "update-ref", f"refs/heads/{branch}", later, sha)
+        pr["merge"]["advanced"] = later
     if own and opts.get("--delete-branch"):
         failed = _delete_branch(state, slug, branch)
         if failed and failed[0] != 422:
@@ -374,6 +404,24 @@ def _api(state, opts, endpoint):
         return {"data": {"repository": {"pullRequest": {"viewerMergeBodyText": text}}}}
     if path == "graphql" and "branchProtectionRule" in asked:
         return {"data": {"repository": {"ref": {"branchProtectionRule": None}}}}
+    if path == "graphql" and "updateRefs" in asked:
+        if state.get("fail_deletes"):
+            raise Refused("gh: Server Error (HTTP 500)")
+        slug = _slug_for_id(state, fields.get("repositoryId", ""))
+        ref, before, after = fields.get("name", ""), fields.get("beforeOid", ""), fields.get("afterOid", "")
+        if (method != "POST" or not slug or not ref.startswith("refs/heads/")
+                or not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", before)
+                or after != "0" * 40 or "force" in asked or "force" in fields):
+            raise Refused("gh: Invalid updateRefs input")
+        tip = _tip(slug, ref.removeprefix("refs/heads/"))
+        if not tip:
+            return {"data": {"updateRefs": None},
+                    "errors": [{"type": "UNPROCESSABLE", "message": "Reference does not exist"}]}
+        if tip != before:
+            return {"data": {"updateRefs": None},
+                    "errors": [{"type": "UNPROCESSABLE", "message": "Reference cannot be updated"}]}
+        _git(_bare(slug), "update-ref", "-d", ref, before)
+        return {"data": {"updateRefs": {"clientMutationId": None}}}
     if path == "search/issues":
         query = fields.get("q", query)
         found = [pr for pr in state["prs"] if pr["state"] == "OPEN"
@@ -415,11 +463,6 @@ def _api(state, opts, endpoint):
         names = state["required"].get(f"{slug}:{rest.removeprefix('rules/branches/')}")
         return [{"type": "required_status_checks", "parameters": {"required_status_checks": [
             {"context": name} for name in names]}}] if names else []
-    if (ref := re.fullmatch(r"git/refs/heads/(.+)", rest)) and method == "DELETE":
-        failed = _delete_branch(state, slug, unquote(ref[1]))
-        if failed:
-            raise Refused(f"gh: {failed[1]} (HTTP {failed[0]})")
-        return None
     if (commit := re.fullmatch(r"commits/([^/]+)/(check-runs|statuses)", rest)):
         runs = state["checks"].get(commit[1], [])
         return {"total_count": len(runs), "check_runs": runs} if commit[2] == "check-runs" else []
