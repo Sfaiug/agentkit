@@ -203,6 +203,28 @@ class DeliveryParsedSelection(Sandbox):
         self.forget(path)
         parsed.keep(path, record._state, parsed._stamp(path.stat()), hinted)
         self.assertEqual((parsed.move(path, record._state, hinted, record._named, {"state": "pass"}), parsed.kept(path, record._state)[1] is hinted), (False, True))
+        link, swap = run_dir / "run.json", run_dir / "swap"
+        old, live = self.root / "old.json", self.root / "live.json"
+        point = lambda target: (swap.symlink_to(target), swap.replace(link))
+        for live_state in ("pass", "running"):
+            self.forget(link)
+            old.write_text(json.dumps({"repo": self.repo, "branch": "ak/old", "state": "pass"}))
+            live.write_text(json.dumps({"repo": self.repo, "branch": "ak/live", "state": live_state, "pr": PR}))
+            point(live)
+            self.assertEqual(record.branches(self.repo), {"ak/live"})
+            before = parsed.kept(link, record._named)
+            point(old)
+            def confirm_live(text):
+                value = real_parse(text)
+                if value and value.get("branch") == "ak/old":
+                    point(live)
+                    self.assertEqual(record.branches(self.repo), {"ak/live"})
+                return value
+            with patch.object(record, "_parsed", confirm_live):
+                self.assertEqual(self.notes(), [])
+            with self.fail_on(Path, "open", link):
+                self.assertEqual((record.branches(self.repo), parsed.kept(link, record._state),
+                                  parsed.kept(link, record._named)[1] is before[1]), ({"ak/live"}, None, True))
 
 
 if __name__ == "__main__":

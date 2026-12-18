@@ -25,6 +25,21 @@ class _Entry:
     confirmations: int = 0
 
 
+class _Kept(tuple):
+    """A `(stamp, value)` snapshot from `kept`, recording the entry and hit count it observed."""
+
+    def __new__(cls, entry):
+        self = super().__new__(cls, (entry.stamp, entry.value))
+        self._entry, self._confirmations = entry, entry.confirmations
+        return self
+
+
+def _same_snapshot(entry, snapshot):
+    if isinstance(snapshot, _Kept):
+        return entry is snapshot._entry and entry.confirmations == snapshot._confirmations
+    return entry is not None and entry.stamp == snapshot[0] and entry.value is snapshot[1]
+
+
 def _match(found, stamp, before=None, *, promote=True):
     # A forgotten snapshot can still answer the lookup, but only a live hit needs protecting.
     if found is not None and found.stamp == stamp:
@@ -53,7 +68,7 @@ def read(path, parse, *, from_text=None, exclude=None):
         before_hint = before.hint if before is not None else False
         if excl_key is not None:
             entry, count = _snapshot(excl_key)
-            if entry is not None and entry.stamp == exclude[1][0] and entry.value is exclude[1][1]:
+            if _same_snapshot(entry, exclude[1]):
                 before_excl, excl_confirmations = entry, count
     try:
         info = os.stat(path)
@@ -165,7 +180,7 @@ def kept(path, parse):
     key = os.fspath(path), parse
     with _LOCK:
         found = _KEPT.get(key)
-    return (found.stamp, found.value) if found is not None else None
+        return _Kept(found) if found is not None else None
 
 
 def written(path, parse, value):
@@ -202,7 +217,6 @@ def move(path, source, value, target, compact, *, before=None):
             return False
         del _KEPT[source_key]
         existing = _KEPT.get(target_key)
-        if existing is None or (before is not None and existing.stamp == before[0]
-                                and existing.value is before[1]):
+        if existing is None or (before is not None and _same_snapshot(existing, before)):
             _KEPT[target_key] = _Entry(found.stamp, compact)
         return True
