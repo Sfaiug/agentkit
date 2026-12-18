@@ -185,7 +185,8 @@ class FiniteCpuCounter(unittest.TestCase):
         write_stat(exact, 0)
         with patch.object(host.time, "sleep", side_effect=lambda _: write_stat(exact, 10 ** 15)), \
                 patch.object(host.time, "monotonic", side_effect=[0.0, 1e-320]):
-            self.assertEqual(host._cpu_rates([exact], delay=0.1), {})
+            rates = host._cpu_rates([exact], delay=0.1)
+        self.assertEqual((rates, rates.steady), ({}, set()))
         for before, after in ((("1e308", 0), ("-1e308", 0)), ((0, "1e308"), (0, "-1e308"))):
             proc, hcg, parent, runs, run_ok, run_bad, membership = self._host_tree()
             write_stat(run_bad, before[0])
