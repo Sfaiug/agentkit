@@ -498,7 +498,7 @@ def _cpu_pressure(paths, delay):
     return _sample_cpu(pressure_paths=paths, delay=delay)[1]
 
 
-def _slice_cpu_stat(slice_dir):
+def _slice_cpu_stat(slice_dir, priority=False):
     """The cgroup's cpu.stat counters as {name: value}, or None where nothing answers.
 
     Counters are cumulative since the cgroup was created.
@@ -506,8 +506,10 @@ def _slice_cpu_stat(slice_dir):
     if slice_dir is None:
         return None
     try:
-        text = (slice_dir / "cpu.stat").read_text()
-    except OSError:
+        text, _ = _group_text(slice_dir / "cpu.stat", priority)
+        if text is None:
+            return None
+    except (OSError, UnicodeDecodeError):
         return None
     counters = {}
     for line in text.splitlines():
@@ -709,7 +711,21 @@ def _cpu_usec(path, stalled="full"):
     return _usec_read(path, stalled)[0]
 
 
-def _usec_read(path, stalled="full"):
+def _group_text(file, verify):
+    """Linked files still supply legacy readings. Only a direct file verifies its group."""
+    if not verify:
+        return file.read_bytes().decode(locale.getpreferredencoding(False)), None
+    if file.is_symlink():
+        return _read_cgroup_file(None, os.path.realpath(file, strict=True)), None
+    fd = os.open(file.parent, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY))
+    try:
+        info = os.fstat(fd)
+        return _read_cgroup_file(fd, file.name), (info.st_dev, info.st_ino)
+    finally:
+        os.close(fd)
+
+
+def _usec_read(path, stalled="full", identities=None):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
     once, its count below 2**64.  Anything else still reads as it always has, but holds no
@@ -720,14 +736,14 @@ def _usec_read(path, stalled="full"):
                         rf"avg10={avg} avg60={avg} avg300={avg} total=([0-9]{{1,20}})")
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
-        # Bytes, so a carriage return cannot pass for the end of a row, decoded as text always was.
-        text = (path if pressure else path / "cpu.stat").read_bytes().decode(
-            locale.getpreferredencoding(False))
-        rows = [line for line in text.splitlines() if line.startswith(name)]
+        file = path if pressure else path / "cpu.stat"
+        text, identity = _group_text(file, identities is not None)
+        same = identities is None or identities.get(file.parent) == identity
+        rows = [line for line in (text or "").splitlines() if line.startswith(name)]
         value = float(rows[0].rsplit("total=", 1)[1] if pressure else rows[0].split()[1])
     except (OSError, ValueError, IndexError):
         return None, None
-    exact = (len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
+    exact = (same and len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
              and re.fullmatch(name + form, rows[0]))
     return value, int(exact[1]) if exact and int(exact[1]) < 2 ** 64 else None
 
@@ -738,14 +754,14 @@ class _Rates(dict):
     steady = frozenset()
 
 
-def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
+def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window.
 
     Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
     A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
     first_rates = {cgroup: read for cgroup in cgroups
-                   if (read := _usec_read(cgroup))[0] is not None}
+                   if (read := _usec_read(cgroup, identities=identities))[0] is not None}
     rates_start = time.monotonic() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
@@ -753,7 +769,7 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
     if not first_rates and not first_stalls:
         return _Rates(), None
     time.sleep(delay)
-    second_rates = {cgroup: _usec_read(cgroup) for cgroup in first_rates}
+    second_rates = {cgroup: _usec_read(cgroup, identities=identities) for cgroup in first_rates}
     rates_elapsed = time.monotonic() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
     stalls_elapsed = time.monotonic() - stalls_start if first_stalls else 0
@@ -770,7 +786,7 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1):
     return rates, (max(stalls) if stalls else None)
 
 
-def _cpu_rates(cgroups, delay=0.1):
+def _cpu_rates(cgroups, delay=0.1, identities=None):
     """Each readable cgroup's live CPU use in cores, and each named `cpu.pressure`'s cores'
     worth of standing still for want of one (`_cpu_usec`), from one shared sample window.
 
@@ -780,7 +796,7 @@ def _cpu_rates(cgroups, delay=0.1):
     a delayed wakeup from overestimating.  A cgroup unreadable at either sample is left out,
     and only `steady` ones (`_Rates`) are exact.
     """
-    return _sample_cpu(cgroups, delay=delay)[0]
+    return _sample_cpu(cgroups, delay=delay, identities=identities)[0]
 
 
 def cpu_held_usec(cgroup):
@@ -817,19 +833,26 @@ def command(pid):
 CPU_WEIGHT_MAX = 10000   # the kernel's top cpu.weight
 
 
-def _cpu_weight(cgroup):
+def _cpu_weight(cgroup, weights=None):
     try:
-        return int((cgroup / "cpu.weight").read_text())
+        if weights is None:
+            return int((cgroup / "cpu.weight").read_text())
+        weights[cgroup] = None
+        text, identity = _group_text(cgroup / "cpu.weight", True)
+        value = int(text or "")
+        if identity and 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
+            weights[cgroup] = value, identity
+        return value     # keep int's permissive reading for existing fields
     except (OSError, ValueError):
         return None
 
 
-def _building(runs):
+def _building(runs, observed=None):
     """The runs slice's scopes but a line's check: that outweighs every run for the CPU
     (`land.start_line`, `deliver.landing_weight`), so it never stands waiting behind them.
     None where the slice or a scope's weight cannot be read, as that scope may be the check."""
     try:
-        weights = {scope: _cpu_weight(scope) for scope in runs.iterdir() if scope.is_dir()}
+        weights = {scope: _cpu_weight(scope, observed) for scope in runs.iterdir() if scope.is_dir()}
     except OSError:
         return None
     if None in weights.values():
@@ -837,7 +860,7 @@ def _building(runs):
     return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
 
 
-def _yielding(cgroup_file=None, cgroup_root=None):
+def _yielding(cgroup_file=None, cgroup_root=None, weights=None):
     """The cgroups that yield the CPU to this process, or None where it takes none from them.
 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
@@ -849,7 +872,8 @@ def _yielding(cgroup_file=None, cgroup_root=None):
     if not own:
         return None
     path = cgroup_path(own, cgroup_root)
-    if _cpu_weight(path) != CPU_WEIGHT_MAX:
+    read = _cpu_weight if weights is None else functools.partial(_cpu_weight, weights=weights)
+    if read(path) != CPU_WEIGHT_MAX:
         return None
     try:
         siblings = [sibling for sibling in path.parent.iterdir()
@@ -857,7 +881,33 @@ def _yielding(cgroup_file=None, cgroup_root=None):
     except OSError:
         return None
     return [sibling for sibling in siblings
-            if (weight := _cpu_weight(sibling)) is not None and weight < CPU_WEIGHT_MAX]
+            if (weight := read(sibling)) is not None and weight < CPU_WEIGHT_MAX]
+
+
+def _priority_layout(cgroup_file, whole, slice_dir, runs):
+    """Those yielding, and the layout in which they are exactly the builders, if known."""
+    weights = {}
+    lower = _yielding(cgroup_file, whole, weights)
+    if lower is None or slice_dir is None or None in weights.values():
+        return lower, None
+    caller = next(iter(weights))     # _yielding checks this one before listing any siblings
+    try:
+        # Follow links before interpreting '..'. Only the root may be an alias.
+        root, parent, home, own = (p.resolve(strict=True) for p in (whole, slice_dir, runs, caller))
+        if parent not in home.parents or own.parent != home:
+            return lower, None
+        for path, real in ((slice_dir, parent), (runs, home), (caller, own)):
+            if path.absolute() not in (real, whole.absolute() / real.relative_to(root)):
+                return lower, None
+        identities = {}
+        for path in (whole, slice_dir, runs, *weights):
+            info = path.stat(follow_symlinks=path not in weights)
+            identities[path] = info.st_dev, info.st_ino
+            if path in weights and identities[path] != weights[path][1]:
+                return lower, None
+        return lower, (identities, root, parent, home, caller, weights)
+    except (OSError, ValueError, RuntimeError):
+        return lower, None
 
 
 def _kept_from_rates(rates, slice_dir, lower):
@@ -1210,22 +1260,29 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         if own is not None:
             pressure_paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
     cpu_used = outside = cpu_pressure = None
-    building = (None, None)
+    building = shared = (None, None)
     if cpu_dir is not None:
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
-        scopes = (_building(cpu_dir) if cpu_dir != slice_dir else None) or []
+        lower = layout = None
+        if priority:
+            lower, layout = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
+        if layout is not None:
+            identities, scopes = layout[0], lower
+        else:
+            observed = {} if priority else None
+            scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
+            identities = {} if priority else None
         stalls = [scope / "cpu.pressure" for scope in scopes]
-        lower = _yielding(cgroup_file, cgroup_root) if priority else None
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
             *(lower or ()), *scopes, *stalls))]
         if pressure_window is not None:
-            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window)
+            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window, identities)
         else:
             try:
-                rates = _cpu_rates(targets)
+                rates = _cpu_rates(targets, 0.1, identities)
             except Exception:
                 rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
@@ -1234,6 +1291,9 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                         sum(rates[stall] for stall in stalls))
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
+        if (layout is not None and set(targets) <= getattr(rates, "steady", set())
+                and layout == _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)[1]):
+            shared = cpu_used, max(0.0, rates[slice_dir] - rates[cpu_dir])
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
                 and not cpu_dir.exists()):
@@ -1266,7 +1326,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                 "unit_memory_max_mb": min((cap for _, cap, *_ in caps), default=None),
                 "slice_cpu_pressure": _slice_pressure(cpu_dir, "cpu"),
                 "slice_memory_pressure": _slice_pressure(slice_dir, "memory"),
-                "slice_cpu_stat": _slice_cpu_stat(cpu_dir)}
+                "slice_cpu_stat": _slice_cpu_stat(cpu_dir, priority)}
     if limits:
         used, high, raw, name, swap = limits[0]
         readings["unit_memory_swap_mb"] = swap
@@ -1283,6 +1343,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     readings["slice_cpu_quota"] = cpu_quota
     readings["slice_cpu_used"] = cpu_used
     readings["outside_cpu_used"] = outside
+    if priority:
+        readings["kept_cpu"], readings["seats_cpu_used"] = shared
     # What the runs building ran on a CPU, and stood still waiting for one, in cores.
     readings["building_cpu_used"], readings["building_cpu_waited"] = building
     if mem is not None:
