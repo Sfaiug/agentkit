@@ -118,14 +118,15 @@ def read(path, parse, *, from_text=None, select=None):
     if hit is not None:
         value = hit.value
     # Decide before publishing so two exclusions cannot confirm one another's temporary whole.
-    refused = select is not None and value is not None and not select[1](value)
+    refused = select is not None and (value is None or not select[1](value))
     if hit is not None or stamp is None:
         return None if refused else value
     seen = {key: (before, confirmations)}
     if select is not None:
         seen[compact_key] = shown
     if refused:
-        _publish(path, key, seen, stamp, mature, select[0](value), compact_key)
+        _publish(path, key, seen, stamp, mature,
+                 None if value is None else select[0](value), compact_key)
         return None
     answer = _publish(path, key, seen, stamp, mature, value, key)
     if select is not None and answer is not value and answer is not None and not select[1](answer):

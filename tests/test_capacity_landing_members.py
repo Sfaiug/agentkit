@@ -93,51 +93,61 @@ class LandingMembers(Selection):
             menu._RUN_RECORDS.close()
         self.assertEqual(self.launch.call_count, 3)
 
-    def test_sibling_ranking_during_census_preserves_ended_replacement_for_save(self):
+    def test_sibling_ranking_during_census_preserves_replacements_for_save(self):
         self.receipt("ready", state="waiting", waiting_on=self.wait(1))
         save = menu._RunRecords.save
 
         with ThreadPoolExecutor(1) as sibling, patch.object(menu, "_RUN_RECORDS", None):
-            for phase in ("first", "warm"):
-                active, path = self.receipt("active", state="running", notes=f"live-{phase}")
-                if phase == "warm":
-                    # Prime the warm census with the running receipt already saved.
-                    menu.run_records()
-                expected = [(d, record.read_state(d)) for d in record.run_dirs()]
-                original = dict(expected)[active]
+            for kind in ("ended", "malformed"):
+                for phase in ("first", "warm"):
+                    if phase == "first" and menu._RUN_RECORDS is not None:
+                        menu._RUN_RECORDS.close()
+                        menu._RUN_RECORDS = None
+                        (config.STATE / menu.RUN_RECORDS).unlink(missing_ok=True)
+                        parsed._KEPT.clear()
+                    active, path = self.receipt("active", state="running", notes=f"{kind}-{phase}")
+                    if phase == "warm":
+                        menu.run_records()
+                    expected = [(d, record.read_state(d)) for d in record.run_dirs()]
+                    original = dict(expected)[active]
 
-                def replace_then_save(census, dirs, went=None, *, p=phase):
-                    self.assertTrue(parsed.CENSUS_LOCK.locked())
-                    self.receipt("active", state="pass", notes=f"ended-{p}")
-                    self.assertEqual(sibling.submit(self.names).result(), ["ready"])
-                    kept = parsed.kept(path, record._state)
-                    self.assertIsNotNone(kept)
-                    self.assertEqual(kept[1], original)
-                    save(census, dirs, went)
+                    def replace_then_save(census, dirs, went=None, *, k=kind, p=phase):
+                        self.assertTrue(parsed.CENSUS_LOCK.locked())
+                        if k == "ended":
+                            self.receipt("active", state="pass", notes=f"ended-{p}")
+                        else:
+                            self.receipt("active", raw='{"state":')
+                        self.assertEqual(sibling.submit(self.names).result(), ["ready"])
+                        kept = parsed.kept(path, record._state)
+                        self.assertIsNotNone(kept)
+                        self.assertEqual(kept[1], original)
+                        save(census, dirs, went)
 
-                with look.one_look(), patch.object(menu._RunRecords, "save", replace_then_save):
-                    shown = menu.run_records()
-                self.assertEqual(shown, expected)
-                row = menu._RUN_RECORDS.db.execute(
-                    "SELECT value FROM records WHERE name = 'active'").fetchone()
-                self.assertIsNotNone(row)
-                self.assertEqual(json.loads(row[0])[1], original)
-                if phase == "first":
-                    # Once outside the census window, another lookup compacts the outdated whole.
-                    self.assertEqual(self.names(), ["ready"])
-                    self.compact(path)
+                    with look.one_look(), patch.object(menu._RunRecords, "save", replace_then_save):
+                        shown = menu.run_records()
+                    self.assertEqual(shown, expected)
+                    row = menu._RUN_RECORDS.db.execute(
+                        "SELECT value FROM records WHERE name = 'active'").fetchone()
+                    self.assertIsNotNone(row)
+                    self.assertEqual(json.loads(row[0])[1], original)
+                    if phase == "first" and kind == "ended":
+                        # Once outside the census window, another lookup compacts the outdated whole.
+                        self.assertEqual(self.names(), ["ready"])
+                        self.compact(path)
 
-                fresh = menu.run_records()
-                self.assertEqual(dict(fresh)[active]["state"], "pass")
-                self.assertEqual(dict(fresh)[active]["notes"], f"ended-{phase}")
-
-                menu._RUN_RECORDS.close()
-                menu._RUN_RECORDS = None
-                parsed._KEPT.clear()
-                with parses() as opened:
-                    self.assertEqual(menu.run_records(), fresh)
-                with self.subTest(phase=phase):
-                    self.assertEqual(opened, [])
+                    fresh = menu.run_records()
+                    if kind == "ended":
+                        self.assertEqual(dict(fresh)[active]["state"], "pass")
+                        self.assertEqual(dict(fresh)[active]["notes"], f"ended-{phase}")
+                        menu._RUN_RECORDS.close()
+                        menu._RUN_RECORDS = None
+                        parsed._KEPT.clear()
+                        with parses() as opened:
+                            self.assertEqual(menu.run_records(), fresh)
+                        with self.subTest(kind=kind, phase=phase):
+                            self.assertEqual(opened, [])
+                    else:
+                        self.assertNotIn(active, dict(fresh))
             menu._RUN_RECORDS.close()
 
     def test_transient_stat_error_during_census_preserves_whole_record_for_save(self):
