@@ -358,10 +358,14 @@ def needs_base_proof(lp):
     return lp.state.get("base_proof") == "owed"
 
 
-def record_base_proof(lp, why):
+def record_base_proof(lp, why, *, base=None, head=None):
     lp.state["base_proof_note"] = why or None
     if not why:
         lp.state["base_proof"] = "proven"
+        if pair := prompts.commit_pair(base, head):
+            lp.state["base_proof_commits"] = {"base_sha": pair[0], "head_sha": pair[1]}
+        else:
+            lp.state.pop("base_proof_commits", None)
     lp.save()
 
 
@@ -1269,8 +1273,9 @@ def care_review_refusal(state):
 
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
-    validation = getattr(lp, "validation", {})
+    validation = getattr(lp, "validation", None) or {}
     head = None if lp.scratch else validation.get("head_sha")
+    base = None if lp.scratch else lp.state.get("base_sha")
     action = (lambda: fails_on_base(lp, head=head)) if ok and needs_base_proof(lp) else None
     care = run_record.care_followup(lp.state)
     # settled each time a round would go to review, from every file the change touches then: a
@@ -1295,7 +1300,7 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
             why = action()
             ok = verified()
             if ok:
-                record_base_proof(lp, why)
+                record_base_proof(lp, why, base=base, head=head)
         verdict = "PASS" if ok else "FAIL"
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
@@ -1316,10 +1321,10 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
         lp.save()
         raise turns.QuotaDry(f"reviewers wait to go back to {', '.join(back)}", back_round=lp.rnd)
     with beside_review.check("base-proof", action) as start_check:
-        return _review(lp, summary, ok, dw_log, preface, record, start_check)
+        return _review(lp, summary, ok, dw_log, preface, record, start_check, (base, head))
 
 
-def _review(lp, summary, ok, dw_log, preface, record, start_check):
+def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits=(None, None)):
     """Commit what the executor left, hand the work to the reviewer, record the round's verdict.
 
     A repo run is judged on its diff.  A scratch run has no commits at all -- what it produced
@@ -1755,7 +1760,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         why = proof()
         checkout_changed = checkout_changed or moved()
         if not checkout_changed:
-            record_base_proof(lp, why)
+            record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
     # Weighing may turn an explicit uphold into a note, never into a concession.
     answers = hand_in.dispute_answers(handed_disputes, submitted.records)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)

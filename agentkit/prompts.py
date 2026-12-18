@@ -96,10 +96,67 @@ def decided_section(path):
             + "\n".join(lines) + "\n\n")
 
 
+COMMIT_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+
+def commit_sha(value):
+    """Full Git commit object id (SHA-1 or SHA-256), else None."""
+    return value if isinstance(value, str) and COMMIT_SHA.fullmatch(value) else None
+
+
+def commit_pair(base, head):
+    """Valid `(base_sha, head_sha)` pair from one Git hash length, else None."""
+    base, head = commit_sha(base), commit_sha(head)
+    if not base or not head or base == head or len(base) != len(head):
+        return None
+    return base, head
+
+
+def _base_proof_commits(state):
+    """Pinned `(base_sha, head_sha)` compared by the base proof, or None if missing/malformed."""
+    commits = state.get("base_proof_commits")
+    return commit_pair(commits.get("base_sha"), commits.get("head_sha")) if isinstance(commits, dict) else None
+
+
+def _reviewed_head(state):
+    """Commit SHA the current review judged, including `passed_head_sha` across a rebase."""
+    review = state.get("review")
+    if not isinstance(review, dict):
+        return None
+    raw_head = review.get("head_sha")
+    raw_passed = review.get("passed_head_sha")
+    raw_rebased = review.get("rebased_from")
+    head, passed, rebased = commit_sha(raw_head), commit_sha(raw_passed), commit_sha(raw_rebased)
+    if ((raw_head is not None and not head) or (raw_passed is not None and not passed)
+            or (raw_rebased is not None and not rebased)):
+        return None
+    reviewed = commit_sha(state.get("reviewed_sha"))
+    if rebased:
+        # A clean rebase rewrites head_sha while keeping passed_head_sha on the reviewed commit
+        # until final_check updates it; reviewed_sha/rebased_from still identify it after that.
+        if passed and passed != head:
+            return passed
+        return reviewed or rebased or passed or head
+    if passed and head and passed != head:
+        # Either push amended the commit message (`reviewed_sha == passed`) or a landing
+        # re-review kept an earlier probe base (`reviewed_sha == head`).
+        return head if reviewed == head else passed
+    return head or passed
+
+
 def base_proof_line(state):
     """What a run's result and PR say of its proof, or "" for a run that owes none."""
     if state.get("base_proof") == "proven":
-        return "base proof: a check fails on the old code and passes with this change"
+        commits = _base_proof_commits(state)
+        if commits is None:
+            return ("base proof: a check failed on the old code and passed in a replay "
+                    "(compared commits unknown)")
+        base, head = commits
+        reviewed = _reviewed_head(state)
+        if reviewed == head:
+            return "base proof: a check fails on the old code and passes with this change"
+        which = f"earlier commit {head[:12]}" if reviewed else f"commit {head[:12]}"
+        return f"base proof: a check failed on original base {base[:12]} and passed on {which}"
     if state.get("base_proof") == "owed":
         return f"base proof: none shown ({state.get('base_proof_note') or 'not tried yet'})"
     return ""
