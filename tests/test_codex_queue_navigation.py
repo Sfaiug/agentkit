@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_codex_live_questions import BARE, COMPOSER, CodexLiveQuestions, PANES, SEAT, WORKING
-from test_codex_question_cards import CALL
+from test_codex_question_cards import ASKS, CALL
 from agentkit import config, looker, notify, orch, watch
 from agentkit.harness import codex
 
@@ -158,6 +158,53 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual(ask(), ids)
             first.retire(ids)
             self.assertEqual(ask(tool_use_id="raced"), ids)
+
+    def test_first_clipped(self):
+        # Codex 0.179.0 at 105x4 from launch: three questions in one call behind an unchanged composer.
+        clipped, seat, receipt = COMPOSER[:4], {"name": SEAT, "attached": False}, codex.prepare(SEAT, self.root, None)
+        asks = [*ASKS, {"title": "Which size should acme use?", "options": ["Small", "Large"]}]
+        ids, drawn = [codex.question_id(CALL["tool_use_id"], n) for n in range(3)], "\n".join(clipped) + "\n"
+        self.status, short = "delivered", (4, "\n".join(clipped))
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "first"]})
+        ask = lambda call: codex.ask(dict(CALL, session_id="acme", turn_id="first", tool_use_id=call,
+                                          tool_input={"questions": asks}))
+        reply = lambda *qs: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=list(qs))
+        look = lambda rows=clipped: self.looked("clipped", rows)[0]
+
+        def seen():
+            with patch.object(watch, "pane_text", return_value=drawn):
+                watch.announce_state(seat, cfg=self.cfg, look=True, looked=True, auth_out={}, gh_out={}, token_out={})
+            return watch.unseen(SEAT, "codex", drawn)
+
+        def state():
+            card = watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg,
+                                       auth_out={}, gh_out={}, token_out={}, card=True)
+            return card["word"], card.get("question_ids")
+
+        with patch.dict(os.environ, {orch.SOCKET_ENV: ""}), patch.object(orch, "launch_pane", return_value="%7"), \
+                patch.object(watch, "_pane_frame", return_value=short) as frame, \
+                patch.object(watch, "hook_facts", side_effect=lambda _n: self.fact):
+            self.assertEqual((look(), seen()), ("working", False))
+            self.assertIsNone(ask(CALL["tool_use_id"]))
+            self.assertEqual((watch.unseen(SEAT, "codex", drawn), look(), look(), self.posts, self.card_event()["question_ids"]),
+                             (True, "needs you", "needs you", ["🙋 Needs you · " + SEAT], ids))
+            self.assertFalse(seen())
+            reply(ids[0])
+            self.assertEqual((state(), watch.unseen(SEAT, "codex", drawn), seen()), (("needs you", ids[1:]), True, False))
+            rows = ["", "  \x1b[38;5;75m" + ASKS[1]["title"] + "\x1b[39m", "  \x1b[1;7m› 1. Round\x1b[0m", ""]
+            codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", receipt)()()
+            self.assertEqual(state(), ("needs you", ids[2:]))
+            reply(ids[2])
+            self.assertEqual((state(), look(), len(self.posts)), (("working", None), "working", 1))
+            # A full-height launch clearing a second call's questions retires them; a resize revives none.
+            later = [codex.question_id("call-later", n) for n in range(3)]
+            self.assertEqual((ask("call-later"), look(), state()), (None, "needs you", ("needs you", later)))
+            frame.return_value = (9, "\n".join(COMPOSER))
+            self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch.first_asks(SEAT, watch.seat_read(SEAT))),
+                             (True, [["acme", "first"], later]))
+            self.assertEqual((look(COMPOSER), watch.AskOrigins(SEAT).active()), ("working", []))
+            frame.return_value = short
+            self.assertEqual((look(), seen(), state()), ("working", False, ("working", None)))
 
     def test_origin_release(self):
         seat = {"name": SEAT, "pane": "%3", "legacy": True}
