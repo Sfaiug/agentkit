@@ -8,6 +8,7 @@ What comes back is every caller's: read it, never change it in place.
 """
 
 from dataclasses import dataclass
+from itertools import compress
 import os
 from pathlib import Path
 import threading
@@ -97,8 +98,11 @@ class _Watch(weakref.ref):
 def _changed(key, stamp):
     # Readers can leave without the lock, even during a collection inside a C call.
     for watch in list(_LISTINGS):
-        # Keep the check and delivery on one line so a trace hook cannot split them.
-        if key in watch.keys and watch() is not None: watch.changes.add(stamp)
+        if key in watch.keys:
+            # Dereferencing the watch would keep a cancelled read alive. Check membership
+            # inside set.update so no Python step can separate the check from delivery.
+            live = map(_LISTINGS.__contains__, (watch,))
+            watch.changes.update(compress((stamp,), live))
 
 
 def _store(key, entry):

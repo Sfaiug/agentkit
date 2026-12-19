@@ -317,7 +317,7 @@ class DirectoryReads(Sandbox):
             if not left:
                 go.set()
                 leaving.exception(10)
-                left.append(set(gone.changes))
+                left.append((gone in parsed._LISTINGS, set(gone.changes)))
 
         with ThreadPoolExecutor(2) as pool:
             try:
@@ -337,27 +337,35 @@ class DirectoryReads(Sandbox):
         self.assertIsNone(parsed.kept(config.RUNS, record.run_paths))
         self.assertFalse(parsed._LISTINGS)
         if left:
-            self.assertEqual(gone.changes, left[0])   # nothing reached it once it left
+            registered, changes = left[0]
+            self.assertFalse(registered)
+            self.assertEqual(gone.changes, changes)   # nothing reached it once it left
         return bool(left)
 
-    def test_a_change_reaches_a_reader_while_another_leaves_at_any_line(self):
+    def test_a_change_reaches_a_reader_while_another_leaves_at_any_step(self):
         for at in count():
             @contextmanager
-            def at_line(leave):
-                lines, previous = count(), sys.gettrace()
+            def at_step(leave):
+                steps, previous, profile = count(), sys.gettrace(), sys.getprofile()
 
                 def trace(frame, event, arg):
-                    if event == "line" and next(lines) == at:
+                    # A debugger can pause within a line, even just before a native call.
+                    changing = frame.f_code is parsed._changed.__code__
+                    if changing:
+                        frame.f_trace_opcodes = True
+                    if (event == "line" or changing and event in ("opcode", "c_call")) and next(steps) == at:
                         leave()
                     return trace
 
                 sys.settrace(trace)
+                sys.setprofile(trace)
                 try:
                     yield
                 finally:
+                    sys.setprofile(profile)
                     sys.settrace(previous)
 
-            if not self.leave_during_change(at_line):
+            if not self.leave_during_change(at_step):
                 break
 
     def test_a_read_leaving_during_a_collection_cannot_break_a_change(self):
