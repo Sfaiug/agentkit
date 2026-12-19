@@ -91,8 +91,8 @@ def integrated(repo, base, head, line, tree, seal):
     runner received. A git out of time raises gitcall.Stopped.
     """
     try:
-        # Resolved once, so base and head are read from one repository; a locator failing
-        # as subject's own reader would is declined as it is.
+        # Resolved once, so base and head are read from one repository. A locator that fails
+        # here is declined as subject declines a checkout it cannot read.
         repo = os.fspath(repo)
     except (TypeError, OSError, ValueError):
         return None

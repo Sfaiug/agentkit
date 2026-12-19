@@ -364,7 +364,8 @@ class SelectionEvidence(LiveRuns):
             return type("Located", (), {"__fspath__": lambda _: find()})()
         self.assertEqual(verification_service.integrated(
             located(lambda: str(self.repo)), base, head, "acme/main", tree, seal), got)
-        for repo in (object(), os.fsencode(self.repo), located(lambda: self.repo), located(lambda: os.stat("acme\0")),
+        for repo in (object(), os.fsencode(self.repo), located(lambda: self.repo),
+                     located(lambda: os.stat("acme\0")),
                      located(lambda: str((self.root / "moved").resolve(strict=True)))):
             self.assertIsNone(verification_service.integrated(repo, base, head, "acme/main", tree, seal))
         for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
