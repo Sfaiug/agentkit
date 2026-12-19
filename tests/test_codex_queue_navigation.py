@@ -200,7 +200,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             later = [codex.question_id("call-later", n) for n in range(3)]
             self.assertEqual((ask("call-later"), look(), state()), (None, "needs you", ("needs you", later)))
             frame.return_value = (9, "\n".join(COMPOSER))
-            self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch.first_asks(SEAT, watch.seat_read(SEAT))),
+            self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch._first_asks(SEAT, watch.seat_read(SEAT))),
                              (True, [["acme", "first"], later]))
             self.assertEqual((look(COMPOSER), watch.AskOrigins(SEAT).active()), ("working", []))
             frame.return_value = short

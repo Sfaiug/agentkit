@@ -2728,8 +2728,9 @@ def _turn_questions(name, data=None):
     return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
 
 
-def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False):
-    """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped."""
+def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
+    """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
+    `frame` where the caller already has the launch's."""
     limit = screen(harness)["queue_rows"]
     if limit is None:
         return []
@@ -2744,7 +2745,7 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
     check = candidates and pane.strip()
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
-        frame = _launch_frame(name, orch.seat_socket(session))
+        frame = frame or _launch_frame(name, orch.seat_socket(session))
         if active and frame and frame[0] >= limit:
             origins.retire(active)
     if not check:
@@ -3101,7 +3102,7 @@ def word_from(found, asks=None):
     """What of an observation a seat's word is decided from and kept beside it: its state and
     rule, and the words its reason stands on, a question's, a draft's or the error a retry is
     typed past, its login words among them, and the questions a short launch still hides
-    (`first_asks`) -- never a spinner's own line, which a harness redraws with its timer."""
+    (`_first_asks`) -- never a spinner's own line, which a harness redraws with its timer."""
     said = (found.get("evidence") if found.get("state") in ("asking", "draft")
             else found.get("stall") or found.get("login")) or ""
     hidden = _question_ids(found.get("hidden_questions"))
@@ -3110,9 +3111,10 @@ def word_from(found, asks=None):
             *([{"clipped": clipped}] if clipped else ()), *([{"first": asks}] if asks else ())]
 
 
-def first_asks(name, record):
+def _first_asks(name, record):
     """[native turn, ids] still asked of those first kept while the launch was too short to draw
-    them (`AskOrigins`): asked behind an unchanged screen, only this reading tells `unseen`."""
+    them (`AskOrigins`): asked behind a screen that does not change, only this reading tells
+    `unseen` of them."""
     origins, active = AskOrigins.reading(name, record)
     live = {q["id"] for q in _turn_questions(name, record)} if active else ()
     return [origins.native, ids] if (ids := [qid for qid in active if qid in live]) else None
@@ -3633,7 +3635,7 @@ def announce_state(session, cfg=None, look=False, **facts):
         answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
         # what it was decided from goes beside it: a classifier-only write since (a typing
         # preflight's) is a reading nobody has published yet (`unseen`)
-        decided = word_from(facts["live"], first_asks(name, previous))
+        decided = word_from(facts["live"], _first_asks(name, previous))
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -4869,13 +4871,13 @@ def unseen(launched, harness, pane):
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
-        if _question_ids(previous.get("clipped_questions")):
-            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous)
         # a launch back at full height retires them at the look this wakes (`_clipped_queue`)
-        limit, asks = screen(harness)["queue_rows"], first_asks(name, previous)
-        if (asks and limit is not None and (frame := _launch_frame(name, orch.seat_socket({"name": name})))
-                and frame[0] >= limit):
-            asks = None
+        limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
+        frame = asks and limit is not None and _launch_frame(name, orch.seat_socket({"name": name}))
+        asks = None if frame and frame[0] >= limit else asks
+        if _question_ids(previous.get("clipped_questions")):
+            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
+                                                        frame=frame)
     except (config.Error, OSError):
         return False
     reading = word_from(found, asks)
