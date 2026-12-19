@@ -1,11 +1,13 @@
-"""Read-only delivery interval reader over temporary SQLite history snapshots."""
+"""Delivery observations and intervals over temporary SQLite history snapshots."""
 
 from contextlib import closing, contextmanager
 import json, sqlite3, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import delivery_intervals, history, landing_history
+from agentkit import config, delivery_intervals, history, landing_history, record, watch
+from fixtures.sandbox import Sandbox
 
 LINE_A, LINE_B = ".merge-aaaa1111.lock", ".merge-bbbb2222.lock"
 H1, H2, H3, H4, H5 = ("1" * 40, "2" * 40, "3" * 40, "4" * 64, "5" * 40)
@@ -24,6 +26,67 @@ def sample(run_id, start, end, first=None, last=None, merged=None, live=None):
             "first_approved_at": first, "last_approved_at": last, "merge_observed_at": merged, "live_at": live}
 
 
+class MergeObservation(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.directory = config.RUNS / "fix-api"
+        self.directory.mkdir()
+        history.start_run(self.directory.name, repo="acme", started_at=1)
+        self.state = dict(run_id=self.directory.name, repo="acme", state="running",
+                          delivery_sha=H1, review=dict(verdict="PASS", head_sha=H1))
+
+    def saved(self):
+        with closing(history._connect(readonly=True)) as db:
+            return db.execute("SELECT merge_observed_at, live_at FROM runs WHERE run_id=?",
+                              (self.directory.name,)).fetchone()
+
+    def test_only_first_save_of_reviewed_merge_counts(self):
+        record.save_state(self.directory, self.state)
+        with patch.object(record.time, "time", return_value=25), record.record(self.directory) as state:
+            state["merged"] = True
+        self.assertEqual(self.saved(), (25, None))
+        with patch.object(history, "_write", wraps=history._write) as write:
+            record.save_state(self.directory, state)
+            write.assert_not_called()
+        for merged in (False, True):
+            record.save_state(self.directory, dict(state, merged=merged))
+        self.assertEqual(self.saved(), (25, None))
+        self.assertNotIn("merge_observed_at", history.get(self.directory.name))
+        self.assertNotIn("merge_observed_at", record.read_state(self.directory))
+
+    def test_only_the_reviewed_delivery_counts(self):
+        for changes in (dict(merge_note="PR #8 merged by the maintainer", merge_sha=H2),
+                        dict(foreign=True), dict(delivery_conflict=True), dict(delivery_sha=H2),
+                        dict(review=["PASS"]), dict(review=dict(verdict="FAIL", head_sha=H1)),
+                        dict(review=dict(verdict="PASS", head_sha=H1, no_review=True)),
+                        dict(checks_only=True), dict(reviewers=[]), dict(policy={"review_rounds": 0}),
+                        dict(merged=1), dict(run_id="other")):
+            with self.subTest(changes=changes):
+                record.save_state(self.directory, dict(self.state, merged=False))
+                record.save_state(self.directory, {**self.state, "merged": True, **changes})
+                self.assertEqual(self.saved(), (None, None))
+
+    def test_matching_invalid_heads_and_later_corrections_are_not_evidence(self):
+        for head in ("0" * 40, "A" * 64, "abc123", None):
+            with self.subTest(head=head):
+                record.save_state(self.directory, self.state)
+                record.save_state(self.directory, dict(self.state, merged=True, delivery_sha=head,
+                                                       review=dict(verdict="PASS", head_sha=head)))
+                record.save_state(self.directory, dict(self.state, merged=True))
+                self.assertEqual(self.saved(), (None, None))
+
+    def test_failed_measurement_still_wakes_live_probe(self):
+        record.save_state(self.directory, self.state)
+        self.state.update(merged=True, health={"command": "true"})
+        with patch.object(history, "_write", side_effect=RuntimeError) as write, \
+                patch.object(watch, "start_live_probe") as wake:
+            record.save_state(self.directory, self.state)
+        write.assert_called_once()
+        wake.assert_called_once_with(self.directory)
+        self.assertTrue(record.read_state(self.directory)["merged"])
+        self.assertEqual(self.saved(), (None, None))
+
+
 class DeliveryIntervalsTest(unittest.TestCase):
     def setUp(self):
         self.tmp, self.n = tempfile.TemporaryDirectory(), 0
@@ -36,14 +99,12 @@ class DeliveryIntervalsTest(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             if encoding: db.execute(f"PRAGMA encoding='{encoding}'")
             for ddl in (history.SCHEMA, history.PHASES_SCHEMA, history.CHECKS_SCHEMA): db.execute(ddl)
-            _add_cols(db, "runs", [m for m in history.MIGRATIONS if live_col or m[0] != "live_at"])
+            _add_cols(db, "runs", [m for m in history.MIGRATIONS if (live_col or m[0] != "live_at")
+                                   and (optional or m[0] != "merge_observed_at")])
             if reviews:
                 db.execute(history.REVIEWS_SCHEMA)
                 _add_cols(db, "reviews", history.REVIEW_MIGRATIONS)
             if landing: db.execute(landing_history.SCHEMA)
-            if optional:
-                _add_cols(db, "runs", (("merge_observed_at", "REAL"),))
-                if reviews: _add_cols(db, "reviews", (("approved_at", "REAL"), ("reviewed_head_sha", "TEXT")))
             yield db, path
             db.commit()
 
