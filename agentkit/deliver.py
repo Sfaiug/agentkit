@@ -47,24 +47,28 @@ class _OriginChanged(config.Error):
     """The worktree's origin settings no longer match the digest recorded at line join."""
 
 
-def _check_delivery_origin(lp):
-    """Refuse pushing to origin if the join-time origin digest differs or cannot be read."""
-    if "delivery_origin_digest" not in lp.state:
-        return
-    expected = lp.state["delivery_origin_digest"]
+def _read_delivery_origin(lp):
     try:
         if not lp.wt:
             raise config.Error("missing worktree")
-        current = local_clone.origin_digest(lp.wt)
+        return local_clone.origin_digest(lp.wt)
     except (config.Error, OSError):
         raise _OriginChanged(f"cannot read origin settings at {lp.wt}") from None
-    if not isinstance(expected, str) or current != expected:
+
+
+def _check_delivery_origin(lp, *, match=True):
+    """Refuse if the join-time origin digest cannot be read, or (with `match`) differs."""
+    if "delivery_origin_digest" not in lp.state:
+        return
+    expected = lp.state["delivery_origin_digest"]
+    current = _read_delivery_origin(lp)
+    if match and (not isinstance(expected, str) or current != expected):
         raise _OriginChanged(f"origin settings at {lp.wt} changed since joining the line")
 
 
-def _origin_ready(lp):
+def _origin_ready(lp, *, match=True):
     try:
-        _check_delivery_origin(lp)
+        _check_delivery_origin(lp, match=match)
     except _OriginChanged as exc:
         return roundloop.note(lp, str(exc), failed=True)
     return True
@@ -1174,7 +1178,7 @@ def release_line(run_dir, log):
 
 
 def on_checked_line(lp, upstream, turn):
-    if not _origin_ready(lp):
+    if not _origin_ready(lp, match=False):
         return False
     try:
         current = turn_path(lp, upstream).name
@@ -1226,7 +1230,12 @@ def land_from_line(lp, upstream, deliver):
             with landing_weight(lp), merge_lock(lp, upstream):
                 if not on_checked_line(lp, upstream, turn):
                     return False
-                gitcall.fetch(lp.wt, "origin", "--prune", check=True)
+                try:
+                    gitcall.fetch(lp.wt, "origin", "--prune", check=True)
+                except config.Error:
+                    if not _origin_ready(lp):
+                        return False
+                    raise
                 if not on_checked_line(lp, upstream, turn):
                     return False
                 tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
@@ -1487,10 +1496,11 @@ def merge(lp):
     # and says so with exit 1.  `--no-merge` is how a run opts out of the job in the first place.
     if shutil.which("gh") is None:
         return roundloop.note(lp, "no `gh` on PATH; push and open the PR yourself", failed=True)
-    if not _origin_ready(lp):
-        return False
-    if "origin" not in gitcall.git(lp.wt, "remote", check=False).split():
-        return roundloop.note(lp, f"{lp.state['repo']} has no `origin` remote to merge into", failed=True)
+    if not (lp.state.get("waiting_on") or {}).get("line"):
+        if not _origin_ready(lp, match=False):
+            return False
+        if "origin" not in gitcall.git(lp.wt, "remote", check=False).split():
+            return roundloop.note(lp, f"{lp.state['repo']} has no `origin` remote to merge into", failed=True)
     upstream = lp.target if lp.target.startswith("origin/") else f"origin/{lp.target}"
     target_branch = upstream.split("/", 1)[1]
     if branch == target_branch:

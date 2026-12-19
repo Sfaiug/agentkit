@@ -420,7 +420,7 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
             branch = f"ak/{name}"
             base = run.git(self.repo, "rev-parse", "origin/main")
             run.git(self.repo, "checkout", "-b", branch, base)
-            for path, text in {"work.txt": f"{name}\n", **files}.items():
+            for path, text in {"work.txt": "work\n", **files}.items():
                 (self.repo / path).write_text(text)
             self.commit(name)
             identity = run.commit_identity(self.repo)
@@ -430,7 +430,7 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
                 f"# {name}\n\n## Done when\n```bash\ntrue\n```\n")
             said = []
             state = {
-                "run_id": name, "state": "running", "verdict": "PASS", "rounds": 3,
+                "run_id": name, "title": name, "state": "running", "verdict": "PASS", "rounds": 3,
                 "repo": str(self.repo), "worktree": str(self.repo), "branch": branch,
                 "base": "origin/main", "target": "main", "base_sha": base,
                 "executor": "opus", "reviewer": "astra", "merge_method": "squash",
@@ -666,6 +666,70 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertTrue(deliver_ready(old_lp))
         self.assertEqual(branch_tip(self.remote, "ak/legacy"),
                          record.read_state(old_lp.run_dir)["delivery_sha"])
+
+        # A push-only origin change does not block already-covered work or fork delivery, and a
+        # refused head via delivery.merge still wakes the next green member immediately.
+        covered_lp, _ = make_run("covered", **{"covered.txt": "c\n"})
+        land.check_line(self.turn)
+        run.git(self.repo, "push", "origin", "ak/covered:main")
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+        try:
+            self.assertFalse(deliver_ready(covered_lp, lambda: self.fail("covered pushed")))
+            cov = record.read_state(covered_lp.run_dir)
+            self.assertTrue(cov["on_target"] and not cov["merge_failed"] and "waiting_on" not in cov)
+        finally:
+            run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+
+        fork_lp, _ = make_run("forked", **{"forked.txt": "f\n"})
+        land.check_line(self.turn)
+        fork_remote = bare("fork-dest")
+        run.git(self.repo, "remote", "add", "fork", str(fork_remote))
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+        try:
+            def fake_gh(_cwd, *args, **_kw):
+                return (0, "contributor") if args[:2] == ("api", "user") else (
+                    0, "https://github.com/acme/widget/pull/42")
+
+            fork_lp.state = record.read_state(fork_lp.run_dir)
+            fork_lp.state["state"] = "running"
+            fork_lp.write()
+            run.git(self.repo, "checkout", "ak/forked")
+            with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                    patch.object(delivery, "rights", return_value=("acme/widget", "READ")), \
+                    patch.object(gitcall, "gh", side_effect=fake_gh):
+                self.assertFalse(delivery.merge(fork_lp))
+            fork_saved = record.read_state(fork_lp.run_dir)
+            self.assertFalse(fork_saved["merge_failed"])
+            self.assertEqual(fork_saved["pr"], "https://github.com/acme/widget/pull/42")
+            self.assertEqual(branch_tip(fork_remote, "ak/forked"),
+                             run.git(self.repo, "rev-parse", "ak/forked"))
+            self.assertEqual(branch_tip(self.remote, "ak/forked"), "")
+            self.assertEqual(branch_tip(second, "ak/forked"), "")
+            fork_lp.state = record.read_state(fork_lp.run_dir)
+            fork_lp.state.pop("waiting_on", None)
+            fork_lp.state["state"] = "pass"
+            fork_lp.write()
+        finally:
+            run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+            run.git(self.repo, "remote", "remove", "fork", check=False)
+
+        head_lp, _ = make_run("head-refused", **{"head.txt": "h\n"})
+        tail_lp, _ = make_run("tail-next", **{"tail.txt": "t\n"})
+        land.check_line(self.turn)
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+        try:
+            self.wake.reset_mock()
+            head_lp.state = record.read_state(head_lp.run_dir)
+            head_lp.state["state"] = "running"
+            head_lp.write()
+            run.git(self.repo, "checkout", "ak/head-refused")
+            with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                    patch.object(delivery, "rights", return_value=("acme/widget", "WRITE")):
+                self.assertFalse(delivery.merge(head_lp))
+            self.assertTrue(record.read_state(head_lp.run_dir)["merge_failed"])
+            self.assertEqual([c.args[0] for c in self.wake.call_args_list], [tail_lp.run_dir.name])
+        finally:
+            run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
 
 
 if __name__ == "__main__":
