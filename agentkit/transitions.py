@@ -1318,9 +1318,12 @@ def exhausted_wait(state):
 
 
 def may_be_going(state):
-    """What compact fields can tell: even an ended error may still be the tick's to retry."""
+    """An error needs a retry time. Only the whole record can tell if it is still admitted."""
     word = state.get("state")
-    return word in run_record.GOING or word == "error"
+    if word == "error":
+        at = state.get("error_retry_at")
+        return isinstance(at, (int, float)) and not isinstance(at, bool)
+    return word in run_record.GOING
 
 
 def going(state, now=None):
@@ -1342,9 +1345,6 @@ def going(state, now=None):
         return False
     if state.get("state") == "exhausted":
         return bool(exhausted_wait(state))
-    if state.get("state") == "error":
-        at = state.get("error_retry_at")
-        return isinstance(at, (int, float)) and not isinstance(at, bool)
     return True
 
 
