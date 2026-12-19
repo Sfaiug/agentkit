@@ -270,14 +270,29 @@ class ProjectFetch(Sandbox):
 
         self.git(repo, "tag", "-am", "release", "v1", new)
         tag, tree = self.git(repo, "rev-parse", "v1", f"{new}^{{tree}}").splitlines()
+
+        def write(*args, data):
+            return subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True,
+                                  check=True).stdout.decode().strip()
+
+        # Objects Git never writes itself: a commit as the root tree, a same-size tag as the blob.
+        raw = self.git(repo, "cat-file", "commit", new).replace(f"tree {tree}", f"tree {new}") + "\n"
+        rerooted = write("hash-object", "-t", "commit", "-w", "--stdin", data=raw.encode())
+        signed = b"object %s\ntype blob\ntag rule\ntagger Acme <acme@example.com> 1700000000 +0000\n\nrule\n"
+        padded = write("hash-object", "-w", "--stdin", data=rule.ljust(len(signed % new.encode())))
+        listing = b"100644 AGENTS.md\0" + bytes.fromhex(write("mktag", data=signed % padded.encode()))
+        retagged = self.git(repo, "commit-tree", write("hash-object", "-t", "tree", "-w", "--stdin", data=listing),
+                            "-m", "tag")
         with patch.object(verification_history, "RULE_BYTES", len(rule) - 1):
             refused = [verification_history.subject(repo, new)]
-        refused += [verification_history.subject(repo, oid) for oid in (first, new[:12], "v1", tag, tree)]
+        refused += [verification_history.subject(repo, oid)
+                    for oid in (first, new[:12], "v1", tag, tree, rerooted, retagged)]
         rule = b"---\ntests: sh check.sh\n---\n"
         for data, link in ((b"---\ntests: none\n---\n", False), (b"# acme\n", False), (None, False),
+                           (b"---\ntests: sh check.sh\ntests: none\n---\n", False),
                            (rule, True), (rule + b"\xff\n", False), (rule + b"\0", False)):
             refused.append(verification_history.subject(repo, fetch(data, link)))
-        self.assertEqual(refused, [None] * 12)
+        self.assertEqual(refused, [None] * 15)
 
     def test_broken_notice_times_start_fresh(self):
         _, repo = self.make_repo("acme")

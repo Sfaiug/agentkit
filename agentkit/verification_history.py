@@ -6,6 +6,7 @@ failed to write and every defect between two observations. The result only says 
 reports; it never certifies object contents, tests or safety.
 """
 
+import re
 import subprocess
 
 from . import gitcall, local_objects
@@ -56,8 +57,8 @@ def subject(checkout, commit):
     verifier is about to check, never whether that rule is acceptable or enough.
 
     None unless commit is a full commit ID (a tag or tree is never peeled) whose root holds one
-    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, declaring `tests:` other
-    than none; on another object format or Git trouble.  Only commit's own objects are read,
+    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, declaring `tests:` once
+    and not as none; on another object format or Git trouble.  Only commit's own objects are read,
     never the checkout's files, and nothing runs.  A git out of time raises gitcall.Stopped.
     """
     if not local_objects._oid(commit):
@@ -76,22 +77,28 @@ def subject(checkout, commit):
             if (head.returncode or head.stderr or line != f"{commit} {tree}\n"
                     or not local_objects._oid(tree, width)):
                 return None
-            listed = git("ls-tree", "-z", "-l", tree, "--", "AGENTS.md")
+            listed = git("ls-tree", "-z", tree, "--", "AGENTS.md")
             meta, _, name = listed.stdout.decode("ascii", "replace").partition("\t")
             fields = meta.split()
             # A name listed twice leaves more after the first.
-            if (listed.returncode or listed.stderr or name != "AGENTS.md\0" or len(fields) != 4
+            if (listed.returncode or listed.stderr or name != "AGENTS.md\0" or len(fields) != 3
                     or fields[:2] not in (["100644", "blob"], ["100755", "blob"])
-                    or not local_objects._oid(fields[2], width)
-                    or not fields[3].isdigit() or int(fields[3]) > RULE_BYTES):
+                    or not local_objects._oid(fields[2], width)):
                 return None
-            blob = git("cat-file", "blob", fields[2])
-            if blob.returncode or blob.stderr or len(blob.stdout) != int(fields[3]) or b"\0" in blob.stdout:
+            blob = fields[2]
+            # ls-tree and cat-file peel a commit or tag stored where a tree or blob belongs.
+            stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)",
+                         input=f"{tree}\n{blob}\n".encode())
+            size = re.fullmatch(rb"tree [0-9]+\nblob ([0-9]+)\n", stored.stdout)
+            if stored.returncode or stored.stderr or not size or int(size[1]) > RULE_BYTES:
                 return None
-            text = blob.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            read = git("cat-file", "blob", blob)
+            if read.returncode or read.stderr or len(read.stdout) != int(size[1]) or b"\0" in read.stdout:
+                return None
+            text = read.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except subprocess.TimeoutExpired as exc:
         raise gitcall.Stopped(f"reading the rule of {commit} stopped in {checkout}") from exc
     except (OSError, ValueError):     # UnicodeDecodeError included
         return None
-    suite = gitcall.front_value(text, "tests")
-    return (tree, fields[2], suite) if suite else None
+    suites = gitcall.front_values(text, "tests")
+    return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
