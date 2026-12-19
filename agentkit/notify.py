@@ -1844,17 +1844,17 @@ def asks_first(text):
                            "goes after it")
 
 
-def keep_back(name, text, question_id=None):
+def keep_back(name, text, question_id=None, ask_origin=None):
     """Keep the seat's question back for its turn's end, after any it kept already, in the
     seat's record, which `ask_kept` asks once that turn has ended.  The seat's newer word ends its `ak wait` here as `shaped`
     does.  No notice lock is taken, so the stop hook keeps one without waiting on it."""
     from . import watch
     asks_first(text)
-    watch.keep(name, text, question_id=question_id)
+    watch.keep(name, text, question_id=question_id, ask_origin=ask_origin)
 
 
 def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, question_id=None,
-           wait_origin=None):
+           wait_origin=None, ask_origin=None):
     """Record the question, then evaluate the transition latch.
 
     A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
@@ -1875,7 +1875,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
     try:
         own = name == config.current_session()      # the seat's own word
         if kind == "needs" and own and event_id is None and watch.keeps_back(name):
-            keep_back(name, text, question_id=question_id)
+            keep_back(name, text, question_id=question_id, ask_origin=ask_origin)
             return 0
         with session_lock(name) as name:
             _said(name, kind, text, event_id, question_ids={question_key(text): question_id},

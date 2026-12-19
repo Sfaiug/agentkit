@@ -3164,18 +3164,70 @@ def _kept(questions):
             "questions": questions} if questions else None
 
 
-def keep(name, text, question_id=None):
+def ask_origin(harness, native):
+    """Sample the launch before the hook keeps any questions or takes a seat lock."""
+    try:
+        if not native or not (name := config.current_session()) or _prompt_turn(name)[1] != native:
+            return None
+    except (OSError, config.Error):
+        return None
+    try:
+        limit = screen(harness)["queue_rows"]
+        # seat_env explicitly names the default server with an empty string.
+        server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())
+        pane = orch.launch_pane(name, server)
+        frame = _pane_frame(pane, server) if pane else None
+        return native, limit is not None and frame is not None and frame[0] < limit
+    except (OSError, ValueError, config.Error):
+        return native, False
+
+
+def _ask_ids(data, native):
+    """First observation per id (True if clipped), with retired True entries marked None."""
+    origin = data.get("ask_origin")
+    if not native or not isinstance(origin, dict) or origin.get("native_turn") != native:
+        return {}
+    ids = origin.get("ids")
+    return ids if isinstance(ids, dict) else {}
+
+
+def initially_clipped(name):
+    """Active ids first kept while the launch was too short to draw the queue."""
+    ids = _ask_ids(seat_read(name), _prompt_turn(name)[1])
+    return [qid for qid, active in ids.items() if active is True]
+
+
+def retire_ask_origin(name, native, question_ids):
+    """Retired ids stay known even after their answers remove them from unasked."""
+    with seat_lock(name):
+        data = seat_read(name)
+        ids = _ask_ids(data, native)
+        retired = {qid: None for qid in question_ids if ids.get(qid) is True}
+        if retired:
+            _seat_put(name, data, {"ask_origin": {"native_turn": native, "ids": ids | retired}})
+
+
+def keep(name, text, question_id=None, ask_origin=None):
     """Keep that question back for its turn's end, after those the seat kept already: a turn
     that asks twice asks both once it ends.  The seat's newer word ends its `ak wait` here."""
     try:
         with seat_lock(name):
             data = seat_read(name)
             turn, native = _prompt_turn(name)
-            kept = [*questions_kept(data.get("unasked")),
-                    {"text": text, "at": time.time(), "id": question_id,
-                     "asked_again": data.get("asked_again"), "prompted_at": turn,
-                     **({"native_turn": native} if native is not None else {})}]
-            _seat_put(name, data, {"unasked": _kept(kept), "wait": None})
+            kept = questions_kept(data.get("unasked"))
+            fields = {"wait": None}
+            if ask_origin and native == ask_origin[0] and question_id:
+                ids = _ask_ids(data, native).copy()
+                # A keep predating tracking already had its first appearance.
+                for q in kept:
+                    if isinstance(q["id"], str) and q["id"]:
+                        ids.setdefault(q["id"], False)
+                ids.setdefault(question_id, ask_origin[1])
+                fields["ask_origin"] = {"native_turn": native, "ids": ids}
+            kept.append({"text": text, "at": time.time(), "id": question_id,
+                         "asked_again": data.get("asked_again"), "prompted_at": turn,
+                         **({"native_turn": native} if native is not None else {})})
+            _seat_put(name, data, {**fields, "unasked": _kept(kept)})
     except (OSError, config.Error) as exc:
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
 
