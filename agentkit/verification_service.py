@@ -46,10 +46,11 @@ def observe(repo, checkpoint, tip, previous, probe):
     from `previous` as `verification_coverage.carry` keeps it, or None.
 
     None before `probe` runs on invalid input, an unchanged window or a tip whose
-    `verification_history.subject` does not read. `probe(repo, tip)` pays only as a whole run
-    of that rule blob, command and tree; any other reply leaves tip unknown and unanswered.
-    Without checkpoint's whole first-parent line to tip (checkpoint None at a cold start), tip
-    is observed alone and coverage turns incomplete, keeping earlier debt and failure.
+    `verification_history.root` does not read. `probe(repo, tip)` runs only once
+    `verification_history.subject` reads tip, and pays only as a whole run of that rule blob,
+    command and tree; otherwise tip stays unknown and unanswered. Without checkpoint's whole
+    first-parent line to tip (checkpoint None at a cold start), tip is observed alone and
+    coverage turns incomplete, keeping earlier debt and failure.
     """
     limit = verification.MAX_PENDING
     gap = verification_coverage.carry(previous, None, limit)
@@ -57,20 +58,24 @@ def observe(repo, checkpoint, tip, previous, probe):
             and (checkpoint is None or local_objects._oid(checkpoint, len(tip)))):
         return None
     revisions = verification_history.window(repo, checkpoint, tip, limit)
-    pinned = verification_history.subject(repo, tip) if revisions != [] else None
-    if pinned is None:
+    if revisions == []:
         return None
-    tree, rules, command = pinned
+    pinned = verification_history.subject(repo, tip)
+    tree = pinned[0] if pinned else verification_history.root(repo, tip)
+    if tree is None:
+        return None
     if revisions is None:
         revisions, previous = [(tip, tree)], gap
     # Carried as if nothing were paid, a `previous` at odds with Git (another ID width, another
     # tree for one commit) refuses before the worker runs; a reply only pays part of that.
-    unknown = _account(repo, revisions, lambda _repo, _commit: None)
-    if not (unknown and verification_coverage.carry(previous, unknown, limit)):
+    observation = _account(repo, revisions, lambda _repo, _commit: None)
+    if not (observation and verification_coverage.carry(previous, observation, limit)):
         return None
-    digest = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
-    observation = _account(repo, revisions, probe, (("tree", tree), ("kind", _SUITE),
-                                                    ("rules", rules), ("command_sha256", digest)))
+    if pinned:
+        _, rules, command = pinned
+        digest = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
+        observation = _account(repo, revisions, probe, (("tree", tree), ("kind", _SUITE),
+                                                        ("rules", rules), ("command_sha256", digest)))
     return observation, verification_coverage.carry(previous, observation, limit)
 
 

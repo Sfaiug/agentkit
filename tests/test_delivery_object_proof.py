@@ -370,14 +370,22 @@ class ObjectProof(Sandbox):
         with patch.object(verification, "MAX_PENDING", 1):
             self.assertEqual(go(fx["tip"], whole)[1], {"unanswered": [], "failed": None, "incomplete": True})
 
-        # Without a subject, invalid input or a malformed account, or one at odds with Git's IDs or
-        # trees, nothing is observed and no worker runs; an unchanged window is no work either.
+        # A readable tip declaring no whole check runs no worker, yet stays owed with its window,
+        # or alone and incomplete without one.
         calls.clear()
+        quiet, none = commit("AGENTS.md", "---\ntests: none\n---\n"), {"outcome": "unknown", "command_sha256": None, "seconds": None}
+        self.assertEqual([go(green, quiet, kept), go(None, fx["tip"], kept), calls], [
+            ({"commit": quiet, "tree": tree(quiet), **none, "unanswered": [pair(quiet)]}, dict(kept, unanswered=[*owed, pair(quiet)])),
+            ({"commit": fx["tip"], "tree": tree(fx["tip"]), **none, "unanswered": [pair(fx["tip"])]},
+             dict(kept, unanswered=[*owed, pair(fx["tip"])], incomplete=True)), []])
+
+        # Invalid input, a malformed account or one at odds with Git's IDs or trees observes nothing
+        # and runs no worker; an unchanged window or a tip Git cannot read is no work either.
         observe = lambda at, since, previous=None, probe=lambda *args: calls.append(args): \
             verification_service.observe(at, since, green, previous, probe)
-        self.assertEqual([go(fx["merged"], fx["tip"]), go(None, fx["tip"]), go(whole, "f" * 40), go(green, green),
-                          go("HEAD", green), go("a" * 64, green), observe({"path": str(repo)}, whole),
-                          observe(repo, whole, probe={"kind": "whole"}), calls], [None] * 8 + [[]])
+        self.assertEqual([go(whole, "f" * 40), go(green, green), go("HEAD", green), go("a" * 64, green),
+                          observe({"path": str(repo)}, whole), observe(repo, whole, probe={"kind": "whole"}), calls],
+                         [None] * 6 + [[]])
         for bad in ({"unanswered": [], "failed": None}, dict(kept, unanswered=[["a" * 64, "b" * 64]], failed=None),
                     dict(kept, unanswered=[[green, tree(whole)]])):
             with self.subTest(bad=bad):
@@ -395,9 +403,9 @@ class ObjectProof(Sandbox):
             self.assertIsNone(go(green, green))
             with self.assertRaises(gitcall.Stopped):
                 go(whole, green)
-        # Git still names a root tree it cannot read; such a tip has no subject.
+        # Git still names a root tree it cannot read, and the window still reads, yet such a tip is unreadable.
         (repo / ".git/objects" / tree(green)[:2] / tree(green)[2:]).unlink()
-        self.assertIsNone(observe(repo, whole))
+        self.assertEqual([observe(repo, whole), verification_history.root(repo, green)], [None, None])
         self.assertEqual(calls, [])
 
 
