@@ -51,8 +51,9 @@ sys.exit(spec.get("exit", 0))
 
 def auth_doc(token, email="acme@example.test", **claims):
     body = base64.urlsafe_b64encode(json.dumps({"email": email, **claims}).encode()).decode().rstrip("=")
-    return json.dumps({"tokens": {"access_token": token, "account_id": f"acct-{token}",
-                                  "id_token": f"eyJhbGciOiJub25lIn0.{body}.sig"}})
+    return json.dumps({"auth_mode": "chatgpt", "last_refresh": "2026-10-28T17:36:12Z",
+                       "tokens": {"access_token": token, "account_id": f"acct-{token}",
+                                  "refresh_token": "fixture-refresh", "id_token": f"eyJhbGciOiJub25lIn0.{body}.sig"}})
 
 
 sha256 = lambda token: hashlib.sha256(token.encode()).hexdigest()

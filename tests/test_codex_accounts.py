@@ -12,8 +12,12 @@ import os
 from pathlib import Path
 import pty
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_codex_refused_login import auth_doc
 
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "adapters/codex.sh"
@@ -34,14 +38,8 @@ code = 0
 if args[-2:] == ["login", "--device-auth"]:
     auth = home / "auth.json"
     auth.unlink(missing_ok=True)    # as codex 0.163's: the old login goes first
-    if result == "invalid":
-        auth.write_text('{}')
-    elif result == "blank":
-        auth.write_text('{"tokens":{"access_token":"   ","refresh_token":""}}')
-    elif result == "expired":
-        auth.write_text('{"tokens":{"access_token":"tok-stale","expires_at":1}}')
-    elif result != "cancel":    # cut short: exit 0, no login
-        auth.write_text('{"tokens":{"access_token":"tok-new"}}')
+    if result != "cancel":    # cut short: exit 0, no login
+        auth.write_text(os.environ["FAKE_LOGIN"])
     if result == "failure":
         code = 7
 elif args[-2:] == ["login", "status"]:
@@ -109,12 +107,13 @@ class CodexAccounts(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("AK_", "AGENTKIT_")) and k != "CODEX_HOME"}
         self.env.update(HOME=str(self.root), PATH=f"{fake / 'bin'}:{os.environ['PATH']}",
-                        FAKE_LOG=str(self.log), OPENAI_API_KEY="test-key",
+                        FAKE_LOG=str(self.log), FAKE_LOGIN=auth_doc("tok-new"), OPENAI_API_KEY="test-key",
                         CODEX_API_KEY="test-exec-key")
 
     def login(self, home, token, expires=VALID):
-        (home / "auth.json").write_text(json.dumps({"tokens": {
-            "access_token": token, "account_id": f"id-{token}", "expires_at": expires}}))
+        login = json.loads(auth_doc(token))
+        login["tokens"]["expires_at"] = expires
+        (home / "auth.json").write_text(json.dumps(login))
 
     def adapter(self, account, *args, stdin=subprocess.DEVNULL):
         env = dict(self.env, AGENTKIT_ACCOUNT="" if account == "default" else account)
@@ -205,8 +204,7 @@ class CodexAccounts(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             [call] = calls
             self.assertEqual(call["args"][-2:], ["login", "--device-auth"])
-            self.assertEqual(json.loads((own / "auth.json").read_text()),
-                             {"tokens": {"access_token": "tok-new"}})
+            self.assertEqual((own / "auth.json").read_text(), auth_doc("tok-new"))
             if account == "default":
                 self.assertEqual((call["home"], call["args"]), (None, ["login", "--device-auth"]))
             else:
@@ -220,15 +218,26 @@ class CodexAccounts(unittest.TestCase):
         self.addCleanup(os.close, primary)
         self.addCleanup(os.close, secondary)
 
-        def renew(account, own, token):
+        def renew(account, own, _token):
             auth = own / "auth.json"
             old, inode = auth.read_text(), auth.stat().st_ino
-            config = f'forced_chatgpt_workspace_id = "id-{token}"\n'
+            fresh = json.loads(old)
+            tokens = fresh["tokens"]
+            tokens["access_token"] = "tok-new"
+            config = f'forced_chatgpt_workspace_id = "{tokens["account_id"]}"\n'
             (own / "config.toml").write_text(config)
             self.env["FAKE_STANDING"] = str(auth)
-            for result in ("cancel", "failure", "invalid", "expired", "rejected", "blank", "success"):
+            for result, candidate in (
+                    ("cancel", None), ("failure", fresh), ("invalid", {}), ("rejected", fresh),
+                    ("expired", dict(fresh, tokens=dict(tokens, expires_at=1))),
+                    ("blank", dict(fresh, tokens=dict(tokens, access_token="   "))),
+                    ("no refresh time", {"auth_mode": "chatgpt", "tokens": tokens}),
+                    ("no tokens", {"auth_mode": "chatgpt", "last_refresh": fresh["last_refresh"],
+                                   "access_token": tokens["access_token"]}),
+                    ("success", fresh)):
                 with self.subTest(result=result):
                     self.env["FAKE_RESULT"] = result
+                    self.env["FAKE_LOGIN"] = json.dumps(candidate)
                     proc, calls = self.adapter(account, "login", "again", stdin=secondary)
                     self.assertEqual(proc.returncode == 0, result == "success", proc.stderr)
                     self.assertTrue(calls, proc.stderr)
@@ -246,7 +255,7 @@ class CodexAccounts(unittest.TestCase):
                         self.assertEqual(calls[-1]["args"][-2:], ["login", "status"])
                     if result == "success":
                         self.assertNotEqual(auth.stat().st_ino, inode)
-                        self.assertEqual(json.loads(auth.read_text()), {"tokens": {"access_token": "tok-new"}})
+                        self.assertEqual(json.loads(auth.read_text()), fresh)
                         self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
                     else:
                         self.assertEqual(auth.stat().st_ino, inode)

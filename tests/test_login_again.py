@@ -1,8 +1,11 @@
 """`login again` signs in afresh over a login that still stands, which `login` leaves: each
 adapter for real on a temporary HOME, its harness a fake on PATH writing down its arguments."""
 
-import json, os, pty, subprocess, tempfile, unittest
+import json, os, pty, subprocess, sys, tempfile, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_codex_refused_login import auth_doc
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -26,9 +29,10 @@ class LoginAgain(unittest.TestCase):
 jq -nc '$ARGS.positional' --args -- "$@" >>"$HOME/calls"
 """
             if program == "codex":
+                (home / "login").write_text(auth_doc("new"))
                 harness += """auth="${CODEX_HOME:-$HOME/.codex}/auth.json"
 case "$*" in
-  *"login --device-auth") echo '{"tokens":{"access_token":"new"}}' >"$auth" ;;
+  *"login --device-auth") cp "$HOME/login" "$auth" ;;
   *"login status") test -s "$auth" ;;
   *) exit 1 ;;
 esac

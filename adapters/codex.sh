@@ -178,7 +178,7 @@ auth() {
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
   # The key itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
-  tok=$(tokenof); [[ $tok = *[![:space:]]* ]] || {
+  tok=$(tokenof); [ -n "$tok" ] || {
     echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; return 1; }
   # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
   # in auth.json is judged below as today.
@@ -452,9 +452,13 @@ login)
     export CODEX_HOME="$stage"
     codex -c "$STORE" login --device-auth || exit $?
     fresh="$stage/auth.json"
-    [ -f "$fresh" ] && [ ! -L "$fresh" ] && [ -s "$fresh" ] &&
-      codex -c "$STORE" login status >/dev/null 2>&1 && AUTH="$fresh" auth >/dev/null 2>&1 || {
-        echo "codex: sign-in did not save a usable login" >&2; exit 1; }
+    # Codex 0.179 can report logged in without the fields it needs to supply a bearer token.
+    {
+      [ -f "$fresh" ] && [ ! -L "$fresh" ] && [ -s "$fresh" ] &&
+        codex -c "$STORE" login status &&
+        jq -e 'all(.last_refresh, .tokens.access_token; type == "string" and test("[^[:space:]]"))' "$fresh" &&
+        AUTH="$fresh" auth
+    } >/dev/null 2>&1 || { echo "codex: sign-in did not save a usable login" >&2; exit 1; }
     [ -f "$AUTH" ] && chmod 600 "$fresh" && mv -f -- "$fresh" "$AUTH" || exit 1
     rm -f -- "$REFUSED"
     exit 0
