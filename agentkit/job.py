@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import (box, config, deliver, gate, gitcall, handback, host, notify, orch, retention, run,
                staffing, task as taskfile, transitions, turns, watch)
-from . import land, record
+from . import land, local_clone, record
 
 JOB_PICKER_INTERVAL = 60  # the executor picker is re-run on every job tick, at most this often
 JOB_TICK = 2              # seconds between scheduler passes over the job receipt
@@ -258,6 +258,40 @@ def job_source(path):
     return text
 
 
+def job_repo(meta, path):
+    overrides = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IMPLICIT_WORK_TREE"}
+    if meta.get("repo") or overrides.isdisjoint(os.environ):
+        return run.task_repo(meta, path)
+    # A project appearing during Git discovery must not validate an inherited checkout.
+    if project := run.task_project(None, str(path)):
+        return project.resolve()
+
+    def top(env=None):
+        try:
+            return gitcall.git(".", "rev-parse", "--show-toplevel", env=env, decode=os.fsdecode)
+        except gitcall.Stopped:
+            raise
+        except config.Error:
+            # A bare repository can supply a worktree without a .git entry. Ask Git first.
+            if gate._has_git_checkout("."):
+                raise
+            return None
+
+    checkout = top(dict.fromkeys(overrides))
+    if checkout != top():
+        raise config.Error(f"{path}: Git overrides point outside the launch checkout. "
+                           "Clear them or set repo: in the task.")
+    if checkout is None:
+        return None
+    repo = Path(checkout.removesuffix("\n")).resolve()
+    raw = os.fsencode(repo)
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise config.Error(f"Git checkout path is not valid UTF-8: {raw!r}") from None
+    return repo
+
+
 def job_create(cfg, task_paths, opts, parallel, *, plan_lines=False):
     """Build the job receipt before the first run starts; every change after saves it again."""
     if opts.get("--no-worktree"):
@@ -284,7 +318,7 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=False):
                                "and threads on that basename, so rename one")
         seen[info["name"]] = info["path"]
     for info in infos:
-        checkout = run.task_repo(info["meta"], info["path"])
+        checkout = job_repo(info["meta"], info["path"])
         info["checkout"] = checkout
         refusal = job_refusal(cfg, info["meta"], info["cmds"], info["path"], opts, checkout)
         if refusal:
@@ -325,6 +359,11 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=False):
 
 
 def write_job(infos, seat, opts, parallel):
+    destinations = {None: {"repo": None}}
+    for info in infos:
+        repo = info["checkout"]
+        if repo not in destinations:
+            destinations[repo] = {"repo": str(repo), "clone_id": local_clone.identity(repo, create=True)}
     job_dir = job_make_id(infos[0]["title"])
     job_dir.mkdir(parents=True)
     (job_dir / "log.txt").touch()
@@ -336,7 +375,7 @@ def write_job(infos, seat, opts, parallel):
            "tasks": [{"name": info["name"], "title": info["title"], "state": "queued",
                       "run_id": None, "executor": None, "reviewer": None,
                       "started_at": None, "finished_at": None, "task_file": str(info["path"]),
-                      "repo": str(info["checkout"]) if info["checkout"] else None,
+                      **destinations[info["checkout"]],
                       **info.get("reservation", {"plan_line": None})}
                      for info in infos]}
     save_job(job_dir, job)
@@ -832,8 +871,7 @@ def job_parked_pick(kept, state, providers):
 
 
 class RefusedTask(config.Error):
-    """A task no fresh run may start as written: one from a receipt before `after:` went, which
-    would lack what it waited for, or one whose file now asks for what a launch refuses."""
+    """A queued task whose receipt, file or checkout rules out a fresh run."""
 
 
 def job_checkout(task, text=None):
@@ -844,18 +882,31 @@ def job_checkout(task, text=None):
     saved = run.receipt_repo(task)
     try:
         pairs, _ = taskfile.front_matter(path, job_source(path) if text is None else text)
-        current = run.task_repo(dict(pairs), path)
+        # A path-only receipt may have deliberately inherited its checkout.
+        resolve = job_repo if "clone_id" in task else run.task_repo
+        current = resolve(dict(pairs), path)
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, RuntimeError, ValueError) as exc:
         # A save in progress gives no answer. Launch checks the file again before copying it.
-        if text is None:
-            return saved
-        raise RefusedTask(str(exc)) from exc
+        if text is not None:
+            raise RefusedTask(str(exc)) from exc
+        current = saved
     if current != saved:
         raise RefusedTask(f"destination changed from {saved or 'scratch'} to {current or 'scratch'}. "
                           "Start a new job to use the new destination.")
+    check_job_clone(task, saved)
     return saved
+
+
+def check_job_clone(task, saved):
+    if saved and "clone_id" in task:
+        try:
+            clone_id = local_clone.identity(saved)
+        except config.Error as exc:
+            raise RefusedTask(f"{exc}. Restore the queued clone or start a new job.") from exc
+        if clone_id != task["clone_id"]:
+            raise RefusedTask(f"The local clone at {saved} changed. Start a new job to use this clone.")
 
 
 def job_refusal(cfg, meta, cmds, path, opts, checkout):
@@ -925,12 +976,13 @@ def job_start_task(cfg, job_dir, task, opts, log):
     if refusal:
         raise RefusedTask(refusal)
     run.require_project_contract(checkout)
-    code, out = run.fetch_branches(checkout) if checkout and opts.get("--in-order") else (0, "")
-    if code != 0:
-        # an ordered task is cut where the one before it merged, which only origin's tip holds:
-        # fetched here, before any run, the tracking ref its run falls back to is that tip
-        raise config.Error(f"could not fetch origin, and an ordered job's task starts only on "
-                           f"origin's tip: {out.partition(chr(10))[0]}")
+    if checkout and opts.get("--in-order"):
+        check_job_clone(task, checkout)
+        code, out = run.fetch_branches(checkout)
+        if code != 0:
+            raise config.Error(f"could not fetch origin, and an ordered job's task starts only on "
+                               f"origin's tip: {out.partition(chr(10))[0]}")
+    check_job_clone(task, checkout)
     run_dir = job_allocate_run_dir(title)
     extra = task.get("starting_branch")
     if extra:
