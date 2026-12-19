@@ -104,6 +104,34 @@ class JobRepository(JobDestinationFixture):
         cfg.write_bytes(base_cfg + b'[remote "origin"]\n\turl = /tmp/caf\xe8\n')
         self.assert_blocked()
 
+    def test_runtime_rewrites_shifting_newlines_between_urls_still_block(self):
+        first, second, third = str(self.other), "../second", "../third"
+        for key, push in (("remote.origin.url", False), ("remote.origin.pushurl", True)):
+            with self.subTest(key=key):
+                repo = self.clone_with_rules(f"rw-{key.rsplit('.', 1)[-1]}")
+                self.git(repo, "remote", "remove", "origin")
+                self.git(repo, "update-ref", config.RULES_REF, "HEAD")
+                if push:
+                    self.git(repo, "config", "remote.origin.url", first)
+                self.git(repo, "config", "--add", key, "shortcut-one:\n" + second)
+                self.git(repo, "config", "--add", key, "shortcut-two:\n" + third)
+                before = {"GIT_CONFIG_COUNT": "2",
+                          "GIT_CONFIG_KEY_0": f"url.{first}.insteadOf",
+                          "GIT_CONFIG_KEY_1": f"url.{second}.insteadOf",
+                          "GIT_CONFIG_VALUE_0": "shortcut-one:\n" + second,
+                          "GIT_CONFIG_VALUE_1": "shortcut-two:"}
+                after = {**before, "GIT_CONFIG_KEY_1": f"url.{third}.insteadOf",
+                         "GIT_CONFIG_VALUE_0": "shortcut-one:",
+                         "GIT_CONFIG_VALUE_1": "shortcut-two:\n" + third}
+                flag = ("--push",) if push else ()
+                cmd = ["git", "-C", str(repo), "remote", "get-url", *flag, "--all", "origin"]
+                with patch.dict(os.environ, before):
+                    self.queue(repo)
+                    listed = subprocess.run(cmd, check=True, capture_output=True).stdout
+                with patch.dict(os.environ, after):
+                    self.assertEqual(listed, subprocess.run(cmd, check=True, capture_output=True).stdout)
+                    self.assert_blocked()
+
     def test_git_config_env_matches_fetch_via_base_env(self):
         self.git(self.repo, "remote", "add", "origin", str(self.other))
         override = self.root / "override.gitconfig"
@@ -158,6 +186,24 @@ class JobRepository(JobDestinationFixture):
                 entry.chmod(0)
                 self.assert_blocked()
                 entry.chmod(0o600)
+                entry.unlink()
+                # A dangling legacy symlink is a failed read, not absence.
+                self.queue(repo)
+                target = self.root / f"shared-{folder}"
+                target.write_text(initial)
+                entry.symlink_to(target)
+                target.unlink()
+                self.assert_blocked()
+                entry.unlink()
+        # An unreadable remotes/origin blocks even when Git falls back to branches/origin.
+        fallback = self.clone_with_rules("legacy-fallback")
+        self.git(fallback, "remote", "remove", "origin")
+        self.git(fallback, "update-ref", config.RULES_REF, "HEAD")
+        (fallback / ".git" / "branches").mkdir(exist_ok=True)
+        (fallback / ".git" / "branches" / "origin").write_text(f"{self.other}\n")
+        self.queue(fallback)
+        (fallback / ".git" / "remotes" / "origin").mkdir(parents=True)
+        self.assert_blocked()
         entry = self.repo / ".git" / "remotes" / "origin"
         entry.mkdir(parents=True)
         before = len(os.listdir("/proc/self/fd"))
