@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 from test_delivery_past_edits import BEFORE, NOW, SINCE, blame
 from fixtures.live_runs import LiveRuns
-from agentkit import (config, gitcall, history, land, local_objects, record,
-                      round_tests, suite_times, verification_patterns)
+from agentkit import (config, gitcall, history, land, landing_history, local_objects, record,
+                      round_tests, suite_times, verification_history, verification_patterns,
+                      verification_service)
 
 LINE = "sh suite.sh --token=secret-value"
 SHARDED = ': "$AK_SHARD"; sh suite.sh'
@@ -330,6 +331,47 @@ class SelectionEvidence(LiveRuns):
         with patch.object(verification_patterns, "MAX_TESTS", 2):
             self.assertIsNone(verification_patterns.matches(self.wt, "1" * 40, counted, ["a.py"]))
         self.assertLessEqual(counted.seen, 3)
+
+    def test_integrated_sample_needs_original_rules_and_one_sealed_split_command(self):
+        def commit(name, rule=None):
+            if rule is not None:
+                (self.repo / "AGENTS.md").write_text(f"---\ntests: {rule}\n---\n")
+            (self.repo / "file").write_text(name)
+            self.git(self.repo, "add", ".")
+            self.git(self.repo, "commit", "-qm", name)
+            return self.git(self.repo, "rev-parse", "HEAD")
+        base, head = commit("target", SHARDED), commit("integrated")
+        revised, unsplit = commit("revised", f"{SHARDED}\nnote: revised"), commit("unsplit", LINE)
+        def sealed(at, *checks, origin=base):
+            own = verification_history.root(self.repo, at)
+            shadow = verification_history.root(self.repo, origin), own, checks
+            return origin, at, "acme/main", own, landing_history._shadow_payload("acme/main", own, at, shadow)
+        args = sealed(head, SHARDED)
+        tree, seal = args[3:]
+        # The checkout's own uncommitted rule is never what the sample checks.
+        (self.repo / "AGENTS.md").write_text("---\ntests: false\n---\n")
+        got = verification_service.integrated(self.repo, *args)
+        self.assertEqual(got, verification_history.subject(self.repo, head))
+        self.assertEqual(got[0], tree)
+        for args in (sealed(head, SHARDED, "extra"), sealed(head, "other"), sealed(revised, SHARDED),
+                     sealed(unsplit, LINE, origin=unsplit), (head, head, "acme/main", tree, seal),
+                     (base, base, "acme/main", tree, seal), (base, "HEAD", "acme/main", tree, seal),
+                     (base, head, "acme/main", tree.upper(), seal),
+                     (base, head, "acme/main", tree, seal.replace(":", ": ")), (base, head, "", tree, None)):
+            with self.subTest(args=args):
+                self.assertIsNone(verification_service.integrated(self.repo, *args))
+        def located(find):
+            return type("Located", (), {"__fspath__": lambda _: find()})()
+        self.assertEqual(verification_service.integrated(
+            located(lambda: str(self.repo)), base, head, "acme/main", tree, seal), got)
+        for repo in (object(), os.fsencode(self.repo), located(lambda: self.repo),
+                     located(lambda: os.stat("acme\0")),
+                     located(lambda: str((self.root / "moved").resolve(strict=True)))):
+            self.assertIsNone(verification_service.integrated(repo, base, head, "acme/main", tree, seal))
+        for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(local_objects, "reader", side_effect=exc):
+                self.assertRaises(type(exc), verification_service.integrated,
+                                  self.repo, base, head, "acme/main", tree, seal)
 
 
 if __name__ == "__main__":
