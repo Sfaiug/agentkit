@@ -571,10 +571,7 @@ def claim_slot(state, limit, readings=None, launch=False):
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
     running, ahead, others = slot_counts(state, remember=not (state.get("run_depth", 0) or ungated))
     if state.get("run_depth", 0) or ungated:
-        state.update(state="running", slot_waiting=False, slot_started_at=time.time(),
-                     **run_record.process_owner())
-        state.pop("resume_from", None)
-        handback.clear_launch(state)
+        _let_in(state)
         return True
     is_first = not slot_order(state)[0]
     # A green delivery only merges a tree its line already checked: it spends no headroom a
@@ -591,13 +588,21 @@ def claim_slot(state, limit, readings=None, launch=False):
     if (not green and not _host_admits(state, readings, is_first, running)) or launch:
         return False
     _save_queue(running + 1, others, let_in=state)
-    state.update(state="running", slot_waiting=False, slot_started_at=time.time(),
-                 **run_record.process_owner())
-    for key in ("resume_from", "reservation_pending",
-                "slot_wait_reason", "slot_wait_kind"):
+    _let_in(state)
+    for key in ("reservation_pending", "slot_wait_reason", "slot_wait_kind"):
         state.pop(key, None)
-    handback.clear_launch(state)
     return True
+
+
+def _let_in(state):
+    """Marks `state` running as this process.  A lookup that misses proves no other birth: the
+    one its receipt holds for this pid stays, or its pinned resume refuses this very process."""
+    owner = run_record.process_owner()
+    if not owner.get("process_identity") and owner.get("pid") == state.get("pid"):
+        owner.pop("process_identity", None)
+    state.update(state="running", slot_waiting=False, slot_started_at=time.time(), **owner)
+    state.pop("resume_from", None)
+    handback.clear_launch(state)
 
 
 def count_wait(run_id, wait, counted, *, kind=""):
@@ -651,7 +656,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             state = run_record.read_state(run_dir) or {}
             if validate is not None:
                 validate(state)
-                identity = state.get("process_identity")
             if state.get("state") == "running" and state.get("pid") == os.getpid():
                 return state
             if first_poll and state.get("state") != "queued" and not run_record.process_active(state):
@@ -676,8 +680,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 behind = False
             first_poll = False
             if claim_slot(state, limit):
-                if validate is not None and not state.get("process_identity"):
-                    state["process_identity"] = identity
                 run_record.save_state(run_dir, state)
                 break
             # Admission clears the kind, so the receipt below reads this copy.
