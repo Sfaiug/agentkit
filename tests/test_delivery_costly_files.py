@@ -3,10 +3,12 @@
 import errno
 import hashlib
 import os
+import select
+import shutil
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import gitcall, local_objects, verification_delta
@@ -257,6 +259,116 @@ class CostlyFiles(Sandbox):
         self.git("add", "link")
         linked = self.git("write-tree")
         self.assertIsNone(verification_delta.parse(report(tree, linked), tree, linked, {}))
+
+    def test_direct_reads_two_stored_trees_in_either_format_and_never_the_checkout(self):
+        prices = {"t.js": 2.5, "old": 4, "gone/x.py": 1}
+        for algorithm in ("sha1", "sha256"):
+            repo = self.root / algorithm
+            self.git("init", "-q", f"--object-format={algorithm}", str(repo))
+            for name in ("t.js", "old", "keep.js", "was.js"):
+                (repo / name).write_text(name)
+            gitcall.git(repo, "add", ".")
+            base = gitcall.git(repo, "write-tree")
+            for name in ("t.js", "keep.js"):
+                (repo / name).write_text("edited")
+            for name in ("old", "was.js"):
+                (repo / name).unlink()
+            (repo / "sub").mkdir()
+            (repo / "gone").mkdir()
+            for name in ("new.js", "plain", "n.md", "sub/t.js", "T.JS", "gone/y.py"):
+                (repo / name).write_text(name)
+            gitcall.git(repo, "add", "-A")
+            after = gitcall.git(repo, "write-tree")
+            empty = gitcall.git(repo, "hash-object", "-w", "-t", "tree", "/dev/null")
+            # Git refuses this configuration, so a report despite it read none.
+            (repo / ".git/config").write_text("[broken")
+            self.assertEqual(verification_delta.direct(repo, base, after, prices), {
+                "base": base, "tree": after, "changed": 10, "removed": 1, "names": ["t.js"], "seconds": 2.5,
+                "paths": ["T.JS", "gone/y.py", "keep.js", "n.md", "new.js", "old", "plain", "sub/t.js",
+                          "t.js", "was.js"],
+                "unpriced": ["gone/y.py", "new.js", "plain"]})
+            for pair in ((empty, after), (base, empty)):
+                with self.subTest(algorithm=algorithm, pair=pair):
+                    self.assertIsNone(verification_delta.direct(repo, *pair, prices))
+
+    def test_direct_takes_only_two_full_nonempty_trees_and_their_whole_report(self):
+        (self.repo / "b").write_text("edited")
+        self.git("add", "b")
+        after, width = self.git("write-tree"), len(self.tree)
+        commit = gitcall.git(self.repo, "commit-tree", after, "-m", "init", env=gitcall.STAMP)
+        gitcall.git(self.repo, "tag", "-a", "sample", after, "-m", "tree", env=gitcall.STAMP)
+        tag, blob = self.git("rev-parse", "sample"), self.git("rev-parse", f"{after}:b")
+        empty = self.git("hash-object", "-t", "tree", "/dev/null")
+        for base, tree in ((self.tree, None), ("HEAD", after), (self.tree.upper(), after),
+                           (self.tree[:-1], after), (self.tree, "0" * width), (self.tree, "f" * width),
+                           (self.tree, "a" * (104 - width)), (commit, after), (self.tree, tag),
+                           (self.tree, blob), (empty, after), (after, empty)):
+            with self.subTest(base=base, tree=tree):
+                self.assertIsNone(verification_delta.direct(self.repo, base, tree, {}))
+        for checkout in (self.root, os.fsencode(self.repo)):
+            self.assertIsNone(verification_delta.direct(checkout, self.tree, after, {}))
+        self.assertIsNone(verification_delta.direct(self.repo, self.tree, after, {"a//b": 1}))
+        raw = gitcall.git(self.repo, "diff-tree", "-r", "--raw", "-z", "--no-renames", self.tree, after,
+                          decode=bytes)
+        with patch.object(verification_delta, "LIMIT", len(raw)):
+            self.assertEqual(verification_delta.direct(self.repo, self.tree, after, {})["paths"], ["b"])
+        with patch.object(verification_delta, "LIMIT", len(raw) - 1):
+            self.assertIsNone(verification_delta.direct(self.repo, self.tree, after, {}))
+
+    def test_direct_stops_git_at_a_diagnostic_or_any_bound_and_reaps_it_on_every_exit(self):
+        (self.repo / "b").write_text("edited")
+        self.git("add", "b")
+        after, git, fake = self.git("write-tree"), shutil.which("git"), self.root / "bin/git"
+        fake.parent.mkdir()
+
+        def direct(action, command="diff-tree"):
+            fake.write_text(f'#!/bin/sh\n[ "$1" = {command} ] && {action}\nexec "{git}" "$@"\n')
+            fake.chmod(0o755)
+            return verification_delta.direct(self.repo, self.tree, after, {})
+
+        with patch.dict(os.environ, PATH=f"{fake.parent}{os.pathsep}{os.environ['PATH']}"):
+            self.assertEqual(direct(":")["paths"], ["b"])
+            # Reading stops at the first diagnostic or past LIMIT, however long Git would go on.
+            for action, command in (("echo warning >&2", "diff-tree"), ("exec yes warning >&2", "cat-file"),
+                                    ("exec yes", "diff-tree"),
+                                    (f'{{ "{git}" "$@"; exit 3; }}', "diff-tree")):
+                with self.subTest(action=action, command=command):
+                    self.assertIsNone(direct(action, command))
+            with patch.object(gitcall, "local_cap", return_value=0):
+                self.assertIsNone(direct("exec sleep 60", "cat-file"))
+
+            def stalled(**poll):  # cat-file answers, then diff-tree hangs while poll does as told
+                with patch.object(verification_delta, "select", Mock(POLLIN=select.POLLIN)) as stub:
+                    stub.poll.side_effect = [select.poll(), Mock(poll=Mock(**poll))]
+                    return direct("exec sleep 60")
+
+            self.assertIsNone(stalled(return_value=[]))  # the deadline passed with Git silent
+            with self.assertRaises(gitcall.Stopped):
+                stalled(side_effect=gitcall.Stopped)
+            stops, kill = [], subprocess.Popen.kill
+
+            def stopped_first(proc):  # Ctrl-C, after which Popen waits only briefly, lands on cleanup
+                if proc.poll() is None and not stops:
+                    stops.append(proc)
+                    raise KeyboardInterrupt
+                kill(proc)
+
+            with patch.object(subprocess.Popen, "kill", stopped_first), self.assertRaises(KeyboardInterrupt):
+                stalled(return_value=[])
+            self.assertTrue(stops)
+        self.assertRaises(ChildProcessError, os.waitpid, -1, os.WNOHANG)
+
+        now, wait = [0], subprocess.Popen.wait
+
+        def resumed_late(proc, *args, **kwargs):  # Git ends in time, the parent resumes after it
+            code = wait(proc, *args, **kwargs)
+            now[0] = 2
+            return code
+
+        with patch.object(verification_delta.time, "monotonic", lambda: now[0]), \
+                patch.object(subprocess.Popen, "wait", resumed_late), \
+                patch.object(gitcall, "local_cap", return_value=1):
+            self.assertIsNone(verification_delta.direct(self.repo, self.tree, after, {}))
 
 
 if __name__ == "__main__":
