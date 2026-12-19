@@ -15,6 +15,7 @@ seats of tests/fixtures/akseat.py whose hooks are fired as Claude fires them
 (tests/fixtures/hookdrive.py), each reopened by a scripted harness of fakeadapter.py.
 """
 
+import fcntl
 import json
 import re
 import shlex
@@ -43,7 +44,11 @@ def end(home, name, bound=30):
     """End the harness in the seat's pane as it starts, which tmux keeps, dead, as it keeps a
     seat's."""
     path = home.path / ".agentkit" / "state" / f"session-{name}.json"
-    path.write_text(json.dumps({**json.loads(path.read_text()), "launched": time.time()}))
+    with path.with_name(f".{path.stem}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**json.loads(path.read_text()), "launched": time.time()}))
+        tmp.replace(path)
     done = home.tmux("respawn-pane", "-k", "-t", f"={name}:", "true")
     assert done.code == 0, done.err
     deadline = time.monotonic() + bound
@@ -55,9 +60,14 @@ def end(home, name, bound=30):
 def earlier(home, name, seconds):
     """Put the seat's recorded reopens `seconds` earlier, as if that long had passed since."""
     path = home.path / ".agentkit" / "state" / f"seat-{name}.json"
-    marks = json.loads(path.read_text())
-    path.write_text(json.dumps({**marks, "reopened_at": [at - seconds
-                                                         for at in marks["reopened_at"]]}))
+    # Take the lock ak writes this record under so no concurrent look can overwrite the shift.
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        marks = json.loads(path.read_text())
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**marks, "reopened_at": [at - seconds
+                                                            for at in marks["reopened_at"]]}))
+        tmp.replace(path)
 
 
 def dead(home, name):
@@ -104,7 +114,8 @@ class ReopenedSeatDiesAgain(unittest.TestCase):
             fake.answer("interactive", shlex.join([sys.executable, str(PANE),
                                                    str(seat.screen_file), str(seat.typed_file)]),
                         given=(conversation(n),))
-            fired = hooks.fire("UserPromptSubmit", {"prompt": "go"}, seat=name, pane=seat)
+            fired = hooks.fire("UserPromptSubmit", {"prompt": "go"}, seat=name, pane=seat,
+                               finished=True)
             assert fired.code == 0, fired
         closed = home.ak("orch", "stop", "closed")
         assert closed.code == 0, closed.err
@@ -140,7 +151,7 @@ class ReopenedSeatDiesAgain(unittest.TestCase):
         """The reopened seat takes its line as Claude does, starting a turn."""
         line = cls.seats["dying"].wait_lines(count)[-1]
         fired = cls.hooks.fire("UserPromptSubmit", {"prompt": line}, seat="dying",
-                               pane=cls.seats["dying"])
+                               pane=cls.seats["dying"], finished=True)
         assert fired.code == 0, fired
 
     @classmethod
