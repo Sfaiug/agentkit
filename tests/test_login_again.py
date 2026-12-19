@@ -1,16 +1,21 @@
 """`login again` signs in afresh over a login that still stands, which `login` leaves: each
 adapter for real on a temporary HOME, its harness a fake on PATH writing down its arguments."""
 
-import json, os, pty, subprocess, tempfile, unittest
+import json, os, pty, subprocess, sys, tempfile, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_codex_refused_login import auth_doc
 
 REPO = Path(__file__).resolve().parents[1]
 
-# adapter -> (its harness's program, where the saved login lives, the sign-in it runs)
-HARNESSES = {"claude.sh": ("claude", ".claude/.credentials.json", ["auth", "login"]),
-             "codex.sh": ("codex", ".codex/auth.json", ["login", "--device-auth"]),
-             "grokbuild.sh": ("grok", ".grok/auth.json", ["login"]),
-             "muse.sh": ("muse", ".config/muse/auth.json", ["login"])}
+# adapter -> (its harness's program, where the saved login lives, the calls it makes)
+STORE = ["-c", 'cli_auth_credentials_store="file"']
+HARNESSES = {"claude.sh": ("claude", ".claude/.credentials.json", [["auth", "login"]]),
+             "codex.sh": ("codex", ".codex/auth.json", [STORE + ["login", "--device-auth"],
+                                                        STORE + ["login", "status"]]),
+             "grokbuild.sh": ("grok", ".grok/auth.json", [["login"]]),
+             "muse.sh": ("muse", ".config/muse/auth.json", [["login"]])}
 
 
 class LoginAgain(unittest.TestCase):
@@ -20,7 +25,19 @@ class LoginAgain(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
             (home / "bin").mkdir()
-            for name, text in ((program, """#!/bin/sh\njq -nc '$ARGS.positional' --args -- "$@" >>"$HOME/calls"\n"""),
+            harness = """#!/bin/sh
+jq -nc '$ARGS.positional' --args -- "$@" >>"$HOME/calls"
+"""
+            if program == "codex":
+                (home / "login").write_text(auth_doc("new"))
+                harness += """auth="${CODEX_HOME:-$HOME/.codex}/auth.json"
+case "$*" in
+  *"login --device-auth") cp "$HOME/login" "$auth" ;;
+  *"login status") test -s "$auth" ;;
+  *) exit 1 ;;
+esac
+"""
+            for name, text in ((program, harness),
                                ("security", "#!/bin/sh\nexit 1\n")):    # no Keychain login
                 (home / "bin" / name).write_text(text)
                 (home / "bin" / name).chmod(0o755)
@@ -45,7 +62,7 @@ class LoginAgain(unittest.TestCase):
                 self.assertEqual((proc.returncode, calls), (0, []), proc.stderr)
                 self.assertIn("already logged in", proc.stdout)
                 proc, calls = self.login(adapter, "again")
-                self.assertEqual((proc.returncode, calls), (0, [sign_in]), proc.stderr)
+                self.assertEqual((proc.returncode, calls), (0, sign_in), proc.stderr)
 
 
 if __name__ == "__main__":
