@@ -39,7 +39,7 @@ import re
 import tempfile
 import time
 
-from . import batch_replay, gitcall, history, landing_history, suite_times
+from . import batch_replay, gitcall, history, landing_history, record, suite_times, verification_patterns
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
@@ -112,7 +112,7 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _publish(context, decided_at, repository_id, line, budget, proposals, path_matches=()):
+def _publish(context, decided_at, repository_id, line, budget, proposals, path_matches=(), pattern_matches=()):
     """Atomically publish one selection proposal per round and head, leaving the first intact."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
     at, budget_seconds = _finite(decided_at), _finite(budget, non_negative=True)
@@ -141,6 +141,8 @@ def _publish(context, decided_at, repository_id, line, budget, proposals, path_m
         }
         if path_matches:
             payload["path_matches"] = list(path_matches)
+        if pattern_matches:
+            payload["pattern_matches"] = list(pattern_matches)
         body = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
@@ -274,7 +276,20 @@ def chosen(lp):
             excluded = (held | moved | origins.keys() | set(tests)
                         | _files(name for name, why, _ in proposals if why != "edited"))
             matches = _path_matches(times, origins.keys(), excluded)
+        except (gitcall.Stopped, record.StopRequested):
+            raise
         except Exception:
             matches = ()
-        _publish(context, decided_at, repository_id, line, budget, proposals, matches)
+        try:
+            head = context[4]
+            ready = (tree and isinstance(context[0], str) and context[0]
+                     and isinstance(head, str) and _HEX_SHA.fullmatch(head)
+                     and not os.path.lexists(Path(context[0]) / f"selection-{head}.json"))
+            patterns = (verification_patterns.matches(
+                lp.wt, tree, times, origins.keys(), held | moved) if ready else ())
+        except (gitcall.Stopped, record.StopRequested):
+            raise
+        except Exception:
+            patterns = ()
+        _publish(context, decided_at, repository_id, line, budget, proposals, matches, patterns)
     return (line, tests) if tests else None
