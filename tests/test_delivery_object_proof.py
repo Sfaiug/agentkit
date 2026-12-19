@@ -370,26 +370,34 @@ class ObjectProof(Sandbox):
         with patch.object(verification, "MAX_PENDING", 1):
             self.assertEqual(go(fx["tip"], whole)[1], {"unanswered": [], "failed": None, "incomplete": True})
 
-        # No subject runs no worker: in a whole window tip stays owed; alone, or unchanged, there is nothing to observe.
+        # Without a subject, invalid input or a malformed account, or one at odds with Git's IDs or
+        # trees, nothing is observed and no worker runs; an unchanged window is no work either.
         calls.clear()
-        obs, debt = go(fx["merged"], fx["tip"])
-        self.assertEqual((obs["outcome"], debt["unanswered"]), ("unknown", [pair(fx["tip"])]))
-        self.assertEqual([go(None, fx["tip"]), go(whole, "f" * 40), go(green, green), calls], [None, None, None, []])
-
-        # A malformed account, or one at odds with Git's IDs or trees, refuses before the worker runs.
+        observe = lambda at, since, previous=None, probe=lambda *args: calls.append(args): \
+            verification_service.observe(at, since, green, previous, probe)
+        self.assertEqual([go(fx["merged"], fx["tip"]), go(None, fx["tip"]), go(whole, "f" * 40), go(green, green),
+                          go("HEAD", green), go("a" * 64, green), observe({"path": str(repo)}, whole),
+                          observe(repo, whole, probe={"kind": "whole"}), calls], [None] * 8 + [[]])
         for bad in ({"unanswered": [], "failed": None}, dict(kept, unanswered=[["a" * 64, "b" * 64]], failed=None),
                     dict(kept, unanswered=[[green, tree(whole)]])):
             with self.subTest(bad=bad):
-                self.assertEqual([go(whole, green, bad), go(None, green, bad)], [None, None])
+                self.assertEqual([observe(repo, whole, bad), observe(repo, None, bad)], [None, None])
         self.assertEqual((calls, failed), ([], kept))
 
-        # Stops propagate from the worker and from reading the subject, which an unchanged window never reads.
+        # Stops propagate from any worker, even one with an empty length, and from reading the
+        # subject, which an unchanged window never reads.
+        class Stopping:
+            __len__ = lambda self: 0
+            def __call__(self, *_): raise gitcall.Stopped("x")
         with self.assertRaises(gitcall.Stopped):
-            verification_service.observe(repo, whole, green, None, lambda *_: (_ for _ in ()).throw(gitcall.Stopped("x")))
+            observe(repo, whole, probe=Stopping())
         with patch.object(verification_history, "subject", side_effect=gitcall.Stopped("x")):
             self.assertIsNone(go(green, green))
             with self.assertRaises(gitcall.Stopped):
                 go(whole, green)
+        # Git still names a root tree it cannot read; such a tip has no subject.
+        (repo / ".git/objects" / tree(green)[:2] / tree(green)[2:]).unlink()
+        self.assertIsNone(observe(repo, whole))
         self.assertEqual(calls, [])
 
 

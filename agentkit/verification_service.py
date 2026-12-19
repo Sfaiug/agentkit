@@ -8,9 +8,10 @@ that bounded window: it never authorizes release or certifies history before `ch
 import hashlib
 import json
 import math
+import os
 import re
 
-from . import verification, verification_coverage, verification_history
+from . import local_objects, verification, verification_coverage, verification_history
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SUITE = "whole"
@@ -44,40 +45,37 @@ def observe(repo, checkpoint, tip, previous, probe):
     """(observation, coverage) of tip's whole check over the revisions after checkpoint, carried
     from `previous` as `verification_coverage.carry` keeps it, or None.
 
-    None before `probe` runs on invalid `previous`, an unchanged window or an unreadable tip.
-    `probe(repo, tip)` runs only once `verification_history.subject` reads tip, and pays only
-    as a whole run of that rule blob, command and tree; otherwise tip stays unknown and unanswered.
+    None before `probe` runs on invalid input, an unchanged window or a tip whose
+    `verification_history.subject` does not read. `probe(repo, tip)` pays only as a whole run
+    of that rule blob, command and tree; any other reply leaves tip unknown and unanswered.
     Without checkpoint's whole first-parent line to tip (checkpoint None at a cold start), tip
     is observed alone and coverage turns incomplete, keeping earlier debt and failure.
     """
     limit = verification.MAX_PENDING
     gap = verification_coverage.carry(previous, None, limit)
-    if gap is None:
+    if not (gap and isinstance(repo, (str, os.PathLike)) and callable(probe) and local_objects._oid(tip)
+            and (checkpoint is None or local_objects._oid(checkpoint, len(tip)))):
         return None
     revisions = verification_history.window(repo, checkpoint, tip, limit)
-    if revisions == []:
+    pinned = verification_history.subject(repo, tip) if revisions != [] else None
+    if pinned is None:
         return None
-    pinned = verification_history.subject(repo, tip)
+    tree, rules, command = pinned
     if revisions is None:
-        if pinned is None:
-            return None
-        revisions, previous = [(tip, pinned[0])], gap
+        revisions, previous = [(tip, tree)], gap
     # Carried as if nothing were paid, a `previous` at odds with Git (another ID width, another
     # tree for one commit) refuses before the worker runs; a reply only pays part of that.
-    unknown = _account(repo, revisions, None)
+    unknown = _account(repo, revisions, lambda _repo, _commit: None)
     if not (unknown and verification_coverage.carry(previous, unknown, limit)):
         return None
-    observation = unknown
-    if pinned:
-        tree, rules, command = pinned
-        digest = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
-        observation = _account(repo, revisions, probe, (("tree", tree), ("kind", _SUITE),
-                                                        ("rules", rules), ("command_sha256", digest)))
+    digest = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
+    observation = _account(repo, revisions, probe, (("tree", tree), ("kind", _SUITE),
+                                                    ("rules", rules), ("command_sha256", digest)))
     return observation, verification_coverage.carry(previous, observation, limit)
 
 
 def _account(repo, revisions, probe, pin=()):
-    """inspect's observation of `revisions`, spending `probe` (if any) once on the newest."""
+    """inspect's observation of `revisions`, spending `probe` once on the newest."""
     # Validate the window with the coverage ledger before spending the caller's probe; opaque
     # per-commit obligations keep earlier revisions unpaid even when trees match.
     obligations = [(commit, {_SUITE: None}) for commit, _ in revisions]
@@ -85,8 +83,7 @@ def _account(repo, revisions, probe, pin=()):
     if all_owed is None:
         return None
     newest, tree = revisions[-1]
-    reply = probe(repo, newest) if probe else None
-    accepted = _usable(reply, (("commit", newest), ("tree", tree), *pin))
+    accepted = _usable(probe(repo, newest), (("commit", newest), ("tree", tree), *pin))
     outcome, digest, seconds = accepted if accepted is not None else ("unknown", None, None)
     owed = (verification_coverage.outstanding(obligations, {newest: (_SUITE,)})
             if outcome == "pass" else all_owed)
