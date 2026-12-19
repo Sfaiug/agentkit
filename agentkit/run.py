@@ -2044,8 +2044,7 @@ def _valid_resume_receipt(state):
 
 
 def _owns_queued_resume(run_dir, state, seen):
-    """Whether `state` still names this process's own queued resume launch for `run_dir`, as `seen`
-    holds this process (`_observed`)."""
+    """Whether `state` still names this process's own queued resume launch for `run_dir`, by `seen`."""
     if (not isinstance(state, dict) or state.get("run_id") != run_dir.name or state.get("state") != "queued" or state.get("slot_waiting") is not True
             or not isinstance(state.get("resume_from"), str) or state["resume_from"] not in _RESUME_ORIGINS
             or type(state.get("pid")) is not int or state["pid"] != os.getpid() or not _valid_resume_receipt(state)
@@ -2061,9 +2060,8 @@ def _owns_queued_resume(run_dir, state, seen):
 
 
 def _observed(seen, key, read):
-    """What `read` says of this process, kept in `seen` for the rest of its resume once it says it,
-    a /proc miss read again once: what proved a launch goes on proving it, whatever a later read
-    says, and a read that fails never falls back to PID liveness."""
+    """What `read` says of this process, kept in `seen` for its resume once said, a miss read again
+    once: what proved a launch goes on proving it, and a failed read never falls back to PID liveness."""
     if not seen.get(key):
         seen[key] = read() or read()
     return seen[key]
@@ -2099,13 +2097,10 @@ def _born_as(run_dir, state, seen):
 
 def _reused(state, birth):
     """Whether `birth`, this process's, proves the receipt naming its pid another process's."""
-    if not isinstance(birth, dict):
-        return False
     if saved := state.get("process_identity"):
         return any(saved.get(key) != birth.get(key) for key in ("boot", "ticks"))
     started = state.get("started_at")
-    return bool(run_record.finite_number(started) and run_record.finite_number(born := birth.get("started_at"))
-                and born > started + 1)
+    return run_record.finite_number(started) and run_record.finite_number(born := birth.get("started_at")) and born > started + 1
 
 
 def cmd_resume(argv):
@@ -2204,9 +2199,8 @@ def resume_run(argv, seen=None):
     # The lander's verdict authorizes the member to take back its own record.
     if landing_line(state) and not any(key in state["waiting_on"] for key in ("land", "fix")):
         raise config.Error(f"{run_id} is in line to land; only the lander moves it")
-    # This pid is alive whatever receipt names it, so only its birth, read as soon as one names it,
-    # says whether the receipt is this process's: one this run's directory hands it is acted on only
-    # as proved by that birth, and left for recovery as it is otherwise.
+    # This pid is alive whatever receipt names it, so only its birth, read as soon as one names it, says whether
+    # it is this process's: one this run's directory hands it is acted on as proved by that birth, or left as it is.
     own = state.get("state") in run_record.ACTIVE and type(state.get("pid")) is int and state["pid"] == os.getpid()
     mine, handed = own and _born_as(run_dir, state, seen), os.environ.get(config.RUN_DIR_ENV) == str(run_dir)
     if own and handed and not mine:
@@ -2239,18 +2233,20 @@ def resume_run(argv, seen=None):
                 run_record.save_state(run_dir, state)
         return drive(cfg, run_dir, opts, log, prior=state if wt else None)
     active = not child and state.get("state") in run_record.ACTIVE
-    # a receipt naming this pid with another birth, read again where the first reading missed, is dead
-    # whatever /proc says later
-    dead = active and own and _reused(state, _own_birth(seen))
-    if active and not dead and run_record.process_active(state):
+    # A receipt naming this pid is judged by this birth, read again where the first reading missed: unread, it is
+    # left alone; another, it is dead whatever /proc says later; this very one, ordinary liveness judges.
+    birth = own and _own_birth(seen)
+    dead = active and birth and _reused(state, birth)
+    if active and not dead and (own and not birth or run_record.process_active(state)):
         raise config.Error(f"{run_id} is still running as pid {state['pid']}")
     # this run's child, or this pid, reaps and takes a dead launcher's pending launch only with its birth read
     if state.get("launch_pending") and (own or handed) and not _own_birth(seen):
         raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
     if active:
         with run_record.recovery_lock(run_dir):
-            # a launch that took the receipt since it was judged is not this one's to reap or take
-            if (current := run_record.read_state(run_dir)) and any(current.get(k) != state.get(k) for k in ("pid", "process_identity")):
+            # one judged dead by this birth is reaped only as judged; any other may have died since, not gone or moved
+            if (current := run_record.read_state(run_dir)) is None or (current != state if dead else any(
+                    current.get(key) != state.get(key) for key in ("pid", "process_identity"))):
                 raise config.Error("the run changed while choosing recovery; select it again")
             state = reap(run_dir, state, dead=state if dead else None)
     # what a loop that ended since the first look left, read again by `reap` once it is gone

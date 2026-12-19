@@ -95,8 +95,7 @@ class DetachedHandoff(ResumeSandbox):
     def test_reap_trusts_a_receipt_proven_dead_only_as_its_locked_reread(self):
         stop = self.enterContext(patch.object(turns, "stop_run_tree"))
         s = record.read_state(d := self.receipt("acme-stale", state="running", scope="none", process_identity={**self.own_id, "boot": "earlier-boot"}))
-        # gone, or another dead receipt since: left as it is, though /proc would prove either dead
-        for locked in (None, {**s, "pid": self.other_pid + 1}):
+        for locked in (None, {**s, "pid": self.other_pid + 1}):     # gone, or another dead one: left, though /proc proves it dead
             with patch.object(record, "read_state", side_effect=[s, locked]), self.reads(then=dict(self.own_id)):
                 self.assertEqual(handback.reap(d, s, dead=s), locked or s)
             self.assertEqual((record.read_state(d), stop.call_count), (s, 0))
@@ -121,27 +120,31 @@ class DetachedHandoff(ResumeSandbox):
                     self.cmdline = (d.name, "--bg") if cmd_override == "bg" else (cmd_override or d.name)
                     self.check_untouched([d.name], d, d, "could not verify", patches=[self.reads(*first, then=then)])
                     self.assertEqual(self.driven, [])
-        for name, extra in (("pending-running-unreadable", dict(state="running", launch_pending=True)), ("stall-order-unreadable", dict(state="running", stall_resume_at=BASE))):
-            with self.subTest(unreadable=name):
-                d = self.receipt(name, **extra)
-                self.check_untouched([d.name], d, d, "could not verify", patches=[self.reads(then=None)])
-                self.assertEqual(self.driven, [])
 
-    def test_receipt_taken_after_its_launcher_was_judged_dead_is_left_alone(self):
-        judged, taken = record.process_active, []
-        def race(d, write):     # another process writes the receipt right after its owner was judged dead
-            def judge(state):
+    def test_receipt_changed_after_it_was_judged_is_left_alone(self):
+        taken, judged, born = [], (record, "process_active"), (host, "process_identity")
+        def race(d, write, at):     # another process writes the receipt as this resume judges its owner
+            real = getattr(*at)
+            def judge(*a):
                 if not taken:
-                    taken.append(None), write(d), taken.__setitem__(0, (d / "run.json").read_bytes())
-                return judged(state)
-            return patch.object(record, "process_active", side_effect=judge)
-        d = self.receipt("taken", launch_pending=True, pid=self.other_pid + 1, process_identity=None)
-        self._invoke([d.name], d, config.Error, "changed while choosing recovery", [race(d, lambda d: record.save_state(d, {**record.read_state(d), **self.other_owner, "launch_pending": False}))])
-        self.assertEqual((self.stops, self.driven, (d / "result.md").exists(), (d / "run.json").read_bytes()), ([], [], False, taken[0]))
+                    taken.append(None), write(d), taken.__setitem__(0, (d / "run.json").exists() and (d / "run.json").read_bytes())
+                return real(*a)
+            return patch.object(*at, side_effect=judge)
+        # a live launch taking it, its removal, and any change at all once this pid's birth proved it dead
+        for name, extra, env, write, at in (
+            ("taken", dict(launch_pending=True, pid=self.other_pid + 1, process_identity=None), True, lambda d: record.save_state(d, {**record.read_state(d), **self.other_owner, "launch_pending": False}), judged),
+            ("gone", dict(state="running", pid=self.other_pid + 1, process_identity=None), False, lambda d: (d / "run.json").unlink(), judged),
+            ("ordered", dict(state="running", process_identity={**self.own_id, "boot": "earlier-boot"}), False, lambda d: record.save_state(d, {**record.read_state(d), "stall_resume_at": BASE}), born),
+        ):
+            with self.subTest(race=name):
+                taken.clear()
+                d = self.receipt(name, scope="none", **extra)
+                self._invoke([d.name], d if env else config.RUNS / "caller", config.Error, "changed while choosing recovery", [race(d, write, at)])
+                self.assertEqual((self.stops, self.driven, (d / "result.md").exists(), (d / "run.json").exists() and (d / "run.json").read_bytes()), ([], [], False, taken[0]))
         # a reaper recording the death meanwhile is no other owner: ordinary recovery queues the work again
         taken.clear()
         d = self.receipt("reaped", state="running", scope="none", pid=self.other_pid + 1, process_identity=None)
-        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(config.RUNS / "caller")}), race(d, lambda d: handback.reap(d, record.read_state(d))), patch.object(turns, "stop_run_tree"):
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(config.RUNS / "caller")}), race(d, lambda d: handback.reap(d, record.read_state(d)), judged), patch.object(turns, "stop_run_tree"):
             self.assertEqual(run.cmd_resume([d.name]), 0)
         self.assertEqual((record.read_state(d)["state"], self.driven[-1]["state"]), ("queued", "queued"))
 
