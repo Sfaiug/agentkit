@@ -651,11 +651,14 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 # --- the merge pipeline: PASS -> origin -> a PR -> its checks -> merged -----
 
 
+_COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+
 def landed(url, origin, sha, target, source, current, *, revert):
     """Does this REST reply confirm the delivery for adding revert instructions or deleting
     the branch? A reviewed source pins both the branch and its repository before the merge."""
     def commit(value):
-        return isinstance(value, str) and re.fullmatch(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", value)
+        return isinstance(value, str) and _COMMIT_OID.fullmatch(value)
 
     try:
         merge = current["merge_commit_sha"]
@@ -1220,6 +1223,43 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
     return False
 
 
+def _target_tip(lp, upstream, turn):
+    """Exact commit `origin` advertises for the PR destination `refs/heads/<target>`.
+
+    A sibling worktree's fetch or custom refspec can move `refs/remotes/origin/<target>` away
+    from the branch `merge()` opens the PR against, so read the advertised OID directly and
+    verify that exact commit is locally available without falling back to cached refs.
+    """
+    target = upstream.removeprefix("origin/")
+    if not _head_ref(target):
+        roundloop.note(lp, f"cannot resolve PR target branch from {upstream!r}", failed=True)
+        return None
+    ref = f"refs/heads/{target}"
+    try:
+        rc, tip, out = remote_tip(lp.wt, "origin", ref)
+    except config.Error:
+        if not on_checked_line(lp, upstream, turn):
+            return None
+        raise
+    if not on_checked_line(lp, upstream, turn):
+        return None
+    if rc != 0:
+        why = out[-400:] or f"git ls-remote exited {rc}"
+        roundloop.note(lp, f"cannot read {ref} from origin: {why}", failed=True)
+        return None
+    if not tip:
+        roundloop.note(lp, f"origin does not advertise {ref}", failed=True)
+        return None
+    if not _COMMIT_OID.fullmatch(tip):
+        roundloop.note(lp, f"origin advertised an invalid object ID for {ref}", failed=True)
+        return None
+    if gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
+                   f"{tip}^{{commit}}", check=False) != tip:
+        roundloop.note(lp, f"origin {ref} commit {tip[:12]} is not locally available", failed=True)
+        return None
+    return tip
+
+
 def land_from_line(lp, upstream, deliver):
     """Consume the lander's verdict in this run; only delivery holds the plain merge flock."""
     wait = lp.state["waiting_on"]
@@ -1244,7 +1284,9 @@ def land_from_line(lp, upstream, deliver):
                     raise
                 if not on_checked_line(lp, upstream, turn):
                     return False
-                tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
+                tip = _target_tip(lp, upstream, turn)
+                if tip is None:
+                    return False
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:

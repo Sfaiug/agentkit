@@ -96,7 +96,7 @@ class WaitHistory(unittest.TestCase):
             if args[:3] == ("remote", "get-url", "origin"):
                 return str(repo)
             if args[0] == "rev-parse":
-                return "target-tree" if args[-1].endswith("^{tree}") else "new-base"
+                return "target-tree" if args[-1].endswith("^{tree}") else "1" * 40
             raise AssertionError(("unexpected git call", args))
 
         def git_out(wt, *args, **_kw):
@@ -113,6 +113,7 @@ class WaitHistory(unittest.TestCase):
                 (run, "git_out", {"side_effect": git_out}), (gitcall, "git_out", {"side_effect": git_out}),
                 (gitcall, "no_auto_gc", {}),
                 (run, "fetch", {}), (gitcall, "fetch", {}), (delivery, "require_review_pass", {}),
+                (delivery, "remote_tip", {"return_value": (0, "1" * 40, "")}),
                 (roundloop, "integrate", {"return_value": True}),
                 (turns, "stop_run_tree", {}), (roundloop, "set_base", {}),
                 (roundloop, "how_to_integrate", {"return_value": "rebase"}),
