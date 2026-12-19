@@ -769,8 +769,44 @@ def _usec_read(path, stalled="full", identities=None):
 
 class _Rates(dict):
     """Each cgroup's CPU use in cores over one window; `steady` names those whose count read exact
-    at both ends (`_usec_read`) and did not step back, as one made again in the window does."""
+    at both ends (`_usec_read`) and did not step back, as one made again in the window does.
+    `deltas` holds each cgroup's microsecond gain over `elapsed_ns` so sums and differences across
+    scopes divide once rather than accumulating per-scope floating-point roundoff."""
     steady = frozenset()
+    elapsed_ns = 0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.deltas = {}
+
+
+def _rate_from_delta(delta, elapsed_ns):
+    """Cores over `elapsed_ns` nanoseconds from `delta` microseconds, dividing exact integers once."""
+    if delta == 0:
+        return 0.0
+    try:
+        if isinstance(delta, int) and isinstance(elapsed_ns, int):
+            return (delta * 1000) / elapsed_ns
+        return delta / (elapsed_ns / 1000)
+    except (OverflowError, ZeroDivisionError):
+        return math.inf
+
+
+def _combine_rates(rates, plus, minus=(), *, clamp=False):
+    """Sum `plus` less `minus` in cores, combining microsecond deltas before dividing once when
+    `rates` comes from `_sample_cpu`."""
+    if isinstance(rates, _Rates) and rates.elapsed_ns > 0:
+        plus_d = [rates.deltas[p] for p in plus if p in rates.deltas]
+        minus_d = [rates.deltas[p] for p in minus if p in rates.deltas]
+        if len(plus_d) == len(plus) and len(minus_d) == len(minus):
+            delta = sum(plus_d) - sum(minus_d)
+            if clamp and delta <= 0:
+                return 0.0
+            combined = _rate_from_delta(delta, rates.elapsed_ns)
+            if math.isfinite(combined):
+                return max(0.0, combined) if clamp else combined
+    value = sum(rates[p] for p in plus) - sum(rates[p] for p in minus)
+    return max(0.0, value) if clamp else value
 
 
 def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
@@ -781,7 +817,7 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     """
     first_rates = {cgroup: read for cgroup in cgroups
                    if (read := _usec_read(cgroup, identities=identities))[0] is not None}
-    # Subtract integer nanoseconds before converting to seconds so long uptimes keep subsecond precision.
+    # Subtract integer nanoseconds before converting so long uptimes keep subsecond precision.
     rates_start = time.monotonic_ns() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
@@ -790,17 +826,20 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
         return _Rates(), None
     time.sleep(delay)
     second_rates = {cgroup: _usec_read(cgroup, identities=identities) for cgroup in first_rates}
-    rates_elapsed = (time.monotonic_ns() - rates_start) / 1_000_000_000 if first_rates else 0
+    rates_ns = time.monotonic_ns() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
     stalls_elapsed = (time.monotonic_ns() - stalls_start) / 1_000_000_000 if first_stalls else 0
     rates = _Rates()
-    if rates_elapsed > 0 and math.isfinite(rates_elapsed):
+    if rates_ns > 0 and math.isfinite(rates_ns) and rates_ns / 1000 > 0:
+        rates.elapsed_ns = rates_ns
         for cgroup, (value, _) in first_rates.items():
             end = second_rates[cgroup][0]
             if end is not None:
-                rate = 0.0 if end <= value else (end - value) / (rates_elapsed * 1000000)
+                delta = 0 if end <= value else end - value
+                rate = _rate_from_delta(delta, rates_ns)
                 if math.isfinite(rate):
                     rates[cgroup] = rate
+                    rates.deltas[cgroup] = delta
     rates.steady = frozenset(
         cgroup for cgroup in rates if (start := first_rates[cgroup][1]) is not None
         and (end := second_rates[cgroup][1]) is not None and start <= end)
@@ -948,7 +987,7 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
 def _kept_from_rates(rates, slice_dir, lower):
     if slice_dir not in rates:
         return None
-    return max(0.0, rates[slice_dir] - sum(rates.get(sibling, 0.0) for sibling in lower))
+    return _combine_rates(rates, (slice_dir,), [s for s in lower if s in rates], clamp=True)
 
 
 def kept_cpu(slice_dir, delay=0.1):
@@ -1322,20 +1361,19 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                 rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
         if scopes and all(path in rates for path in (*scopes, *stalls)):
-            building = (sum(rates[scope] for scope in scopes),
-                        sum(rates[stall] for stall in stalls))
+            building = (_combine_rates(rates, scopes), _combine_rates(rates, stalls))
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
         if (layout is not None and set(targets) <= getattr(rates, "steady", set())
                 and layout == _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)[1]):
-            shared = cpu_used, max(0.0, rates[slice_dir] - rates[cpu_dir])
+            shared = cpu_used, _combine_rates(rates, (slice_dir,), (cpu_dir,), clamp=True)
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
                 and not cpu_dir.exists()):
             cpu_used = 0.0
-        shared_used = rates.get(slice_dir if slice_dir is not None else cpu_dir)
-        if shared_used is not None and whole in rates:
-            outside = max(0.0, rates[whole] - shared_used)
+        shared_dir = slice_dir if slice_dir is not None else cpu_dir
+        if rates.get(shared_dir) is not None and whole in rates:
+            outside = _combine_rates(rates, (whole,), (shared_dir,), clamp=True)
     elif pressure_window is not None:
         cpu_pressure = _cpu_pressure(pressure_paths, pressure_window)
     # Read memory headroom after CPU sampling so use rising in that wait leaves no room.

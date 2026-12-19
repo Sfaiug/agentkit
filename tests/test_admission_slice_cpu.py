@@ -247,6 +247,54 @@ class AdmissionSliceCpu(unittest.TestCase):
             with self.subTest(gone.name, second=second):
                 self.assertEqual(sums(gone, second), (None, None))
 
+        # Summing microsecond deltas before dividing keeps equal multi-scope totals equal, while
+        # one microsecond more wait still holds a non-head run on CPU.
+        for base, elapsed_ns, wait_other, want in (
+                (0, 100_000_000, 59_999, True),
+                (0, 100_000_000, 60_000, False),
+                (2 ** 53, 100_000_095, 59_999, True),
+                (2 ** 53, 100_000_095, 60_000, False)):
+            with self.subTest(base=base, elapsed_ns=elapsed_ns, wait_other=wait_other):
+                shutil.rmtree(root, ignore_errors=True)
+                for scope, weight in ((run, 40), (other, 40), (lander, host.CPU_WEIGHT_MAX)):
+                    scope.mkdir(parents=True)
+                    (scope / "cpu.weight").write_text(f"{weight}\n")
+                for group in (root, parent, runs, run, other, lander):
+                    (group / "cpu.stat").write_text(f"usage_usec {base}\n")
+                sample({run: (base, base), other: (base, base), lander: (base, base)}, None)
+
+                def advance(_delay, base=base, wait_other=wait_other):
+                    (root / "cpu.stat").write_text(f"usage_usec {base + 99_999}\n")
+                    (parent / "cpu.stat").write_text(f"usage_usec {base + 99_999}\n")
+                    (runs / "cpu.stat").write_text(f"usage_usec {base + 99_999}\n")
+                    sample({run: (base + 20_000, base + 40_000),
+                            other: (base + 79_999, base + wait_other),
+                            lander: (base, base)}, None)
+
+                proc = self.root / "proc-equal"
+                proc.mkdir(exist_ok=True)
+                (proc / "meminfo").write_text("MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n")
+                (proc / "loadavg").write_text("0.00 0.00 0.00 1/10 1\n")
+                cgroup_file = proc / "cgroup"
+                cgroup_file.write_text("0::/agentkit.slice/agentkit-runs.slice/agentkit-lander-acme-1.scope\n")
+                with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
+                        patch.object(host, "PROC", proc), \
+                        patch.object(host.time, "sleep", side_effect=advance), \
+                        patch.object(host.time, "monotonic_ns",
+                                     side_effect=[100_000_000_000, 100_000_000_000 + elapsed_ns]), \
+                        patch.object(gate.history, "recent_peak_rss_mb", return_value=None), \
+                        patch.object(gate, "slot_queue", return_value=(None, None, None, None, None, None, 0)):
+                    readings = host.host_readings(cgroup_file=cgroup_file, cgroup_root=root,
+                                                  slice_dir=parent, cpu_dir=runs, priority=True)
+                    state = {"run_id": "waiting"}
+                    admitted = gate._gates_admit(state, readings, is_first=False)
+                self.assertEqual(admitted, want)
+                self.assertEqual(readings["kept_cpu"], 0.0)
+                if want:
+                    self.assertEqual(readings["building_cpu_used"], readings["building_cpu_waited"])
+                else:
+                    self.assertEqual(state["slot_wait_kind"], "cpu")
+
     def test_host_line_names_only_the_gates(self):
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(READINGS)}):
             self.assertEqual(gate.host_status_line(),
