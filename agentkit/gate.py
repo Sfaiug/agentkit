@@ -1372,9 +1372,13 @@ def _unit_group(name, caller):
 def _memory_ceilings(readings, check, others):
     """Whether a shared slice or unit bounds the host estimate, and each limit as
     (other turns sharing it, free, ceiling). An unnamed holder may share any group."""
+    def unnamed(cost):
+        return not cost or len(cost) < 3 or not cost[2]
+
     def inside(group):
-        return [cost for cost in others if not group or not cost or len(cost) < 3
-                or not cost[2] or Path(cost[2]).is_relative_to(group)]
+        if not group:
+            return others
+        return [cost for cost in others if unnamed(cost) or Path(cost[2]).is_relative_to(group)]
 
     if named := readings.get("memory_groups"):
         return False, [(inside(group), free, cap) for group, free, cap in named]
@@ -1386,8 +1390,8 @@ def _memory_ceilings(readings, check, others):
     def usable(value):
         return run_record.finite_number(value) and value >= 0
 
-    def headroom(used, high):
-        return high - used if usable(used) else None
+    def limit(group, used, high):
+        return inside(group), high - used if usable(used) else None, high
 
     high = readings.get("slice_memory_high_mb")
     unit = host._unit_memory(readings, usable=usable)
@@ -1395,25 +1399,20 @@ def _memory_ceilings(readings, check, others):
     caller = (host.cgroup_path(relative) if relative and
               not {".", ".."}.intersection(relative.split("/")) else None)
     ceilings = []
-    slice_free = None
     if usable(high):
         group = orch.slice_cgroup() if caller else None
         if not group or caller.is_relative_to(group):
-            slice_free = headroom(readings.get("slice_memory_used_mb"), high)
-            ceilings.append((inside(group), slice_free, high))
-    # A measured slice was the shared limit on older hosts. Further unnamed limits
-    # with measured room bounded only this check's turns. Without use, reserve for all.
+            ceilings.append(limit(group, readings.get("slice_memory_used_mb"), high))
     if unit:
         used, high, _, name, _ = unit
-        group = _unit_group(name, caller)
-        free = headroom(used, high)
-        charges = () if slice_free is not None and not group and free is not None else inside(group)
-        ceilings.append((charges, free, high))
+        ceilings.append(limit(_unit_group(name, caller), used, high))
     shared = bool(ceilings)
     free = host._reading(readings, "unit_memory_max_headroom_mb")
     cap = host._reading(readings, "unit_memory_max_mb")
     if run_record.finite_number(free):
-        ceilings.append(((), free, cap))
+        # Keep measured hard caps local to the check. A holder without a group
+        # cannot be ruled out of that cap.
+        ceilings.append(([cost for cost in others if unnamed(cost)], free, cap))
     elif usable(cap):
         ceilings.append((others, None, cap))
     return shared, ceilings

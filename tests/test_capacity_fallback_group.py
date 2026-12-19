@@ -112,13 +112,19 @@ class FallbackGroup(unittest.TestCase):
                 self.room(0, False, unit_memory_current_mb=bad, memory_current_mb=1900,
                           unit_memory_high_mb=2000, unit_memory_name="own")
 
-    def test_measured_unnamed_caps_bound_the_callers_own_turns(self):
+    def test_a_measured_slice_does_not_identify_the_unit(self):
+        self.main = self.cg / "parent/own"
+        with self.holding("parent/other", caller="parent/own/check"):
+            limits = dict(slice_memory_high_mb=2000, slice_memory_used_mb=0, check_cpu_limit=3)
+            self.room(0, False, **limits, unit_limits=[[500, 2000]])
+            self.room(0, False, **limits, unit_memory_current_mb=500, unit_memory_high_mb=2000)
+            self.room(3, True, **limits, unit_limits=[[500, 2000, 500, "own"]])
+
+    def test_measured_hard_cap_keeps_room_beside_known_outside_holders(self):
         with self.holding("outside"):
             for free, places in ((2000, 4), (1000, 2), (0, 0)):
                 self.room(places, places == 4, cpus=16, mem_total_mb=10000, free_mb=7500,
                           unit_memory_max_mb=2000, unit_memory_max_headroom_mb=free)
-                self.room(places, places == 4, slice_memory_high_mb=4500, slice_memory_used_mb=0,
-                          unit_limits=[[2000 - free, 2000]])
             self.room(0, False, unit_memory_max_mb=2000)
 
     def test_busy_home_can_rejoin_a_helper_at_its_known_ceiling(self):
@@ -144,14 +150,16 @@ class FallbackGroup(unittest.TestCase):
         with self.holding("outside", 2) as held:
             for name in (None, "missing", "../own", "ow"):
                 self.room(2, False, unit_limits=[[0, 2000, None, name]])
-            for text in ("", json.dumps({"cpus": 1, "mem_mb": 500})):
-                for slot in held.slots:
-                    slot.truncate(0)
-                    slot.write(text)
-                    slot.flush()
+            for holder in ("no cost", "no group"):
+                claims.SiblingClaims.say(self, held, holder, self.cg / "outside")
                 self.room(2, False, slice_memory_high_mb=2000)
                 self.room(2, False, unit_limits=[[None, 2000, None, "own"]])
+                self.room(2, False, slice_memory_high_mb=4500, slice_memory_used_mb=500,
+                          unit_limits=[[500, 2000]], check_cpu_limit=3)
+                self.room(2, False, unit_memory_max_mb=2000, unit_memory_max_headroom_mb=1500,
+                          check_cpu_limit=3)
         for limits in ({"slice_memory_high_mb": 2000}, {"unit_limits": [[0, 2000, 0, "own"]]},
+                       {"unit_memory_max_mb": 2000, "unit_memory_max_headroom_mb": 1500},
                        {"memory_groups": [[str(self.main), None, 2000]]}):
             self.assertEqual(gate.derived_heavy_limit(limits, 2, *COST, unit=True,
                                                       others=[(1, 750)] * 2), 3)
