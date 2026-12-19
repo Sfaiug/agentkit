@@ -885,21 +885,20 @@ def run_slot(run_dir, prior=None, validate=None):
     between = functools.partial(pickup_while_queued, run_dir, validate=validate)
     state = gate.wait_for_slot(run_dir, between=between, validate=validate)
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
-        def won(current):
-            if any((current or {}).get(key) != state.get(key) for key in GRANTED):
-                # its pin, or its failure, would be written onto whoever took the slot since
-                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
-
+        # The receipt's lock is held from this read through the checkout and its entry, taken before
+        # the versions lock as every version's pin takes it: the slot read here is the one pinned,
+        # and a checkout that fails fails for it.
         with ExitStack() as held:
-            try:    # outside the run's lock, which every save and a stop wait on: a clone takes a while
-                path = held.enter_context(versions.checkout(versions.pinned(state)))
-            except Exception:
-                with run_record.recovery_lock(run_dir):
-                    won(run_record.read_state(run_dir))
-                raise
-            with run_record.record(run_dir) as current:
-                won(current)
-                current["ak_checkout"] = state["ak_checkout"] = str(path)
+            try:
+                current = held.enter_context(run_record.record(run_dir))
+            except run_record.Unreadable:
+                current = {}
+            if any(current.get(key) != state.get(key) for key in GRANTED):
+                # whoever took the slot since owns the receipt: no pin, worker or ending of this launch's
+                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
+            path = held.enter_context(versions.checkout(versions.pinned(state)))
+            current["ak_checkout"] = state["ak_checkout"] = str(path)
+            current.flush()
             os.environ[config.RUN_DIR_ENV] = str(run_dir)
             versions.enter(path)
     if prior is not None:

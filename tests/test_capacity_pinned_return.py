@@ -1,15 +1,14 @@
 """A returning resume pins the checkout only for the slot it won, on its receipt as it stands (offline)."""
 
 from contextlib import contextmanager
-import os, sys, unittest
+import fcntl, os, sys, unittest
 from unittest.mock import patch
 
 from test_capacity_returning_resume import ReturningResume
 from agentkit import config, gate, record, run, versions, waiter, watch
 
 REPLACEMENTS = ("dead replacement", "live replacement", "same pid, other start ticks", "same pid, other boot",
-                "other run id", "other slot start")
-FAILED = config.Error("cannot check out ak 0123456789ab: fatal")
+                "other run id", "other slot start", "receipt gone")
 
 
 class PinnedReturn(ReturningResume):
@@ -24,7 +23,7 @@ class PinnedReturn(ReturningResume):
 
     def resume(self, granted=None, obtaining=None, failure=None):
         """`granted` runs once the slot is won, `obtaining` while the checkout is obtained."""
-        wait, checkout, self.seen = gate.wait_for_slot, versions.checkout, []
+        wait, checkout, self.obtained, self.seen = gate.wait_for_slot, versions.checkout, [], []
         for path, data in zip((self.path, self.log_path, self.queue), self.saved):
             path.write_bytes(data)
         (self.target / "result.md").unlink(missing_ok=True)
@@ -36,8 +35,8 @@ class PinnedReturn(ReturningResume):
 
         @contextmanager
         def obtain(code):
+            self.obtained.append(code)
             obtaining and obtaining()
-            self.seen.append((self.path.read_bytes(), self.log_path.read_bytes()))
             if failure:
                 raise failure
             with checkout(code) as path:
@@ -48,37 +47,44 @@ class PinnedReturn(ReturningResume):
             return run.cmd_resume(self.argv)
 
     def take(self, case):
-        with record.record(self.target) as state:
-            birth = state["process_identity"]
-            state.update({"dead replacement": dict(pid=self.other_pid + 1), "live replacement": self.other_owner,
-                          "same pid, other start ticks": dict(process_identity={**birth, "ticks": birth["ticks"] + 1}),
-                          "same pid, other boot": dict(process_identity={**birth, "boot": "another-boot"}),
-                          "other run id": dict(run_id="other"),
-                          "other slot start": dict(slot_started_at=state["slot_started_at"] + 1)}[case])
+        if case == "receipt gone":
+            self.path.unlink()
+        else:
+            with record.record(self.target) as state:
+                birth = state["process_identity"]
+                state.update({"dead replacement": dict(pid=self.other_pid + 1), "live replacement": self.other_owner,
+                              "same pid, other start ticks": dict(process_identity={**birth, "ticks": birth["ticks"] + 1}),
+                              "same pid, other boot": dict(process_identity={**birth, "boot": "another-boot"}),
+                              "other run id": dict(run_id="other"),
+                              "other slot start": dict(slot_started_at=state["slot_started_at"] + 1)}[case])
+        self.seen.append((self.path.read_bytes() if self.path.exists() else None, self.log_path.read_bytes()))
+
+    def rival(self):
+        """A replacement in another process waits on the receipt's lock while the checkout is obtained."""
+        with (self.target / record.RECOVERY_LOCK).open("a") as lock, self.assertRaises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_a_slot_taken_before_its_pin_is_left_as_found(self):
         for case in REPLACEMENTS:
-            for when, failure in (("granted", None), ("obtaining", None), ("obtaining", FAILED)):
-                with self.subTest(case=case, when=when, failed=bool(failure)):
-                    self.assertEqual(self.resume(failure=failure, **{when: lambda: self.take(case)}), 1)
-                    self.untouched(*self.seen[0])
-                    self.assertNotIn("ak_checkout", record.read_state(self.target))
-                    self.enter.assert_not_called()
+            with self.subTest(case=case):
+                self.assertEqual(self.resume(granted=lambda: self.take(case)), 1)
+                self.untouched(*self.seen[0])
+                self.assertEqual((self.obtained, self.pins), ([], []))
 
     def test_its_own_checkout_failure_is_reported_and_releases_the_slot(self):
         with self.assertRaisesRegex(config.Error, "cannot check out ak"):
-            self.resume(failure=FAILED)
+            self.resume(obtaining=self.rival, failure=config.Error("cannot check out ak 0123456789ab: fatal"))
         state = record.read_state(self.target)
-        self.assertEqual((state["state"], state["slot_waiting"], "ak_checkout" in state, len(self.stops)), ("error", False, False, 1))
+        self.assertEqual((state["state"], state["slot_waiting"], "ak_checkout" in state, len(self.stops), self.pins),
+                         ("error", False, False, 1, []))
         self.assertIn("cannot check out ak", (self.target / "result.md").read_text())
-        self.enter.assert_not_called()
 
     def test_its_own_slot_is_pinned_through_freeze_and_thaw(self):
         now = float(self.counted.split()[1])
-        self.assertEqual(self.resume(granted=lambda: watch.note_freeze(self.target, True, now),
-                                     obtaining=lambda: watch.note_freeze(self.target, False, now + 1)), 0)
+        notes = lambda: [watch.note_freeze(self.target, frozen, now + i) for i, frozen in enumerate((True, False, True))]
+        self.assertEqual(self.resume(granted=notes, obtaining=self.rival), 0)
         self.passed()
-        self.assertEqual([(s["ak_checkout"], s["thawed_at"], "frozen_since" in s) for s in self.pins], [(str(config.REPO), now + 1, False)])
+        self.assertEqual([(pin["ak_checkout"], pin["frozen_since"], pin["thawed_at"]) for pin in self.pins], [(str(config.REPO), now + 2, now + 1)])
         self.enter.assert_called_once_with(config.REPO)
 
 
