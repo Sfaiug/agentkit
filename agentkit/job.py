@@ -1012,9 +1012,10 @@ def job_start_task(cfg, job_dir, task, opts, log):
             log(f"{task['name']}: reviewer {kept} is the rerun executor's own model; "
                 "the rerun will pick another reviewer")
             run_opts["--review"] = None
-    receipt = {key: task[key] for key in ("plan_line", "plan_check") if key in task}
-    if "repo" in task:
-        receipt.update(repo=task["repo"], scratch=checkout is None)
+    receipt = {key: task[key] for key in ("plan_line", "plan_check", "repo", "clone_id", "origin_digest")
+               if key in task}
+    if "repo" in receipt:
+        receipt["scratch"] = checkout is None
     run.prepare(run_dir, run_opts, gitcall.logger(run_dir), cfg, job_id=job_dir.name,
                 task_file=task_path, receipt=receipt)
     log(f"{task['name']} start: {run_dir.name}")
