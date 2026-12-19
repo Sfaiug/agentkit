@@ -1,6 +1,6 @@
 """Default branches requested for shadow verification, never evidence of coverage or freshness."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import hashlib
 import io
@@ -13,7 +13,7 @@ from . import config, gitcall, local_objects, orch, record, verification_history
 
 MAX_PENDING = 256
 WINDOW = 1 << 16  # fits a fully JSON-escaped path or ref plus MAX_PENDING SHA-256 pairs
-STATE_BYTES = 8 << 20  # consumer limit on each of the publication and the ledger
+STATE_BYTES = 8 << 20  # ledger limit, independent of the number of published checkouts
 REPORT_BYTES = 1 << 16  # one JSON report, enough for a full window of unanswered revisions
 _STORAGE_ERRORS = (OSError, ValueError, RecursionError, MemoryError)
 
@@ -83,7 +83,8 @@ def _request(repo, env, previous):
 
 def _previous(path, wanted):
     """Bound a single entry, never the number of checkouts a previous pass could have seen."""
-    decoder, digest, kept = json.JSONDecoder(), hashlib.sha256(), {}
+    decoder = json.JSONDecoder(parse_constant=int, object_pairs_hook=waiter._strict)
+    digest, kept = hashlib.sha256(), {}
     with config.open_regular(path) as raw, io.TextIOWrapper(raw, "utf-8", newline="") as stream:
         text, pos, eof = "", 0, False
 
@@ -105,7 +106,7 @@ def _previous(path, wanted):
         if not take("}"):
             while True:
                 key, pos = decoder.raw_decode(text, pos)
-                if not isinstance(key, str) or not take(":"):
+                if not isinstance(key, str) or key in kept or not take(":"):
                     raise ValueError
                 row, pos = decoder.raw_decode(text, pos)
                 if key in wanted:
@@ -148,29 +149,16 @@ def publish(fetched):
         pass
 
 
-def _read(path, missing):
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return missing
-    if not stat.S_ISREG(mode):
-        raise ValueError
-    raw = config.read_regular(path, STATE_BYTES + 1)
-    if len(raw) > STATE_BYTES:
-        raise ValueError
-    data = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict)
-    if not isinstance(data, dict):
-        raise ValueError
-    return data
-
-
 def _revision(target, tip):
     return (isinstance(target, str) and target.startswith("origin/") and target != "origin/"
             and local_objects._oid(tip))
 
 
-def _requests():
-    rows = _read(config.STATE / "verification.json", {})
+def _requests(wanted):
+    path = config.STATE / "verification.json"
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError
+    _, rows = _previous(path, wanted)
     return {key: row for key, row in rows.items()
             if isinstance(row, dict) and _revision(row.get("target"), row.get("tip"))
             and _positive(row.get("noticed")) and type(row.get("incomplete")) is bool
@@ -193,8 +181,18 @@ def _report(value):
 
 
 def _ledger(path):
-    state = _read(path, {"waiting": {}, "attempts": {}})
-    if set(state) != {"waiting", "attempts"} or not all(isinstance(v, dict) for v in state.values()):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return {"waiting": {}, "attempts": {}}
+    if not stat.S_ISREG(mode):
+        raise ValueError
+    raw = config.read_regular(path, STATE_BYTES + 1)
+    if len(raw) > STATE_BYTES:
+        raise ValueError
+    state = json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict)
+    if not (isinstance(state, dict) and set(state) == {"waiting", "attempts"}
+            and all(isinstance(v, dict) for v in state.values())):
         raise ValueError
     for key, row in state["waiting"].items():
         if not (Path(key).is_absolute() and isinstance(row, list) and len(row) == 4
@@ -221,20 +219,32 @@ def _save(path, state):
 
 
 def _offer(registered, eligible, previous, rows):
-    attempts, ready, paused = {}, {}, {}
-    for repo in registered:
-        key = str(repo)
-        prior = previous["attempts"].get(key)
-        if prior:
-            attempts[key] = prior
-        row = rows.get(key)
-        if row and not _same(prior, row["target"], row["tip"]):
-            (ready if repo in eligible else paused)[key] = row
-
-    waiting, ticket = verification_queue.offer(ready, previous["waiting"])
-    # An ineligible checkout keeps its place without blocking the next eligible one.
-    waiting.update(verification_queue.offer(paused, previous["waiting"])[0])
+    attempts = {k: v for k, v in previous["attempts"].items() if k in registered}
+    requests = {k: row for k, row in rows.items() if not _same(attempts.get(k), row["target"], row["tip"])}
+    old = previous["waiting"]
+    waiting, _ = verification_queue.offer(requests, old)
+    # Notice times order arrivals within a poll. Across polls the wall clock can go backwards.
+    tail = max((item[3] for item in old.values()), default=0)
+    for key in sorted(waiting, key=lambda k: (waiting[k][2], k)):
+        if key not in old or old[key][0] != waiting[key][0]:
+            tail += 1
+            waiting[key][3] = tail
+    ready = {k: row for k, row in requests.items() if Path(k) in eligible}
+    _, ticket = verification_queue.offer(ready, waiting)
     return {"waiting": waiting, "attempts": attempts}, ticket
+
+
+@contextmanager
+def _admit(context):
+    """Let admission clean up on failure without letting it suppress a failure or stop."""
+    with context as slot:
+        try:
+            yield slot
+            return
+        except BaseException as exc:
+            failure = exc
+            raise
+    raise failure
 
 
 def consume(registered, eligible, turn, visit):
@@ -245,7 +255,8 @@ def consume(registered, eligible, turn, visit):
             if not stack.enter_context(config.seat_file_lock(path.with_suffix(".lock"), wait=False)):
                 return
             previous = _ledger(path)
-            rows = _requests()
+            registered = set(map(str, registered))
+            rows = _requests(registered)
         except _STORAGE_ERRORS:
             return
 
@@ -257,12 +268,11 @@ def consume(registered, eligible, turn, visit):
 
         key, target, tip, _ = ticket
         repo, row = Path(key), rows[key]
-        result = None
-        with turn(repo, deepcopy(row)) as slot:
+        with _admit(turn(repo, deepcopy(row))) as slot:
             if slot is None:
                 return
             try:
-                if _requests().get(key) != row:
+                if _requests({key}).get(key) != row:
                     return
             except _STORAGE_ERRORS:
                 return

@@ -3,7 +3,7 @@
 from contextlib import ExitStack, contextmanager, nullcontext
 import errno, json, os, subprocess, threading, time, unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, gitcall, host, orch, record, verification, verification_history
@@ -161,7 +161,7 @@ class ProjectFetch(Sandbox):
         publish("c", 4)
         verification.consume(registered, {other}, forbidden, forbidden)
         verification.consume(registered, eligible, turn, visit)
-        publish("d", 5)
+        publish("d", 1)  # Clock correction after admission cannot put acme back ahead of demo.
         verification.consume(registered, eligible, turn, visit)
         verification.consume(registered, {a}, turn, visit)
         self.assertEqual(visits, [
@@ -189,9 +189,11 @@ class ProjectFetch(Sandbox):
         verification.consume({repo}, {repo}, turn, visit)
         self.assertEqual([call.args[2] for call in visit.call_args_list], [None, None])
 
+    @patch.object(verification, "STATE_BYTES", 1024)
     def test_changed_lineage_inside_turn_defers_even_the_same_ticket(self):
         repo = self.root / "acme"
-        rows = {str(repo): self.request("a", 1)}
+        large = dict(self.request("b", 2), pending=[["b" * 40, "c" * 40]] * 256)
+        rows = {str(repo): self.request("a", 1), str(self.root / "demo"): large}
         self.shadow.write_text(json.dumps(rows))
 
         @contextmanager
@@ -209,7 +211,8 @@ class ProjectFetch(Sandbox):
 
     def test_interruption_and_failed_completion_keep_the_last_report_without_retry(self):
         repo = self.root / "acme"
-        turn, visit = Mock(return_value=nullcontext(1)), Mock(return_value={"first": 1})
+        turn, visit = MagicMock(), Mock(return_value={"first": 1})
+        turn.return_value.__exit__.return_value = True  # Even a suppressing context must let failures through.
 
         def step(tip, at):
             self.shadow.write_text(json.dumps({str(repo): self.request(tip, at)}))
