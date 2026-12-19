@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import history, landing_history, suite_care, verification_result
+from agentkit import gate, history, landing_history, suite_care, verification_patterns, verification_result
 
 SUITE = "python3 tests/landing.py"
 PIECE = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
@@ -382,6 +382,70 @@ class DeliveryReceipts(Sandbox):
                 self.assertIsNone(verification_result.complete(
                     [having(row, command=row[2].replace(SUITE, suite)) for row in rows], digest(suite),
                     9000, 10000))
+
+
+class SelectedChecks(unittest.TestCase):
+    def test_file_and_case_reports_keep_exact_failures_and_recoveries_separate(self):
+        def hashes(*names):
+            return sorted(hashlib.sha256(name.encode()).hexdigest() for name in names)
+
+        a, b = "tests/a.py", "tests/b.py"
+        case, block = a + "::Example::test one", a + "#two"
+        ran = [block, b, case, a]
+        result = dict(kind="selected", outcome="pass", reported=4, asked=hashes(a, b),
+                      labels=[], flaky=[], absent=[])
+        self.assertEqual(verification_result.selected([a, b], ran, [], [], [], 0, False), result)
+        self.assertEqual(verification_result.selected([a, b], ran, [case, b], [], [], 2, False),
+                         dict(result, outcome="fail", labels=hashes(case, b)))
+        self.assertEqual(verification_result.selected([a, b], ran, [case], [block], [b], 1, False),
+                         dict(result, outcome="unknown", labels=hashes(case), flaky=hashes(block),
+                              absent=hashes(b)))
+
+    def test_incomplete_or_conflicting_reports_have_no_verdict(self):
+        a, b, case = "a.py", "b.py", "a.py::case"
+        files = [a, b]
+        for ran, failed, flaky, absent, code in (
+                ([], [], [], [], 0), ([a], [], [], [], 0), ([case, b], [], [], [], 0),
+                ([case, b], [case], [], [], 1), ([a, b, "c.py"], [], [], [], 0),
+                ([a, b, "c.py#one"], [a], [], [], 1), ([a, b, case], [case], [], [], 0),
+                (files, [], [], [], 1), (files, [a, case], [], [], 1),
+                (files, [], [b], [], 0), (files, [], [], [a], 0),
+                (files, [a], [b], [], 1), (files, [a], [], [b], 1)):
+            with self.subTest(ran=ran, failed=failed, flaky=flaky, absent=absent, code=code):
+                result = verification_result.selected(files, ran, failed, flaky, absent, code, False)
+                self.assertEqual(result["outcome"], "unknown")
+
+    def test_only_the_commands_own_integer_exit_counts(self):
+        files = ["a.py"]
+        for code, killed in ((0, True), (1, True), (0, 0), (1, None), (False, False), (True, False),
+                             (0.0, False), (1.0, False), (None, False), (gate.SUITE_BUSY, False),
+                             (-1, False), (124, False), (137, False)):
+            with self.subTest(code=code, killed=killed):
+                result = verification_result.selected(files, files, files if code else [], [], [], code, killed)
+                self.assertEqual(result["outcome"], "unknown")
+
+    def test_each_field_requires_distinct_bounded_names_one_per_line(self):
+        a = "a.py"
+        for field in ("only", "ran", "failed", "flaky", "absent"):
+            for bad in (None, (a,), [a, a], [1], [" \t"], ["a\0b"], ["a\nb"], ["a\r"], ["a\u2028b"],
+                        ["\ud800"], ["é" * (landing_history._TEST_BYTES // 2 + 1)]):
+                with self.subTest(field, bad=str(bad)[:30]):
+                    names = dict(only=[a], ran=[a], failed=[], flaky=[], absent=[])
+                    names[field] = bad
+                    self.assertIsNone(verification_result.selected(**names, code=0, killed=False))
+        for only in ([], ["./a.py"], ["a.py::case"], ["a.py#block"]):
+            self.assertIsNone(verification_result.selected(only, only, [], [], [], 0, False))
+
+    def test_file_case_and_combined_alert_limits(self):
+        only = [f"{i}.py" for i in range(verification_patterns.MAX_OUTPUT)]
+        ran = only + [f"0.py::{i}" for i in range(verification_patterns.MAX_TESTS - len(only))]
+        self.assertEqual(verification_result.selected(only, ran, [], [], [], 0, False)["outcome"], "pass")
+        self.assertIsNone(verification_result.selected(only + ["more"], ran, [], [], [], 0, False))
+        self.assertIsNone(verification_result.selected(only, ran + ["0.py#more"], [], [], [], 0, False))
+        self.assertIsNotNone(verification_result.selected(only, ran, ran[:254], ran[254:255],
+                                                          ran[255:256], 1, False))
+        self.assertIsNone(verification_result.selected(only, ran, ran[:254], ran[254:255],
+                                                       ran[255:257], 1, False))
 
 
 class MaintenanceSource(unittest.TestCase):
