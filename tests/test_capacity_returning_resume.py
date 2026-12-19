@@ -1,7 +1,7 @@
 """Back from a lightweight waiter or head pickup, a resume carries on only its own queued launch (offline)."""
 
 from contextlib import redirect_stdout
-import errno, io, json, os, subprocess, sys, unittest
+import errno, io, itertools, json, os, subprocess, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -163,20 +163,24 @@ class ReturningResume(ResumeSandbox):
         execv.assert_not_called()
         self.untouched(*taken[0])
 
-    def test_a_checkout_lost_before_admission_ends_only_its_own_queue_entry(self):
-        prior, lock, left = record.read_state(self.target), gitcall.repository_lock, []
+    def test_a_checkout_lost_before_admission_ends_only_its_own_launch(self):
+        prior, resolve, left = record.read_state(self.target), gitcall.common_dir, []
         old, retired = Path(prior["worktree"]), Path(prior["worktree"]).with_name("retired")
         subprocess.run(["git", "init", "-q", str(old)], check=True)
-        record.save_state(self.target, {**prior, "repo": str(old)})
-        original = self.path.read_bytes()
-        for taken in (True, False):     # by a successor during the probe, or still its own
-            def lose(path, **kw):
+        back, direct = {**prior, "repo": str(old)}, {**prior, "repo": str(old), "state": "interrupted", "slot_waiting": False}
+        # taken by a successor during the probe or still its own; back from its waiter or resumed by hand;
+        # its checkout gone before git names its directory or after
+        for taken, receipt, named in itertools.product((True, False), (back, direct), (False, True)):
+            def lose(path, env=None):
+                common = resolve(path, env) if named else None
                 if path == old:
                     taken and self.replace(self.target); left.append(self.path.read_bytes()); old.rename(retired)
-                return lock(path, **kw)
-            retired.exists() and retired.rename(old); self.path.write_bytes(original); left.clear(); self.stops.clear()
-            with self.subTest(taken=taken), patch.object(gitcall, "repository_lock", side_effect=lose), \
+                return common or resolve(path, env)
+            retired.exists() and retired.rename(old); record.save_state(self.target, receipt); left.clear(); self.stops.clear()
+            with self.subTest(taken=taken, direct=receipt is direct, named=named), patch.dict(os.environ), \
+                    patch.object(gitcall, "common_dir", side_effect=lose), \
                     patch.object(run, "loop", side_effect=AssertionError("work")), patch.object(run.worktrees, "settle_run"):
+                receipt is direct and [os.environ.pop(key) for key in (config.RUN_DIR_ENV, waiter.SLOT_WAIT_ENV)]
                 self.assertEqual(run.cmd_resume(self.argv), 1)
                 if taken:
                     self.untouched(left[0])
