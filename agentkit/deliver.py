@@ -51,8 +51,7 @@ def _read_delivery_origin(lp, *, fetch_only=False):
     try:
         if not lp.wt:
             raise config.Error("missing worktree")
-        return (local_clone.origin_digest(lp.wt, fetch_only=True)
-                if fetch_only else local_clone.origin_digest(lp.wt))
+        return local_clone.origin_digests(lp.wt)[1 if fetch_only else 0]
     except (config.Error, OSError):
         raise _OriginChanged(f"cannot read origin settings at {lp.wt}") from None
 
@@ -1138,8 +1137,7 @@ def join_line(lp, upstream, deliver):
     digest = fetch_digest = None
     if not lp.state.get("review_pr") and "delivery_origin_digest" not in lp.state:
         try:
-            digest = local_clone.origin_digest(lp.wt)
-            fetch_digest = local_clone.origin_digest(lp.wt, fetch_only=True)
+            digest, fetch_digest = local_clone.origin_digests(lp.wt)
         except (config.Error, OSError):
             return roundloop.note(lp, f"cannot read origin settings at {lp.wt}", failed=True)
     line = turn_path(lp, upstream).name

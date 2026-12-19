@@ -448,9 +448,12 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
             record.save_state(directory, state)
             lp = run.Loop(cfg, directory, state, {}, said.append, self.repo, "", ["true"], "")
             if join:
-                self.assertFalse(delivery.join_line(lp, "origin/main", lambda: delivery.push(lp)))
+                with patch.object(local_clone, "origin_digests", wraps=local_clone.origin_digests) as reads:
+                    self.assertFalse(delivery.join_line(lp, "origin/main", lambda: delivery.push(lp)))
+                reads.assert_called_once_with(self.repo)
                 self.assertEqual(lp.state["waiting_on"]["line"], self.turn.name)
                 self.assertRegex(lp.state["delivery_origin_digest"], r"^[0-9a-f]{64}$")
+                self.assertRegex(lp.state["delivery_fetch_digest"], r"^[0-9a-f]{64}$")
             return lp, said
 
         def deliver_ready(lp, deliver=None):
