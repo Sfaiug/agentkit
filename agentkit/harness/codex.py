@@ -233,6 +233,14 @@ def proven(sid, transcript, cwd, followed=False):
     return None
 
 
+def saved_transcript(record):
+    from . import checking_lines
+    path = record.get("transcript")
+    if path is not None and not isinstance(path, str) and checking_lines():
+        raise ValueError("invalid Codex transcript path")
+    return path
+
+
 def claimed(record):
     """(The thread, its rollout, the directory it was opened in) as the record names them where
     it names the rollout, else as the launch receipt names them where the receipt and the record
@@ -240,8 +248,8 @@ def claimed(record):
     line.  The receipt names only its launch's first start (`capture`), and a seat may have
     followed another since (`follow`) and been reopened in that one (`prepare`)."""
     receipt = read(record)
-    if record.get("transcript"):
-        return record.get("conversation"), record["transcript"], receipt.get("cwd")
+    if path := saved_transcript(record):
+        return record.get("conversation"), path, receipt.get("cwd")
     event = receipt.get("event")
     # A second start marked a receipt doubtful before a seat followed its own (`follow`).
     if receipt.get("ambiguous") or not isinstance(event, dict):
@@ -278,7 +286,7 @@ def transcript(record, cwd, conversation):
     its own in its `left` entry (`notify.left`)."""
     if not conversation:
         return None
-    path = record.get("transcript") or (read(record).get("event") or {}).get("transcript_path")
+    path = saved_transcript(record) or (read(record).get("event") or {}).get("transcript_path")
     return str(Path(path).resolve()) if isinstance(path, str) and path else None
 
 
@@ -432,7 +440,9 @@ def completed(entry, kind):
 
 
 def said(record, cwd, conversation):
-    from . import turns
+    from . import checking_lines, turns
+    if checking_lines():
+        return owner(record, cwd, conversation)[2]
     return turns(transcript(record, cwd, conversation), prompt, answer)
 
 
@@ -460,25 +470,59 @@ def compacted(record, cwd, conversation):
     return (*last, since) if last else None
 
 
+def owner(record, cwd, conversation):
+    """The messages, card answers and exchange from one read of the rollout."""
+    from . import objects, once, turn
+
+    def parse():
+        path = read_by(record, cwd, conversation)
+        if not path:
+            return [], [], None
+        messages, answered, exchange = [], [], []
+        try:
+            for entry, calls, kept, replies in lines(objects(path, check_lines=True)):
+                if kept:
+                    messages.append(kept)
+                if one := turn(entry, prompt, answer):
+                    exchange.append(one)
+                answered.extend(card_answers(entry, calls, kept, replies))
+        except FileNotFoundError:
+            return [], [], None
+        return messages, answered, exchange
+
+    # Closing the seat can remove both its sessions link and its launch receipt.
+    return once((owner, conversation, saved_transcript(record), path_for(record)), parse)
+
+
 def user_messages(record, cwd, conversation):
-    for _, _, kept, replies in lines(record, cwd, conversation):
-        if replies is not None:
-            kept["replies"] = [question_id(call, index) for call, index, _, _ in replies]
-        if kept:
-            yield kept
+    from . import checking_lines, entries
+    if checking_lines():
+        yield from owner(record, cwd, conversation)[0]
+    else:
+        for _, _, kept, _ in lines(entries(read_by(record, cwd, conversation))):
+            if kept:
+                yield kept
 
 
 def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
     reply to a call that Codex 0.163 names, and whose options it lists, and a Plan-mode card's
     (`picked`)."""
-    for entry, calls, kept, replies in lines(record, cwd, conversation):
-        for call, _, asked, answer in replies or ():
-            if isinstance(call, str) and isinstance(asked.get("options"), list):
-                yield {"at": kept["at"], "question": asked.get("title"), "answer": answer,
-                       "choices": [{"label": option, "description": ""}
-                                   for option in asked["options"]]}
-        yield from picked(entry, calls)
+    from . import checking_lines, entries
+    if checking_lines():
+        yield from owner(record, cwd, conversation)[1]
+    else:
+        for row in lines(entries(read_by(record, cwd, conversation))):
+            yield from card_answers(*row)
+
+
+def card_answers(entry, calls, kept, replies):
+    for call, _, asked, answer in replies or ():
+        if isinstance(call, str) and isinstance(asked.get("options"), list):
+            yield {"at": kept["at"], "question": asked.get("title"), "answer": answer,
+                   "choices": [{"label": option, "description": ""}
+                               for option in asked["options"]]}
+    yield from picked(entry, calls)
 
 
 def picked(entry, calls):
@@ -544,13 +588,13 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
-def lines(record, cwd, conversation):
+def lines(rollout):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
     question that message answers, or None where it is no card reply."""
-    from . import entries, user_message
+    from . import user_message
     calls = {}
-    for entry in entries(read_by(record, cwd, conversation)):
+    for entry in rollout:
         payload = entry.get("payload")
         name = str(payload.get("name", "")).split(".")[-1] if isinstance(payload, dict) else ""
         if (re.fullmatch(QUESTIONS, name) and entry.get("type") == "response_item"
@@ -582,6 +626,7 @@ def lines(record, cwd, conversation):
                     answered.append((call, index, calls[tool, call][index], reply["answer"]))
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
+        kept["replies"] = [question_id(call, index) for call, index, _, _ in answered]
         yield entry, calls, kept, answered
 
 

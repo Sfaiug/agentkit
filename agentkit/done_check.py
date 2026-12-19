@@ -405,8 +405,11 @@ def gaps(cfg, name, launch):
                 raise config.Error(f"no seat named {name} whose conversation ak can read")
             owner = owner_words(name, seats)
             pictures = [*harness.entries(config.seat_file("pictures", name))]
-        if not owner:
-            return [], None, None       # asked nothing, so no checking turn
+            if not owner:
+                return [], None, None       # asked nothing, so no checking turn
+            conversation = "---\n\n".join(
+                "".join(f"**{turn['who']}:** {turn['text']}\n\n"
+                        for turn in seat[0].said(*seat[1:]) or []) for seat in seats)
         # A missing plan counts as empty for the turn and its invalidation, unknown for history.
         saved = plan.saved_lines(name)
         planned = saved or []
@@ -415,14 +418,11 @@ def gaps(cfg, name, launch):
         config.ensure_dirs()
         with tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp:
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
-            files, said = {}, {}
+            files, said = {"conversation.md": conversation}, {}
             for n, (_, words, text, *_) in enumerate(owner, 1):
                 path = f"{hand_in.OWNER_DIR}/{n}.md"
                 files[path] = text
                 said[path] = words
-            files["conversation.md"] = "---\n\n".join(
-                "".join(f"**{turn['who']}:** {turn['text']}\n\n"
-                        for turn in seat[0].said(*seat[1:]) or []) for seat in seats)
             files["plan.md"] = "".join(line + "\n" for line in planned)
             shown = []
             for n, picture in enumerate(pictures, 1):

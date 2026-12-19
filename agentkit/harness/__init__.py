@@ -215,29 +215,34 @@ def token_counts(usage, keys=TOKEN_TYPES):
 # `strictly`: there, a record that is there and cannot be read is an error (`unread`).  The done
 # check reads so, since an owner it could not read is no owner who said nothing.  It is one read
 # of them, too: what any of its readers parsed, the next one asking takes (`once`).
-_STRICT = contextvars.ContextVar("strict", default=None)     # inside it, {key: what was parsed}
+_STRICT = contextvars.ContextVar("strict", default=(None, False))
 
 
 @contextlib.contextmanager
-def strictly():
-    held = _STRICT.set({})
+def strictly(*, check_lines=True):
+    """Share one read and report file errors, even when skipping unreadable lines."""
+    held = _STRICT.set(({}, check_lines))
     try:
         yield
     finally:
         _STRICT.reset(held)
 
 
+def checking_lines():
+    return _STRICT.get()[1]
+
+
 def unread(exc):
     """Raise `exc`, a record failing to read, inside `strictly`, unless it says the record is
     not there: a record that is gone holds nothing either way."""
-    if _STRICT.get() is not None and not isinstance(exc, FileNotFoundError):
+    if _STRICT.get()[0] is not None and not isinstance(exc, FileNotFoundError):
         raise exc
 
 
 def once(key, parse):
     """`parse()`; inside `strictly`, what it gave the first reader there asking for `key`, so only
     read."""
-    found = _STRICT.get()
+    found, _ = _STRICT.get()
     if found is None:
         return parse()
     if key not in found:
@@ -274,16 +279,21 @@ def entries(path):
         return
 
 
-def objects(path):
-    """`entries`, but FileNotFoundError where none of the record's names is there."""
+def objects(path, *, check_lines=False):
+    """`entries`, but FileNotFoundError where none of the record's names is there.
+    With `check_lines`, every finished line must hold a JSON object."""
     with _opened(path) as fh:
-        for line in fh:
+        for number, line in enumerate(fh, 1):
             try:
                 entry = json.loads(line)
-            except (ValueError, RecursionError):
+            except (ValueError, RecursionError) as exc:
+                if check_lines and line.endswith(b"\n"):
+                    raise ValueError(f"{path}:{number}: {exc}") from exc
                 continue
             if isinstance(entry, dict):
                 yield entry
+            elif check_lines and line.endswith(b"\n"):
+                raise ValueError(f"{path}:{number}: expected a JSON object")
 
 
 def turn(entry, prompt, answer):
