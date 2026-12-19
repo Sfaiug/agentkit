@@ -544,9 +544,14 @@ def sandbox(repo):
     """
     if not isinstance(repo, (str, os.PathLike)) or not repo:
         return False
+    # Admission asks twice per measured run while holding the slot lock. Most names
+    # contain neither possible suite marker, so their parents need no inspection.
+    home = ".agentkit"
+    if type(repo) is str and SANDBOX_REPO not in repo and home not in repo:
+        return False
     path = Path(repo)
     return path.name == SANDBOX_REPO or any(
-        parent.name == "tmp" and parent.parent.name == ".agentkit" for parent in path.parents)
+        parent.name == "tmp" and parent.parent.name == home for parent in path.parents)
 
 
 def suite_run(run_id, repo):
