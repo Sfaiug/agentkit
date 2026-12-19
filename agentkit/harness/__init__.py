@@ -278,16 +278,21 @@ def entries(path):
         return
 
 
-def objects(path):
-    """`entries`, but FileNotFoundError where none of the record's names is there."""
+def objects(path, *, check_lines=False):
+    """`entries`, but FileNotFoundError where none of the record's names is there.
+    With `check_lines`, every finished line must hold a JSON object."""
     with _opened(path) as fh:
-        for line in fh:
+        for number, line in enumerate(fh, 1):
             try:
                 entry = json.loads(line)
-            except (ValueError, RecursionError):
+            except (ValueError, RecursionError) as exc:
+                if check_lines and line.endswith(b"\n"):
+                    raise ValueError(f"{path}:{number}: {exc}") from exc
                 continue
             if isinstance(entry, dict):
                 yield entry
+            elif check_lines and line.endswith(b"\n"):
+                raise ValueError(f"{path}:{number}: expected a JSON object")
 
 
 def turn(entry, prompt, answer):

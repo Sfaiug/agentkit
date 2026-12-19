@@ -65,6 +65,22 @@ class CodexOwnerSnapshot(Seats):
         with harness.strictly(), self.assertRaises(IsADirectoryError):
             done_check.owner_words(SEAT, [(plugin, *seat)])
 
+    def test_broken_approval_holds_the_plan_and_stops_the_check(self):
+        header, question, approval = self.rollout.read_text().splitlines()[:3]
+        broken = approval.replace('"text": "Yes."', '"text"; "Yes."')
+        self.rollout.write_text("\n".join([header, broken, question, ""]))
+        self.assertEqual(notify.owner_messages(SEAT), [])
+        self.assertIs(done_check.owed(SEAT, ["- [x] Ship the banner"]), True)
+        with patch.object(worker, "turn", side_effect=AssertionError), \
+                self.assertRaisesRegex(config.Error, r"rollout\.jsonl:2:"):
+            done_check.main([SEAT])
+
+    def test_bad_path_in_an_earlier_conversation_holds_the_plan(self):
+        config.update_session(SEAT, left=[{"harness": "codex", "conversation": "earlier",
+                                          "transcript": []}])
+        self.assertEqual(notify.owner_messages(SEAT), [{"at": 2, "text": "Yes."}])
+        self.assertIs(done_check.owed(SEAT, ["- [x] Ship the banner"]), True)
+
     def test_check_shows_the_exchange_and_card_after_close(self):
         read = notify.owner_messages
 

@@ -233,6 +233,14 @@ def proven(sid, transcript, cwd, followed=False):
     return None
 
 
+def saved_transcript(record):
+    from . import unread
+    path = record.get("transcript")
+    if path is not None and not isinstance(path, str):
+        unread(ValueError("invalid Codex transcript path"))
+    return path
+
+
 def claimed(record):
     """(The thread, its rollout, the directory it was opened in) as the record names them where
     it names the rollout, else as the launch receipt names them where the receipt and the record
@@ -240,8 +248,8 @@ def claimed(record):
     line.  The receipt names only its launch's first start (`capture`), and a seat may have
     followed another since (`follow`) and been reopened in that one (`prepare`)."""
     receipt = read(record)
-    if record.get("transcript"):
-        return record.get("conversation"), record["transcript"], receipt.get("cwd")
+    if path := saved_transcript(record):
+        return record.get("conversation"), path, receipt.get("cwd")
     event = receipt.get("event")
     # A second start marked a receipt doubtful before a seat followed its own (`follow`).
     if receipt.get("ambiguous") or not isinstance(event, dict):
@@ -278,7 +286,7 @@ def transcript(record, cwd, conversation):
     its own in its `left` entry (`notify.left`)."""
     if not conversation:
         return None
-    path = record.get("transcript") or (read(record).get("event") or {}).get("transcript_path")
+    path = saved_transcript(record) or (read(record).get("event") or {}).get("transcript_path")
     return str(Path(path).resolve()) if isinstance(path, str) and path else None
 
 
@@ -472,7 +480,7 @@ def owner(record, cwd, conversation):
             return [], [], None
         messages, answered, exchange = [], [], []
         try:
-            for entry, calls, kept, replies in lines(objects(path)):
+            for entry, calls, kept, replies in lines(objects(path, check_lines=True)):
                 if kept:
                     messages.append(kept)
                 if one := turn(entry, prompt, answer):
@@ -483,7 +491,7 @@ def owner(record, cwd, conversation):
         return messages, answered, exchange
 
     # Closing the seat can remove both its sessions link and its launch receipt.
-    return once((owner, conversation, record.get("transcript"), path_for(record)), parse)
+    return once((owner, conversation, saved_transcript(record), path_for(record)), parse)
 
 
 def user_messages(record, cwd, conversation):
