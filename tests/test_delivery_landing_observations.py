@@ -36,6 +36,14 @@ class LandingHistoryFixture(LanderFixture):
 
 
 class LandingObservations(LandingHistoryFixture, unittest.TestCase):
+    def assert_alert(self, raw, attempts, *, failed=False, flaky=False):
+        test = hashlib.sha256(b"test_api.sh").hexdigest()
+        data = json.loads(raw)
+        # Sibling pieces may finish in either order.
+        self.assertCountEqual(data.pop("attempts"), attempts)
+        self.assertEqual(data, {"v": 1, "labels": [test] if failed else [],
+                                "flaky": [test] if flaky else []})
+
     def test_one_hold_then_two_checks_of_the_same_commit_each_with_its_own_retry(self):
         first = self.member("first", **{"a.txt": "a"})
         last = self.member("last", joined=2, **{"b.txt": "b"})
@@ -81,9 +89,13 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             self.assertEqual(checks[3:], [(f"AK_SHARD=2/2 {NAMING}", 0)] * 2)
         self.assertEqual(self.rows("SELECT run_id, tree, test, flaky FROM test_reds"),
                          [("last", head, "test_api.sh", 1)] * 2)
+        (held,), (one,), (two,) = self.rows("SELECT verification_alert FROM landing_decisions ORDER BY rowid")
+        self.assertIsNone(held)
+        for raw in (one, two):
+            self.assert_alert(raw, [1, 1, 3], flaky=True)
         self.assert_no_maintenance()
 
-    def test_a_failed_stack_is_not_attribution_to_its_deciding_run(self):
+    def failed_stack(self):
         first = self.member("first", **{"broken.txt": "broken"})
         last = self.member("last", joined=2, **{"b.txt": "b"})
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
@@ -102,13 +114,36 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(self.rows("SELECT run_id, test FROM test_reds WHERE kind='landing'"),
                          [("first", "test_api.sh")])
 
+    def test_a_failed_stack_is_not_attribution_to_its_deciding_run(self):
+        self.failed_stack()
+        (failed,), *isolation, (passed,) = self.rows(
+            "SELECT verification_alert FROM landing_decisions ORDER BY rowid")
+        self.assert_alert(failed, [1, 1, 2], failed=True)
+        self.assertEqual(isolation, [(None,)] * 3)
+        self.assert_alert(passed, [1, 1, 1])
+
+    def test_an_unwritable_alert_cannot_undo_the_failure_or_stop_isolation(self):
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute(landing_history.SCHEMA)
+            db.execute("ALTER TABLE landing_decisions ADD COLUMN verification_alert TEXT")
+            db.execute("CREATE TRIGGER full BEFORE UPDATE OF verification_alert ON landing_decisions "
+                       "WHEN NEW.outcome='fail' BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+        self.failed_stack()
+        self.assertEqual(self.rows("SELECT outcome FROM landing_decisions "
+                                   "WHERE verification_alert IS NOT NULL"), [("pass",)])
+
     def test_identical_stacks_share_one_answer_under_the_run_that_checked(self):
         self.member("first")
         self.member("last", joined=2)
-        self.advance()
+        suite = 'printf "%s\\n" "API::café " test_sql >>"$AK_FLAKY"'
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         land.check_line(self.turn)
         self.assertEqual(self.rows("SELECT run_id, members, batch_size FROM landing_decisions"),
                          [("first", json.dumps(["first", "last"]), 2)])
+        self.assertEqual(self.rows("SELECT exit FROM checks"), [(0,), (0,)])
+        (raw,), = self.rows("SELECT verification_alert FROM landing_decisions")
+        flakes = sorted(hashlib.sha256(name.encode()).hexdigest() for name in ("API::café ", "test_sql"))
+        self.assertEqual(json.loads(raw), {"v": 1, "labels": [], "flaky": flakes, "attempts": [1, 1]})
 
     def test_another_stacks_check_does_not_split_a_hold(self):
         self.member("first")

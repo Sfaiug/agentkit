@@ -280,6 +280,67 @@ class MaintenanceHistory(Sandbox):
         self.assertNotIn("verification_shadow", self.cols())
         self.assertEqual(self.rows("SELECT outcome FROM landing_decisions"), [("pass",)] * len(cases))
 
+    def test_alert_needs_its_original_seal_bounds_and_usable_evidence(self):
+        base, tree, head = "1" * 40, "2" * 40, "3" * 40
+        evidence = ([{"tests": ["a", "b"]}, {"tests": ["b"]}], ["c", "c"], [[1, 0, 0], [1, 1]])
+
+        def check(data=evidence, change=None):
+            def reported(attempt, *_):
+                attempt.evidence = data
+                self.add_check()
+                if change:
+                    with self.db() as db, db:
+                        db.execute(f"UPDATE landing_decisions SET {change} "
+                                   "WHERE rowid=(SELECT MAX(rowid) FROM landing_decisions)")
+            self.run_check(identity={"tree_sha": tree, "head_sha": head}, shadow=(base, tree, ("cmd",)),
+                           collect=True, outcome="fail", marks=(1,), body=reported)
+
+        for change in ("verification_shadow=NULL", "verification_shadow=verification_shadow||' '",
+                       "after_check=after_check+1"):
+            check(change=change)
+        for bad in (([{"failed": ["raw"]}], [], [[1]]), ([], ["\ud800"], [[1]]),
+                    ([], ["é" * 2049], [[1]]), ([], ["x"] * 1025, [[1]]),
+                    ([], list(map(str, range(1000))), [[1]]), ([], [], [[None, 1]]),
+                    ([], [], [[1] * 100]), ([], [], [[True]])):
+            check(bad)
+        with (patch.object(landing_history, "_record_verification_alert", side_effect=record.StopRequested),
+              self.assertRaises(record.StopRequested)):
+            check()
+        self.assertNotIn("verification_alert", self.cols())
+        self.assertEqual(set(self.rows("SELECT outcome, finished_at FROM landing_decisions")), {("fail", 30.0)})
+        check()
+        check(change="verification_alert='kept'")
+        (raw,), (kept,) = self.rows("SELECT verification_alert FROM landing_decisions "
+                                   "WHERE verification_alert IS NOT NULL ORDER BY rowid")
+        self.assertEqual(kept, "kept")
+        a, b, c = (hashlib.sha256(name).hexdigest() for name in (b"a", b"b", b"c"))
+        self.assertEqual(raw, json.dumps({"v": 1, "labels": sorted([a, b]), "flaky": [c],
+                                          "attempts": [3, 2]}, separators=(",", ":")))
+
+    def test_alert_matches_the_written_window_even_as_other_checks_arrive(self):
+        base, tree, head = "1" * 40, "2" * 40, "3" * 40
+
+        def reported(attempt, *_):
+            self.add_check()
+            attempt.evidence = ([], ["test_api"], [[0]])
+
+        for event, bound in (("INSERT", None), ("INSERT", "after_check"),
+                             ("UPDATE OF finished_at", None), ("UPDATE OF finished_at", "through_check")):
+            change = (f"UPDATE landing_decisions SET {bound}=last_insert_rowid() WHERE rowid=NEW.rowid;"
+                      if bound else "")
+            with self.db() as db:
+                db.execute(landing_history.SCHEMA)
+                db.execute(f"CREATE TRIGGER concurrent AFTER {event} ON landing_decisions BEGIN "
+                           "INSERT INTO checks (run_id, kind) VALUES ('fix-docs', 'landing'); "
+                           f"{change} END")
+            self.run_check(identity={"tree_sha": tree, "head_sha": head}, shadow=(base, tree, ("cmd",)),
+                           collect=True, maintenance=None, body=reported)
+            with self.db() as db:
+                db.execute("DROP TRIGGER concurrent")
+        self.assertEqual(self.rows("SELECT outcome, verification_alert IS NOT NULL "
+                                   "FROM landing_decisions ORDER BY rowid"),
+                         [("pass", 1), ("pass", 0), ("pass", 1), ("pass", 0)])
+
     def test_verification_shadow_nonwaiting_full_tampered_and_stop_propagation(self):
         base, tree, head = "1" * 40, "2" * 40, "3" * 40
         ident, shadow = {"tree_sha": tree, "head_sha": head}, (base, tree, ("echo ok",))

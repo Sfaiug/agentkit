@@ -1434,6 +1434,8 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                 "alone: nobody is blamed; the next pass checks it again")
             attempt.outcome = "short"
             return {}
+        if not red.get("interrupted") and not red.get("excused"):
+            attempt.evidence = parts, flaky, exits
         if ok and clean_timings:
             attempt.maintenance = suite_maintenance.observation(
                 scratch, identity["tree_sha"], clean_timings)

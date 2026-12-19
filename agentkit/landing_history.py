@@ -92,22 +92,33 @@ def _observe(db, row, stack, now):
             (json.dumps(estimate, allow_nan=False), row, *stack, now))
 
 
+_CHECKS_END = "SELECT COALESCE(MAX(rowid), 0) FROM checks"
+
+
+def _check_bound(db):
+    # Bind the same value to the decision and its alert, even if a trigger adds another check.
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    return db.execute(_CHECKS_END).fetchone()[0]
+
+
 def _checks_mark():
     try:
         with closing(history._connect(readonly=True)) as db:
-            row = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM checks").fetchone()
+            row = db.execute(_CHECKS_END).fetchone()
     except Exception:
         return None
     return row[0] if row and type(row[0]) is int else None
 
 
+_CHECK = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND members IS ? "
+          "AND batch_size IS ? AND head_sha IS ? AND decision='check' AND started_at=? ")
+_BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
+
+
 def _record_maintenance(db, payload, row, stack, head, started, finished, after, through):
-    line, run_id, tree, members, size = stack
-    where = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND head_sha IS ? "
-             "AND members IS ? AND batch_size IS ? AND decision='check' "
-             "AND started_at=? AND finished_at=? AND outcome='pass' "
-             "AND after_check=? AND through_check=? AND after_check<=through_check")
-    args = (row, line, run_id, tree, head, members, size, started, finished, after, through)
+    where = _CHECK + "AND finished_at=? AND outcome='pass' " + _BOUNDS
+    args = (row, *stack, head, started, finished, after, through)
     added = False
     if "maintenance" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         # Acquire the write lock before checking and migrating so a first report is atomic.
@@ -338,15 +349,17 @@ def shadow_digest(raw, line, tree, head):
 
 def _record_verification_shadow(db, row, stack, head, started, shadow):
     """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
-    line, run_id, tree, members, size = stack
+    line, _, tree, *_ = stack
     payload = _shadow_payload(line, tree, head, shadow)
     if payload is None:
         return
-    where = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND head_sha IS ? "
-             "AND members IS ? AND batch_size IS ? AND decision='check' AND started_at=? "
-             "AND finished_at IS NULL AND outcome IS NULL AND after_check IS NOT NULL "
-             "AND through_check IS NULL")
-    args = (row, line, run_id, tree, head, members, size, started)
+    where = (_CHECK + "AND finished_at IS NULL AND outcome IS NULL "
+             "AND after_check IS NOT NULL AND through_check IS NULL")
+    return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
+
+
+def _attach(db, column, payload, where, args):
+    """Add an optional observation once, without waiting or leaving an empty migration."""
     saved = db.execute("PRAGMA busy_timeout").fetchone()
     started_tx = added = False
     try:
@@ -354,18 +367,18 @@ def _record_verification_shadow(db, row, stack, head, started, shadow):
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
             started_tx = True
-        if "verification_shadow" not in {
-                col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
+        if column not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
             if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
                 if started_tx:
                     db.rollback()
                 return
-            db.execute("ALTER TABLE landing_decisions ADD COLUMN verification_shadow TEXT")
+            db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT")
             added = True
         if db.execute(
-                f"UPDATE landing_decisions SET verification_shadow=? {where} "
-                "AND verification_shadow IS NULL", (payload, *args)).rowcount == 1:
+                f"UPDATE landing_decisions SET {column}=? {where} "
+                f"AND {column} IS NULL", (payload, *args)).rowcount == 1:
             db.commit()
+            return payload
         elif started_tx or added:
             db.rollback()
     except BaseException:
@@ -377,6 +390,65 @@ def _record_verification_shadow(db, row, stack, head, started, shadow):
         if saved is not None:
             with suppress(Exception):
                 db.execute(f"PRAGMA busy_timeout={int(saved[0])}")
+
+
+_ALERT_ITEMS = 1024
+_TEST_BYTES = 4096
+
+
+def _digests(names):
+    found = set()
+    for name in names:
+        if (type(name) is not str or len(name) > _TEST_BYTES or not name.strip() or "\0" in name
+                or len(raw := name.encode()) > _TEST_BYTES):
+            raise ValueError("invalid test name")
+        found.add(hashlib.sha256(raw).hexdigest())
+    return sorted(found)
+
+
+def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through):
+    """Only the runner's returned names and attempt counts, before any isolation."""
+    from . import gate
+    outcome = result.outcome
+    if (type(outcome) is not str or outcome not in ("pass", "fail")
+            or type(result.evidence) is not tuple or len(result.evidence) != 3
+            or not batch_replay._in_order(0, started, finished) or after < 0):
+        return
+    if not all(type(items) is list and len(items) <= _ALERT_ITEMS for items in result.evidence):
+        return
+    parts, flaky, exits = result.evidence
+    # A moved checkout clears exits. Only an empty plan can pass without running anything.
+    if not exits and (result.marks or outcome != "pass"):
+        return
+    for codes in exits:
+        if (type(codes) is not list or not 1 <= len(codes) <= 16
+                or any(type(code) is not int or not gate.ran_to_end(code) for code in codes)):
+            return
+    labels = []
+    for part in parts:
+        if (type(part) is not dict or type(tests := part.get("tests")) is not list
+                or not tests or len(labels) + len(tests) > _ALERT_ITEMS):
+            return
+        labels.extend(tests)
+    confirmed = _digests(labels)
+    payload = json.dumps({"v": 1, "labels": confirmed if outcome == "fail" else [],
+                          "flaky": _digests(flaky), "attempts": list(map(len, exits))},
+                         separators=(",", ":"))
+    if len(payload) <= 65536:
+        where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
+        _attach(db, "verification_alert", payload, where,
+                (row, *stack, head, started, finished, outcome, seal, after, through))
+
+
+def _optional(db, writer, *args):
+    # Make the required update durable before doing optional work under the same writer lock.
+    db.commit()
+    try:
+        return writer(db, *args)
+    except record.StopRequested:
+        raise
+    except Exception:
+        return None
 
 
 def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
@@ -394,33 +466,26 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
                 f"AND {REPLAY}) AND decision='hold' "
                 "AND tree_sha=? AND members=? AND batch_size=?", (now, *stack)).rowcount:
             return
+        after = None if decision == "hold" else _check_bound(db)
         row = db.execute(
             "INSERT INTO landing_decisions (line, run_id, tree_sha, members, batch_size, "
             "decision, head_sha, started_at, finished_at, after_check) "
             "SELECT ?1, run_id, ?3, ?4, ?5, ?6, ?7, ?8, "
-            "CASE WHEN ?6='hold' THEN ?8 END, "
-            "CASE WHEN ?6!='hold' THEN (SELECT COALESCE(MAX(rowid), 0) FROM checks) END "
-            "FROM runs WHERE run_id=?2", (*stack, decision, head, now))
+            "CASE WHEN ?6='hold' THEN ?8 END, ?9 "
+            "FROM runs WHERE run_id=?2", (*stack, decision, head, now, after))
         if row.rowcount:
-            inserted = row.lastrowid, stack
+            seal = None
             if type(decision) is str and decision == "check" and shadow is not None:
-                # Commit the required start row before optional observation work under the same lock.
-                db.commit()
-                try:
-                    _record_verification_shadow(db, row.lastrowid, stack, head, now, shadow)
-                except record.StopRequested:
-                    raise
-                except Exception:
-                    pass
-            return inserted
+                seal = _optional(db, _record_verification_shadow, row.lastrowid, stack, head, now, shadow)
+            return row.lastrowid, stack, now, seal, after
 
     if inserted := history._write(write):
-        row, stack = inserted
         if decision == "hold":
+            row, stack, *_ = inserted
             # Even a full database on the extra write must leave the hold committed.
             with suppress(Exception):
                 history._write(lambda db: _observe(db, row, stack, now))
-        return row, stack, now
+        return inserted
 
 
 def hold(line, run_id, tree, batch):
@@ -434,9 +499,9 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     head = identity["head_sha"]
     started = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
                      decision, head, shadow=shadow)
-    row, stack, started_at = started or (None, None, None)
+    row, stack, started_at, seal, lower = started or (None,) * 5
     after = _checks_mark() if collect and decision == "check" and started else None
-    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None)
+    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None)
     normal = False
     try:
         yield result
@@ -461,10 +526,18 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                     all_zero = all_zero and seen
                 elif not all(map(gate.ran_to_end, marks)):
                     result.outcome = None
-            updated = history._write(lambda db: db.execute(
-                "UPDATE landing_decisions SET finished_at=?, outcome=?, "
-                "through_check=(SELECT COALESCE(MAX(rowid), 0) FROM checks) WHERE rowid=?",
-                (finished, result.outcome, row)).rowcount)
+
+            def finish(db):
+                upper = _check_bound(db)
+                updated = db.execute(
+                    "UPDATE landing_decisions SET finished_at=?, outcome=?, through_check=? WHERE rowid=?",
+                    (finished, result.outcome, upper, row)).rowcount
+                if updated == 1 and normal and seal:
+                    _optional(db, _record_verification_alert, result, row, stack, head,
+                              started_at, finished, seal, lower, upper)
+                return updated
+
+            updated = history._write(finish)
             if updated == 1 and normal and after is not None:
                 with suppress(Exception):
                     if (all_zero and result.outcome == "pass"
