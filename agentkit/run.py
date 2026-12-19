@@ -2239,13 +2239,12 @@ def resume_run(argv, seen=None):
                 run_record.save_state(run_dir, state)
         return drive(cfg, run_dir, opts, log, prior=state if wt else None)
     active = not child and state.get("state") in run_record.ACTIVE
-    # a receipt naming this pid with another birth, read again here where the first reading missed,
-    # is dead whatever /proc says later; ordinary liveness judges every other
+    # a receipt naming this pid with another birth, read again where the first reading missed, is dead
+    # whatever /proc says later
     dead = active and own and _reused(state, _own_birth(seen))
     if active and not dead and run_record.process_active(state):
         raise config.Error(f"{run_id} is still running as pid {state['pid']}")
-    # this run's child, or this pid, reaps and takes a launch its launcher died handing over only
-    # with its own birth read
+    # this run's child, or this pid, reaps and takes a dead launcher's pending launch only with its birth read
     if state.get("launch_pending") and (own or handed) and not _own_birth(seen):
         raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
     if active:
