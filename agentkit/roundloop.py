@@ -555,8 +555,6 @@ def verify_work(lp, cmds=None):
     if care:
         receipt, text = care_probe.compare(lp, cmds, head)
         ok = receipt is not None
-        if not ok:
-            text = "$ regression.sh\n[exit 1]\n" + text
     else:
         ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
                          lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,

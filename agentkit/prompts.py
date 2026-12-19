@@ -503,9 +503,10 @@ def capped(lp, diff):
     return diff
 
 
-def proof_on(lp, command, log_path, revision=None, tests_from=None):
+def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None):
     """Replay evidence with the regression probe's overlay and crash-safe checkout recovery,
-    leaving the round's `replay` row in history."""
+    leaving the round's `replay` row in history. `env` changes the command's environment, None
+    dropping a variable."""
     from . import gate  # here, not at the top: gate reaches run
     asked = time.time()
     run_record.stop_check(lp.run_dir)
@@ -532,9 +533,8 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None):
                     *(f":(literal){p}" for p in paths))
         run_record.stop_check(lp.run_dir)
         lp.log(f"--- review proof: checking {revision or 'workspace'}")
-        env = gate.suite_env()
-        env.pop(hand_in.ENV, None)
-        env.pop(hand_in.CONTINUE, None)
+        env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
+               if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
         with run_record.scratch(lp.run_dir) as cache, log_path.open("w+b") as progress:
             # Same-size revisions can share a timestamp, making ignored bytecode look valid.
             env["PYTHONPYCACHEPREFIX"] = cache

@@ -309,12 +309,34 @@ class RegressionFailsBefore(unittest.TestCase):
         (self.wt / "tests/removed.py").unlink()
         (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
         self.commit("Handle empty input")
+        run.git(self.wt, "branch", "-f", "main", self.base)
+        # Both tips and their fork, not the fork's parent: only the clone knows where history ends.
+        run.git(self.root, "clone", "-q", "--depth=2", "--no-single-branch", self.wt.as_uri(),
+                str(self.root / "shallow"))
+        self.wt = self.root / "shallow"
         self.script.write_text("test -e tests/added.py -a ! -e tests/removed.py || exit 2\n"
                                "PYTHONPATH=. python3 tests/check.py\n")
         for lp in (self.loop(), self.maintenance()):     # the ordinary run's overlay, then ours
             ok, text = run.verify_work(lp)
             self.assertTrue(ok, text)
             self.assertIn("IndexError", (self.directory / "regression-base.log").read_text())
+
+    def test_maintenance_trials_inherit_no_other_repository_nor_bash_startup(self):
+        (self.wt / ".gitignore").write_text("tests/removed.py\n")
+        self.commit("Ignore local notes at the old test path")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "tests/removed.py").unlink()
+        head = self.change_keep()
+        (self.wt / "tests/removed.py").write_text("local notes\n")
+        self.script.write_text("test ! -e tests/removed.py || exit 2\n"
+                               "git show HEAD:keep.txt | grep -qx new\n")
+        (startup := self.root / "startup.sh").write_text("exit 3\n")
+        with patch.dict(os.environ, {"GIT_DIR": str(self.wt / ".git"), "GIT_WORK_TREE": str(self.wt),
+                                     "BASH_ENV": str(startup)}):
+            ok, text = run.verify_work(self.maintenance())
+        self.assertTrue(ok, text)
+        self.assertEqual((self.wt / "tests/removed.py").read_text(), "local notes\n")
+        self.assert_restored(head)
 
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
@@ -329,8 +351,12 @@ class RegressionFailsBefore(unittest.TestCase):
         for killed in (0, 1):
             with patch.object(worker, "boxed", side_effect=[(n, "", n == killed) for n in (0, 1)]):
                 self.assertFalse(run.verify_work(lp)[0])
-        self.script.write_text("exit 1\n")
-        self.assertFalse(run.verify_work(lp)[0])
+        # A long failure on head keeps its middle in the head's log and counts as one failed check.
+        self.script.write_text("pad() { printf '%9000s\\n' ''; }\npad\necho widget-count-3\npad\nexit 1\n")
+        ok, text = run.verify_work(lp)
+        self.assertFalse(ok)
+        self.assertEqual(prompts.done_when_counts(text, lp.every), (0, 1))
+        self.assertIn("widget-count-3", (self.directory / "regression-head.log").read_text())
 
     def test_maintenance_refuses_missing_or_invalid_inputs_without_running_any_command(self):
         self.change_keep()
