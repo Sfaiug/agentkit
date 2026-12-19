@@ -251,7 +251,17 @@ def children_tasks(cgroup, leaving_out):
 
 
 def _number(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _usable_mb(value):
+    """Whether `value` is a finite non-negative memory reading in MiB."""
+    return (value := _number(value)) is not None and value >= 0
 
 
 def _reading(readings, *names):
@@ -281,50 +291,39 @@ def resident_bytes(pid, proc_root=PROC):
         return None
 
 
-def _unit_memory(readings, *, usable=None):
+def _unit_memory(readings, *, require_used=True):
     """(used, high, raw, name, swap) for the nearest limited unit, or None.
 
-    Admission needs measured use and takes the first numeric scalar under each name.
-    Checks pass `usable` to skip unavailable readings and keep a ceiling even without use.
+    Skips non-finite and negative ceilings and use. Admission requires measured use;
+    checks pass `require_used=False` to keep a ceiling even without use.
     Only raw includes reclaimable file cache. Neither figure includes swap.
     """
     def available(used, high):
-        if usable is not None:
-            return usable(high)
-        return _number(used) is not None and _number(high) is not None
+        return _usable_mb(high) and (not require_used or _usable_mb(used))
 
     limits = readings.get("unit_limits")
     if isinstance(limits, (tuple, list)):
         for entry in limits:
-            if not isinstance(entry, (tuple, list)):
+            if not isinstance(entry, (tuple, list)) or len(entry) < 2:
                 continue
-            if len(entry) == 2:
-                used, high = entry
-                if available(used, high) and high >= 0:
-                    return (used, high, None, None, 0.0)
-            elif len(entry) >= 3:
-                used, high, raw = entry[0], entry[1], entry[2]
-                name = entry[3] if len(entry) > 3 else None
-                swap = _number(entry[4] if len(entry) > 4 else None) or 0.0
-                if not available(used, high) or high < 0:
-                    continue
-                raw = _number(raw)
-                name = name if isinstance(name, str) and name else None
-                return (used, high, raw, name, swap)
+            used, high = entry[0], entry[1]
+            if not available(used, high):
+                continue
+            raw = entry[2] if len(entry) > 2 and _usable_mb(entry[2]) else None
+            name = entry[3] if len(entry) > 3 and isinstance(entry[3], str) and entry[3] else None
+            swap = (entry[4] or 0.0) if len(entry) > 4 and _usable_mb(entry[4]) else 0.0
+            return (used if _usable_mb(used) else None, high, raw, name, swap)
 
     def read(*names):
-        if usable is None:
-            return _reading(readings, *names)
-        return next((value for name in names if usable(value := readings.get(name))), None)
+        return next((value for name in names if _usable_mb(value := readings.get(name))), None)
 
     current = read("unit_memory_current_mb", "memory_current_mb")
     high = read("unit_memory_high_mb", "memory_high_mb")
-    if available(current, high) and high >= 0:
-        raw = _reading(readings, "unit_memory_raw_mb", "unit_memory_with_cache_mb",
-                       "memory_raw_mb")
+    if available(current, high):
+        raw = read("unit_memory_raw_mb", "unit_memory_with_cache_mb", "memory_raw_mb")
         name = readings.get("unit_memory_name", readings.get("unit_name"))
         name = name if isinstance(name, str) and name else None
-        return (current, high, raw, name, _reading(readings, "unit_memory_swap_mb") or 0.0)
+        return (current, high, raw, name, read("unit_memory_swap_mb") or 0.0)
     return None
 
 
@@ -332,8 +331,9 @@ def _slice_or_unit_memory(readings):
     """(used, high, raw, name, swap) for the slice, else the nearest limited unit."""
     used = _reading(readings, "slice_memory_used_mb")
     high = _reading(readings, "slice_memory_high_mb")
-    if used is not None and high is not None and high >= 0:
-        return (used, high, None, None, _reading(readings, "slice_memory_swap_mb") or 0.0)
+    if _usable_mb(used) and _usable_mb(high):
+        swap = _reading(readings, "slice_memory_swap_mb")
+        return (used, high, None, None, (swap or 0.0) if _usable_mb(swap) else 0.0)
     return _unit_memory(readings)
 
 
