@@ -669,7 +669,8 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 handback.clear_launch(state)
                 run_record.save_state(run_dir, state)
             if state.get("state") != "queued" or state.get("pid") != os.getpid():
-                raise config.Error(f"{run_dir.name}: another process owns this launch")
+                # a stop or a replacement took the launch: an ending this attempt wrote would be theirs
+                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
             if first_poll:
                 # what held the launch before this process took it up: its launcher, a pickup
                 wait_kind = state.get("slot_wait_kind")
