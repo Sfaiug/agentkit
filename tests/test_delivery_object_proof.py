@@ -212,6 +212,59 @@ class ObjectProof(Sandbox):
         (moved / ".git/objects" / fx["main1"][:2] / fx["main1"][2:]).unlink()
         self.assertIsNone(w("base", "tip", at=moved))
 
+    def test_recorded_omits_only_absent_commits_in_the_checkouts_format(self):
+        for fx in (self.fx, self.build_repo("repo-sha256", "sha256")):
+            repo, side, tip = fx["repo"], fx["side"], fx["tip"]
+            tree, width = git(repo, "rev-parse", f"{tip}^{{tree}}"), len(tip)
+            targets = ["origin/main", "origin/release/v1", "origin/main"]
+            read = lambda *ids: verification_history.recorded(repo, width, targets, list(ids))
+            self.assertEqual(read(), {})
+            self.assertEqual(read(side, tip, side), {side: fx["tree"], tip: tree})
+            wrong = 64 if width == 40 else 40
+            self.assertIsNone(verification_history.recorded(repo, wrong, targets, ["a" * wrong]))
+            for bad in (None, "HEAD", tip[:-1], tip.upper(), "0" * width, "a" * wrong, fx["tag"], tree, fx["blob"]):
+                self.assertIsNone(read(side, bad), bad)
+            for bad in (None, "main", "origin/", "origin/-bad", "origin/HEAD", "origin/HEAD/sub",
+                        "origin/@{bad", "origin/a..b", "origin/a\0b"):
+                self.assertIsNone(verification_history.recorded(repo, width, [*targets, bad], [tip]), bad)
+            objects = repo / ".git/objects"
+            obj = objects / side[:2] / side[2:]
+            data = obj.read_bytes()
+            obj.unlink()
+            self.assertEqual(read(side, tip), {tip: tree})
+            self.assertEqual(read(side), {})
+            obj.write_bytes(data[:5])
+            self.assertIsNone(read(side, tip))
+            (objects / tree[:2] / tree[2:]).unlink()
+            self.assertIsNone(read(tip))
+
+    def test_recorded_requires_exact_replies_and_propagates_stops(self):
+        repo, side, tree = self.fx["repo"], self.fx["side"], self.fx["tree"]
+        read = lambda: verification_history.recorded(repo, 40, ["origin/main"], [side])
+        commit, root = f"{side} commit\n".encode(), f"{tree} tree\n".encode()
+        for good, bad in ((commit, f"{tree} missing\n".encode()), (root, b"0" * 40 + b" tree\n")):
+            for out, err, rc in ((good, b"warning", 0), (good, b"", 1), (bad, b"", 0), (b"", b"", 0),
+                                 (good + good, b"", 0), (good[:-1], b"", 0), (b"\xff\n", b"", 0)):
+                def run(argv, real=subprocess.run, **kw):
+                    result = real(argv, **kw)
+                    if result.stdout == good:
+                        result.stdout, result.stderr, result.returncode = out, err, rc
+                    return result
+                with self.subTest(good=good, out=out, err=err, rc=rc), patch.object(subprocess, "run", run):
+                    self.assertIsNone(read())
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), self.assertRaises(gitcall.Stopped):
+            read()
+
+    def test_recorded_batches_large_commits_with_bounded_git_memory(self):
+        repo, tree = self.fx["repo"], self.fx["tree"]
+        body = git(repo, "cat-file", "commit", self.fx["side"]).encode() + b"\n" + b"detail\n" * 130_000
+        commits = [write_loose(repo, "commit", body + f"{i}\n".encode()) for i in range(256)]
+        calls = self.root / "calls"
+        with self.shim(f"#!/bin/bash\nulimit -v 131072 || exit 1\necho git >> {shlex.quote(str(calls))}\n"
+                       f'exec {shlex.quote(shutil.which("git"))} "$@"\n'):
+            self.assertEqual(verification_history.recorded(repo, 40, ["origin/main"], commits), dict.fromkeys(commits, tree))
+        self.assertLess(len(calls.read_text().splitlines()), len(commits))
+
     def test_inspect_batches_history_preserves_intervening_revisions_and_validates_replies(self):
         fx, repo, go = self.fx, self.fx["repo"], verification_service.inspect
         tree = lambda commit: git(repo, "rev-parse", f"{commit}^{{tree}}")

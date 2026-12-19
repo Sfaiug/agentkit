@@ -13,6 +13,7 @@ from . import gitcall, local_objects
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
+_BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits.
 
 
 def window(checkout, checkpoint, tip, limit):
@@ -50,6 +51,56 @@ def window(checkout, checkpoint, tip, limit):
             or not all(len(row) == 2 and all(local_objects._oid(oid, width) for oid in row) for row in rows)):
         return None
     return rows[:commits.index(checkpoint)][::-1]
+
+
+def _batch(git, commits, suffix=""):
+    for start in range(0, len(commits), _BATCH_SIZE):
+        chunk = commits[start:start + _BATCH_SIZE]
+        out = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
+                  input="".join(f"{commit}{suffix}\n" for commit in chunk).encode())
+        # A corrupt object can look missing on stdout even when Git exits successfully.
+        if out.returncode or out.stderr:
+            raise ValueError("unreadable Git objects")
+        yield from zip(chunk, out.stdout.decode("ascii").splitlines(keepends=True), strict=True)
+
+
+def recorded(checkout, width, targets, commits):
+    """Map recorded commits to their local root trees, omitting only cleanly absent commits.
+    None on invalid names, a different object format or Git trouble. Timeouts raise Stopped.
+    """
+    if not (type(width) is int and width in (40, 64) and type(targets) is list and type(commits) is list
+            # The default branch ref origin/HEAD cannot also hold branches beneath it.
+            and all(type(name) is str and name.startswith("origin/") and not name.startswith("origin/HEAD/")
+                    for name in targets)
+            and all(local_objects._oid(commit, width) for commit in commits)):
+        return None
+    try:
+        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256") as (git, matches_format):
+            if not matches_format():
+                return None
+            for name in dict.fromkeys(targets):
+                branch = name.removeprefix("origin/")
+                ref = git("check-ref-format", "--branch", branch)
+                if ref.returncode or ref.stderr or ref.stdout != f"{branch}\n".encode():
+                    return None
+            # Check the object itself first: ^{tree} also accepts tags and trees.
+            present = []
+            for commit, line in _batch(git, list(dict.fromkeys(commits))):
+                if line == f"{commit} commit\n":
+                    present.append(commit)
+                elif line != f"{commit} missing\n":
+                    return None
+            roots = {}
+            for commit, line in _batch(git, present, "^{tree}"):
+                tree = line[:width]
+                if not local_objects._oid(tree, width) or line != f"{tree} tree\n":
+                    return None
+                roots[commit] = tree
+            return roots
+    except subprocess.TimeoutExpired as exc:
+        raise gitcall.Stopped(f"reading recorded revisions stopped in {checkout}") from exc
+    except (OSError, ValueError):
+        return None
 
 
 def root(checkout, commit):
