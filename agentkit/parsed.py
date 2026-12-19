@@ -88,8 +88,7 @@ def _snapshot(key):
 
 def _retire(key):
     del _KEPT[key]
-    # Only a plain text reader of the whole listens: what it parsed may predate this lookup.
-    _changed((key, _retire), None)
+    _changed((key, _retire), None)  # heard by plain text readers alone: their parse may predate it
 
 
 class _Reading:
@@ -166,7 +165,9 @@ class _Refresh(tuple):
 
     def recheck(self, path, now):
         latest = _restat(path, missing=_ABSENT)
-        self.checked, self.last = now if latest else False, latest or self.last
+        # A failed look after one that saw the whole change leaves nothing to judge it by.
+        self.last = latest or (None if self.checked else self.last)
+        self.checked = now if latest else False
         return latest
 
     def retire(self, path):

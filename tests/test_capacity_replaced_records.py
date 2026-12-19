@@ -107,8 +107,7 @@ class ReplacedRecords(OverlappingReads):
             self.import_whole(name)
             def recheck(n):
                 self.assertFalse(parsed._LOCK.locked())
-                # An import during the stat, then the path names the whole the case keeps.
-                again and n == 1 and (self.import_whole(again), kept and self.point(kept))
+                again and n == 1 and (self.import_whole(again), kept and self.point(kept))  # then the path names what stays
                 if final is EIO: raise EIO
             with self.on_stat(self.path, recheck) as stats:
                 self.assertEqual(finish(), {"ak/b"})
