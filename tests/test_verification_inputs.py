@@ -32,11 +32,17 @@ class VerificationInputs(unittest.TestCase):
             writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC
             if watching and not (event == "os.scandir" or event == "open" and not args[2] & writing):
                 attempts.append(event)
+
+        def state():  # what any write leaves, audited or not (a restored time shows only above)
+            return {x: (i.st_mode, i.st_size, i.st_mtime_ns, i.st_ctime_ns)
+                    for d, dirs, files in os.walk(p)
+                    for x in (Path(d) / n for n in [".", *dirs, *files]) for i in [x.lstat()]}
+        before = state()
         sys.addaudithook(writes)
         guard = inputs.freeze(str(p))
         frozen = guard()
         watching.clear()
-        self.assertEqual((frozen, attempts), (True, []))
+        self.assertEqual((frozen, attempts, state()), (True, [], before))
         (p / "empty/out.log").write_text("ok")
         (p / "artifacts").mkdir()
         self.assertTrue(guard())
