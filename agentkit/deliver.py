@@ -1122,7 +1122,19 @@ def release_line(run_dir, log):
     landing.start_line(config.RUNS / state["waiting_on"]["line"], log)
 
 
-def rejoin_line(lp, upstream, reason):
+def on_checked_line(lp, upstream, turn):
+    try:
+        current = turn_path(lp, upstream).name
+    except ValueError as exc:
+        return roundloop.note(lp, f"current landing line for {upstream} could not be resolved "
+                              f"against checked line {turn.name}: {exc}", failed=True)
+    if current != turn.name:
+        return roundloop.note(lp, f"current landing line {current} for {upstream} does not match "
+                              f"checked line {turn.name}", failed=True)
+    return True
+
+
+def rejoin_line(lp, upstream, reason, *, checked_turn=None):
     """A rejoining run keeps its place, a first repair of a red check included: checked again
     soon, it meets the target it was fixed against, not one moved by every landing a lap at the
     back takes.  A moved target, a conflict and a wait for the lander say nothing against the
@@ -1130,12 +1142,15 @@ def rejoin_line(lp, upstream, reason):
     (`landing_reds`) joins anew, behind every member waiting then: the work has shown the line
     it is not sound, and there its next red costs a whole check to nobody but itself.  A held
     install's fix stays first whatever its `joined` (`land.line`)."""
+    if checked_turn is not None and not on_checked_line(lp, upstream, checked_turn):
+        return False
+    turn = checked_turn or turn_path(lp, upstream)
     wait = lp.state["waiting_on"]
     back = ("fix" in wait and landing_count(wait["fix"]) == "landing_reds"
             and lp.state.get("landing_reds", 0) > 1)
     lp.log(f"rejoins the line{' at the back' if back else ''}: {reason}")
     lp.state.update(state="waiting", error=reason, merge_failed=False, merge_note=reason,
-                    waiting_on={"line": turn_path(lp, upstream).name,
+                    waiting_on={"line": turn.name,
                                 "joined": time.time() if back else wait["joined"]})
     lp.state.pop("recovery_pending", None)
     lp.write()
@@ -1156,23 +1171,11 @@ def land_from_line(lp, upstream, deliver):
                                   failed=True)
         try:
             with landing_weight(lp), merge_lock(lp, upstream):
-                try:
-                    current = turn_path(lp, upstream).name
-                except ValueError as exc:
-                    return roundloop.note(
-                        lp,
-                        f"current landing line for {upstream} could not be resolved "
-                        f"against checked line {turn.name}: {exc}",
-                        failed=True,
-                    )
-                if current != turn.name:
-                    return roundloop.note(
-                        lp,
-                        f"current landing line {current} for {upstream} does not match "
-                        f"checked line {turn.name}",
-                        failed=True,
-                    )
+                if not on_checked_line(lp, upstream, turn):
+                    return False
                 gitcall.fetch(lp.wt, "origin", "--prune", check=True)
+                if not on_checked_line(lp, upstream, turn):
+                    return False
                 tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
@@ -1186,7 +1189,7 @@ def land_from_line(lp, upstream, deliver):
                     roundloop.abort_integration(lp, how)
                     reason = (f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict; "
                               "the lander checks it again")
-                    return rejoin_line(lp, upstream, reason)
+                    return rejoin_line(lp, upstream, reason, checked_turn=turn)
                 roundloop.set_base(lp, tip)
                 identity = gitcall.commit_identity(lp.wt)
                 lp.state["review"] = {**saved, **identity,
@@ -1199,8 +1202,12 @@ def land_from_line(lp, upstream, deliver):
                     reason = (f"on {upstream} at {tip[:12]} its tree is {identity['tree_sha'][:12]}, "
                               f"not the {wait['land'][:12]} the lander checked: a change stacked "
                               f"ahead of it has not landed yet, or {upstream} moved")
-                    return rejoin_line(lp, upstream, reason)
-                if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
+                    return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                on_target = gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0
+                suite = None if on_target else gitcall.declared_suite(lp.wt, lp.target, ref=tip)
+                if not on_checked_line(lp, upstream, turn):
+                    return False
+                if on_target:
                     lp.state.update(on_target=True)
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
@@ -1211,7 +1218,7 @@ def land_from_line(lp, upstream, deliver):
                                            "tested": wait.get("tested") or (
                                                landing.passed(turn, wait["land"]) or {}).get(
                                                    "tested", identity["tree_sha"]),
-                                           "suite": gitcall.declared_suite(lp.wt, lp.target, ref=tip),
+                                           "suite": suite,
                                            **({"over": wait["over"]} if "over" in wait else {})}
                 lp.write()
                 result = deliver()
