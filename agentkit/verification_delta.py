@@ -18,27 +18,28 @@ def parse(raw, base, tree, prices):
 
     `changed` counts every path (a rename is a deletion and an addition), `removed` the deleted
     paths `prices` ({path: seconds}) names, and `names` the added or edited ones it names, with
-    `seconds` their sum. A link, a submodule, another status, a repeated or malformed path, a
-    cut record or input of another form gives None.
+    `seconds` their sum. A link, a submodule, another status, an edit changing nothing, a repeated
+    or malformed path, a cut record or input of another form gives None.
     """
     if not (isinstance(raw, bytes) and len(raw) <= LIMIT and local_objects._oid(base)
             and local_objects._oid(tree, len(base)) and type(prices) is dict
-            and all(type(path) is str and type(seconds) in (int, float) and 0 <= seconds < math.inf
-                    for path, seconds in prices.items())):
+            and all(type(path) is str and _path(path) and type(seconds) in (int, float)
+                    and 0 <= seconds < math.inf for path, seconds in prices.items())):
         return None
-    # With -r Git writes a regular file's mode as 100644 or 100755 and an absent side as zeros.
-    # Any other mode is a link or a submodule; a zero ID beside a mode, a file only in a checkout.
+    # With -r Git writes a regular file's mode as 100644 or 100755 and an absent side as zeros,
+    # and an edit only where the mode or ID changes. Any other mode is a link or a submodule; a
+    # zero ID beside a mode, a file only in a checkout.
     mode, none = rb"100(?:644|755)", rb"0{%d}" % len(base)
     oid = rb"(?!%b)[0-9a-f]{%d}" % (none, len(base))
-    record = re.compile(rb":(?:000000 %b %b %b A|%b 000000 %b %b (D)|%b %b %b %b M)\0([^\0]+)\0"
-                        % (mode, none, oid, mode, oid, none, mode, mode, oid, oid))
+    record = re.compile(rb":(?:000000 %b %b %b A|%b 000000 %b %b (D)|(?!(\S+) \2 (\S+) \3 )%b %b %b %b M)"
+                        rb"\0([^\0]+)\0" % (mode, none, oid, mode, oid, none, mode, mode, oid, oid))
     at, paths, removed, names = 0, set(), 0, []
     while at < len(raw):
         if not (match := record.match(raw, at)):
             return None
         at = match.end()
-        path = match[2].decode("utf-8", "surrogateescape")
-        if path in paths or any(part in ("", ".", "..") for part in path.split("/")):
+        path = match[4].decode("utf-8", "surrogateescape")
+        if path in paths or not _path(path):
             return None
         paths.add(path)
         if path in prices:
@@ -53,3 +54,8 @@ def parse(raw, base, tree, prices):
         return None
     return {"base": base, "tree": tree, "changed": len(paths), "removed": removed, "names": names,
             "seconds": seconds}
+
+
+def _path(name):
+    # Git refuses a path with NUL, or an empty, dot or `.git` part in any case, whatever its config.
+    return "\0" not in name and all(part.lower() not in ("", ".", "..", ".git") for part in name.split("/"))

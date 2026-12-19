@@ -243,10 +243,12 @@ class CostlyFiles(Sandbox):
             return raw + b":000000 100644 %b %b A\0%b\0" % (zero, oid, path)
 
         self.assertEqual(verification_delta.parse(add(blob, b"e"), self.tree, tree, prices)["changed"], 7)
-        for out in (add(blob, b"c"), add(zero, b"e"), add(blob, b"a//e"), add(blob, b"e\0f"),
-                    add(blob + b"0" * 24, b"e"), raw.replace(b" M\0", b" X\0"), raw[:-1]):
+        for out in (add(blob, b"c"), add(zero, b"e"), add(blob, b"a//e"), add(blob, b"a/.GiT/e"),
+                    add(blob, b"e\0f"), add(blob + b"0" * 24, b"e"), raw.replace(b" M\0", b" X\0"), raw[:-1],
+                    raw + b":100644 100644 %b %b M\0e\0" % (blob, blob)):
             with self.subTest(out=out):
                 self.assertIsNone(verification_delta.parse(out, self.tree, tree, prices))
+        self.assertIsNone(verification_delta.parse(raw, self.tree, tree, {**prices, "a//d": 1}))
         with patch.object(verification_delta, "LIMIT", len(raw) - 1):
             self.assertIsNone(verification_delta.parse(raw, self.tree, tree, prices))
         self.assertIsNone(verification_delta.parse(b"", self.tree, "b" * (104 - len(tree)), {}))
