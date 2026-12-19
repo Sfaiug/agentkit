@@ -1,13 +1,23 @@
-"""A done keeps all its attempts, including those that cannot prove a delivery, and a run's own
-record says whether its delivery can seed test maintenance."""
+"""A done keeps all its attempts, including those that cannot prove a delivery, a run's own
+record says whether its delivery can seed test maintenance, and its recorded suite pieces whether
+they are one whole check."""
 
 from contextlib import closing
+import hashlib
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import history, suite_care
+from agentkit import history, suite_care, verification_result
+
+SUITE = "python3 tests/landing.py"
+PIECE = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
+
+
+def digest(suite):
+    return hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode()).hexdigest()
 
 
 class DeliveryReceipts(Sandbox):
@@ -133,6 +143,70 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(during["runs"]["live"]["turn_usage"], [])
         self.assertEqual(after["usage"]["reviewer"]["reported_tokens"], 3)
         self.assertEqual(after["runs"]["live"]["turn_usage"][0]["input"], 3)
+
+    def pieces(self, *shares):
+        """One split's pieces as the gate records them, read back as SQLite gives them: the
+        sandbox's clock starts and ends each at 10000."""
+        self.attempt("land")
+        for share in shares:
+            with history.check(("land", None, "landing", "c" * 40), f"AK_SHARD={share} {SUITE}",
+                               9000) as ended:
+                ended.update(exit=0, repository_id="a" * 12, split_id="b" * 24)
+        with closing(sqlite3.connect(history.path())) as db:
+            return db.execute(f"SELECT {PIECE} FROM checks").fetchall()
+
+    def test_the_recorded_pieces_of_one_split_in_any_order_are_one_whole_check(self):
+        rows = self.pieces("2/3", "3/3", "1/3")
+        for order in (rows, rows[::-1]):
+            self.assertEqual(verification_result.complete(order, digest(SUITE), 9000, 10000),
+                             ("a" * 12, "b" * 24, 3))
+
+    def test_a_fault_in_any_piece_or_in_the_set_refuses_the_whole(self):
+        rows = first, second = self.pieces("1/2", "2/2")
+
+        def having(row, **fields):
+            return tuple(fields.get(name, value) for name, value in zip(PIECE.split(", "), row))
+
+        def split(count):
+            return [having(first, command=f"AK_SHARD={k}/{count} {SUITE}") for k in range(1, count + 1)]
+
+        whole = digest(SUITE)
+        self.assertEqual(verification_result.complete(split(verification_result.PIECES), whole, 9000, 10000),
+                         ("a" * 12, "b" * 24, verification_result.PIECES))
+        for case in (
+                # an extra malformed row
+                rows + [()], rows + [having(second, exit=None)], [first, list(second)],
+                rows + [having(first, command=f"AK_SHARD=3/2 {SUITE}")],
+                # a repeated or respelled share, or one of another count, repository or split
+                [first, first], rows + [second], [first, having(second, command=f"AK_SHARD=02/2 {SUITE}")],
+                [first, having(second, command=f"AK_SHARD=2/3 {SUITE}")],
+                [first, having(second, repository_id="c" * 12)], [first, having(second, split_id="c" * 24)],
+                # a changed command, or a moment out of order
+                [first, having(second, command=second[2] + " -x")],
+                [first, having(second, started_at=8999.0)], [first, having(second, finished_at=float("nan"))],
+                # unclean pieces, or no exact SQLite value of a canonical ID
+                *([having(row, **{name: value}) for row in rows] for name, value in (
+                    ("exit", 1), ("exit", False), ("exit", 0.0), ("rerun", 1), ("narrow", None),
+                    ("repository_id", "A" * 12), ("repository_id", b"a" * 12), ("split_id", "b" * 23),
+                    ("split_id", None), ("command", second[2].encode()), ("requested_at", "9000"))),
+                # no whole, or more than one reads
+                [], [having(first, command=f"AK_SHARD=1/1 {SUITE}")], tuple(rows),
+                split(verification_result.PIECES + 1)):
+            with self.subTest(case[-1:]):
+                self.assertIsNone(verification_result.complete(case, whole, 9000, 10000))
+        # another digest, a moment outside the decision, or a decision of no finite positive moments
+        for args in ((digest("python3 tests/other.py"), 9000, 10000), (whole.upper(), 9000, 10000),
+                     (None, 9000, 10000), (type("Text", (str,), {})(whole), 9000, 10000),
+                     (whole, 9000.5, 10000), (whole, 9000, 9999), (whole, True, 10000),
+                     (whole, 0, 10000), (whole, 9000, float("inf"))):
+            with self.subTest(args):
+                self.assertIsNone(verification_result.complete(rows, *args))
+        # a blank suite, one holding NUL or a newline, or one too long to read
+        for suite in (" \t ", SUITE + "\0", SUITE + "\n", SUITE + " " * verification_result.TEXT):
+            with self.subTest(suite[:30]):
+                self.assertIsNone(verification_result.complete(
+                    [having(row, command=row[2].replace(SUITE, suite)) for row in rows], digest(suite),
+                    9000, 10000))
 
 
 class MaintenanceSource(unittest.TestCase):
