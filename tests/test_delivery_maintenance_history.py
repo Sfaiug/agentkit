@@ -317,6 +317,30 @@ class MaintenanceHistory(Sandbox):
         self.assertEqual(raw, json.dumps({"v": 1, "labels": sorted([a, b]), "flaky": [c],
                                           "attempts": [3, 2]}, separators=(",", ":")))
 
+    def test_alert_matches_the_written_window_even_as_other_checks_arrive(self):
+        base, tree, head = "1" * 40, "2" * 40, "3" * 40
+
+        def reported(attempt, *_):
+            self.add_check()
+            attempt.evidence = ([], ["test_api"], [[0]])
+
+        for event, bound in (("INSERT", None), ("INSERT", "after_check"),
+                             ("UPDATE OF finished_at", None), ("UPDATE OF finished_at", "through_check")):
+            change = (f"UPDATE landing_decisions SET {bound}=last_insert_rowid() WHERE rowid=NEW.rowid;"
+                      if bound else "")
+            with self.db() as db:
+                db.execute(landing_history.SCHEMA)
+                db.execute(f"CREATE TRIGGER concurrent AFTER {event} ON landing_decisions BEGIN "
+                           "INSERT INTO checks (run_id, kind) VALUES ('fix-docs', 'landing'); "
+                           f"{change} END")
+            self.run_check(identity={"tree_sha": tree, "head_sha": head}, shadow=(base, tree, ("cmd",)),
+                           collect=True, maintenance=None, body=reported)
+            with self.db() as db:
+                db.execute("DROP TRIGGER concurrent")
+        self.assertEqual(self.rows("SELECT outcome, verification_alert IS NOT NULL "
+                                   "FROM landing_decisions ORDER BY rowid"),
+                         [("pass", 1), ("pass", 0), ("pass", 1), ("pass", 0)])
+
     def test_verification_shadow_nonwaiting_full_tampered_and_stop_propagation(self):
         base, tree, head = "1" * 40, "2" * 40, "3" * 40
         ident, shadow = {"tree_sha": tree, "head_sha": head}, (base, tree, ("echo ok",))

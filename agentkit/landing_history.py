@@ -92,10 +92,20 @@ def _observe(db, row, stack, now):
             (json.dumps(estimate, allow_nan=False), row, *stack, now))
 
 
+_CHECKS_END = "SELECT COALESCE(MAX(rowid), 0) FROM checks"
+
+
+def _check_bound(db):
+    # Bind the same value to the decision and its alert, even if a trigger adds another check.
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    return db.execute(_CHECKS_END).fetchone()[0]
+
+
 def _checks_mark():
     try:
         with closing(history._connect(readonly=True)) as db:
-            row = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM checks").fetchone()
+            row = db.execute(_CHECKS_END).fetchone()
     except Exception:
         return None
     return row[0] if row and type(row[0]) is int else None
@@ -103,12 +113,11 @@ def _checks_mark():
 
 _CHECK = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND members IS ? "
           "AND batch_size IS ? AND head_sha IS ? AND decision='check' AND started_at=? ")
-_CHECKS_END = "(SELECT COALESCE(MAX(rowid), 0) FROM checks)"
+_BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
 
 def _record_maintenance(db, payload, row, stack, head, started, finished, after, through):
-    where = (_CHECK + "AND finished_at=? AND outcome='pass' "
-             "AND after_check=? AND through_check=? AND after_check<=through_check")
+    where = _CHECK + "AND finished_at=? AND outcome='pass' " + _BOUNDS
     args = (row, *stack, head, started, finished, after, through)
     added = False
     if "maintenance" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
@@ -397,7 +406,7 @@ def _digests(names):
     return sorted(found)
 
 
-def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after):
+def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through):
     """Only the runner's returned names and attempt counts, before any isolation."""
     from . import gate
     outcome = result.outcome
@@ -426,11 +435,9 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
                           "flaky": _digests(flaky), "attempts": list(map(len, exits))},
                          separators=(",", ":"))
     if len(payload) <= 65536:
-        # Still under the finish writer lock. Abstain if the bound moved.
-        where = (_CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? "
-                 f"AND after_check=? AND through_check={_CHECKS_END} AND after_check<=through_check")
+        where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
         _attach(db, "verification_alert", payload, where,
-                (row, *stack, head, started, finished, outcome, seal, after))
+                (row, *stack, head, started, finished, outcome, seal, after, through))
 
 
 def _optional(db, writer, *args):
@@ -459,26 +466,26 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
                 f"AND {REPLAY}) AND decision='hold' "
                 "AND tree_sha=? AND members=? AND batch_size=?", (now, *stack)).rowcount:
             return
+        after = None if decision == "hold" else _check_bound(db)
         row = db.execute(
             "INSERT INTO landing_decisions (line, run_id, tree_sha, members, batch_size, "
             "decision, head_sha, started_at, finished_at, after_check) "
             "SELECT ?1, run_id, ?3, ?4, ?5, ?6, ?7, ?8, "
-            "CASE WHEN ?6='hold' THEN ?8 END, "
-            f"CASE WHEN ?6!='hold' THEN {_CHECKS_END} END "
-            "FROM runs WHERE run_id=?2", (*stack, decision, head, now))
+            "CASE WHEN ?6='hold' THEN ?8 END, ?9 "
+            "FROM runs WHERE run_id=?2", (*stack, decision, head, now, after))
         if row.rowcount:
             seal = None
             if type(decision) is str and decision == "check" and shadow is not None:
                 seal = _optional(db, _record_verification_shadow, row.lastrowid, stack, head, now, shadow)
-            return row.lastrowid, stack, seal
+            return row.lastrowid, stack, now, seal, after
 
     if inserted := history._write(write):
-        row, stack, seal = inserted
         if decision == "hold":
+            row, stack, *_ = inserted
             # Even a full database on the extra write must leave the hold committed.
             with suppress(Exception):
                 history._write(lambda db: _observe(db, row, stack, now))
-        return row, stack, now, seal
+        return inserted
 
 
 def hold(line, run_id, tree, batch):
@@ -492,7 +499,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     head = identity["head_sha"]
     started = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
                      decision, head, shadow=shadow)
-    row, stack, started_at, seal = started or (None, None, None, None)
+    row, stack, started_at, seal, lower = started or (None,) * 5
     after = _checks_mark() if collect and decision == "check" and started else None
     result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None)
     normal = False
@@ -521,13 +528,13 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                     result.outcome = None
 
             def finish(db):
+                upper = _check_bound(db)
                 updated = db.execute(
-                    "UPDATE landing_decisions SET finished_at=?, outcome=?, "
-                    f"through_check={_CHECKS_END} WHERE rowid=?",
-                    (finished, result.outcome, row)).rowcount
-                if updated == 1 and normal and seal and after is not None:
+                    "UPDATE landing_decisions SET finished_at=?, outcome=?, through_check=? WHERE rowid=?",
+                    (finished, result.outcome, upper, row)).rowcount
+                if updated == 1 and normal and seal:
                     _optional(db, _record_verification_alert, result, row, stack, head,
-                              started_at, finished, seal, after)
+                              started_at, finished, seal, lower, upper)
                 return updated
 
             updated = history._write(finish)
