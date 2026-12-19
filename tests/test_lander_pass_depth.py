@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, config, gate, land, record, run
-from agentkit import status
+from agentkit import release_batch, status
 
 
 class QueuedCheck(Future):
@@ -69,6 +69,10 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
     def checked_members(self):
         return {frozenset(name for name in files if name.startswith("member-"))
                 for _, files in self.checked}
+
+    def hints(self, trees, now, kept=None, read=lambda name: record.read_state(config.RUNS / name)):
+        kept = land._trees(self.turn)[1] if kept is None else kept
+        return [release_batch.prefix(tree, self.turn.name, now, kept, read) for tree in trees]
 
     def resume_writes(self, name, _log):
         with record.record(config.RUNS / name) as current:
@@ -497,6 +501,7 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         self.assert_cleaned()
 
     def test_batch_delivery_keeps_conflicted_leader_out_of_batch(self):
+        self.stack.enter_context(patch.object(land, "_code", return_value="d" * 40))
         conflict = self.member("member-1", joined=1, **{"tip.txt": "ours\n"})
         batch = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
                  for n in (2, 3)]
@@ -506,6 +511,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
             trees = [self.wait(member)["land"] for member in batch]
             entries = [land.passed(self.turn, tree) for tree in trees]
+            # The batch's first tree still delivers under a leader that is no member of it.
+            self.assertEqual(self.hints(trees, 1_000_001), [(1, 2, 1_000_000), None])
         self.assertEqual(len(self.checks), 1)
         self.assertEqual(self.checked_members(), {frozenset({"member-2.txt", "member-3.txt"})})
         self.assertTrue(self.wait(conflict)["fix"]["conflict"])
@@ -518,7 +525,79 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             "members": [member.name for member in batch], "trees": trees}}])
         self.assert_cleaned()
 
+    def test_a_delivering_prefix_needs_whole_agreeing_evidence_and_its_waiting_tail(self):
+        self.stack.enter_context(patch.object(land, "_code", return_value="d" * 40))
+        members = self.members(count=3)
+        with patch.object(land.time, "time", return_value=1_000_000):
+            land.check_line(self.turn)
+            kept = land._trees(self.turn)[1]
+        trees = [self.wait(member)["land"] for member in members]
+        names = [member.name for member in members]
+        tail = record.read_state(members[-1])
+        wait, after, delivery = tail["waiting_on"], tail["waiting_on"]["after"], {
+            "members": names, "trees": trees}
+        self.assertEqual(kept[trees[-1]]["delivery"], delivery)
+
+        def hint(kept=kept, now=1_000_001, state=tail, tree=trees[0]):
+            reads = []
+            return self.hints([tree], now, kept, lambda name: reads.append(name) or state)[0], reads
+
+        def present(entry, fields):     # None removes a field
+            return {key: value for key, value in {**entry, **fields}.items() if value is not None}
+
+        def edit(*entries, **fields):     # no tree named edits every batch entry alike
+            edited = {tree: present(kept[tree], fields) for tree in entries or trees}
+            return {"kept": {**kept, **edited}}
+
+        def recorded(beside=None, **fields):    # the tested tree's delivery, entries beside it
+            edited = edit(trees[-1], delivery={**delivery, **fields})["kept"]
+            return {"kept": {**edited, **(beside or {})}}
+
+        def waits(**fields):
+            return {**tail, "waiting_on": present(wait, fields)}
+
+        def underneath(name, tree):
+            return waits(after={name: tree, **after})
+
+        self.assertEqual(hint(), ((1, 3, 1_000_000), [names[-1]]))
+        older = {"older-1": "c" * 40, "older-2": "c" * 40, **after}
+        for case in ({"tree": trees[1]}, {"now": 1_000_000}, edit(code="d" * 64),
+                     {"state": waits(tested=trees[-1], after=older)}):
+            with self.subTest(case=case):
+                self.assertEqual(hint(**case)[0][1:], (3, 1_000_000))
+        wide, other = "e" * 64, "e" * 40
+        for index, case in enumerate([
+                {"tree": trees[-1]}, {"tree": trees[0].upper()}, edit(trees[-1], delivery=None),
+                recorded(members=names[:2]), recorded(members=[names[0]] * 2 + names[2:]),
+                recorded(members=[names[0], *names]), recorded(members=["../x", *names[1:]]),
+                recorded(members=names[:2], trees=[trees[0], *trees[::2]]),
+                recorded(trees=[trees[0]] * 2 + trees[2:]),
+                recorded({wide: kept[trees[1]]}, trees=[trees[0], wide, trees[2]]),
+                recorded({other: kept[trees[1]]}, trees=[*trees[:2], other]),
+                {"kept": {tree: entry for tree, entry in kept.items() if tree != trees[1]}},
+                edit(trees[1], delivery=delivery), edit(trees[0], at=999_999),
+                edit(trees[1], leader=names[1]), edit(trees[1], tested=trees[1]), edit(code=None),
+                {**edit(at=True), "now": 2}, {**edit(at=0), "now": 1}, edit(at=float("nan")),
+                {**edit(at=0.5), "now": True}, {"now": 999_999}, {"now": 1_000_000 + land.KEEP},
+                {"now": float("inf")}, edit(leader="a/b"),
+                edit(checks=[]), edit(checks=[" "]), edit(checks=["true\0"]), edit(checks="true"),
+                edit(code="D" * 40), edit(code="0" * 40), edit(code="d" * 39)]):
+            with self.subTest(evidence=index):     # refused before the tail is ever read
+                self.assertEqual(hint(**case), (None, []))
+        for index, state in enumerate([
+                None, {**tail, "state": "running"}, {**tail, "state": "stopped"},
+                {**tail, "merged": True}, {**tail, "run_id": names[0]}, waits(fix={}),
+                waits(line="other.lock"), waits(land=trees[1], tested=trees[-1]),
+                waits(tested=trees[1]), waits(joined=None), waits(after=None),
+                waits(after=dict(reversed(after.items()))), waits(after={names[0]: trees[0]}),
+                waits(after={**after, "older": "c" * 40}), underneath("a/b", "c" * 40),
+                underneath(names[-1], "c" * 40), underneath("older", "c" * 64),
+                underneath("older", "C" * 40)]):
+            with self.subTest(tail=index):
+                self.assertEqual(hint(state=state), (None, [names[-1]]))
+
     def test_batch_delivery_excludes_an_earlier_green_prefix_and_keeps_prior_code(self):
+        self.stack.enter_context(patch.object(land, "_code", return_value="d" * 40))
         prefix = self.members(count=2)
         with patch.object(gate, "whole_checks_that_fit", return_value=1), \
                 patch.object(land.time, "time", return_value=1_000_000):
@@ -537,6 +616,7 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             batch_trees = [self.wait(member)["land"] for member in batch]
             batch_entries = [land.passed(self.turn, tree) for tree in batch_trees]
             kept_prefix = {tree: land.passed(self.turn, tree) for tree in prefix_trees}
+            hints = self.hints(batch_trees, 1_000_101)
         self.assertEqual(len(self.checks), 2)
         self.wake.assert_not_called()
         self.assertEqual(kept_prefix, prefix_entries)
@@ -545,6 +625,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         self.assertEqual(batch_entries[:-1], [expected] * 2)
         self.assertEqual(batch_entries[-1], {**expected, "delivery": {
             "members": [member.name for member in batch], "trees": batch_trees}})
+        # The earlier green prefix stays ahead of the batch's tail, underneath its own pairs.
+        self.assertEqual(hints, [(1, 3, 1_000_100), (2, 3, 1_000_100), None])
         # Replacing an earlier code's tree entry retains it in `passed` alongside fresh delivery.
         cache = self.turn.with_suffix(".green")
         data = json.loads(cache.read_text())
