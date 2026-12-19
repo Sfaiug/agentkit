@@ -3,10 +3,11 @@
 When a scheduler coalesces arrivals and checks only a later revision, a repair can mask a
 regression on an earlier revision.  `outstanding` tracks which required actions in an ordered
 window still lack interchangeable passing evidence, without launching work or authorizing a
-merge.
+merge.  `carry` keeps unpaid revisions and the first failure across inspections.
 """
 
 from collections.abc import Mapping
+from itertools import islice
 import re
 
 _HEX = re.compile(r"[0-9a-f]+")
@@ -79,3 +80,76 @@ def outstanding(window, passes):
         if owed:
             result.append((commit, tuple(sorted(owed))))
     return result
+
+
+def carry(previous, observation, limit):
+    """Keep the oldest unpaid revisions for one checkout, or return None on invalid input.
+
+    A missing inspection or discarded revision makes the history permanently incomplete.
+    A later pass settles a revision but cannot erase evidence that it once failed.
+    """
+    if type(limit) is not int or limit < 1:
+        return None
+    if previous is None:
+        previous = {"unanswered": [], "failed": None, "incomplete": False}
+    if not isinstance(previous, dict) or previous.keys() != {"unanswered", "failed", "incomplete"}:
+        return None
+
+    # Even paid failures and entries beyond the limit must agree on format and tree.
+    widths = (40, 64)
+    trees = {}
+
+    def valid(pair):
+        nonlocal widths
+        if not isinstance(pair, list) or len(pair) != 2:
+            return False
+        commit, tree = pair
+        if not _hex_id(commit, widths) or not _hex_id(tree, (len(commit),)):
+            return False
+        widths = (len(commit),)
+        return trees.setdefault(commit, tree) == tree
+
+    def unpaid(pairs):
+        if not isinstance(pairs, list):
+            return None
+        result = {}
+        for pair in pairs:
+            if not valid(pair) or pair[0] in result:
+                return None
+            result[pair[0]] = pair
+        return result
+
+    owed = unpaid(previous["unanswered"])
+    failed = previous["failed"]
+    incomplete = previous["incomplete"]
+    if owed is None or len(owed) > limit or not isinstance(incomplete, bool):
+        return None
+    if failed is not None and not valid(failed):
+        return None
+
+    if observation is None:
+        incomplete = True
+    else:
+        if not isinstance(observation, dict):
+            return None
+        commit = observation.get("commit")
+        inspected = [commit, observation.get("tree")]
+        outcome = observation.get("outcome")
+        batch = unpaid(observation.get("unanswered"))
+        if batch is None or not valid(inspected) or outcome not in ("pass", "fail", "unknown"):
+            return None
+        if outcome == "pass":
+            if commit in batch:
+                return None
+            owed.pop(commit, None)
+        else:
+            if not batch or next(reversed(batch)) != commit:
+                return None
+            if outcome == "fail" and failed is None:
+                failed = inspected
+        owed.update(batch)
+
+    retained = islice(owed.values(), min(len(owed), limit))
+    return {"unanswered": [pair.copy() for pair in retained],
+            "failed": failed.copy() if failed is not None else None,
+            "incomplete": incomplete or len(owed) > limit}
