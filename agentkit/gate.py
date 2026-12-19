@@ -1190,19 +1190,20 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = None    # the last look's answer, read once: whether the host has room
+                fits = running_at_check = None
                 while not stopped():
                     with self.lock:
                         # A stop may have landed while waiting for `self.lock`.
                         if stopped():
                             return None
-                        # the last running sibling may have ended during the look
+                        running = len(self.slots) - len(self.idle)
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
-                        if idle and (looked or not cost or len(self.idle) == len(self.slots)):
+                        if idle and (looked or not cost or not running):
                             if claim():
                                 slot = self.idle.pop()
                             return slot
-                        if looked is False:
+                        # A sibling finishing during the look already sent its wakeup.
+                        if looked is False and running == running_at_check:
                             self.uneven = True
                             self.queue.close()
                             self.shown = False
@@ -1213,6 +1214,7 @@ class _GateHold:
                                 self.queue.enter_context(self.queued())
                                 self.shown = True
                     if idle:
+                        running_at_check = running
                         fits = _piece_fits(*cost, self.landing_since)
                         continue
                     if cost:
