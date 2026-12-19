@@ -48,7 +48,7 @@ class Slice:
         self.runs = runs = self.dir / "agentkit-test-runs.slice"
         runs.mkdir(parents=True)
         membership = home.root / "membership"
-        membership.write_text(f"0::/{SERVICE}/app.slice/acme.service\n")
+        membership.write_text(f"0::/{runs.relative_to(root)}/acme.scope\n")    # where a run goes
         home.env.update(AK_CGROUP_ROOT=str(root), AK_CGROUP_FILE=str(membership))
         (runs / "cpu.max").write_text("800000 100000\n")
         for directory in (self.dir, runs):
@@ -73,6 +73,7 @@ class ColdSwapNeverHoldsARun(unittest.TestCase):
             # The shell asking sits in a limited unit of its own, outside ak's slice.
             shell = home.root / "cgroup" / SERVICE / "app.slice" / "acme.service"
             shell.mkdir(parents=True)
+            (home.root / "membership").write_text(f"0::/{SERVICE}/app.slice/acme.service\n")
             for name, mb in (("memory.high", 16384), ("memory.current", 7168),
                              ("memory.swap.current", 3072)):
                 (shell / name).write_text(str(mb * MB))

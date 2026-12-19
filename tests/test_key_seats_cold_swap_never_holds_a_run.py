@@ -51,7 +51,7 @@ class Slice:
         self.runs = self.dir / "agentkit-test-runs.slice"
         self.runs.mkdir(parents=True)
         membership = home.root / "membership"
-        membership.write_text(f"0::/{SERVICE}/app.slice/acme.service\n")
+        membership.write_text(f"0::/{self.runs.relative_to(root)}/acme.scope\n")    # where a run goes
         home.env.update(AK_CGROUP_ROOT=str(root), AK_CGROUP_FILE=str(membership))
         (self.runs / "cpu.max").write_text("800000 100000\n")
         for directory in (self.dir, self.runs):
