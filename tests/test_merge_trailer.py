@@ -48,6 +48,7 @@ class MergeTrailer(unittest.TestCase):
         (self.repo / "base.txt").write_text("base\n")
         self.commit("base")
         self.base = self.git("rev-parse", "HEAD")
+        self.git("remote", "add", "origin", str(self.repo))
         self.git("update-ref", "refs/remotes/origin/main", self.base)
         self.git("checkout", "-q", "-b", "ak/fix-api")
         self.directory = config.RUNS / "merge-test"
