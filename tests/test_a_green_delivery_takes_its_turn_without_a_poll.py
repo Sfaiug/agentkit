@@ -259,6 +259,39 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertEqual(said[-1], f"{third.name} delivers next in {self.turn.name}, "
                                    "0 waiting behind it")
 
+    def test_malformed_origin_url_during_lock_wait_fails_cleanly_for_retry(self):
+        first, second = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
+                         for n in (1, 2)]
+        self.advance()
+        land.check_line(self.turn)
+        said, delivered = [], []
+        lp = self.delivering(first, said)
+        verdict = dict(lp.state["waiting_on"])
+        self.wake.reset_mock()
+        flock = fcntl.flock
+        changed = []
+
+        def set_malformed_while_waiting(file, operation):
+            if getattr(file, "name", None) == str(self.turn) and operation & fcntl.LOCK_EX and not changed:
+                changed.append(True)
+                run.git(self.repo, "remote", "set-url", "origin",
+                        "https://[example.invalid/acme/widgets")
+            return flock(file, operation)
+
+        with patch.object(delivery.fcntl, "flock", side_effect=set_malformed_while_waiting), \
+                patch.object(gitcall, "fetch", side_effect=AssertionError("fetch on malformed origin")):
+            self.assertFalse(delivery.land_from_line(
+                lp, "origin/main", lambda: delivered.append(True) or True))
+        self.assertEqual(delivered, [])
+        saved = record.read_state(first)
+        self.assertTrue(saved["merge_failed"])
+        self.assertIn(self.turn.name, saved["merge_note"])
+        self.assertNotIn("final_check", saved)
+        self.assertEqual(saved["waiting_on"], verdict)
+        self.assertEqual([call.args[0] for call in self.wake.call_args_list], [second.name])
+        self.assertEqual(said[-1], f"{second.name} delivers next in {self.turn.name}, "
+                                   "0 waiting behind it")
+
     def test_non_genuine_saved_line_is_refused_without_touching_runs(self):
         first = self.member("member-1", joined=1, **{"member-1.txt": "1\n"})
         self.advance()

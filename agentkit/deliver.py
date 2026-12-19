@@ -1156,7 +1156,15 @@ def land_from_line(lp, upstream, deliver):
                                   failed=True)
         try:
             with landing_weight(lp), merge_lock(lp, upstream):
-                current = turn_path(lp, upstream).name
+                try:
+                    current = turn_path(lp, upstream).name
+                except ValueError as exc:
+                    return roundloop.note(
+                        lp,
+                        f"current landing line for {upstream} could not be resolved "
+                        f"against checked line {turn.name}: {exc}",
+                        failed=True,
+                    )
                 if current != turn.name:
                     return roundloop.note(
                         lp,
