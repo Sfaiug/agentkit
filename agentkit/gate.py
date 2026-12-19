@@ -58,13 +58,24 @@ QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
 def slot_lock(run_dir=None):
     """One atomic count-and-claim across seats, processes and job threads.
 
-    With `run_dir`, that run's receipt lock too, taken first: a run holds its own through its
-    checkout (`run.run_slot`), and a rival waiting there under this lock held every launch."""
-    with run_record.recovery_lock(run_dir) if run_dir else nullcontext():
-        config.RUNS.mkdir(parents=True, exist_ok=True)
-        with (config.RUNS / ".slots.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    With `run_dir`, that run's receipt lock too, taken under this one as every version takes it,
+    and waited for holding neither: a run holds its own through its checkout (`run.run_slot`), and
+    a rival waiting there under this lock held every launch; waiting for this one holding the
+    receipt deadlocks a version that takes this one first."""
+    config.RUNS.mkdir(parents=True, exist_ok=True)
+    while True:
+        if run_dir:
+            with run_record.recovery_lock(run_dir):
+                pass
+        with ExitStack() as held:
+            fcntl.flock(held.enter_context((config.RUNS / ".slots.lock").open("a")), fcntl.LOCK_EX)
+            try:
+                if run_dir:
+                    held.enter_context(run_record.recovery_lock(run_dir, wait=False))
+            except BlockingIOError:     # taken again since it was free: wait for it again
+                continue
             yield
+            return
 
 
 @contextmanager

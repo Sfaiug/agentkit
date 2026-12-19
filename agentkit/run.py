@@ -1417,7 +1417,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         cmds = taskfile.done_when(body, path)
         repo = (receipt_repo(receipt, path) if "scratch" in receipt
                 else task_repo(meta, path, task_file))
-    with gate.admission(run_dir):
+    with gate.admission():
         if match:
             plan_line, plan_check = claim_plan_match(
                 session_at_launch, Path(task_file), cmds,
