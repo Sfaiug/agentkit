@@ -1,7 +1,7 @@
 """An open native OpenCode `question` tool part reads `needs you` until submitted or dismissed."""
 
 from contextlib import closing
-import json, os, sqlite3, subprocess, threading, unittest
+import functools, json, os, sqlite3, subprocess, threading, unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
@@ -80,13 +80,13 @@ class OpencodeLiveQuestions(Sandbox):
         super().setUp()
         self.db = self.root / ".local/share/opencode/opencode.db"
         self.db.parent.mkdir(parents=True, exist_ok=True)
-        self.posts, self.now = [], 10_000.0
+        self.posts, self.now, self.status = [], 10_000.0, "disabled"
         config.save_session(self.cfg, SEAT, "mimo", ["astra"],
                             {"cwd": str(self.root), "conversation": SESSION, "launched": 9990.0})
 
         def post(payload, _files, _message, receipt):
             self.posts.append(payload["content"])
-            receipt.update(status="disabled", message_id=str(len(self.posts)), webhook="sink")
+            receipt.update(status=self.status, message_id=str(len(self.posts)), webhook="sink")
             return 0
 
         self.stack.enter_context(patch.dict(os.environ, {
@@ -217,6 +217,29 @@ class OpencodeLiveQuestions(Sandbox):
             put({k: v for k, v in tool_part("running", t_ms, "No id?").items() if k != "id"} | bad, t_ms)
             self.assertNotIn("question_ids", card())
             self.assertEqual((self.look(CLIPPED)["word"], self.look(finished)["word"], self.card_pass()), ("needs you", "working", [CARD]))
+
+    def test_locked_question(self):
+        """The same current question found again after the database was locked posts again only
+        where Discord never took its card; another one in the same words is news."""
+        self.stack.enter_context(patch.object(sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0)))
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        self.write_db(OPEN)
+        sight = lambda word, posts: self.assertEqual((self.look(WORKING, advance=7)["word"], self.card_pass(), self.card_pass()),
+                                                     (word, [CARD] * posts, [CARD] * posts))
+
+        def again(posts, rows=OPEN):
+            with closing(sqlite3.connect(self.db, isolation_level=None)) as lock:
+                lock.execute("BEGIN EXCLUSIVE")
+                sight("working", len(self.posts))
+            self.write_db(rows)
+            sight("needs you", posts)
+
+        sight("needs you", 1)
+        again(2)        # a disabled card is no proof it went out
+        self.status = "delivered"
+        again(3)
+        again(3)
+        again(4, [OPEN[0], (SESSION, "assistant", 10_006_000, {"content": []}, (tool_part(at_ms=10_006_000),))])
 
     def test_execution_fact(self):
         opencode.launched(SEAT, self.root, SESSION)
