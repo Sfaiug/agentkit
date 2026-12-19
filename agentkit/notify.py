@@ -809,7 +809,8 @@ def questions(notice):
     listed = notice.get("questions")
     if isinstance(listed, list) and listed and all(isinstance(q, str) for q in listed):
         return listed
-    return [notice["text"]]
+    text = notice.get("text")
+    return [text] if isinstance(text, str) else []
 
 
 def typed_since(session, since):
@@ -1311,10 +1312,7 @@ def _queue_notice_open(session, card):
     if not ids:
         return False
     notice = config._read_json(config.notify_path(session), shared=True)
-    try:
-        return not set(ids).isdisjoint(notice_question_ids(notice))
-    except (KeyError, AttributeError, TypeError):
-        return False
+    return not set(ids).isdisjoint(notice_question_ids(notice))
 
 
 def _carry_card(session, card):
