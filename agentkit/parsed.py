@@ -171,6 +171,7 @@ class _Refresh(tuple):
         return latest
 
     def retire(self, path):
+        retried = False
         # Unlocked first, so a warm lookup finding no whole or the current one takes no lock.
         while self.last not in (None, getattr(_KEPT.get(self), "stamp", self.last)):
             with _LOCK:
@@ -185,8 +186,10 @@ class _Refresh(tuple):
                 if now == (self.checked or self.before) or (
                         self.checked is False and not confirmed and entry.stamp in self.known):
                     return _retire(self)
-                if self.checked is False or self.checked and confirmed:
-                    return  # a confirmed whole changed since the stat may be current
+                if self.checked is False or self.checked and (confirmed or retried):
+                    return
+            # Give a hint replaced during a recheck (including _publish's) just one more look.
+            retried = self.checked is not None
             self.recheck(path, now)
 
 

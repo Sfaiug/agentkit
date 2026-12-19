@@ -114,6 +114,32 @@ class ReplacedRecords(OverlappingReads):
             looks = 1 + (final is not EIO and again not in (None, final))  # a whole changed in a stat: a look more
             self.assertEqual((stats, self.whole() is (self.entries[kept][1] if kept else None)), (["fix-api"] * looks, True))
 
+    def test_churning_hints(self):
+        self.targets()
+        stat = os.stat
+        for fresh, after, last in product((False, True), (False, True), ("b", None, EIO)):
+            self.point("a", forget=True)
+
+            def replace(path):
+                self.assertFalse(parsed._LOCK.locked())
+                n = lookup.call_count
+                self.assertLessEqual(n, 3)
+                name = ("b", "c", last)[n - 1]
+                if name is EIO: raise EIO
+                info = stat(path) if after else None
+                if name: self.import_whole(name)
+                return info or stat(path)
+
+            # A fresh file skips publication, so retirement has to make both rechecks itself.
+            with patch.object(parsed, "FRESH", 10**20 if fresh else 0), patch.object(os, "stat", side_effect=replace) as lookup:
+                self.assertEqual(record._read_named(self.path), record._named(self.entries["a"][1]))
+            self.assertEqual(lookup.call_count, 3)
+            kept = "c" if last is EIO else last
+            self.assertIs(self.whole(), self.entries[kept][1] if kept else None)
+            self.point("c")
+            self.assertEqual(record._read_named(self.path)["branch"], "ak/c")
+            self.assertIs(self.whole(), self.entries["c"][1] if last is EIO else None)
+
     def test_late_import_of_the_old_stamp_after_stat_or_disappearance(self):
         self.targets()
         for gone in (False, True):
