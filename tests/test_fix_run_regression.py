@@ -299,22 +299,33 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertNotIn("regression_checked", record.read_state(self.directory))
 
     def test_maintenance_lays_changed_tests_over_base_code_only(self):
-        # The base drops tests/gone.py after the branch took it, so neither side holds it.
+        # After the branch took them, the target drops tests/gone.py, so neither side holds it,
+        # and makes tests/widget a folder, whose files only base holds below the deleted path.
+        widget = self.wt / "tests/widget"
         (self.wt / "tests/gone.py").write_text("assert True\n")
-        self.commit("Add a test")
-        self.base = run.git(self.wt, "commit-tree", "-p", "HEAD", "-m", "Drop it", self.base + "^{tree}")
+        widget.write_text("assert True\n")
+        self.commit("Add tests")
+        run.git(self.wt, "checkout", "-qB", "main")
         (self.wt / "tests/gone.py").unlink()
+        widget.unlink()
+        widget.mkdir()
+        (widget / "check.py").write_text("assert True\n")
+        self.commit("Move the widget test")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "checkout", "-q", "ak/fix-api")
+        (self.wt / "tests/gone.py").unlink()
+        widget.unlink()
         (self.wt / "tests/added.py").write_text("assert True\n")
         (self.wt / "tests/check.py").write_text("from broken import first\nassert first([]) is None\n")
         (self.wt / "tests/removed.py").unlink()
         (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
         self.commit("Handle empty input")
-        run.git(self.wt, "branch", "-f", "main", self.base)
         # Both tips and their fork, not the fork's parent: only the clone knows where history ends.
         run.git(self.root, "clone", "-q", "--depth=2", "--no-single-branch", self.wt.as_uri(),
                 str(self.root / "shallow"))
         self.wt = self.root / "shallow"
         self.script.write_text("test -e tests/added.py -a ! -e tests/removed.py || exit 2\n"
+                               "test ! -e tests/widget/check.py || exit 2\n"
                                "PYTHONPATH=. python3 tests/check.py\n")
         for lp, logs in ((self.loop(), self.directory), (self.maintenance(), self.directory / "round-1")):
             ok, text = run.verify_work(lp)

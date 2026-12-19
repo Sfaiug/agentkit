@@ -76,14 +76,15 @@ def compare(lp, cmds, head):
     # The tree is already prepared. proof_on must never record checkout recovery for it.
     private.scratch = True
     # Read where the history is (a shallow clone's boundary stays there). With code, base takes
-    # the changed tests as head has them, only those the two hold differently, listed by no
-    # pathspec an inherited setting could read otherwise: git refuses the whole restore for a
-    # test both lack, as one removed on a base the branch did not start from.
+    # the changed tests as head has them, each the two hold differently at it or below it, as its
+    # literal pathspec reaches: git refuses the whole restore for a test both lack, as one removed
+    # on a base the branch did not start from. Listed by no pathspec an inherited setting reads.
     tests = prompts.changed_test_paths(lp, head)
     if tests != prompts.changed_paths(lp, head):
-        differ = set(gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", base,
-                                       head).split("\0"))
-        tests = [path for path in tests if path in differ]
+        differ = gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", base,
+                                   head).split("\0")
+        tests = [path for path in tests
+                 if any(name == path or name.startswith(path + "/") for name in differ)]
     else:
         tests = []
     for side, commit, expected in (("head", head, 0), ("base", base, 1)):
