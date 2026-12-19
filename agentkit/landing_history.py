@@ -8,6 +8,7 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 
 from collections.abc import Mapping, Set
 from contextlib import closing, contextmanager, suppress
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -16,7 +17,8 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import batch_replay, history, record, suite_maintenance, suite_times
+from . import (batch_replay, gitcall, history, record, suite_maintenance, suite_times,
+               verification_delta, verification_patterns)
 
 REPLAY = "decision IN ('hold','check')"
 _REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
@@ -113,6 +115,7 @@ def _checks_mark():
 
 _CHECK = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND members IS ? "
           "AND batch_size IS ? AND head_sha IS ? AND decision='check' AND started_at=? ")
+_OPEN = _CHECK + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
 _BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
 
@@ -347,14 +350,9 @@ def shadow_digest(raw, line, tree, head):
         return data["commands"]
 
 
-def _record_verification_shadow(db, row, stack, head, started, shadow):
+def _record_verification_shadow(db, row, stack, head, started, payload):
     """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
-    line, _, tree, *_ = stack
-    payload = _shadow_payload(line, tree, head, shadow)
-    if payload is None:
-        return
-    where = (_CHECK + "AND finished_at IS NULL AND outcome IS NULL "
-             "AND after_check IS NOT NULL AND through_check IS NULL")
+    where = _OPEN + "AND after_check IS NOT NULL"
     return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
 
 
@@ -394,6 +392,7 @@ def _attach(db, column, payload, where, args):
 
 _ALERT_ITEMS = 1024
 _TEST_BYTES = 4096
+_PAYLOAD_BYTES = 64 * 1024
 
 
 def _digests(names):
@@ -404,6 +403,50 @@ def _digests(names):
             raise ValueError("invalid test name")
         found.add(hashlib.sha256(raw).hexdigest())
     return sorted(found)
+
+
+def _related(ranked, prices, budget):
+    remaining = Decimal(budget)
+    chosen = []
+    for name in ranked:
+        cost = Decimal(str(prices[name]))
+        if cost <= remaining:
+            chosen.append(name)
+            remaining -= cost
+            if len(chosen) == verification_patterns.MAX_OUTPUT:
+                break
+    return chosen
+
+
+def _forecast(scratch, base, tree):
+    """Price independent comparisons before any command can change the timing record."""
+    started = time.monotonic()
+    raw = suite_times.handed(scratch)
+    if not raw or len(raw) > verification_delta.LIMIT or len(raw.encode()) > verification_delta.LIMIT:
+        return
+    prices = suite_times.read(raw)
+    # read discards invalid entries. A partial record could turn a priced addition into an unpriced one.
+    if (not prices or len(prices) > verification_patterns.MAX_TESTS
+            or len(prices) != len(json.loads(raw, object_pairs_hook=_unique))
+            or any(not suite_maintenance._file(name) or len(name.encode()) > _TEST_BYTES
+                   or not record.finite_number(cost) for name, cost in prices.items())):
+        return
+    delta = verification_delta.direct(scratch, base, tree, prices)
+    if not delta or delta["removed"] or not all(map(suite_maintenance._file, delta["unpriced"])):
+        return
+    impact = verification_patterns.impact(scratch, base, tree, prices, delta["paths"])
+    if not impact:
+        return
+    groups = {"direct": delta["names"], "patterns": impact["patterns"]}
+    for budget in (10, 30, 60):
+        groups[f"related{budget}"] = _related(impact["related"], prices, budget)
+    data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
+    data.update((key, _digests(names)) for key, names in groups.items())
+    data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
+    data["elapsed"] = time.monotonic() - started
+    payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
+    if len(payload) <= _PAYLOAD_BYTES:
+        return payload
 
 
 def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through):
@@ -434,7 +477,7 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
     payload = json.dumps({"v": 1, "labels": confirmed if outcome == "fail" else [],
                           "flaky": _digests(flaky), "attempts": list(map(len, exits))},
                          separators=(",", ":"))
-    if len(payload) <= 65536:
+    if len(payload) <= _PAYLOAD_BYTES:
         where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
         _attach(db, "verification_alert", payload, where,
                 (row, *stack, head, started, finished, outcome, seal, after, through))
@@ -445,13 +488,13 @@ def _optional(db, writer, *args):
     db.commit()
     try:
         return writer(db, *args)
-    except record.StopRequested:
+    except (gitcall.Stopped, record.StopRequested):
         raise
     except Exception:
         return None
 
 
-def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
+def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forecast=None):
     now = time.time()
 
     def write(db):
@@ -475,8 +518,12 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None):
             "FROM runs WHERE run_id=?2", (*stack, decision, head, now, after))
         if row.rowcount:
             seal = None
-            if type(decision) is str and decision == "check" and shadow is not None:
+            if shadow is not None:
                 seal = _optional(db, _record_verification_shadow, row.lastrowid, stack, head, now, shadow)
+                if seal and forecast:
+                    _optional(db, _attach, "verification_forecast", forecast,
+                              _OPEN + "AND verification_shadow=? AND after_check=?",
+                              (row.lastrowid, *stack, head, now, seal, after))
             return row.lastrowid, stack, now, seal, after
 
     if inserted := history._write(write):
@@ -493,12 +540,21 @@ def hold(line, run_id, tree, batch):
 
 
 @contextmanager
-def check(directory, state, identity, decision, batch, *, collect=False, shadow=None):
+def check(directory, state, identity, decision, batch, *, collect=False, shadow=None, scratch=None):
     """Keep the start even if killed. An interrupted check has no returned outcome."""
     from . import gate
-    head = identity["head_sha"]
-    started = _start(state["waiting_on"]["line"], directory.name, identity["tree_sha"], batch,
-                     decision, head, shadow=shadow)
+    line, tree, head = state["waiting_on"]["line"], identity["tree_sha"], identity["head_sha"]
+    payload = forecast = None
+    if type(decision) is str and decision == "check" and shadow is not None:
+        try:
+            payload = _shadow_payload(line, tree, head, shadow)
+            if payload and scratch is not None:
+                forecast = _forecast(scratch, shadow[0], tree)
+        except (gitcall.Stopped, record.StopRequested):
+            raise
+        except Exception:
+            pass
+    started = _start(line, directory.name, tree, batch, decision, head, shadow=payload, forecast=forecast)
     row, stack, started_at, seal, lower = started or (None,) * 5
     after = _checks_mark() if collect and decision == "check" and started else None
     result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None)
