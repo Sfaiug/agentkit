@@ -99,7 +99,8 @@ def _prepare(stack, repo, commit, target):
         # C-quote every byte so any path (even one with newlines or quotes) is one unambiguous entry.
         alt.write_bytes(b'"' + b"".join(b"\\%03o" % b for b in os.fsencode(objects)) + b'"\n')
         wd_env = {**env, "GIT_DIR": str(wd / ".git"), "GIT_WORK_TREE": str(wd)}
-        if not (ids := _repository_ids(checkout, common, algorithm, env, wd, wd_env)):
+        # Check HEAD at source object depth (no extra alternate hop) inside remote-free wd.
+        if not (ids := _repository_ids(checkout, common, algorithm, env, wd, {**wd_env, "GIT_OBJECT_DIRECTORY": str(objects)})):
             return None
         key, suite, ref = *ids, f"refs/remotes/origin/{branch}"
         steps = ((["cat-file", "-t", commit], b"commit\n"), (["checkout", "--quiet", "--detach", commit], None),

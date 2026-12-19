@@ -167,31 +167,31 @@ class LocalObjects(Sandbox):
             git(repo, "tag", "-am", "t", "ann", oid, env=gitcall.STAMP)
             before_cfg = git(repo, "config", "--local", "--list")
             with vc.opened(repo, oid, "origin/release/v1") as wd:
-                self.assertTrue(wd and wd.resolve().is_relative_to(config.TMP.resolve())
-                                and (wd / ".git").is_dir() and not (wd / ".git/hooks").exists())
+                self.assertTrue(wd and wd.resolve().is_relative_to(config.TMP.resolve()) and (wd / ".git").is_dir() and not (wd / ".git/hooks").exists())
                 self.assertEqual(((wd / "[case]").read_bytes(), git(wd, "rev-parse", "--show-object-format"),
-                                  git(wd, "symbolic-ref", "refs/remotes/origin/HEAD"),
-                                  git(wd, "rev-parse", "HEAD", "origin/HEAD", "refs/remotes/origin/release/v1").splitlines(),
-                                  git(wd, "remote"), git(wd, "for-each-ref", "refs/heads"),
-                                  git(wd, "status", "--porcelain"), gitcall.repository_ids(wd, strict=True)),
-                                 (b"case", alg, "refs/remotes/origin/release/v1", [oid] * 3,
-                                  "", "", "", gitcall.repository_ids(repo, strict=True)))
-            self.assertEqual((wd.exists(), git(repo, "config", "--local", "--list"),
-                              (repo / "[case]").read_bytes()), (False, before_cfg, b"later"))
+                                  git(wd, "symbolic-ref", "refs/remotes/origin/HEAD"), git(wd, "rev-parse", "HEAD", "origin/HEAD", "refs/remotes/origin/release/v1").splitlines(),
+                                  git(wd, "remote"), git(wd, "for-each-ref", "refs/heads"), git(wd, "status", "--porcelain"), gitcall.repository_ids(wd, strict=True)),
+                                 (b"case", alg, "refs/remotes/origin/release/v1", [oid] * 3, "", "", "", gitcall.repository_ids(repo, strict=True)))
+            self.assertEqual((wd.exists(), git(repo, "config", "--local", "--list"), (repo / "[case]").read_bytes()), (False, before_cfg, b"later"))
             for bad in (git(repo, "rev-parse", "ann"), git(repo, "rev-parse", f"{oid}^{{tree}}"),
-                        git(repo, "rev-parse", f"{oid}:[case]"), oid.upper(), oid[:-1],
-                        "0" * len(oid), "a" * (64 if alg == "sha1" else 40)):
+                        git(repo, "rev-parse", f"{oid}:[case]"), oid.upper(), oid[:-1], "0" * len(oid), "a" * (64 if alg == "sha1" else 40)):
                 with vc.opened(repo, bad, "origin/release") as wd:
                     self.assertIsNone(wd)
         (self.root / "sha256.git/objects/info/alternates").write_text(f"{(self.source / '.git/objects').resolve()}\n")
         head1 = git(self.source, "rev-parse", "HEAD")
         for args in ((sha256, head1, "origin/release"),
-                     *((self.source, head1, t) for t in (None, "", "main", "upstream/main", "refs/remotes/origin/main",
-                       "origin/", "origin/HEAD", "origin/HEAD/sub", "origin/-bad", "origin/a..b", "origin/a.lock")),
+                     *((self.source, head1, t) for t in (None, "", "main", "upstream/main", "refs/remotes/origin/main", "origin/",
+                       "origin/HEAD", "origin/HEAD/sub", "origin/-bad", "origin/a..b", "origin/a.lock")),
                      *((r, head1, "origin/release") for r in (None, "", self.source / "dir", self.source / "missing"))):
             with vc.opened(*args) as wd:
                 self.assertIsNone(wd)
-        linked, alias = self.root / "linked", self.root / "alias"
+        linked, alias, chain = self.root / "linked", self.root / "alias", self.source
+        for i in range(6):
+            git(self.root, "clone", "-q", "--shared", str(chain), str(nxt := self.root / f"sh-{i}")); chain = nxt
+        (chain / "[case]").write_bytes(b"rel"); git(chain, "rm", "-q", "dir/test"); git(chain, "commit", "-qam", "rel", env=gitcall.STAMP); rel = git(chain, "rev-parse", "HEAD")
+        git(chain, "checkout", "-q", "--detach", head1)
+        with vc.opened(chain, rel, "origin/release") as wd:
+            self.assertTrue(wd and (wd / "[case]").read_bytes() == b"rel" and gitcall.repository_ids(wd, strict=True) == gitcall.repository_ids(chain, strict=True))
         git(self.source, "worktree", "add", "-q", "--detach", str(linked)); alias.symlink_to(linked)
         git(self.source, "config", "ak.repository", "a" * 12); git(self.source, "config", "ak.suiteRepository", "b" * 12)
         with vc.opened(alias, head1, "origin/main") as wd:
@@ -211,10 +211,9 @@ class LocalObjects(Sandbox):
         for d in (hooks, tpl / "hooks", self.source / ".git/hooks"):
             d.mkdir(parents=True, exist_ok=True)
             (h := d / "post-checkout").write_text(f"#!/bin/sh\necho ran > {shlex.quote(str(hook_hit))}\n"); h.chmod(0o755)
-        seen_log, shim = self.root / "seen", self.root / "git"
+        seen_log, shim, other, bad, xdg = self.root / "seen", self.root / "git", self.root / "other", self.root / ".gitconfig", self.root / "xdg"
         shim.write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$TMPDIR" "$GIT_ATTR_NOSYSTEM" >> {shlex.quote(str(seen_log))}\n'
                         f'exec {shlex.quote(shutil.which("git"))} "$@"\n'); shim.chmod(0o755)
-        other, bad, xdg = self.root / "other", self.root / ".gitconfig", self.root / "xdg"
         git(self.root, "init", "-q", str(other)); (xdg / "git").mkdir(parents=True)
         for text in (f"[core]\n\thooksPath = {hooks}\n", "[invalid\n"):
             bad.write_text(text); (xdg / "git/config").write_text(text); seen_log.write_text("")
