@@ -867,8 +867,8 @@ def depth_refused():
 
 
 @contextmanager
-def run_slot(run_dir, prior=None):
-    state = gate.wait_for_slot(run_dir, between=functools.partial(pickup_while_queued, run_dir))
+def run_slot(run_dir, prior=None, validate=None):
+    state = gate.wait_for_slot(run_dir, between=functools.partial(pickup_while_queued, run_dir), validate=validate)
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
         with run_record.record(run_dir) as current, versions.checkout(versions.pinned(state)) as path:
             current["ak_checkout"] = state["ak_checkout"] = str(path)
@@ -2540,13 +2540,20 @@ def resume_run(argv, seen=None):
         log("old launch receipt has no saved options; recovery keeps work local (--no-merge)")
     if unstarted and judge_queued(run_dir, opts, log, cfg):
         return 2
+
+    # A returning waiter must never take up a successor as a direct launch.
+    def validate(current):
+        if not owns(current):
+            raise run_record.StopRequested
+
+    launch = functools.partial(drive, validate=validate) if returning else drive
     if state.get("review_pr"):
-        return drive(cfg, run_dir, opts, log,
-                     job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
-    return drive(cfg, run_dir, opts, log, prior=None if unstarted else state)
+        return launch(cfg, run_dir, opts, log,
+                      job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
+    return launch(cfg, run_dir, opts, log, prior=None if unstarted else state)
 
 
-def drive(cfg, run_dir, opts, log, prior=None, job=None):
+def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     """The loop plus every way it can end: one place decides the exit code and who is told."""
     try:
         started_on()
@@ -2574,7 +2581,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         if prior and not job and not already_checked:
             require_checkout(prior, blocking=False)
             os.environ[_CHECKOUT_CHECKED_ENV] = str(run_dir)
-        with run_slot(run_dir, prior):
+        with run_slot(run_dir, prior, validate):
             os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
             state = job() if job else loop(cfg, run_dir, run_dir / "task.md", opts, log, prior)
     except run_record.StopRequested:
