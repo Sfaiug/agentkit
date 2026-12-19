@@ -260,10 +260,20 @@ class Home:
         return self.root / "logs" / f"{name}.log"
 
     def fake(self, name, script):
-        """Put an executable `name` first on the program's PATH."""
+        """Put an executable `name` first on the program's PATH.
+
+        Replaced by rename so a child already execing the old script never meets a half-written
+        file or holds it open with ETXTBSY."""
         path = self.bin / name
-        path.write_text(script)
-        path.chmod(0o755)
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as out:
+                out.write(script)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return path
 
     def refuse(self, name, script=REFUSE, **values):

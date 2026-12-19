@@ -41,9 +41,9 @@ class OlderTmux:
         # answer `tmux 3.2a` to `-V`, as tests/test_popup_floats.py does; every other call runs
         # the real tmux through Home's socket guard
         tmux = cls.home.bin / "tmux"
-        tmux.write_text("#!/bin/sh\n"
-                        'if [ "$#" = 1 ] && [ "$1" = "-V" ]; then echo "tmux 3.2a"; exit 0; fi\n'
-                        + tmux.read_text().removeprefix("#!/bin/sh\n"))
+        cls.home.fake("tmux", "#!/bin/sh\n"
+                      'if [ "$#" = 1 ] && [ "$1" = "-V" ]; then echo "tmux 3.2a"; exit 0; fi\n'
+                      + tmux.read_text().removeprefix("#!/bin/sh\n"))
         cls.home.fake("claude", "#!/bin/sh\nexec sleep 600\n")
         # its tmux starts here, and what that starts with is its popup's: no NO_COLOR, which is
         # the Home's for a piped run

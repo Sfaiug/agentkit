@@ -5,6 +5,8 @@ units on its own; tests/fixtures/akbin.py is all that stands between it and the 
 """
 
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -139,6 +141,16 @@ class Runner(unittest.TestCase):
         self.home.close()
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+    def test_replacing_a_running_fake_never_hits_text_file_busy(self):
+        tool = self.home.bin / "tool"
+        shutil.copy2(shutil.which("sleep"), tool)
+        proc = subprocess.Popen([str(tool), "60"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.home.fake("tool", "#!/bin/sh\necho replaced\n")
+        done = self.home.run("tool")
+        self.assertEqual((done.code, done.out), (0, "replaced\n"))
 
 
 if __name__ == "__main__":
