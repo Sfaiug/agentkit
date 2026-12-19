@@ -399,9 +399,9 @@ class Offer(unittest.TestCase):
         acme = ["/acme", "origin/main", a, 5]
         self.assertEqual(self.offer(good, valid), (valid, acme))
         for row in (None, [], {"tip": a, "noticed": 5}, _row(a, 5, ""), _row(a, 5, 3),
-                    _row(None, 5), _row("A" * 40, 5), _row("0" * 64, 5), _row("a" * 41, 5), _row(a + "\n", 5),
-                    _row(a, 0), _row(a, -1), _row(a, True), _row(a, "5"), _row(a, float("inf")),
-                    _row(a, float("nan"))):
+                    _row(None, 5), _row("A" * 40, 5), _row("0" * 64, 5), _row("a" * 41, 5),
+                    _row(a + "\n", 5), _row(a, 0), _row(a, -1), _row(a, True), _row(a, "5"),
+                    _row(a, float("inf")), _row(a, float("nan"))):
             with self.subTest(row=row):
                 self.assertEqual(self.offer(dict(good, **{"/acme": row}), valid),
                                  ({"/beta": valid["/beta"]}, ["/beta", "origin/main", b, 3]))
