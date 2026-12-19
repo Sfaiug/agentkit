@@ -159,6 +159,85 @@ class CodexQueueNavigation(CodexLiveQuestions):
             first.retire(ids)
             self.assertEqual(ask(tool_use_id="raced"), ids)
 
+    def test_origin_release(self):
+        seat = {"name": SEAT, "pane": "%3", "legacy": True}
+        ids = [codex.question_id("call_1", n) for n in range(3)]
+        other, queued = WORKING, "\n".join(PANES["recounting"])
+        short, whole = (8, queued), (9, WORKING)
+
+        def ask(turn, questions):
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            watch.keep_questions(SEAT, [(f"Which item {n}?", qid) for n, qid in enumerate(questions)], (native, True))
+
+        def look(pane=other):
+            watch.live_state(seat, "codex", pane, now=self.now)
+            return watch.AskOrigins(SEAT).active()
+
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(orch, "launch_pane", return_value="%7") as launch, \
+                patch.object(watch, "_pane_frame", return_value=short) as frame:
+            ask("first", ids[:2])
+            self.assertEqual(look(), ids[:2])
+            launch.assert_called_once_with(SEAT, "")
+            frame.assert_called_once_with("%7", "")
+            partial = "\n".join(PANES["counting"])
+            with patch.object(watch, "pane_text", return_value=partial):
+                self.assertEqual(look(partial), ids[:2])
+            watch.seat_write(SEAT, clipped_questions=ids[:2])
+            frame.reset_mock()
+            frame.return_value = whole
+            watch.unseen(SEAT, "codex", other)
+            frame.assert_called_once()
+            self.assertEqual(watch.AskOrigins(SEAT).active(), ids[:2])
+            frame.reset_mock()
+            frame.side_effect = lambda *_: ask("first", ids[2:]) or whole
+            self.assertEqual(look(), ids[2:])
+            frame.assert_called_once_with("%7", "")
+            frame.side_effect = None
+            frame.return_value = short
+            self.assertEqual(look(), ids[2:])
+
+            def replace_turn(turn, result):
+                watch.seat_write(SEAT, unasked=None)
+                ask(turn, ids[1:])
+                return result
+
+            # Only the old turn's first id was a candidate when the capture started.
+            watch.seat_write(SEAT, unasked=None, queued_questions=ids[:2])
+            ask("first", ids[:1])
+            frame.side_effect = lambda *_: replace_turn("next", (9, partial))
+            self.assertEqual(look(), ids[1:])
+            self.assertEqual(watch.seat_read(SEAT)["clipped_questions"], ids[:1])
+            frame.side_effect = None
+            with patch.object(watch, "pane_text", side_effect=lambda _: replace_turn("last", queued)):
+                self.assertEqual(look(queued), ids[1:])
+
+            pending = notify._pending_question_ids
+
+            def reuse(name):
+                before = pending(name)
+                return replace_turn("reused", before) if watch._prompt_turn(name)[1] == ["acme", "last"] else before
+
+            with patch.object(watch, "pane_text", return_value=queued), \
+                    patch.object(notify, "_pending_question_ids", side_effect=reuse):
+                self.assertEqual(look(queued), ids[1:])
+                self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids[1:])
+
+            def read(name):
+                if len(pending(name)) == 1:
+                    ask("final", ids[2:])
+                return pending(name)
+
+            watch.seat_write(SEAT, unasked=None)
+            ask("final", ids[1:2])
+            frame.reset_mock()
+            with patch.object(watch, "pane_text", return_value=queued), \
+                    patch.object(notify, "_pending_question_ids", side_effect=read):
+                self.assertEqual(look(queued), [])
+            frame.assert_not_called()
+            self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids[1:])
+
     def test_answerable_when_clipped(self):
         clipped, ids, frame = COMPOSER[:4], [codex.question_id("call_1", n) for n in range(5)], [None]
         self.status, seat = "delivered", {"name": SEAT, "attached": False}

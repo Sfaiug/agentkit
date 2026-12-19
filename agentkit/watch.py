@@ -2693,6 +2693,10 @@ def _pane_frame(pane, server):
     return (height, captured) if height > 0 and strip_sgr(captured).strip() else None
 
 
+def _launch_frame(name, server):
+    return _pane_frame(pane, server) if (pane := orch.launch_pane(name, server)) else None
+
+
 def _prompt_turn(name):
     """(prompted_at, native_turn) of the current prompt latch for `name`."""
     from . import plan as plan_mod
@@ -2724,21 +2728,27 @@ def _turn_questions(name, data=None):
     return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
 
 
-def _clipped_queue(name, harness, session, pane, found, previous):
+def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False):
     """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped."""
     limit = screen(harness)["queue_rows"]
+    if limit is None:
+        return []
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
     group = _question_ids(previous.get("queued_group"))
-    if (limit is None or not (prev or group) or found.get("state") == "asking"
-            or found.get("hooked") != "working" or found.get("interrupted")):
-        return []
-    live = {q["id"] for q in _turn_questions(name)}
-    candidates = [qid for qid in prev or group if qid in live]
-    if not candidates or not pane.strip():
+    candidates = []
+    if ((prev or group) and found.get("state") != "asking"
+            and found.get("hooked") == "working" and not found.get("interrupted")):
+        live = {q["id"] for q in _turn_questions(name)}
+        candidates = [qid for qid in prev or group if qid in live]
+    check = candidates and pane.strip()
+    origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
+    if check or active:
+        frame = _launch_frame(name, orch.seat_socket(session))
+        if active and frame and frame[0] >= limit:
+            origins.retire(active)
+    if not check:
         return candidates if held else []
-    server = orch.seat_socket(session)
-    frame = _pane_frame(launch, server) if (launch := orch.launch_pane(name, server)) else None
     if not prev:
         # Only while clipped with no visible queue controls, once replies or explicit skips
         # leave as many of the confirmed ids as were drawn. A count alone never says which went.
@@ -2988,10 +2998,19 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
                 "rule_key": None, "evidence": str(exc)[:160], "answerable": False}
+
+    origins, active = None, ()
+
+    def snapshot(record):
+        nonlocal origins, active
+        origins, active = AskOrigins.reading(name, record)
+
     # The group its launch pane confirms now, kept beside the evidence as what this look saw:
     # replies and turns since are for whoever reads it to check against what is pending.
     question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
-    found["queued_questions"], pending, drawn = notify._launch_queue(name, question)
+    found["queued_questions"], pending, drawn = notify._launch_queue(name, question, before_capture=snapshot)
+    if active and (retired := set(active).intersection(found["queued_questions"])):
+        origins.retire(retired)
     # Fewer drawn than pending: keep that count for `_clipped_queue` to restore once replies
     # or explicit skips leave that many, only while the very ids the last look confirmed or
     # kept stand, drawn no more.  An id more or less, or one more drawn, leaves which were drawn
@@ -3000,7 +3019,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
-    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous)
+    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, retire=True)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -3175,8 +3194,7 @@ def ask_origin(harness, native):
         limit = screen(harness)["queue_rows"]
         # seat_env explicitly names the default server with an empty string.
         server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())
-        pane = orch.launch_pane(name, server)
-        frame = _pane_frame(pane, server) if pane else None
+        frame = _launch_frame(name, server)
         return native, limit is not None and frame is not None and frame[0] < limit
     except (OSError, ValueError, config.Error):
         return native, False
@@ -3211,14 +3229,25 @@ class AskOrigins:
             ids.setdefault(question_id, clipped)
         return self._field(ids)
 
-    def active(self):
+    @classmethod
+    def reading(cls, name, data):
+        """Only ids already active before this tmux request can retire on its result."""
+        origin = data.get("ask_origin")
+        if isinstance(origin, dict) and (native := config.native_turn(origin.get("native_turn"))):
+            origins = cls(name, native)
+            active = origins.active(data)
+            if active and _prompt_turn(name)[1] == native:
+                return origins, active
+        return None, []
+
+    def active(self, data=None):
         """Ids first kept while the launch was too short to draw the queue."""
-        ids = self._ids(seat_read(self.name))
+        ids = self._ids(seat_read(self.name) if data is None else data)
         return [qid for qid, active in ids.items() if active is True]
 
     def retire(self, question_ids):
         """Retired ids stay known even after their answers remove them from unasked."""
-        with seat_lock(self.name):
+        with suppress(OSError, config.Error), seat_lock(self.name):
             data = seat_read(self.name)
             ids = self._ids(data)
             retired = {qid: None for qid in question_ids if ids.get(qid) is True}
