@@ -2244,11 +2244,10 @@ def resume_run(argv, seen=None):
         raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
     if active:
         with run_record.recovery_lock(run_dir):
-            # one judged dead by this birth is reaped only as judged; any other may have died since, not gone or moved
-            if (current := run_record.read_state(run_dir)) is None or (current != state if dead else any(
-                    current.get(key) != state.get(key) for key in ("pid", "process_identity"))):
+            # neither gone nor moved since it was judged, and a dead one only as judged: `mark_delivery` skips this lock
+            if (current := run_record.read_state(run_dir)) is None or any(current.get(key) != state.get(key) for key in (
+                    "pid", "process_identity")) or (state := reap(run_dir, state, dead=state if dead else None)) is None:
                 raise config.Error("the run changed while choosing recovery; select it again")
-            state = reap(run_dir, state, dead=state if dead else None)
     # what a loop that ended since the first look left, read again by `reap` once it is gone
     if why := rescoped(state):
         raise config.Error(why)

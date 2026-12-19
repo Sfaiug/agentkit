@@ -97,7 +97,7 @@ class DetachedHandoff(ResumeSandbox):
         s = record.read_state(d := self.receipt("acme-stale", state="running", scope="none", process_identity={**self.own_id, "boot": "earlier-boot"}))
         for locked in (None, {**s, "pid": self.other_pid + 1}):     # gone, or another dead one: left, though /proc proves it dead
             with patch.object(record, "read_state", side_effect=[s, locked]), self.reads(then=dict(self.own_id)):
-                self.assertEqual(handback.reap(d, s, dead=s), locked or s)
+                self.assertIsNone(handback.reap(d, s, dead=s))
             self.assertEqual((record.read_state(d), stop.call_count), (s, 0))
         with self.reads(then=None):     # exactly it: dead, though /proc now answers nothing
             self.assertEqual((handback.reap(d, s, dead=s)["state"], stop.call_count), ("interrupted", 1))
@@ -125,16 +125,17 @@ class DetachedHandoff(ResumeSandbox):
         taken, judged, born = [], (record, "process_active"), (host, "process_identity")
         def race(d, write, at):     # another process writes the receipt as this resume judges its owner
             real = getattr(*at)
-            def judge(*a):
+            def judge(*a, **kw):
                 if not taken:
                     taken.append(None), write(d), taken.__setitem__(0, (d / "run.json").exists() and (d / "run.json").read_bytes())
-                return real(*a)
+                return real(*a, **kw)
             return patch.object(*at, side_effect=judge)
-        # a live launch taking it, its removal, and any change at all once this pid's birth proved it dead
+        # a live launch taking it, its removal, and any change at all once this pid's birth proved it dead, a delivery mark too
         for name, extra, env, write, at in (
             ("taken", dict(launch_pending=True, pid=self.other_pid + 1, process_identity=None), True, lambda d: record.save_state(d, {**record.read_state(d), **self.other_owner, "launch_pending": False}), judged),
             ("gone", dict(state="running", pid=self.other_pid + 1, process_identity=None), False, lambda d: (d / "run.json").unlink(), judged),
             ("ordered", dict(state="running", process_identity={**self.own_id, "boot": "earlier-boot"}), False, lambda d: record.save_state(d, {**record.read_state(d), "stall_resume_at": BASE}), born),
+            ("marked", dict(process_identity={**self.own_id, "boot": "earlier-boot"}, decision_typed={"sent": False}), False, lambda d: handback.mark_delivery(d, record.read_state(d), decision_typed=None), (run, "reap")),
         ):
             with self.subTest(race=name):
                 taken.clear()

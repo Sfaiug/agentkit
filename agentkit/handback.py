@@ -2197,19 +2197,18 @@ def reap(run_dir, state, memory_probe=None, dead=None):
     with the cap in the reason, not an interruption to resume.  `memory_probe`
     stands in for the manager so a test can say what the scope reported without
     asking a real one.  `dead` is a receipt its caller proved names a reused pid: dead whatever
-    /proc says while the record read under the lock is exactly it, and left as it is otherwise.
+    /proc says while the record read under the lock is exactly it, else left as it is for None.
     """
     state = run_record.read_state(run_dir) or state
-    if state.get("state") not in run_record.ACTIVE and not transitions.needs_recovery(state):
+    if dead is None and state.get("state") not in run_record.ACTIVE and not transitions.needs_recovery(state):
         if state.get("state") not in run_record.ENDED:
             return state
         # else: an ended run whose loop may have died before its final cleanup --
         # fall through and sweep what it left behind, once per loop
     with run_record.recovery_lock(run_dir):
-        locked = run_record.read_state(run_dir)
+        state = (locked := run_record.read_state(run_dir)) or state  # a menu snapshot may predate a resume
         if dead is not None and locked != dead:
-            return locked or state
-        state = locked or state  # a menu snapshot may predate a resume
+            return None
         status = state.get("state")
         if status == "queued" and state.get("slot_waiting"):
             return state  # the tick adopts dead waiters without losing their place
