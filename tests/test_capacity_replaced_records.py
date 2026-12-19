@@ -96,7 +96,7 @@ class ReplacedRecords(OverlappingReads):
     def test_stat_a_open_b_then_import_before_or_during_recheck(self):
         self.targets()
         cases = (("a", None, "a", "a"), ("a", None, EIO, None), ("c", None, EIO, "c"), ("c", "a", EIO, None),
-                 ("a", "a", EIO, None), ("a", "a", "b", None), ("c", "a", "a", "a"), ("a", "c", EIO, "c"), ("a", "c", "b", None))
+                 ("a", "a", EIO, None), ("a", "a", "b", None), ("c", "a", "a", "a"), ("a", "c", EIO, "c"), ("a", "c", "b", "c"))
         for name, again, final, kept in cases:
             self.point("a", forget=True)
             with self.on_stat(self.path, lambda n: self.point("b")):

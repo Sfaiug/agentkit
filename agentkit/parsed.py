@@ -166,8 +166,7 @@ class _Refresh(tuple):
 
     def recheck(self, path, now):
         latest = _restat(path, missing=_ABSENT)
-        # A failed stat proves no change since the snapshot, nor an import the lookup never saw.
-        self.checked, self.last = (now if latest else self.before, latest), latest or self.last
+        self.checked, self.last = now if latest else self.before, latest or self.last
         return latest
 
     def retire(self, path):
@@ -180,12 +179,13 @@ class _Refresh(tuple):
                 confirmed = hits or not entry.hint
                 if confirmed and self.answered:
                     return  # A snapshot answer cannot displace another reader's confirmed whole.
-                if self.checked:
-                    look, latest = self.checked
-                    if confirmed and now != look or latest is None and entry.stamp not in self.known:
-                        return
-                if self.checked or now == self.before:
+                # Obsolete if untouched since the last good look, or unconfirmed with a stamp seen
+                # replaced: an import may postdate any stat, so an unseen stamp may be current.
+                if now == (self.checked or self.before) or (
+                        self.checked and not confirmed and entry.stamp in self.known):
                     return _retire(self)
+                if self.checked:
+                    return
             self.recheck(path, now)
 
 
