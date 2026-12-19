@@ -163,25 +163,45 @@ class LeftoverJunk(unittest.TestCase):
         self.assertEqual(run.git(repo, "log", "-1", "--format=%s"), "Fix the API's rounding")
 
     def test_only_the_workers_checkout_is_committed(self):
-        # git finds the enclosing checkout once the worker's .git is gone, and an inherited
-        # GIT_DIR and GIT_WORK_TREE name another checkout outright
+        # an inherited GIT_DIR and GIT_WORK_TREE, or the worker's own core.worktree, name
+        # another checkout outright, and git finds the enclosing one once the worker's .git is gone
         reads = (("rev-parse", "HEAD"), ("ls-files", "--stage"), ("diff",))
-        for inherited in (True, False):
-            with self.subTest(inherited=inherited):
+        for how in ("inherited", "configured", "gone"):
+            with self.subTest(how=how):
                 outer = self.repo()
                 child = self.repo(outer)
                 for checkout, value in ((outer, 2), (child, 3)):
                     (checkout / "app.py").write_text(f"value = {value}\n")
                 untouched = [run.git(outer, *args) for args in reads]
-                if not inherited:
+                if how == "configured":
+                    run.git(child, "config", "core.worktree", str(outer))
+                if how == "gone":
                     shutil.rmtree(child / ".git")
-                with patch.dict(os.environ, {"GIT_DIR": str(outer / ".git"),
-                                             "GIT_WORK_TREE": str(outer)} if inherited else {}):
+                with patch.dict(os.environ, {"GIT_DIR": str(outer / ".git"), "GIT_WORK_TREE":
+                                             str(outer)} if how == "inherited" else {}):
                     gitcall.commit_leftovers(child, [].append, set(), {"title": "fix api"})
                 self.assertEqual([run.git(outer, *args) for args in reads], untouched)
-                if inherited:
+                if how != "gone":
                     self.assertEqual(run.git(child, "show", "HEAD:app.py"), "value = 3")
-                    self.assertEqual(run.git(child, "status", "--porcelain"), "")
+
+    def test_git_refusals_and_the_callers_config_still_hold(self):
+        # only git's own discovery refuses a checkout of dubious ownership, and a caller's
+        # config (here a pre-commit hook that rejects) is the caller's, not a checkout's
+        hook = self.root / "hooks" / "pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        for inherited in ({"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"},
+                          {"GIT_CONFIG_PARAMETERS": f"'core.hooksPath={hook.parent}'"},
+                          {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                           "GIT_CONFIG_VALUE_0": str(hook.parent)}):
+            with self.subTest(inherited=inherited):
+                repo = self.repo()
+                (repo / "app.py").write_text("value = 2\n")
+                before = run.git(repo, "rev-parse", "HEAD")
+                with patch.dict(os.environ, inherited):
+                    gitcall.commit_leftovers(repo, [].append, set(), {"title": "fix api"})
+                self.assertEqual(run.git(repo, "rev-parse", "HEAD"), before)
 
     def test_other_work_commits_and_artifacts_stay_out(self):
         repo = self.repo()

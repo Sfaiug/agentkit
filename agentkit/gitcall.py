@@ -1045,10 +1045,13 @@ def commit_leftovers(wt, log, artifacts, state):
     commit is built in an index of its own: `git commit -- venv` would add the link back
     from the worktree, and the real index keeps whatever else the executor staged.
 
-    Every git here works on `wt`'s own `.git` (`project_env`): never a checkout an inherited
-    GIT_DIR names, nor an enclosing one git would find with `wt`'s `.git` gone.
+    Every git here works on `wt` alone: never a checkout an inherited GIT_DIR or GIT_WORK_TREE
+    names (`_worktree_env`) or `wt`'s core.worktree names, nor an enclosing one git would find
+    with `wt`'s `.git` gone.  Git still finds `wt`'s `.git` itself, as only its discovery
+    refuses a checkout of dubious ownership, and keeps the caller's config.
     """
-    env = project_env(wt)
+    env = {**_worktree_env(wt), "GIT_DIR": None, "GIT_WORK_TREE": str(Path(wt).absolute()),
+           "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(wt))}
     real, sandbox = committable_paths(wt, artifacts, env)
     status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD",
                  check=False, env=env).split("\0")
