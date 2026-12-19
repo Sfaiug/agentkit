@@ -1292,7 +1292,7 @@ def ask(event):
         return None
     if side(event) or os.environ.get("AK_RUN_ROLE") == "worker" or not config.current_session():
         return None
-    from .. import notify, stop
+    from .. import notify, stop, watch
     try:
         refused = stop.question_refused(config.resolve_session(config.current_session()))
     except config.Error:
@@ -1307,9 +1307,13 @@ def ask(event):
     try:
         for _, text in texts or [(None, "")]:
             notify.asks_first(text)
+        # Codex can't draw any of this batch until the hook returns.
+        call = event.get("tool_use_id")
+        origin = (watch.ask_origin("codex", config.native_turn(event))
+                  if isinstance(call, str) and call.strip() else None)
         with contextlib.redirect_stdout(sys.stderr):
-            failed = any(notify.shaped("needs", text.strip(), question_id=question_id(
-                event.get("tool_use_id"), index)) for index, text in texts)
+            failed = any(notify.shaped("needs", text.strip(), question_id=question_id(call, index),
+                                       ask_origin=origin) for index, text in texts)
     except config.Error as exc:
         # Codex adds its own period after the reason
         return {"decision": "block",

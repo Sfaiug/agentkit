@@ -5,10 +5,12 @@ styled and plain, run through `test_codex_live_questions`'s sandbox and card pas
 """
 
 import json
+import os
 import unittest
 from unittest.mock import patch
 
 from test_codex_live_questions import BARE, COMPOSER, CodexLiveQuestions, PANES, SEAT, WORKING
+from test_codex_question_cards import CALL
 from agentkit import config, looker, notify, orch, watch
 from agentkit.harness import codex
 
@@ -109,6 +111,53 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual(saved("queued"), ids)
             self.assertEqual(saved("counting"), [])     # one drawn of two kept
             self.assertEqual(saved("worked-on"), [])
+
+    def test_ask_origin(self):
+        event = dict(CALL, session_id="acme", turn_id="first")
+        ids = [codex.question_id(CALL["tool_use_id"], n) for n in range(2)]
+
+        def prompt(turn):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now,
+                                                        "native_turn": ["acme", turn]})
+
+        def ask(**change):
+            self.assertIsNone(codex.ask(dict(event, **change)))
+            return watch.AskOrigins(SEAT).active()
+
+        prompt("first")
+        first = watch.AskOrigins(SEAT)
+        short = (4, "\n".join(COMPOSER[:4]))
+        with patch.dict(os.environ, {orch.SOCKET_ENV: ""}), \
+                patch.object(orch, "launch_pane", return_value="%7") as launch, \
+                patch.object(watch, "_pane_frame", return_value=short) as frame:
+            self.assertEqual(ask(), ids)
+            launch.assert_called_once_with(SEAT, "")
+            frame.assert_called_once_with("%7", "")
+            first.retire(ids[:1])
+            self.assertEqual(first.active(), ids[1:])
+            notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=ids[:1])
+            self.assertEqual([q["id"] for q in watch.seat_read(SEAT)["unasked"]["questions"]], ids[1:])
+            self.assertEqual(ask(), ids[1:])
+
+            for call, sample in (("tall", (9, WORKING)), ("unknown", None)):
+                frame.return_value = sample
+                self.assertEqual(ask(tool_use_id=call), ids[1:])
+                watch.seat_write(SEAT, unasked=None)
+                frame.return_value = short
+                self.assertEqual(ask(tool_use_id=call), ids[1:])
+
+            frame.reset_mock()
+            self.assertEqual(ask(turn_id="other"), ids[1:])
+            self.assertEqual(ask(tool_use_id=" "), ids[1:])
+            frame.assert_not_called()
+            watch.seat_write(SEAT, unasked=None)
+            frame.side_effect = lambda *_: prompt("next") or short
+            self.assertEqual(ask(tool_use_id="raced"), [])
+            frame.side_effect = None
+            event["turn_id"] = "next"
+            self.assertEqual(ask(), ids)
+            first.retire(ids)
+            self.assertEqual(ask(tool_use_id="raced"), ids)
 
     def test_answerable_when_clipped(self):
         clipped, ids, frame = COMPOSER[:4], [codex.question_id("call_1", n) for n in range(5)], [None]
