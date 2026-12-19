@@ -32,16 +32,15 @@ class HomeRejoins(unittest.TestCase):
             self.stack.enter_context(patch.object(worker, method, lambda *_a, env, place=place, **_kw:
                                                   self.go(place, env)))
         self.room = self.stack.enter_context(patch.object(helper, "room", side_effect=self.fits))
-        self.ran, self.lock, self.piece = [], threading.Lock(), lambda place: 0
+        self.ran, self.lock, self.piece = [], threading.Lock(), lambda place, shard: 0
 
     def fits(self, *_args, **_kw):
-        """The machine takes a turn's suite at its first probe and has no room at a later one."""
         return ((VMS, 2, 2 * MEM, VMS), "") if self.room.call_count == 1 else (None, "has no room")
 
     def go(self, place, env):
         with self.lock:
             self.ran.append((place, env["AK_SHARD"], env.get("AK_HEAVY_TURN")))
-        return self.piece(place), "", False
+        return self.piece(place, env["AK_SHARD"]), "", False
 
     def cost(self, command, cpus, mem=MEM):
         gate.suite_cost(command, self.repo, None)[0].write_text(
@@ -72,9 +71,9 @@ class HomeRejoins(unittest.TestCase):
         code, text, killed = gate.run_suite(command, 30, cwd=self.repo, output=io.BytesIO(),
                                             activity=self.root / "live.log")
         self.assertEqual((code, killed), (0, False), text)
-        count = int(self.ran[0][1].split("/")[1])
-        self.assertEqual({shard for _, shard, _ in self.ran},
-                         {f"{k}/{count}" for k in range(1, count + 1)})
+        shards = {shard for _, shard, _ in self.ran}
+        count = len(shards)
+        self.assertEqual(shards, {f"{k}/{count}" for k in range(1, count + 1)})
         return count
 
     def here(self):
@@ -92,8 +91,9 @@ class HomeRejoins(unittest.TestCase):
             at_once, most, back = 0, 0, [returned] * bool(returned)
             prices = set()
             with self.subTest(command, returned=returned), self.host(room, rival=1) as rival:
-                def piece(place):
+                def piece(place, shard):
                     nonlocal at_once, most
+                    self.assertEqual(int(shard.split("/")[1]), 2 * (places + VMS))
                     if place == "there":
                         with self.lock:
                             rival.release()
@@ -114,7 +114,7 @@ class HomeRejoins(unittest.TestCase):
                 self.assertEqual(len(rival.slots), 7)
                 self.piece = piece
                 with self.turn():
-                    self.assertEqual(self.split(command), 2 * (places + VMS))
+                    self.split(command)
                 self.assertEqual(prices, {3000 if command == NEXT else MEM})
                 self.assertEqual((set(self.here()), most), ({"1"}, places))
                 self.assertEqual(len(self.ran), 2 * (places + VMS) + bool(returned))
