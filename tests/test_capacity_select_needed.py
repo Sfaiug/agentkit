@@ -12,14 +12,13 @@ from test_delivery_parsed_selection import Selection
 from agentkit import parsed, record
 
 
-class SelectNeeded(Selection):
+class OverlappingReads(Selection):
     def setUp(self):
         super().setUp()
-        self.pool = ThreadPoolExecutor(1)
-        self.addCleanup(self.pool.shutdown)    # before the sandbox waits for its threads
+        self.pool = self.enterContext(ThreadPoolExecutor(2))
 
-    def write(self, branch="ak/b", state="running"):
-        self.directory, self.path = self.receipt("fix-api", branch=branch, state=state, notes="payload")
+    def write(self, branch="ak/b", state="running", **fields):
+        self.directory, self.path = self.receipt("fix-api", branch=branch, state=state, notes="payload", **fields)
 
     def branches(self): return record.branches(self.repo)
     def shared(self): return record.read_state(self.directory, shared=True)
@@ -53,6 +52,8 @@ class SelectNeeded(Selection):
             self.assertTrue(paused.wait(10))
         return lambda: (resume.set(), future.result(10))[1]
 
+
+class SelectNeeded(OverlappingReads):
     def assert_warm(self, whole=None, branch="ak/b"):
         """Later lookups answer from what is kept, opening nothing, and a whole is kept only if chosen."""
         with parses() as opened:
