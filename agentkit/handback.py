@@ -2146,12 +2146,15 @@ def clear_launch(state, *, keep_pending=False):
         state.pop(key, None)
 
 
-def adopt_launch(state, *, keep_clock=True):
-    """Drop handoff ownership and pending status under lock; retire the clock once identified."""
-    state.pop("launch_owner", None)
+def adopt_launch(state, *, keep_clock=True, drop_owner=True):
+    """Drop handoff pending status under lock; clear ownership on adoption and retire the clock
+    once identified or no longer queued."""
     if state.get("launch_pending"):
         state["launch_pending"] = False
-    if not keep_clock or state.get("state") != "queued" or _birth(state) is not None:
+    identified = state.get("state") != "queued" or _birth(state) is not None
+    if drop_owner or identified:
+        state.pop("launch_owner", None)
+    if not keep_clock or identified:
         state.pop("launch_started_at", None)
 
 

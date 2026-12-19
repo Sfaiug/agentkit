@@ -873,6 +873,7 @@ def run_slot(run_dir, prior=None):
             "ak_checkout", "state", "run_depth", "parent_run", "queued_at", "slot_waiting", "slot_started_at")
                       if key in state})
         prior.pop("resume_from", None)
+        clear_launch(prior)
     previous = getattr(_RUN_CONTEXT, "state", {})
     _RUN_CONTEXT.state = state
     try:
@@ -1220,7 +1221,7 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
             remember_memory_cap(state, placement, cap)
             state["launch_pending"] = False
             state.pop("reservation_pending", None)
-            adopt_launch(state)
+            adopt_launch(state, drop_owner=False)
             run_record.save_state(run_dir, state)
             update_scope_line(run_dir, state)
         except (OSError, config.Error) as exc:
@@ -2384,10 +2385,13 @@ def resume_run(argv):
     with gate.slot_lock(), run_record.recovery_lock(run_dir):
         if run_record.read_state(run_dir) != expected:
             raise config.Error("the run changed while choosing recovery; select it again")
+        owner = run_record.process_owner()
+        if child and owner["process_identity"] is None and expected.get("process_identity"):
+            owner["process_identity"] = expected["process_identity"]
         state.update(resume_from=state["state"], state="queued", slot_waiting=True,
                      queued_at=(expected.get("queued_at") if expected.get("state") == "queued"
                                 else None) or time.time(),
-                     **run_record.process_owner(), recovery_pending=not legacy_pass,
+                     **owner, recovery_pending=not legacy_pass,
                      recovery_acknowledged_at=None, error=None, finished_at=None)
         adopt_launch(state, keep_clock=expected.get("state") == "queued")
         if not versions.pinned(state):
