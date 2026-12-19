@@ -1373,10 +1373,8 @@ def _memory_ceilings(readings, check, others):
     """Whether a shared slice or unit bounds the host estimate, and each limit as
     (other turns sharing it, free, ceiling). An unnamed holder may share any group."""
     def inside(group):
-        if not group:
-            return others
         return [cost for cost in others if not cost or len(cost) < 3 or not cost[2]
-                or Path(cost[2]).is_relative_to(group)]
+                or (group and Path(cost[2]).is_relative_to(group))]
 
     if named := readings.get("memory_groups"):
         return False, [(inside(group), free, cap) for group, free, cap in named]
@@ -1389,7 +1387,8 @@ def _memory_ceilings(readings, check, others):
         return run_record.finite_number(value) and value >= 0
 
     def limit(group, used, high):
-        return inside(group), high - used if usable(used) else None, high
+        free = high - used if usable(used) else None
+        return inside(group) if group else others, free, high
 
     high = readings.get("slice_memory_high_mb")
     unit = host._unit_memory(readings, usable=usable)
@@ -1408,7 +1407,7 @@ def _memory_ceilings(readings, check, others):
     shared = bool(ceilings)
     free = host._reading(readings, "unit_memory_max_headroom_mb")
     if run_record.finite_number(free):
-        # The aggregate names no ancestor, but every turn below the caller shares its caps.
+        # A measured aggregate charges named holders only in the caller's known subtree.
         ceilings.append((inside(caller), free, cap))
     elif usable(cap):
         ceilings.append((others, None, cap))

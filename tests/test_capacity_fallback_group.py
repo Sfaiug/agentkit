@@ -121,10 +121,12 @@ class FallbackGroup(unittest.TestCase):
             self.room(3, True, **limits, unit_limits=[[500, 2000, 500, "own"]])
 
     def test_measured_hard_cap_includes_the_callers_subtree(self):
-        for tree, path, inside in ((self.cg, "own/check", True), (self.cg, "own/check/worker", True),
-                                   (self.cg, "own/check-extra", False), (self.cg, "outside", False),
-                                   (self.other, "own/check", False)):
-            with self.subTest(tree=tree, path=path), self.holding(path, tree=tree):
+        for tree, path, caller, inside in (
+                (self.cg, "own/check", "own/check", True), (self.cg, "own/check/worker", "own/check", True),
+                (self.cg, "own/check-extra", "own/check", False), (self.cg, "outside", "own/check", False),
+                (self.other, "own/check", "own/check", False), (self.cg, None, None, True),
+                (self.cg, "outside", None, False), (self.other, "outside", None, False)):
+            with self.subTest(tree=tree, path=path, caller=caller), self.holding(path, tree=tree, caller=caller):
                 self.room(0 if inside else 3, not inside, check_cpu_limit=3,
                           unit_memory_max_mb=2000, unit_memory_max_headroom_mb=1500)
                 for free, places in ((2000, 4), (1000, 2), (0, 0)):
