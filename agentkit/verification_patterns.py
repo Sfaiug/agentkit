@@ -12,8 +12,10 @@ MAX_PATTERNS_PER_BLOB, MAX_COMBINATIONS, MAX_OUTPUT = 64, 200_000, 64
 _LOOKUP_BATCH, _LOOKUP_BYTES, _SIZE_BATCH = 500, 64 * 1024, 1_000
 _READ_BATCH_OIDS, _READ_BATCH_BYTES = 512, 4 * 1024 * 1024
 _DOT = re.compile(r"^(?:\./)+")
-_STRING = re.compile(rb'"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|`[^`\r\n]*`')
-_SIMPLE = re.compile(rb"[A-Za-z0-9._/*+@~=, -]*")
+_QUOTED = re.compile(
+    rb"""(['"`])(?=[A-Za-z0-9._/*+@~=, -]{0,255}\.)(?=[A-Za-z0-9._/*+@~=, -]{0,255}\*)"""
+    rb"""([A-Za-z0-9._/*+@~=,-][A-Za-z0-9._/*+@~=, -]{0,254}[A-Za-z0-9._/*+@~=,-])\1"""
+)
 
 
 def _relative(path):
@@ -77,11 +79,9 @@ def _read_blobs(git, batch, sizes):
 
 def _patterns(blob):
     found = []
-    for match in _STRING.finditer(blob):
-        raw = match[0][1:-1]
-        if (2 <= len(raw) <= 256 and b"." in raw and b"*" in raw
-                and raw[:1] != b" " and raw[-1:] != b" " and _SIMPLE.fullmatch(raw)
-                and _relative(pat := raw.decode("ascii")) and pat not in found):
+    for match in _QUOTED.finditer(blob):
+        pat = match[2].decode("ascii")
+        if _relative(pat) and pat not in found:
             found.append(pat)
             if len(found) >= MAX_PATTERNS_PER_BLOB:
                 break
