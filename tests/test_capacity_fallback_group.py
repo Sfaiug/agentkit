@@ -100,17 +100,30 @@ class FallbackGroup(unittest.TestCase):
         with self.holding("outside", 2):
             self.room(2, False, **readings)
 
-    def test_only_checks_skip_unusable_scalar_readings(self):
+    def test_admission_and_checks_skip_unusable_readings(self):
+        host_room = {"mem_total_mb": 10000, "free_mb": 7500}
         with self.holding("outside", 2):
-            for bad in (-1, float("nan")):
-                readings = dict(unit_memory_current_mb=1900, unit_memory_high_mb=bad,
-                                memory_high_mb=2000, unit_memory_name="own")
-                with self.subTest(bad=bad):
-                    self.assertEqual(gate._wait_reason(readings, 0, 0, peak=500), (None, None))
-                self.room(0, False, **readings)
-            for bad in (-1, float("nan"), float("inf"), 10**309):
-                self.room(0, False, unit_memory_current_mb=bad, memory_current_mb=1900,
-                          unit_memory_high_mb=2000, unit_memory_name="own")
+            for bad in (-1, float("nan"), float("inf"), float("-inf"), 10**309):
+                scalar_high = dict(unit_memory_current_mb=1900, unit_memory_high_mb=bad,
+                                   memory_high_mb=2000, unit_memory_name="own")
+                scalar_used = dict(unit_memory_current_mb=bad, memory_current_mb=1900,
+                                   unit_memory_high_mb=2000, unit_memory_name="own")
+                for case in ({"unit_limits": [[0, bad], [1900, 2000]]},
+                             {"unit_limits": [[bad, 2000], [1900, 2000]]},
+                             {"slice_memory_used_mb": 0, "slice_memory_high_mb": bad,
+                              "unit_limits": [[1900, 2000]]},
+                             {"slice_memory_used_mb": bad, "slice_memory_high_mb": 2000,
+                              "unit_limits": [[1900, 2000]]},
+                             scalar_high, scalar_used):
+                    with self.subTest(bad=bad, case=case):
+                        self.assertEqual(gate._wait_reason({**case, **host_room}, 2000, 0,
+                                                           peak=500)[1], "unit memory")
+                        self.assertEqual(gate._wait_reason({**case, **host_room}, 2000, 0)[1],
+                                         "unit memory")
+                self.assertEqual(gate._wait_reason({"unit_limits": [[0, bad]], **host_room},
+                                                   2000, 0, peak=500), (None, None))
+                self.room(0, False, **scalar_high)
+                self.room(0, False, **scalar_used)
 
     def test_a_measured_slice_does_not_identify_the_unit(self):
         self.main = self.cg / "parent/own"

@@ -1383,15 +1383,14 @@ def _memory_ceilings(readings, check, others):
             return True, [(others, group[1] - group[0], group[1])]
         return False, []
 
-    def usable(value):
-        return run_record.finite_number(value) and value >= 0
+    usable = host._usable_mb
 
     def limit(group, used, high):
         free = high - used if usable(used) else None
         return inside(group) if group else others, free, high
 
     high = readings.get("slice_memory_high_mb")
-    unit = host._unit_memory(readings, usable=usable)
+    unit = host._unit_memory(readings, require_used=False)
     cap = host._reading(readings, "unit_memory_max_mb")
     relative = host.process_cgroup() if usable(high) or unit or usable(cap) else None
     caller = (host.cgroup_path(relative) if relative and
