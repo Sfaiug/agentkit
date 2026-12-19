@@ -2,18 +2,88 @@
 
 import hashlib
 import json
+import math
+import os
 import time
 import unittest
 from unittest.mock import patch
 
 from test_delivery_landing_observations import LandingHistoryFixture, NAMING, ONCE, PIECES
+from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
+from fixtures.sandbox import Sandbox
 from agentkit import gate, gitcall, land, record, run, suite_maintenance, suite_times, worker
+from agentkit.verification_admission import source
 
 PROJECT = "abcd1234abcd"
 TARGET = """if [ "$AK_SHARD" = 1/2 ]; then echo 'PASS  base.txt (180.0s)'; fi"""
 NEW = TARGET.replace("180.0", "22.0")
+
+
+class CostSource(Sandbox):
+    def project(self, name, store=None):
+        repo = self.root / name
+        apart = ("--separate-git-dir", str(store)) if store else ()
+        git(self.root, "init", "-q", *apart, str(repo))
+        git(repo, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
+        return repo
+
+    def test_exact_command_and_decimal_measurements_on_a_non_utf8_path(self):
+        repo = self.project(os.fsdecode(b"acme-\xff"))
+        store = (repo / ".git").resolve()
+        found = store.stat()
+        bound = [os.fsencode(store).hex(), found.st_dev, found.st_ino, TARGET, "11/10", "2"]
+        key = hashlib.sha256(json.dumps(bound).encode()).hexdigest()
+        self.assertEqual(source(repo, TARGET, 1.1, 2), key)
+        self.assertEqual(source(repo, TARGET, 1.1, 2.0), key)
+        for command, seconds, cpus in ((TARGET + " ", 1.1, 2), (TARGET, 1.2, 2), (TARGET, 1.1, 3)):
+            other = source(repo, command, seconds, cpus)
+            self.assertRegex(other, "^[0-9a-f]{64}$")
+            self.assertNotEqual(other, key)
+        self.assertNotEqual(source(repo, TARGET, 2**53, 2), source(repo, TARGET, 2**53 + 1, 2))
+
+    def test_linked_worktrees_share_a_source_despite_an_unrelated_git_environment(self):
+        repo, other, linked = self.project("acme"), self.project("other"), self.root / "linked"
+        key = source(repo, TARGET, 4, 2)
+        git(repo, "worktree", "add", "-q", "--detach", str(linked))
+        self.assertIsNotNone(key)
+        self.assertEqual(source(linked, TARGET, 4, 2), key)
+        directory = str(other / ".git")
+        with patch.dict(os.environ, GIT_DIR=directory, GIT_COMMON_DIR=directory,
+                        GIT_WORK_TREE=str(other)):
+            self.assertEqual(source(linked, TARGET, 4, 2), key)
+            self.assertIsNone(source(self.root, TARGET, 4, 2))
+
+    def test_stores_sharing_a_cost_path_keep_distinct_sources_even_after_a_move(self):
+        alpha = self.project("alpha", self.root / "alpha.git")
+        beta = self.project("beta", self.root / "beta.git")
+        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[0],
+                         gate.suite_cost(TARGET, beta, None)[0])
+        key = source(beta, TARGET, 4, 2)
+        self.assertIsNotNone(key)
+        self.assertNotEqual(source(alpha, TARGET, 4, 2), key)
+        git(beta, "init", "-q", "--separate-git-dir", str(self.root / "gamma.git"))
+        git(alpha, "init", "-q", "--separate-git-dir", str(self.root / "beta.git"))
+        for repo in (alpha, beta):
+            moved = source(repo, TARGET, 4, 2)
+            self.assertIsNotNone(moved)
+            self.assertNotEqual(moved, key)
+
+    def test_invalid_inputs_and_unavailable_checkout(self):
+        repo = self.project("acme")
+        for bad in (True, False, None, "2", 0, -1, math.inf, -math.inf, math.nan):
+            with self.subTest(bad=bad):
+                self.assertIsNone(source(repo, TARGET, bad, 2))
+                self.assertIsNone(source(repo, TARGET, 4, bad))
+        for command in ("", None, 1):
+            self.assertIsNone(source(repo, command, 4, 2))
+        self.assertIsNone(source("", TARGET, 4, 2))    # git -C "" would use the caller's checkout
+        with patch.object(gitcall, "common_dir", side_effect=gitcall.Stopped):
+            with self.assertRaises(gitcall.Stopped):
+                source(repo, TARGET, 4, 2)
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        self.assertIsNone(source(repo, TARGET, 4, 2))
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
