@@ -52,6 +52,13 @@ def window(checkout, checkpoint, tip, limit):
     return rows[:commits.index(checkpoint)][::-1]
 
 
+def root(checkout, commit):
+    """commit's root tree ID once Git reads commit and that tree as commit itself stores them,
+    whatever rule it holds: what a verifier owes for commit.  None as `subject` refuses an
+    unreadable commit or root.  A git out of time raises gitcall.Stopped."""
+    return _stored(checkout, commit, lambda _git, tree, _listed: tree)
+
+
 def subject(checkout, commit):
     """(root tree, AGENTS.md blob, `tests:` command) as commit itself stores them: what a
     verifier is about to check, never whether that rule is acceptable or enough.
@@ -61,6 +68,16 @@ def subject(checkout, commit):
     and not as none; on another object format or Git trouble.  Only commit's own objects are read,
     never the checkout's files, and nothing runs.  A git out of time raises gitcall.Stopped.
     """
+    read = _stored(checkout, commit, _rule)
+    if read is None:
+        return None
+    tree, blob, text = read
+    suites = gitcall.front_values(text, "tests")
+    return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+
+
+def _stored(checkout, commit, step):
+    """step(git, root tree, AGENTS.md listing) once Git reads commit and its root, else None."""
     if not local_objects._oid(commit):
         return None
     width = len(commit)
@@ -79,26 +96,27 @@ def subject(checkout, commit):
                 return None
             # Listed by commit, Git reads its root as a tree and refuses another type there unpeeled.
             listed = git("ls-tree", "-z", commit, "--", "AGENTS.md")
-            meta, _, name = listed.stdout.decode("ascii", "replace").partition("\t")
-            fields = meta.split()
-            # A name listed twice leaves more after the first.
-            if (listed.returncode or listed.stderr or name != "AGENTS.md\0" or len(fields) != 3
-                    or fields[:2] not in (["100644", "blob"], ["100755", "blob"])
-                    or not local_objects._oid(fields[2], width)):
-                return None
-            blob = fields[2]
-            # cat-file blob would peel a tag stored where the blob belongs.
-            stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{blob}\n".encode())
-            size = re.fullmatch(rb"blob ([0-9]+)\n", stored.stdout)
-            if stored.returncode or stored.stderr or not size or int(size[1]) > RULE_BYTES:
-                return None
-            read = git("cat-file", "blob", blob)
-            if read.returncode or read.stderr or len(read.stdout) != int(size[1]) or b"\0" in read.stdout:
-                return None
-            text = read.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            return None if listed.returncode or listed.stderr else step(git, tree, listed.stdout)
     except subprocess.TimeoutExpired as exc:
-        raise gitcall.Stopped(f"reading the rule of {commit} stopped in {checkout}") from exc
+        raise gitcall.Stopped(f"reading {commit} stopped in {checkout}") from exc
     except (OSError, ValueError):     # UnicodeDecodeError included
         return None
-    suites = gitcall.front_values(text, "tests")
-    return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+
+
+def _rule(git, tree, listed):
+    meta, _, name = listed.decode("ascii", "replace").partition("\t")
+    fields = meta.split()
+    # A name listed twice leaves more after the first.
+    if (name != "AGENTS.md\0" or len(fields) != 3 or fields[:2] not in (["100644", "blob"], ["100755", "blob"])
+            or not local_objects._oid(fields[2], len(tree))):
+        return None
+    blob = fields[2]
+    # cat-file blob would peel a tag stored where the blob belongs.
+    stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{blob}\n".encode())
+    size = re.fullmatch(rb"blob ([0-9]+)\n", stored.stdout)
+    if stored.returncode or stored.stderr or not size or int(size[1]) > RULE_BYTES:
+        return None
+    read = git("cat-file", "blob", blob)
+    if read.returncode or read.stderr or len(read.stdout) != int(size[1]) or b"\0" in read.stdout:
+        return None
+    return tree, blob, read.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
