@@ -207,16 +207,20 @@ def _keep_passes(turn, data):
 def member(state):
     """Whether a record holds a place in its line: parked, or a green delivery that continues
     itself."""
-    from . import handback
     wait = state.get("waiting_on")
     return (isinstance(wait, dict) and not state.get("merged")
-            and (state.get("state") == "waiting"
-                 or (green_delivery(wait)
-                     and state.get("state") not in record.ENDED
-                     and handback.followup_open(state)
-                     and (record.process_active(state) or transitions.tick_resumes(state))))
+            and (state.get("state") == "waiting" or _continues(state, wait))
             and isinstance(wait.get("line"), str)
             and record.finite_number(wait.get("joined")))
+
+
+def _continues(state, wait):
+    # A parked record is judged from itself alone: only a delivery continuing itself asks
+    # handback, so judging a snapshot (`release_batch.prefix`) opens no module.
+    from . import handback
+    return (green_delivery(wait) and state.get("state") not in record.ENDED
+            and handback.followup_open(state)
+            and (record.process_active(state) or transitions.tick_resumes(state)))
 
 
 def line(turn):
