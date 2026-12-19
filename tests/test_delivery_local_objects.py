@@ -291,6 +291,8 @@ class LocalObjects(Sandbox):
             ('echo t >"$AK_FLAKY"', "unknown"), ('echo t >"$AK_NOT_THERE"', "unknown"),
             (f"exit {gate.SUITE_BUSY}", "unknown"), ("chmod +x dir/test", "unknown"),
             (listed.format("HEAD~99"), "unknown"), ('printf { >>"$GIT_TRACE2_EVENT"', "unknown"),
+            ('coproc git cat-file --batch-check; echo HEAD >&"${COPROC[1]}"; read -r <&"${COPROC[0]}"; kill -9 $!',
+             "unknown"),    # a Git process killed after it answered, before its end
             (listed.format("HEAD"), "fail"), ("exit 1", "fail"))]
         # The box hides a store under /tmp, so Git there lists no test. A failure naming none is no
         # verdict where Git in the box reads no whole history, as in a partial or shallow clone; a
@@ -308,16 +310,20 @@ class LocalObjects(Sandbox):
                   (shallow, named, "fail"), (shallow, head, "pass")]
         (self.source / "AGENTS.md").write_text("---\ntests: false\n---\n")
         late = SimpleNamespace(monotonic=itertools.count(0, 10**6).__next__)
-        # The source loses the rule once the checkout over it opened: Git in the box finds it gone.
-        lost = self.source / ".git/objects" / (blob := git(self.source, "rev-parse", f"{named}:AGENTS.md"))[:2] / blob[2:]
-        losing = SimpleNamespace(freeze=lambda root, freeze=vw.verification_inputs.freeze: (freeze(root), lost.unlink())[0])
+        # The rule the checkout borrows breaks once it opened: Git in the box finds it, unreadable.
+        rule = self.source / ".git/objects" / (blob := git(self.source, "rev-parse", f"{named}:AGENTS.md"))[:2] / blob[2:]
+
+        def breaking(root, freeze=vw.verification_inputs.freeze):
+            guard = freeze(root)
+            rule.chmod(0o600); rule.write_bytes(b"broken\n")
+            return guard
         with patch.object(worker, "boxed", wraps=worker.boxed) as runs:
             got = [vw.check(repo, oid, "origin/main", inherited)["outcome"] for repo, oid, _ in cases]
             with patch.object(delivery_latency, "TARGETS", (1,)):
                 got.append(vw.check(self.source, slow, "origin/main", inherited)["outcome"])
             # A named failure needs no time left; Git's trace must be written, and within its size.
             for name, value, oid in (("time", late, named), ("time", late, failing), ("TRACE", ".git/none/trace", head),
-                                     ("TRACE_BYTES", 1, head), ("verification_inputs", losing, named)):
+                                     ("TRACE_BYTES", 1, head), ("verification_inputs", SimpleNamespace(freeze=breaking), named)):
                 with patch.object(vw, name, value):
                     got.append(vw.check(self.source, oid, "origin/main", inherited)["outcome"])
         self.assertEqual((got, [run.kwargs["stdin"] for run in runs.call_args_list if run.args[0][0] == "bash"]),

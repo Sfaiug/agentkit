@@ -30,12 +30,13 @@ OWN = dict(AK_SHARD="1/1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"
            GIT_ATTR_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1",
            GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
 # In the suite's own box, Git reports its events to the file named (`GIT_TRACE2_EVENT`), then
-# reads the revision's root and rule: the box hides a store the checkout borrows from (one under
-# /tmp) and a source can move away meanwhile, so a suite listing its tests with Git could find
-# none and pass. Failing, that exits 127, the shell's own, never a suite's ending
-# (`gate.ran_to_end`); then the suite runs as `bash -c suite` does.
-SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file -e "HEAD^{tree}" && git cat-file -e HEAD:AGENTS.md'
-         ' || exit 127; exec bash -c "$1"')
+# reads the revision's root and rule whole (`cat-file -e` sees only that a loose object is
+# there): the box hides a store the checkout borrows from (one under /tmp) and a source can move
+# away or break meanwhile, so a suite listing its tests with Git could find none and pass.
+# Failing, that exits 127, the shell's own, never a suite's ending (`gate.ran_to_end`); then the
+# suite runs as `bash -c suite` does.
+SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file tree "HEAD^{tree}" >/dev/null'
+         ' && git cat-file blob HEAD:AGENTS.md >/dev/null || exit 127; exec bash -c "$1"')
 # That file, one the checkout's .git gains and loses with it. Named only in the box, so the Git
 # building the box never reports there in the box's place; more than TRACE_BYTES is no answer.
 TRACE, TRACE_BYTES = ".git/ak-trace2", 1 << 26
@@ -100,12 +101,19 @@ def check(repo, commit, target, env):
 
 def _clean(trace):
     """Whether `trace` is a regular file of at most TRACE_BYTES holding complete events, at least
-    one, none an error.  Only each event's kind is read, never a message."""
+    one, none an error, each Git process's last its end (`atexit`): one killed or still running
+    reported less than it did.  Only each event's kind and process are read, never a message."""
     try:
         with open(os.open(trace, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
             data = file.read(TRACE_BYTES + 1) if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else b""
-        return 0 < len(data) <= TRACE_BYTES and data.endswith(b"\n") and all(
-            type(event := json.loads(line)) is dict and event.get("event") not in (None, "error")
-            for line in data.splitlines())
-    except (OSError, ValueError, RecursionError):     # UnicodeDecodeError included
+        if not (0 < len(data) <= TRACE_BYTES and data.endswith(b"\n")):
+            return False
+        last = {}
+        for line in data.splitlines():
+            event = json.loads(line)
+            if type(event) is not dict or event.get("event") in (None, "error"):
+                return False
+            last[event.get("sid")] = event["event"]
+        return all(kind == "atexit" for kind in last.values())
+    except (OSError, ValueError, TypeError, RecursionError):     # UnicodeDecodeError included
         return False
