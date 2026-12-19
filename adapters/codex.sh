@@ -2,7 +2,9 @@
 # Codex CLI adapter.  run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id]
 #                     usage        -> ChatGPT plan, meters and credits left, as JSON; a 401/403
 #                                  lets codex renew once (`codex debug models`), recording a
-#                                  still-refused token's digest in $REFUSED (cleared on 200)
+#                                  still-refused token's digest in $REFUSED (cleared on 200) and,
+#                                  when not `token_revoked`, its age since `auth_time` in $LASTED
+#                                  (cleared on 200 once a login outlives it)
 #                     reset-status -> usage-limit resets available, with the weekly meter, as JSON
 #                     reset        -> spend one usage-limit reset, and print the meter it left
 #                     interactive <model> <effort> [session-id [new]] -> the TUI command line,
@@ -14,12 +16,12 @@
 #                                  or a recorded refusal signs in afresh over a login that stands
 #                     logout       -> `codex logout` of this login alone and its refusal; 0 at
 #                                  once where an account's home holds no login
-#                     forget       -> a named account's own files removed, its Codex home and
-#                                  refusal: a link in it goes, never what it leads to; the usual
-#                                  login is refused
-#                     login-end    -> {"email","ends","plan"}: whose the login is, and the ChatGPT
-#                                  plan its id token names; `ends` is null, since Codex writes
-#                                  down no day its login ends
+#                     forget       -> a named account's own files removed, its Codex home,
+#                                  refusal and learned lifetime: a link in it goes, never what it
+#                                  leads to; the usual login is refused
+#                     login-end    -> {"email","ends","plan"}: whose the login is, the ChatGPT
+#                                  plan its id token names, and `ends` as `auth_time` plus the
+#                                  age `usage` recorded in $LASTED (null when either is absent)
 #                     lend <home> [own] -> a copy of the login nothing renews, where a turn
 #                                  with HOME=<home> reads it, and the epoch second it lapses, if
 #                                  it does; `own` puts a named account's where a turn naming that
@@ -55,11 +57,16 @@ case ${CODEX_HOME:-} in "$HOME"/.codex-*) unset CODEX_HOME ;; esac
 # its SHA-256 digest -- never the token itself -- and read by `auth` and `login`: that token is
 # a logout until auth.json holds another or /usage answers 200.  The digest is of the very token
 # that was sent, so a login saved while the request was out is never taken for it.
+# Beside it, $LASTED keeps how many whole seconds the last non-revoked login lasted from its id
+# token's `auth_time` until ChatGPT refused it; `login-end` projects the next login's `ends`
+# from it (`logout` keeps it for the next sign-in; `usage` clears it once a login outlives it).
 REFUSED="$HOME/.agentkit/state/codex-refused"
+LASTED="$HOME/.agentkit/state/codex-lasted"
 ACCOUNT=${AGENTKIT_ACCOUNT:-}
 if [ -n "$ACCOUNT" ]; then
   export CODEX_HOME="$HOME/.codex-$ACCOUNT"
   REFUSED="$REFUSED-$ACCOUNT"
+  LASTED="$LASTED-$ACCOUNT"
   unset OPENAI_API_KEY CODEX_API_KEY
 fi
 # The login every verb reads is the one a turn reads: its Codex home's, one the user set included
@@ -83,11 +90,25 @@ WEEKLY='[.rate_limit.primary_window, .rate_limit.secondary_window]
         | (max_by(.used_percent) // null)'
 cmd=${1:-}; shift 2>/dev/null || true
 
-# claim <path>: the claim at that path (a jq array) of the id token Codex keeps beside its
-# access token, decoded here and never printed with the token; empty where it holds none.
-claim() {
-  jq -r --argjson at "$1" '.tokens.id_token // empty | split(".")[1] // empty | gsub("-"; "+")
-                 | gsub("_"; "/") | @base64d | fromjson | getpath($at) | strings' "$AUTH" 2>/dev/null
+# Decoded payload of the id token Codex keeps beside its access token, never printed with the
+# token; `claim` reads a string at a jq path, `auth_time` reads its numeric sign-in epoch second.
+ID_PAYLOAD='.tokens.id_token // empty | strings | split(".")[1] // empty | gsub("-"; "+")
+            | gsub("_"; "/") | @base64d | fromjson'
+claim() { jq -r --argjson at "$1" "$ID_PAYLOAD | getpath(\$at) | strings" "$AUTH" 2>/dev/null; }
+auth_time() {
+  jq -r "$ID_PAYLOAD | .auth_time | numbers | select(. < 1e15) | floor | select(. > 0)" "$AUTH" 2>/dev/null
+}
+# The observed login lifetime (positive whole seconds) recorded in $LASTED; 1 where absent or invalid.
+lasted() {
+  local v
+  v=$(cat -- "$LASTED" 2>/dev/null || true)
+  case "$v" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#v}" -le 15 ] && [ "$((10#$v))" -gt 0 ] && printf '%d\n' "$((10#$v))"
+}
+# Whether ChatGPT's refusal body names `token_revoked` (a one-off sign-out, not end by age).
+revoked() {
+  jq -e 'objects | (.error | objects | .code) // (.detail | objects | .code) // .code
+         | . == "token_revoked"' <<<"$1" >/dev/null 2>&1
 }
 # Who this login is, its id token's email: what `auth` ends with.  Silent where it says nobody.
 who() {
@@ -239,6 +260,7 @@ usage)
     mkhdr; rc=$?
     case $rc in 1) err "cannot create header file in $TMPD" ;;
                 2) err "$AUTH has no tokens.access_token/account_id" ;; esac
+    at=$(auth_time || true)
     body=$(get "$API/usage")
     rc=$?
     rm -f -- "$HF"
@@ -249,6 +271,7 @@ usage)
   # (`codex debug models`, the cheapest renewing command; never write auth.json here) and ask
   # once more.  When ChatGPT refuses that token too, record its digest in $REFUSED so `auth`
   # answers no and `login` signs in afresh; a token already on record is not renewed again.
+  # Unless ChatGPT says `token_revoked`, also record how long this login lasted from `auth_time`.
   case "$code" in 401|403)
     if ! refused "$TOK" && program codex; then
       set -- debug models
@@ -257,13 +280,22 @@ usage)
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)
-        mkdir -p -- "${REFUSED%/*}" && printf '%s' "$TOK" | digest >"$REFUSED" ;;
+        if mkdir -p -- "${REFUSED%/*}"; then
+          printf '%s' "$TOK" | digest >"$REFUSED"
+          if [ "$rc" -eq 0 ] && [ -n "$at" ] && ! revoked "$body"; then
+            age=$(( $(date +%s) - at ))
+            [ "$age" -gt 0 ] && printf '%d\n' "$age" >"$LASTED"
+          fi
+        fi ;;
       esac
     fi ;;
   esac
   [ "$code" = 200 ] || err "HTTP ${code:-000} from chatgpt.com/backend-api/wham/usage$(expired "$code")"
   [ "$rc" -eq 0 ] || err "curl exit $rc from chatgpt.com/backend-api/wham/usage"
   rm -f -- "$REFUSED"
+  if [ -n "$at" ] && len=$(lasted) && [ "$(date +%s)" -gt "$(( at + len ))" ]; then
+    rm -f -- "$LASTED"
+  fi
   jq -c '{provider:"openai", error:null, meters:[
       {name:"primary_window",   w:.rate_limit.primary_window},
       {name:"secondary_window", w:.rate_limit.secondary_window} ]
@@ -392,14 +424,19 @@ logout)
   rm -f -- "$REFUSED" ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "codex.sh forget: the usual login is never forgotten" >&2; exit 2; }
-  rm -rf -- "$CODEX_HOME" "$REFUSED" ;;
+  rm -rf -- "$CODEX_HOME" "$REFUSED" "$LASTED" ;;
 login-end)
-  # Codex renews its access token with a refresh token that names no end: a login that dies
-  # shows only once `auth` says so
+  # Codex writes down no day its login ends, so `usage` records in $LASTED how many seconds
+  # the last non-revoked login lasted from its id token's `auth_time`.  `ends` is this login's
+  # `auth_time` plus that length while both are present and valid; null otherwise.
   command -v jq >/dev/null || { echo "codex.sh login-end: jq is required" >&2; exit 2; }
-  jq -nc --arg email "$(claim '["email"]')" \
+  ends=null
+  if at=$(auth_time) && [ -n "$at" ] && len=$(lasted); then
+    ends=$(( at + len ))
+  fi
+  jq -nc --arg email "$(claim '["email"]')" --argjson ends "$ends" \
     --arg plan "$(claim '["https://api.openai.com/auth", "chatgpt_plan_type"]')" \
-    '{email: $email, ends: null, plan: $plan} | map_values(if . == "" then null else . end)' ;;
+    '{email: $email, ends: $ends, plan: $plan} | map_values(if . == "" then null else . end)' ;;
 lend)
   # Renewing retires the refresh token used, so the copy's is a placeholder wherever the login
   # keeps tokens: with none at all codex sends no credentials (401), and with one it runs a

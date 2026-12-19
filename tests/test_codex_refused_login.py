@@ -47,8 +47,8 @@ sys.exit(spec.get("exit", 0))
 '''
 
 
-def auth_doc(token, email="acme@example.test"):
-    body = base64.urlsafe_b64encode(json.dumps({"email": email}).encode()).decode().rstrip("=")
+def auth_doc(token, email="acme@example.test", **claims):
+    body = base64.urlsafe_b64encode(json.dumps({"email": email, **claims}).encode()).decode().rstrip("=")
     return json.dumps({"tokens": {"access_token": token, "account_id": f"acct-{token}",
                                   "id_token": f"eyJhbGciOiJub25lIn0.{body}.sig"}})
 
@@ -56,7 +56,7 @@ def auth_doc(token, email="acme@example.test"):
 sha256 = lambda token: hashlib.sha256(token.encode()).hexdigest()
 
 
-class CodexRefusedLogin(unittest.TestCase):
+class CodexAdapterCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="codex-refused-")
         self.addCleanup(tmp.cleanup)
@@ -73,8 +73,8 @@ class CodexRefusedLogin(unittest.TestCase):
         self.env.update(HOME=str(self.home), FAKE_DIR=str(self.fake),
                         PATH=f"{self.fake / 'bin'}:{os.environ['PATH']}")
 
-    def write_login(self, home, token, email="acme@example.test"):
-        (home / "auth.json").write_text(auth_doc(token, email))
+    def write_login(self, home, token, email="acme@example.test", **claims):
+        (home / "auth.json").write_text(auth_doc(token, email, **claims))
 
     def respond(self, code, body="", *, exit_code=0, token=None):
         (self.fake / (f"resp.{token}" if token else "resp")).write_text(
@@ -93,6 +93,9 @@ class CodexRefusedLogin(unittest.TestCase):
             if fds: os.close(fds[0]); os.close(fds[1])
         read = lambda n: [json.loads(l) for l in (self.fake / n).read_text().splitlines()] if (self.fake / n).exists() else []
         return proc, read("curl.log"), read("codex.log")
+
+
+class CodexRefusedLogin(CodexAdapterCase):
 
     def test_refused_twice_marks_logout_skips_second_renewal_and_clears_on_200(self):
         refused = self.state / "codex-refused"
