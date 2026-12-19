@@ -1,0 +1,204 @@
+"""A queued job keeps each step on the origin settings it was given."""
+
+import os
+import shutil
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from test_delivery_job_destination import JobDestinationFixture
+from agentkit import config, job, local_clone, record, run, staffing
+
+
+class JobRepository(JobDestinationFixture):
+    def assert_secret_absent(self, secret, exc=None):
+        texts = [(self.directory / "job.json").read_text(), (self.directory / "log.txt").read_text(),
+                 str(exc or "")]
+        for step in job.read_job(self.directory)["tasks"]:
+            texts.extend((step.get("findings") or "", step.get("verdict_line") or ""))
+        for text in texts:
+            self.assertNotIn(secret, text)
+
+    def assert_blocked(self, secret=None):
+        runs_before = record.run_dirs()
+        with patch.object(run, "fetch_branches", side_effect=AssertionError("fetched")), \
+                patch.object(staffing, "collect_usage", side_effect=AssertionError("picked models")):
+            with self.assertRaises(job.RefusedTask) as raised:
+                self.start()
+            self.assertEqual(job.run_job_loop(self.cfg, self.directory, self.saved), 1)
+        step, = job.read_job(self.directory)["tasks"]
+        self.assertEqual(step["state"], "blocked")
+        self.assertEqual(record.run_dirs(), runs_before)
+        if secret is not None:
+            self.assert_secret_absent(secret, raised.exception)
+
+    def start_and_clear(self):
+        run_dir, state = self.start()
+        shutil.rmtree(run_dir)
+        return state
+
+    def clone_with_rules(self, name):
+        repo = self.root / name
+        self.git(self.root, "clone", "-q", self.repo, repo)
+        self.git(repo, "update-ref", config.RULES_REF, "HEAD")
+        return repo
+
+    def test_no_origin_stays_usable_and_adding_origin_blocks(self):
+        self.queue(self.repo)
+        self.assertRegex(self.step["origin_digest"], r"^[0-9a-f]{64}$")
+        self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+        self.queue(self.repo)
+        secret = "secret-token-added"
+        self.git(self.repo, "remote", "add", "origin", f"https://user:{secret}@example.invalid/acme.git")
+        self.assert_blocked(secret)
+
+    def test_fetch_push_and_runtime_rewrites_block_without_leaking_urls(self):
+        secret = "secret-token-origin"
+        self.git(self.repo, "remote", "add", "origin", f"https://user:{secret}@example.invalid/acme.git")
+        self.git(self.repo, "remote", "set-url", "--push", "origin",
+                 f"ssh://git@push-{secret}.example.invalid/acme.git")
+        self.queue(self.repo)
+        self.assert_secret_absent(secret)
+        self.git(self.repo, "remote", "set-url", "--push", "origin",
+                 f"ssh://git@other-{secret}.example.invalid/acme.git")
+        self.assert_blocked(secret)
+        self.queue(self.repo)
+        base = f"https://user:{secret}@other.example.invalid/"
+        self.git(self.repo, "remote", "set-url", "origin", f"{base}acme.git")
+        self.assert_blocked(secret)
+        self.git(self.repo, "config", "--unset-all", "remote.origin.pushurl")
+        for label, extra in (
+            ("insteadOf", {"GIT_CONFIG_COUNT": "1",
+                           "GIT_CONFIG_KEY_0": "url.https://mirror.example.invalid/.insteadOf",
+                           "GIT_CONFIG_VALUE_0": base}),
+            ("pushInsteadOf", {"GIT_CONFIG_COUNT": "1",
+                               "GIT_CONFIG_KEY_0": "url.ssh://push.example.invalid/.pushInsteadOf",
+                               "GIT_CONFIG_VALUE_0": base}),
+            ("parameters", {"GIT_CONFIG_PARAMETERS":
+                            f"'url.https://param.example.invalid/.insteadOf={base}'"}),
+        ):
+            with self.subTest(rewrite=label):
+                with patch.dict(os.environ, extra):
+                    self.queue(self.repo)
+                    self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+                self.assert_blocked(secret)
+
+    def test_ambiguous_newline_urls_and_raw_bytes_stay_distinct(self):
+        one, two = f"{self.root / 'a'}\n{self.root / 'b'}", (str(self.root / "a"), str(self.root / "b"))
+        for key, flag in (("remote.origin.url", ()), ("remote.origin.pushurl", ("--push",))):
+            with self.subTest(key=key):
+                repo = self.clone_with_rules(f"nl-{key.rsplit('.', 1)[-1]}")
+                self.git(repo, "config", "--replace-all", key, one)
+                cmd = ["git", "-C", str(repo), "remote", "get-url", *flag, "--all", "origin"]
+                before = subprocess.run(cmd, check=True, capture_output=True).stdout
+                self.queue(repo)
+                self.git(repo, "config", "--unset-all", key)
+                for url in two:
+                    self.git(repo, "config", "--add", key, url)
+                self.assertEqual(before, subprocess.run(cmd, check=True, capture_output=True).stdout)
+                self.assert_blocked()
+        cfg = self.repo / ".git" / "config"
+        base_cfg = cfg.read_bytes()
+        cfg.write_bytes(base_cfg + b'[remote "origin"]\n\turl = /tmp/caf\xe9\n')
+        self.queue(self.repo)
+        cfg.write_bytes(base_cfg + b'[remote "origin"]\n\turl = /tmp/caf\xe8\n')
+        self.assert_blocked()
+
+    def test_git_config_env_matches_fetch_via_base_env(self):
+        self.git(self.repo, "remote", "add", "origin", str(self.other))
+        override = self.root / "override.gitconfig"
+        override.write_text('[remote "origin"]\n\turl = https://override.example.invalid/acme.git\n')
+        with patch.dict(os.environ, GIT_CONFIG=str(override)):
+            self.queue(self.repo)
+        self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+        with patch.dict(os.environ, GIT_CONFIG=str(override)):
+            self.queue(self.repo)
+            self.git(self.repo, "remote", "set-url", "origin", str(self.root / "moved"))
+            self.assert_blocked()
+
+    def test_moving_pushurl_above_url_works_while_reordering_within_a_list_blocks(self):
+        cfg = self.repo / ".git" / "config"
+        base_cfg = cfg.read_text()
+        cfg.write_text(base_cfg + '[remote "origin"]\n\turl = /tmp/u1\n\turl = /tmp/u2\n'
+                       '\tpushurl = /tmp/p1\n\tpushurl = /tmp/p2\n')
+        self.queue(self.repo)
+        cfg.write_text(base_cfg + '[remote "origin"]\n\tpushurl = /tmp/p1\n\turl = /tmp/u1\n'
+                       '\tpushurl = /tmp/p2\n\turl = /tmp/u2\n')
+        self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+        self.queue(self.repo)
+        cfg.write_text(base_cfg + '[remote "origin"]\n\turl = /tmp/u2\n\turl = /tmp/u1\n'
+                       '\tpushurl = /tmp/p1\n\tpushurl = /tmp/p2\n')
+        self.assert_blocked()
+
+    def test_legacy_file_remotes_and_unreadable_legacy_files(self):
+        for folder, initial, changed in (
+            ("remotes", f"URL: {self.other}\n", f"URL: {self.root / 'moved'}\n"),
+            ("branches", f"{self.other}#main\n", f"{self.root / 'moved'}#main\n"),
+        ):
+            with self.subTest(legacy=folder):
+                repo = self.clone_with_rules(f"legacy-{folder}")
+                self.git(repo, "remote", "remove", "origin")
+                self.git(repo, "update-ref", config.RULES_REF, "HEAD")
+                entry = repo / ".git" / folder / "origin"
+                entry.parent.mkdir(exist_ok=True)
+                entry.write_text(initial)
+                self.queue(repo)
+                self.assertEqual(self.start_and_clear()["repo"], str(repo))
+                self.queue(repo)
+                entry.write_text(changed)
+                self.assert_blocked()
+                entry.chmod(0)
+                self.addCleanup(lambda p=entry: p.exists() and p.chmod(0o600))
+                with self.assertRaises(config.Error):
+                    self.queue(repo)
+                entry.chmod(0o600)
+                entry.unlink()
+                self.queue(repo)
+                entry.write_text(initial)
+                entry.chmod(0)
+                self.assert_blocked()
+                entry.chmod(0o600)
+        entry = self.repo / ".git" / "remotes" / "origin"
+        entry.mkdir(parents=True)
+        before = len(os.listdir("/proc/self/fd"))
+        with self.assertRaises(config.Error):
+            self.queue(self.repo)
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        self.assertFalse((self.repo / ".git" / local_clone.MARK).exists())
+
+    def test_failed_read_admission_races_and_old_receipts(self):
+        secret = "secret-token-broken"
+        self.queue(self.repo)
+        with (self.repo / ".git" / "config").open("a") as fh:
+            fh.write(f'[url "https://user:{secret}@example.invalid/"]\n\tinsteadOf\n')
+        self.assert_blocked(secret)
+        checkout = self.clone_with_rules("ordered")
+
+        def retag(path):
+            self.git(path, "remote", "set-url", "origin", str(self.other))
+            return 0, ""
+
+        for ordered in (True, False):
+            with self.subTest(ordered=ordered):
+                self.git(checkout, "remote", "set-url", "origin", str(self.repo))
+                self.queue(checkout, ordered=ordered)
+                with patch.object(run, "require_project_contract", side_effect=retag), \
+                        patch.object(run, "fetch_branches", side_effect=AssertionError("fetched")), \
+                        self.assertRaises(job.RefusedTask):
+                    self.start()
+        self.git(checkout, "remote", "set-url", "origin", str(self.repo))
+        self.queue(checkout, ordered=True)
+        with patch.object(run, "fetch_branches", side_effect=retag) as fetch, \
+                self.assertRaises(job.RefusedTask):
+            self.start()
+        fetch.assert_called_once_with(checkout)
+        self.assertEqual(record.run_dirs(), [])
+        self.git(checkout, "remote", "set-url", "origin", str(self.repo))
+        self.queue(checkout)
+        del self.step["origin_digest"]
+        self.git(checkout, "remote", "set-url", "origin", str(self.other))
+        self.assertEqual(self.start_and_clear()["repo"], str(checkout))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

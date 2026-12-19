@@ -1,6 +1,8 @@
-"""A local identity shared by a clone's worktrees and left behind by git clone."""
+"""Local clone and origin identities shared across a checkout's worktrees."""
 
 from contextlib import suppress
+import errno
+import hashlib
 import os
 import re
 import secrets
@@ -34,3 +36,65 @@ def identity(repo, *, create=False):
         raise config.Error(f"Invalid clone identity at {mark}")
     except OSError as exc:
         raise config.Error(f"Cannot identify the local clone at {repo}: {exc}") from exc
+
+
+def _origin_git(repo, env, *args, absent):
+    code, out, err = gitcall.tool_run(["git", "-C", str(repo), *args], env=env, decode=bytes)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"Cannot read origin settings at {repo}")
+    if code == 0:
+        return out
+    if code == absent:
+        return None
+    raise config.Error(f"Cannot read origin settings at {repo}")
+
+
+def _check_legacy_origin(repo, env):
+    # Git warns and still reports no origin when a legacy remote file cannot be read.
+    try:
+        common = gitcall.common_dir(repo, env=env)
+    except gitcall.Stopped:
+        raise gitcall.Stopped(f"Cannot read origin settings at {repo}") from None
+    except (config.Error, OSError):
+        raise config.Error(f"Cannot read origin settings at {repo}") from None
+    for folder in ("remotes", "branches"):
+        path = common / folder / "origin"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                continue
+            raise config.Error(f"Cannot read origin settings at {repo}") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise config.Error(f"Cannot read origin settings at {repo}")
+            os.read(fd, 1)
+        except OSError:
+            raise config.Error(f"Cannot read origin settings at {repo}") from None
+        finally:
+            os.close(fd)
+
+
+def origin_digest(repo):
+    """Digest effective fetch/push listings and raw origin URL keys without storing URLs."""
+    env = gitcall.base_env(repo)
+    fetch_urls = _origin_git(repo, env, "remote", "get-url", "--all", "origin", absent=2)
+    push_urls = _origin_git(repo, env, "remote", "get-url", "--push", "--all", "origin", absent=2)
+    if (fetch_urls is None) != (push_urls is None):
+        raise config.Error(f"Cannot read origin settings at {repo}")
+    if fetch_urls is None:
+        _check_legacy_origin(repo, env)
+    config_urls = _origin_git(repo, env, "config", "--null", "--get-all", "remote.origin.url",
+                              absent=1)
+    config_pushurls = _origin_git(repo, env, "config", "--null", "--get-all",
+                                  "remote.origin.pushurl", absent=1)
+    digest = hashlib.sha256()
+    for tag, value in (("fetch", fetch_urls), ("push", push_urls),
+                       ("url", config_urls), ("pushurl", config_pushurls)):
+        if value is None:
+            digest.update(f"{tag}:none\n".encode())
+        else:
+            digest.update(f"{tag}:{len(value)}\n".encode())
+            digest.update(value)
+            digest.update(b"\n")
+    return digest.hexdigest()

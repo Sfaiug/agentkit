@@ -214,7 +214,8 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None):
             time.sleep(1)
     out = decode(proc.stdout) if decode else proc.stdout
     err = proc.stderr.decode(errors="replace") if decode else proc.stderr
-    if proc.returncode != 0 and PROMPTED.search(out + err):
+    text_out = out.decode(errors="replace") if isinstance(out, bytes) else out
+    if proc.returncode != 0 and PROMPTED.search(text_out + err):
         err = (err.rstrip() + f"\n`{' '.join(cmd[:3])}` asked for a credential it may not ask for: "
                "check `gh auth status` and the remote's credentials by hand")
     return proc.returncode, out, err
