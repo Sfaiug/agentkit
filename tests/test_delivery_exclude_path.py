@@ -140,6 +140,18 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 self.assertEqual(child_exclude.read_bytes(), after)
                 self.assertEqual(len(logs), 1)
 
+        for label, target in (("checkout", child), ("linked", linked)):
+            with self.subTest(dubious=label), patch.dict(
+                os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            ):
+                child_exclude.write_bytes(b"local.txt\n")
+                logs = []
+                with self.assertRaisesRegex(config.Error, "cannot exclude build junk"):
+                    gitcall.exclude_junk(target, logs.append)
+                self.assertEqual(child_exclude.read_bytes(), b"local.txt\n")
+                self.assertEqual(parent_exclude.read_bytes(), parent_before)
+                self.assertEqual(logs, [])
+
         (child / ".git").rename(root / "moved.git")
         for label, target, extra in (
             ("lost-clean", child, {}),
