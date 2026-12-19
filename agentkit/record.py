@@ -25,6 +25,9 @@ _RUN_TEMP = "run.tmp"
 DELIVERY_TEMP = "delivery.tmp"
 RECOVERY_LOCK = "recovery.lock"
 SCRATCH = ".ak-scratch"    # its maker, in a temporary folder of a run's folder (`scratch`)
+# A PR decision's line typed into a seat and not yet seen sent (`watch.sent_pending`): an older
+# copy put back would have its Enter pressed again, so a whole save never writes it (`save_state`).
+DELIVERY_ONLY = ("decision_typed",)
 # The state word a run's record holds, grouped by what the rest of ak asks of it. A new
 # word joins its groups here; a tuple of state words anywhere else is a second copy.
 ACTIVE = ("queued", "running")              # a loop is working the run, or is about to
@@ -524,9 +527,22 @@ def save_state(run_dir, state):
 
     A first write skips the lock: a stop refuses a run with no receipt, so none can
     be racing it -- and no lock file is left behind for a record written once.
+
+    A mark only `mark_delivery` writes (`DELIVERY_ONLY`) is no save's to decide, and
+    `mark_delivery` skips this lock, so it may have changed since the caller read: the
+    save writes it as the record holds it, onto the caller's copy too.
     """
     if not (run_dir / "run.json").exists():
         return _write_state(run_dir, state)
+
+    def onto(current):
+        for key in DELIVERY_ONLY if current is not None else ():
+            if key in current:
+                state[key] = current[key]
+            else:
+                state.pop(key, None)
+        return state
+
     with recovery_lock(run_dir):
         if state.get("state") != "stopped":
             try:
@@ -535,7 +551,7 @@ def save_state(run_dir, state):
                 existing = None
             if isinstance(existing, dict) and existing.get("state") == "stopped":
                 raise StopRequested(f"{run_dir.name} was stopped")
-        _write_state(run_dir, state)
+        _write_state(run_dir, state, onto=onto)
 
 
 class Record(dict):
