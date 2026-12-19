@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_esc_leaves_a_login import WAITS, login
 from test_key_log_in_again_only_when_needed import LIT, UNLIT, acts, lines
 
 LINK = "https://acme.test/login"
@@ -121,6 +122,22 @@ class SubscriptionReauthentication(unittest.TestCase):
         self.offered(True)
         self.update(receipt, state="running")
         self.offered(False)
+
+    def test_ctrl_c_cannot_renew_the_old_login_even_when_the_adapter_exits_zero(self):
+        self.open()
+        self.receipt()
+        self.term.keys("Down")
+        self.offered(True)
+        before = self.logins.read_bytes()
+        script = self.fake.script
+        script.write_text(script.read_text().replace(
+            "exec ", f'[ "$1" = login ] && {{ {login(self.fake.dir)}; }}\nexec ', 1))
+        self.term.keys("Enter")
+        self.term.wait(WAITS)
+        self.term.keys("C-c")
+        self.offered(True)
+        self.assertTrue((self.fake.dir / "interrupted").exists())
+        self.assertEqual(self.logins.read_bytes(), before)
 
 
 if __name__ == "__main__":

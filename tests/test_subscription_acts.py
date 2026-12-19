@@ -100,6 +100,27 @@ class SubscriptionActs(Sandbox):
         menu.config_subscriptions(self.cfg, None)
         self.assertEqual((spent, removed), ([], ["Claude"]))
 
+    def test_enter_cannot_start_a_key_login_released_since_the_draw(self):
+        (config.STATE / "logins.json").unlink()
+        receipt = config.RUNS / "fix-api" / "run.json"
+        receipt.parent.mkdir()
+        wait = {"state": "waiting_login", "waiting_for": "codex", "login_wait": {
+            "provider": "openai", "account": "default", "after": time.time_ns()}}
+        number = self.rows.index("ChatGPT") + 1
+
+        def keys():
+            receipt.write_text(json.dumps({**wait, "login_back_at": time.time()}))
+            yield "enter", None
+            yield "back", None
+
+        receipt.write_text(json.dumps(wait))
+        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
+            before, after = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, number),
+                                       keys())
+        self.assertIn("[→ log in again]", "\n".join(before))
+        self.assertNotIn("log in again", "\n".join(after))
+        run.assert_not_called()
+
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
         signed, removed, keys = [], [], iter(map(terminal.Key, [*keys, "esc"]))

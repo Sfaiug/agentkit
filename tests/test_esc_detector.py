@@ -13,6 +13,15 @@ def read_nb(fd):
 
 
 class EscDetectorTests(unittest.TestCase):
+    def test_ctrl_c_cancels_only_when_requested_and_outside_a_paste(self):
+        det = EscDetector()
+        self.assertEqual(det.feed(b'\x03', 1), b'\x03')
+        det.cancel_on_ctrl_c = True
+        paste = b'\x1b[200~\x03\x1b[201~'
+        self.assertEqual(det.feed(paste, 2), paste)
+        self.assertEqual(det.feed(b'a\x03b', 3), b'a')
+        self.assertEqual((det.cancelled, det.after), (True, b'b'))
+
     def test_cancel_sequences_coalesced_and_split(self):
         for seq in (b'\x1b\x1b', b'\x1b[27u', b'\x1b[27;1u', b'\x1b[27;1;27~'):
             det = EscDetector(0.05)
