@@ -2239,19 +2239,21 @@ def resume_run(argv, seen=None):
                 run_record.save_state(run_dir, state)
         return drive(cfg, run_dir, opts, log, prior=state if wt else None)
     active = not child and state.get("state") in run_record.ACTIVE
-    # A receipt naming this pid lives as this process's birth, read again here where the first reading
-    # missed: unread it lives, and another birth seen proves it dead whatever /proc says later.
-    if active and (not _reused(state, _own_birth(seen)) if own else run_record.process_active(state)):
+    # a receipt naming this pid with another birth, read again here where the first reading missed,
+    # is dead whatever /proc says later; ordinary liveness judges every other
+    dead = active and own and _reused(state, _own_birth(seen))
+    if active and not dead and run_record.process_active(state):
         raise config.Error(f"{run_id} is still running as pid {state['pid']}")
-    # this run's child takes a launch its launcher died handing over, reaped first, only with its birth read
-    if state.get("launch_pending") and handed and not _own_birth(seen):
+    # this run's child, or this pid, reaps and takes a launch its launcher died handing over only
+    # with its own birth read
+    if state.get("launch_pending") and (own or handed) and not _own_birth(seen):
         raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
     if active:
         with run_record.recovery_lock(run_dir):
             # a launch that took the receipt since it was judged is not this one's to reap or take
             if (current := run_record.read_state(run_dir)) and any(current.get(k) != state.get(k) for k in ("pid", "process_identity")):
                 raise config.Error("the run changed while choosing recovery; select it again")
-            state = reap(run_dir, state, dead=state if own else None)
+            state = reap(run_dir, state, dead=state if dead else None)
     # what a loop that ended since the first look left, read again by `reap` once it is gone
     if why := rescoped(state):
         raise config.Error(why)
