@@ -407,7 +407,7 @@ class WaitHistory(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         gate.wait_for_slot(directory)
                 elif running:
-                    with self.assertRaises(config.Error):
+                    with self.assertRaises(record.StopRequested):
                         gate.wait_for_slot(directory)
                     self.assertEqual(record.read_state(directory)["state"], "stopped")
                 else:
