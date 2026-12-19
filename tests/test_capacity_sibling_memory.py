@@ -81,6 +81,7 @@ class SiblingMemory(unittest.TestCase):
                 self.assertIsNotNone(hold.take(lambda: False))
             wait.assert_not_called()
             self.assertEqual(memory.call_count, 2)
+            self.assertTrue(hold.uneven)
 
     def test_last_finish_or_stop_during_the_look_or_wait(self):
         for during in ("look", "wait"):

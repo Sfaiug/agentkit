@@ -1202,12 +1202,13 @@ class _GateHold:
                             if claim():
                                 slot = self.idle.pop()
                             return slot
-                        # A sibling finishing during the look already sent its wakeup.
-                        if looked is False and running == running_at_check:
+                        if looked is False:
                             self.uneven = True
                             self.queue.close()
                             self.shown = False
-                            self.lock.wait(GATE_POLL)
+                            # A sibling finishing during the look already sent its wakeup.
+                            if running == running_at_check:
+                                self.lock.wait(GATE_POLL)
                             continue
                         if not idle:
                             if self.queued and not self.shown:
