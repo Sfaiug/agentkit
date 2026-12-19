@@ -96,6 +96,25 @@ class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
                     gate._say_cost(fh, cost)
             yield
 
+    def test_initial_turns_use_the_quota_at_the_start_of_the_sample(self):
+        quota = self.runs_dir / "cpu.max"
+        quota.write_text("400000 100000\n")
+
+        def advance(delay):
+            self._advance(delay)
+            quota.write_text(f"{after * 100000} 100000\n")
+
+        with patch.object(host.time, "sleep", side_effect=advance) as sleep, \
+                patch.object(record, "run_paths", return_value=[]):
+            after = 10
+            self.set_rates(run=0, wait=0)
+            self.assertEqual(self.slots(), 4)
+            after = 2
+            self.set_rates(check=2, run=0, wait=0)
+            with self.others(3):
+                self.assertEqual(self.slots("true", landing=False), 1)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(0.1,), (0.1,)])
+
     def test_simulated_cgroup_demand_sharing_lending_and_reconsideration(self):
         for label, want, o in (  # 21 simulated cgroup cases: wait-age split, lending, seats, outside, quotas, one/many cores
                 ("equal-20", 9, dict(run=6, wait=4)), ("older-check-20", 14, dict(since=700, q_at=980, run=6, wait=4)), ("older-run-20", 4, dict(since=980, q_at=700, run=10, wait=5)),

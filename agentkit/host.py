@@ -1332,7 +1332,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = slice_dir
     if memory_only:
         return _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check)
-    readings = _cpu_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window)
+    readings = _cpu_limits(slice_dir, cpu_dir, cgroup_root)
+    readings.update(_cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window))
     # Read memory headroom after CPU sampling so use rising in that wait leaves no room.
     readings.update(_memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check))
     try:
@@ -1349,8 +1350,17 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     return readings
 
 
+def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None):
+    cpus = cpu_count()
+    try:
+        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
+    except Exception:
+        cpu_quota = None
+    return {"cpus": cpus, "slice_cpu_quota": cpu_quota}
+
+
 def cpu_room_with_usage(slice_dir, cpu_dir):
-    """Measure cgroup use over the same interval as the runnable counts."""
+    """Measure use during the runnable counts and take the limits in force at their end."""
     injected = _injected()
     if injected is not None:
         return cpu_room(), injected
@@ -1360,12 +1370,14 @@ def cpu_room_with_usage(slice_dir, cpu_dir):
         nonlocal room
         room = cpu_room()
 
-    readings = _cpu_readings(None, None, slice_dir(), cpu_dir(), True, during=look)
+    slice_dir, cpu_dir = slice_dir(), cpu_dir()
+    readings = _cpu_usage(None, None, slice_dir, cpu_dir, True, during=look)
+    readings.update(_cpu_limits(slice_dir, cpu_dir))
     return room, readings
 
 
-def _cpu_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window=None,
-                  during=None):
+def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window=None,
+               during=None):
     pressure_paths = ()
     if pressure_window is not None:
         pressure_paths = {PROC / "pressure/cpu"}
@@ -1421,15 +1433,7 @@ def _cpu_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressu
         cpu_pressure = _cpu_pressure(pressure_paths, pressure_window)
     elif during is not None:
         during()
-    cpus = cpu_count()
-    try:
-        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
-    except Exception:
-        cpu_quota = None
-    readings = {"cpus": cpus}
-    readings["slice_cpu_quota"] = cpu_quota
-    readings["slice_cpu_used"] = cpu_used
-    readings["outside_cpu_used"] = outside
+    readings = {"slice_cpu_used": cpu_used, "outside_cpu_used": outside}
     if priority:
         readings["kept_cpu"], readings["seats_cpu_used"] = shared
     # What the runs building ran on a CPU, and stood still waiting for one, in cores.
