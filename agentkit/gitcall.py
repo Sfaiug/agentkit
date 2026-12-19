@@ -1216,7 +1216,8 @@ def exclude_junk(wt, log):
         missing = [pat for pat in JUNK if pat.encode() not in lines]
         if not missing:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # Only create `info/` inside an existing git directory, never `.git` itself if it vanished.
+        path.parent.mkdir(exist_ok=True)
         with path.open("ab") as fh:
             fh.write((b"" if not raw or raw.endswith(b"\n") else b"\n")
                      + b"# agentkit: build junk a run must never commit\n"

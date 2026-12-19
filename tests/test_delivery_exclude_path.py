@@ -165,6 +165,50 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 self.assertEqual(parent_exclude.read_bytes(), parent_before)
                 self.assertEqual(logs, [])
 
+    def test_lost_git_dir_after_path_lookup_is_not_recreated(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+
+        def git(cwd, *args):
+            subprocess.run(["git", "-C", cwd, *args], check=True)
+
+        for label in ("regular", "linked"):
+            with self.subTest(checkout=label):
+                checkout = root / label
+                git(root, "init", "-q", checkout)
+                target = checkout
+                if label == "linked":
+                    git(checkout, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+                        "commit", "-qm", "initial", "--allow-empty")
+                    target = root / f"{label}-worktree"
+                    git(checkout, "worktree", "add", "-q", "--detach", target)
+                metadata = checkout / ".git"
+                moved = root / f"{label}-moved"
+                actual_git = gitcall.git
+
+                def git_then_move(where, *args, **kwargs):
+                    answer = actual_git(where, *args, **kwargs)
+                    if args[-2:] == ("--git-path", "info/exclude"):
+                        metadata.rename(moved)
+                    return answer
+
+                logs = []
+                with patch.object(gitcall, "git", side_effect=git_then_move):
+                    with self.assertRaisesRegex(config.Error, "cannot exclude build junk"):
+                        gitcall.exclude_junk(target, logs.append)
+                self.assertFalse(os.path.lexists(metadata))
+                self.assertEqual(logs, [])
+
+                # Once metadata is restored, a missing info/ inside it is still created.
+                moved.rename(metadata)
+                (metadata / "info/exclude").unlink()
+                (metadata / "info").rmdir()
+                gitcall.exclude_junk(target, logs.append)
+                self.assertTrue((metadata / "info/exclude").is_file())
+                self.assertEqual(len(logs), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
