@@ -331,10 +331,12 @@ class OpencodeLiveQuestions(Sandbox):
         set_forms()
         self.assertEqual((watch.unseen(SEAT, "opencode", finished), state()["word"],
                           self.card_pass(), self.look(finished)["word"]), (True, "working", [CARD], "working"))
-        # One of two observed forms closing keeps the alert on the remaining observed form.
+        # The leading form can close between the look and the card poll, in either tab.
+        shape = ("frm_3", "Which shape?", self.now + 0.2)
         edge = ("frm_4", "Which edge?", self.now + 0.5)
-        set_forms(("frm_3", "Which shape?", self.now + 0.2), edge)
-        self.assertEqual(self.look(CLIPPED)["reason"], "Which shape?")
+        set_forms(("frm_first", "Which size?", self.now + 0.1), shape, edge)
+        self.assertEqual(self.look(CLIPPED)["reason"], "Which size?")
+        set_forms(shape, edge)
         self.assertEqual(state(True)["question_ids"], ["frm_3", "frm_4"])
         self.assertEqual(self.look(finished, looked=True)["reason"], "Which shape?")
         set_forms(("frm_new", "Which shade?", self.now + 0.7), edge)

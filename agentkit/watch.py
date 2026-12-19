@@ -2656,15 +2656,18 @@ def _current_question(name, harness, found, asked):
         return {}
     try:
         fact = seat_fact(name, harness)
-        got = hook_state(harness, fact)
+        hooked, event, text, when = hook_state(harness, fact)
     except config.Error:
         return {}
-    if got != ("asking", decision, asked, hooked_at):
+    if hooked != "asking" or event != decision:
         return {}
+    # Text and time describe only the first form, which may have closed since the look.
     if isinstance(fact.get("forms"), list):
         ids = _confirmed_ids(fact, _question_ids(found.get("form_ids")))
         return {"question_ids": ids} if ids else {}
-    return _single_question(fact, got[3]) if found.get("form_ids") is None else {}
+    if found.get("form_ids") is not None or (text, when) != (asked, hooked_at):
+        return {}
+    return _single_question(fact, when)
 
 
 def _hidden_question(name, harness, found):
