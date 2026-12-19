@@ -1,17 +1,13 @@
-"""Identify a measured suite cost, without implying coverage or predicting a future cost."""
+"""Bind a measured suite cost to its Git store, without implying coverage or predicting future cost."""
 
 from fractions import Fraction
-import hashlib
-import json
-import math
-import os
+import hashlib, json, math, os
 from pathlib import Path
 
 from . import config, gitcall, verification_inputs
 
 
 def source(repo, command, seconds, cpus):
-    """Bind the exact command and measurements to the store shared by linked worktrees."""
     if not repo or type(command) is not str or not command:
         return None
     if not all(type(v) in (int, float) and 0 < v < math.inf for v in (seconds, cpus)):
@@ -27,19 +23,18 @@ def source(repo, command, seconds, cpus):
             env = gitcall._checkout_env(repo)    # HEAD may have advanced between its two reads
         own = gitcall.git_dir(repo, env=env).resolve(strict=True)
         store = gitcall.common_dir(repo, env=env).resolve(strict=True)
-        # Only linked worktrees use GIT_COMMON_DIR. Setting it for a main checkout
-        # would bypass core.worktree and could validate another store at this path.
+        # GIT_COMMON_DIR would bypass core.worktree for a main checkout.
         with verification_inputs._opened(store, verification_inputs._DIR, None) as fd:
             found = os.fstat(fd)
             key = "GIT_DIR" if own == store else "GIT_COMMON_DIR"
             held = {**env, key: f"/proc/{os.getpid()}/fd/{fd}"}
-            gitcall._git_stdout(repo, "show-ref", "--verify", "--quiet", "HEAD", env=held)
-            expected = b"\n".join(map(os.fsencode, (store, Path(repo).resolve(), own)))
+            paths = b"\n".join(map(os.fsencode, (store, Path(repo).resolve(), own)))
             for view in (env, held):
+                head = gitcall.git_bytes(repo, "show-ref", "--verify", "--hash", "HEAD", env=view).strip()
                 named = gitcall._git_stdout(repo, "rev-parse", "--path-format=absolute",
                                             "--git-common-dir", "--show-toplevel",
-                                            "--absolute-git-dir", "--verify", "HEAD^{commit}", env=view)
-                if named.removesuffix(b"\n").rpartition(b"\n")[0] != expected:
+                                            "--absolute-git-dir", "--verify", f"{head}^{{commit}}", env=view)
+                if named != paths + b"\n" + head.encode() + b"\n":
                     return None
     except gitcall.Stopped:
         raise

@@ -126,6 +126,11 @@ class CostSource(Sandbox):
         swap()
         observed = self.during(repo, restore=lambda: swap(store, neighbor), name="common_dir")
         self.assertIn(observed, (key, None))
+        swap(store, neighbor)
+        git(other, "config", "--unset", "core.worktree")
+        git(other, "tag", "-a", "candidate", "-m", "annotated", env=gitcall.STAMP)
+        git(other, "symbolic-ref", "HEAD", "refs/tags/candidate")
+        self.assertIn(self.during(repo, restore=swap, name="common_dir"), (key, None))
 
     def test_invalid_inputs_and_unavailable_checkout(self):
         repo = self.project("acme")
