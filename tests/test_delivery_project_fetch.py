@@ -230,6 +230,55 @@ class ProjectFetch(Sandbox):
         parked.rename(repo)
         check(50, "origin/release/next", 50)
 
+    def test_subject_reads_only_the_rule_one_fetched_revision_stores(self):
+        up, repo = self.make_repo("acme", update="---\ntests: sh check.sh\n---\n")
+        first = self.git(repo, "rev-parse", "HEAD")
+
+        def fetch(data, link=False):
+            # Commits data as AGENTS.md, as a link's own text, or no file for None.
+            (up / "AGENTS.md").unlink(missing_ok=True)
+            if link:
+                (up / "AGENTS.md").symlink_to(os.fsdecode(data))
+            elif data is not None:
+                (up / "AGENTS.md").write_bytes(data)
+            self.git(up, "add", "-A"); self.git(up, "commit", "-qm", "rule")
+            self.run_fetch(1)
+            return self.git(repo, "rev-parse", "origin/main")
+
+        def expect(where, oid, suite):
+            ids = self.git(where, "rev-parse", f"{oid}^{{tree}}", f"{oid}:AGENTS.md").splitlines()
+            self.assertEqual(verification_history.subject(where, oid), (*ids, suite))
+
+        self.run_fetch(1)
+        old = self.git(repo, "rev-parse", "origin/main")
+        (repo / "AGENTS.md").write_text("---\ntests: false\n---\n")
+        expect(repo, old, "sh check.sh")
+        rule = b"---\r\ntests: sh other.sh\r\n---\r\n"
+        new = fetch(rule)
+        expect(repo, new, "sh other.sh")
+        expect(repo, old, "sh check.sh")
+        with patch.object(verification_history, "RULE_BYTES", len(rule)):
+            expect(repo, new, "sh other.sh")
+        shallow = self.root / "shallow"
+        self.git(self.root, "clone", "-q", "--depth=1", f"file://{up}", str(shallow))
+        expect(shallow, new, "sh other.sh")
+        sha256 = self.root / "sha256"
+        self.git(self.root, "init", "-q", "--object-format=sha256", str(sha256))
+        (sha256 / "AGENTS.md").write_bytes(rule)
+        self.git(sha256, "add", "AGENTS.md"); self.git(sha256, "commit", "-qm", "rule")
+        expect(sha256, self.git(sha256, "rev-parse", "HEAD"), "sh other.sh")
+
+        self.git(repo, "tag", "-am", "release", "v1", new)
+        tag, tree = self.git(repo, "rev-parse", "v1", f"{new}^{{tree}}").splitlines()
+        with patch.object(verification_history, "RULE_BYTES", len(rule) - 1):
+            refused = [verification_history.subject(repo, new)]
+        refused += [verification_history.subject(repo, oid) for oid in (first, new[:12], "v1", tag, tree)]
+        rule = b"---\ntests: sh check.sh\n---\n"
+        for data, link in ((b"---\ntests: none\n---\n", False), (b"# acme\n", False), (None, False),
+                           (rule, True), (rule + b"\xff\n", False), (rule + b"\0", False)):
+            refused.append(verification_history.subject(repo, fetch(data, link)))
+        self.assertEqual(refused, [None] * 12)
+
     def test_broken_notice_times_start_fresh(self):
         _, repo = self.make_repo("acme")
         row = {"target": "origin/main", "tip": self.git(repo, "rev-parse", "origin/main")}

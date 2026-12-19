@@ -1,4 +1,5 @@
-"""The default branch revisions an independent verifier has not seen yet, as Git reports them.
+"""The default branch revisions an independent verifier has not seen yet, and the rule one
+declares, as Git reports them.
 
 Reading Git itself, not ak's run records, also shows direct pushes, history whose record
 failed to write and every defect between two observations. The result only says what Git
@@ -10,6 +11,7 @@ import subprocess
 from . import gitcall, local_objects
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
+RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
 
 
 def window(checkout, checkpoint, tip, limit):
@@ -47,3 +49,49 @@ def window(checkout, checkpoint, tip, limit):
             or not all(len(row) == 2 and all(local_objects._oid(oid, width) for oid in row) for row in rows)):
         return None
     return rows[:commits.index(checkpoint)][::-1]
+
+
+def subject(checkout, commit):
+    """(root tree, AGENTS.md blob, `tests:` command) as commit itself stores them: what a
+    verifier is about to check, never whether that rule is acceptable or enough.
+
+    None unless commit is a full commit ID (a tag or tree is never peeled) whose root holds one
+    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, declaring `tests:` other
+    than none; on another object format or Git trouble.  Only commit's own objects are read,
+    never the checkout's files, and nothing runs.  A git out of time raises gitcall.Stopped.
+    """
+    if not local_objects._oid(commit):
+        return None
+    width = len(commit)
+    try:
+        # As shallow, commit reads no parent, and no commit-graph stands in for its object.
+        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256",
+                                  [commit]) as (git, matches_format):
+            if not matches_format():
+                return None
+            # The first ID is commit itself, so a tag is never peeled into the commit it names.
+            head = git("log", "--max-count=1", "--format=%H %T", commit, "--")
+            line = head.stdout.decode("ascii", "replace")
+            tree = line[width + 1:-1]
+            if (head.returncode or head.stderr or line != f"{commit} {tree}\n"
+                    or not local_objects._oid(tree, width)):
+                return None
+            listed = git("ls-tree", "-z", "-l", tree, "--", "AGENTS.md")
+            meta, _, name = listed.stdout.decode("ascii", "replace").partition("\t")
+            fields = meta.split()
+            # A name listed twice leaves more after the first.
+            if (listed.returncode or listed.stderr or name != "AGENTS.md\0" or len(fields) != 4
+                    or fields[:2] not in (["100644", "blob"], ["100755", "blob"])
+                    or not local_objects._oid(fields[2], width)
+                    or not fields[3].isdigit() or int(fields[3]) > RULE_BYTES):
+                return None
+            blob = git("cat-file", "blob", fields[2])
+            if blob.returncode or blob.stderr or len(blob.stdout) != int(fields[3]) or b"\0" in blob.stdout:
+                return None
+            text = blob.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except subprocess.TimeoutExpired as exc:
+        raise gitcall.Stopped(f"reading the rule of {commit} stopped in {checkout}") from exc
+    except (OSError, ValueError):     # UnicodeDecodeError included
+        return None
+    suite = gitcall.front_value(text, "tests")
+    return (tree, fields[2], suite) if suite else None
