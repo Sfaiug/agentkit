@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -203,8 +204,9 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
 
                 # Once metadata is restored, a missing info/ inside it is still created.
                 moved.rename(metadata)
-                (metadata / "info/exclude").unlink()
-                (metadata / "info").rmdir()
+                info = metadata / "info"
+                if info.exists():
+                    shutil.rmtree(info)
                 gitcall.exclude_junk(target, logs.append)
                 self.assertTrue((metadata / "info/exclude").is_file())
                 self.assertEqual(len(logs), 1)
