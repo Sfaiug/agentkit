@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import history, suite_care, verification_result
+from agentkit import history, landing_history, suite_care, verification_result
 
 SUITE = "python3 tests/landing.py"
 PIECE = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
@@ -144,16 +144,60 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(after["usage"]["reviewer"]["reported_tokens"], 3)
         self.assertEqual(after["runs"]["live"]["turn_usage"][0]["input"], 3)
 
+    def record_pieces(self, shares, requested=10000):
+        for share in shares:
+            with history.check(("land", None, "landing", "c" * 40), f"AK_SHARD={share} {SUITE}",
+                               requested) as ended:
+                ended.update(exit=0, repository_id="a" * 12, split_id="b" * 24)
+
     def pieces(self, *shares):
         """One split's pieces as the gate records them, read back as SQLite gives them: the
         sandbox's clock starts and ends each at 10000."""
         self.attempt("land")
-        for share in shares:
-            with history.check(("land", None, "landing", "c" * 40), f"AK_SHARD={share} {SUITE}",
-                               9000) as ended:
-                ended.update(exit=0, repository_id="a" * 12, split_id="b" * 24)
+        self.record_pieces(shares, 9000)
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute(f"SELECT {PIECE} FROM checks").fetchall()
+
+    def test_only_the_original_whole_check_in_the_sealed_window_counts(self):
+        self.pieces("1/3")  # same run and head before the decision
+        state = {"waiting_on": {"line": "main"}}
+        identity = {"tree_sha": "b" * 40, "head_sha": "c" * 40}
+        shadow = ("a" * 40, identity["tree_sha"], (SUITE,))
+        with landing_history.check(self.root / "land", state, identity, "check", None,
+                                   shadow=shadow) as result:
+            self.record_pieces(("2/2", "1/2"))
+            result.outcome, result.marks = "pass", [0, 0]
+
+        with closing(sqlite3.connect(history.path())) as db:
+            decision, seal = db.execute("SELECT rowid, verification_shadow FROM landing_decisions").fetchone()
+            clean = "a" * 12, "b" * 24, 2
+            self.assertEqual(verification_result.clean_split(decision), clean)
+            with db:
+                db.executemany("INSERT INTO checks SELECT * FROM checks WHERE rowid=2", [()] * 1000)
+            self.assertEqual(verification_result.clean_split(decision), clean)
+
+            for field, value in (
+                    ("through_check", 4), ("through_check", 2), ("after_check", None),
+                    ("head_sha", "d" * 40), ("tree_sha", "d" * 40),
+                    ("verification_shadow", seal.replace(digest(SUITE), digest("other"))),
+                    ("verification_shadow", None), ("outcome", "fail"), ("decision", "probe")):
+                with self.subTest(field, value=value):
+                    with db:
+                        other = db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions "
+                                           "WHERE rowid=?", (decision,)).lastrowid
+                        db.execute(f"UPDATE landing_decisions SET {field}=? WHERE rowid=?", (value, other))
+                    self.assertIsNone(verification_result.clean_split(other))
+
+            # Unrelated checks can also fall inside the bounds.
+            with db:
+                db.execute("UPDATE landing_decisions SET through_check=6 WHERE rowid=?", (decision,))
+                db.execute("UPDATE checks SET tree=? WHERE rowid=4", ("d" * 40,))
+                db.execute("UPDATE checks SET kind='tip' WHERE rowid=5")
+                db.execute("UPDATE checks SET run_id='other' WHERE rowid=6")
+            self.assertEqual(verification_result.clean_split(decision), clean)
+            with db:
+                db.execute("UPDATE checks SET exit=1 WHERE rowid=3")
+            self.assertIsNone(verification_result.clean_split(decision))
 
     def test_the_recorded_pieces_of_one_split_in_any_order_are_one_whole_check(self):
         rows = self.pieces("2/3", "3/3", "1/3")
