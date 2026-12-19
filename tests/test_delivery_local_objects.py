@@ -2,13 +2,12 @@
 
 import json
 import os
-import shlex
-import shutil
-import unittest
+from pathlib import Path
+import shlex, shutil, subprocess, tempfile, unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import gitcall
+from agentkit import config, gitcall, record, verification_checkout as vc
 from agentkit.suite_maintenance import expensive
 
 
@@ -157,6 +156,114 @@ class LocalObjects(Sandbox):
                 self.assertEqual(result, expected)
                 if name == "dir/test":
                     self.assertIn("ls-tree", commands)
+
+    def test_verification_checkout_supports_both_formats_and_strict_inputs(self):
+        sha256 = self.root / "sha256"
+        git(self.root, "init", "-q", "--object-format=sha256", "--separate-git-dir", str(self.root / "sha256.git"), str(sha256))
+        (sha256 / "[case]").write_bytes(b"case"); git(sha256, "add", "."); git(sha256, "commit", "-qm", "base", env=gitcall.STAMP)
+        for alg, repo in (("sha1", self.source), ("sha256", sha256)):
+            oid = git(repo, "rev-parse", "HEAD")
+            (repo / "[case]").write_bytes(b"later"); git(repo, "commit", "-qam", "later", env=gitcall.STAMP)
+            git(repo, "tag", "-am", "t", "ann", oid, env=gitcall.STAMP)
+            before_cfg = git(repo, "config", "--local", "--list")
+            with vc.opened(repo, oid, "origin/release/v1") as wd:
+                self.assertTrue(wd and wd.resolve().is_relative_to(config.TMP.resolve()) and (wd / ".git").is_dir() and not (wd / ".git/hooks").exists())
+                self.assertEqual(((wd / "[case]").read_bytes(), git(wd, "rev-parse", "--show-object-format"),
+                                  git(wd, "symbolic-ref", "refs/remotes/origin/HEAD"), git(wd, "rev-parse", "HEAD", "origin/HEAD", "refs/remotes/origin/release/v1").splitlines(),
+                                  git(wd, "remote"), git(wd, "for-each-ref", "refs/heads"), git(wd, "status", "--porcelain"), gitcall.repository_ids(wd, strict=True)),
+                                 (b"case", alg, "refs/remotes/origin/release/v1", [oid] * 3, "", "", "", gitcall.repository_ids(repo, strict=True)))
+            self.assertEqual((wd.exists(), git(repo, "config", "--local", "--list"), (repo / "[case]").read_bytes()), (False, before_cfg, b"later"))
+            for bad in (git(repo, "rev-parse", "ann"), git(repo, "rev-parse", f"{oid}^{{tree}}"),
+                        git(repo, "rev-parse", f"{oid}:[case]"), oid.upper(), oid[:-1], "0" * len(oid), "a" * (64 if alg == "sha1" else 40)):
+                with vc.opened(repo, bad, "origin/release") as wd:
+                    self.assertIsNone(wd)
+        (self.root / "sha256.git/objects/info/alternates").write_text(f"{(self.source / '.git/objects').resolve()}\n")
+        head1 = git(self.source, "rev-parse", "HEAD")
+        for args in ((sha256, head1, "origin/release"),
+                     *((self.source, head1, t) for t in (None, "", "main", "upstream/main", "refs/remotes/origin/main", "origin/",
+                       "origin/HEAD", "origin/HEAD/sub", "origin/-bad", "origin/a..b", "origin/a.lock")),
+                     *((r, head1, "origin/release") for r in (None, "", self.source / "dir", self.source / "missing"))):
+            with vc.opened(*args) as wd:
+                self.assertIsNone(wd)
+        linked, alias, chain = self.root / "linked", self.root / "alias", self.source
+        for i in range(6):
+            git(self.root, "clone", "-q", "--shared", str(chain), str(nxt := self.root / f"sh-{i}")); chain = nxt
+        (chain / "[case]").write_bytes(b"rel"); git(chain, "rm", "-q", "dir/test"); git(chain, "commit", "-qam", "rel", env=gitcall.STAMP); rel = git(chain, "rev-parse", "HEAD")
+        git(chain, "checkout", "-q", "--detach", head1)
+        with vc.opened(chain, rel, "origin/release") as wd:
+            self.assertTrue(wd and (wd / "[case]").read_bytes() == b"rel" and gitcall.repository_ids(wd, strict=True) == gitcall.repository_ids(chain, strict=True))
+        git(self.source, "worktree", "add", "-q", "--detach", str(linked)); alias.symlink_to(linked)
+        git(self.source, "config", "ak.repository", "a" * 12); git(self.source, "config", "ak.suiteRepository", "b" * 12)
+        with vc.opened(alias, head1, "origin/main") as wd:
+            self.assertEqual(gitcall.repository_ids(wd, strict=True), ("a" * 12, "b" * 12))
+        (self.source / ".git/worktrees/linked/HEAD").unlink()
+        (self.source / "eol.txt").write_bytes(b"line\r\n"); git(self.source, "add", "eol.txt"); git(self.source, "commit", "-qm", "crlf", env=gitcall.STAMP)
+        (self.source / ".gitattributes").write_text("*.txt text eol=lf\n"); git(self.source, "add", ".gitattributes"); git(self.source, "commit", "-qm", "attrs", env=gitcall.STAMP)
+        for repo, cid in ((alias, head1), (self.source, git(self.source, "rev-parse", "HEAD"))):
+            with vc.opened(repo, cid, "origin/release") as wd:
+                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+
+    def test_verification_checkout_ignores_ambient_settings_and_hooks(self):
+        oid = git(self.source, "rev-parse", "HEAD")
+        (self.source / "[case]").write_bytes(b"later"); git(self.source, "commit", "-qam", "later", env=gitcall.STAMP)
+        git(self.source, "replace", oid, git(self.source, "rev-parse", "HEAD"))
+        expected, hook_hit, hooks, tpl = gitcall.repository_ids(self.source, strict=True)[0], self.root / "hook-hit", self.root / "hooks", self.root / "tpl"
+        for d in (hooks, tpl / "hooks", self.source / ".git/hooks"):
+            d.mkdir(parents=True, exist_ok=True)
+            (h := d / "post-checkout").write_text(f"#!/bin/sh\necho ran > {shlex.quote(str(hook_hit))}\n"); h.chmod(0o755)
+        seen_log, shim, other, bad, xdg = self.root / "seen", self.root / "git", self.root / "other", self.root / ".gitconfig", self.root / "xdg"
+        shim.write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$TMPDIR" "$GIT_ATTR_NOSYSTEM" >> {shlex.quote(str(seen_log))}\n'
+                        f'exec {shlex.quote(shutil.which("git"))} "$@"\n'); shim.chmod(0o755)
+        git(self.root, "init", "-q", str(other)); (xdg / "git").mkdir(parents=True)
+        for text in (f"[core]\n\thooksPath = {hooks}\n", "[invalid\n"):
+            bad.write_text(text); (xdg / "git/config").write_text(text); seen_log.write_text("")
+            env = dict(PATH=f"{self.root}:{os.environ['PATH']}", XDG_CONFIG_HOME=str(xdg), TMPDIR=str(self.source),
+                       TEMP=str(self.source), TMP=str(self.source), GIT_ATTR_NOSYSTEM="0", GIT_DIR=str(other / ".git"),
+                       GIT_COMMON_DIR=str(other / ".git"), GIT_WORK_TREE=str(other), GIT_OBJECT_DIRECTORY=str(other / ".git/objects"),
+                       GIT_ALTERNATE_OBJECT_DIRECTORIES=str(other / ".git/objects"), GIT_CONFIG_GLOBAL=str(bad),
+                       GIT_CONFIG_SYSTEM=str(bad), GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.abbrev",
+                       GIT_CONFIG_VALUE_0="bad", GIT_CONFIG_PARAMETERS="invalid", GIT_LITERAL_PATHSPECS="1",
+                       GIT_DEFAULT_HASH="sha256", GIT_TEMPLATE_DIR=str(tpl))
+            with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", None), vc.opened(self.source, oid, "origin/release") as wd:
+                rows = [line.split("|") for line in seen_log.read_text().splitlines()]
+                self.assertTrue(wd and tempfile.tempdir is None and (wd / "[case]").read_bytes() == b"case")
+                self.assertEqual(git(wd, "config", "--local", "--get", "ak.repository"), expected)
+            self.assertTrue(rows and all(Path(p).resolve().is_relative_to(config.TMP.resolve()) and a == "1" for p, a in rows))
+        self.assertFalse(hook_hit.exists())
+
+    def test_verification_checkout_declines_unavailable_objects_and_cleans_up(self):
+        oid, trace, shim, truncated = git(self.source, "rev-parse", "HEAD"), self.root / "trace", self.root / "git", self.root / "truncated"
+        shim.write_text(f"#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexport GIT_TRACE2_EVENT={shlex.quote(str(trace))}\n"
+                        f'exec {shlex.quote(shutil.which("git"))} "$@"\n'); shim.chmod(0o755)
+        git(self.root, "clone", "-q", str(self.source), str(truncated))
+        for k, v in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true")):
+            git(truncated, "config", k, v)
+        (head_obj := truncated / ".git/objects" / oid[:2] / oid[2:]).unlink(); head_obj.write_bytes(b"truncated")
+        for partial in (self.partial(0), self.partial(1), truncated):
+            snap = lambda d=partial / ".git/objects": {p: p.read_bytes() for p in d.rglob("*") if p.is_file()}
+            before = snap(); trace.write_text("")
+            with patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"), vc.opened(partial, oid, "origin/release") as wd:
+                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+            self.assertFalse(any("fetch" in e["argv"] for e in map(json.loads, trace.read_text().splitlines()) if e["event"] == "child_start"))
+            self.assertEqual(snap(), before)
+        missing_tmp, ambiguous = self.root / "no-tmp", self.source / ".git/objects\nextra"
+        with patch.object(config, "TMP", missing_tmp), vc.opened(self.source, oid, "origin/release") as wd:
+            self.assertTrue(wd is None and not missing_tmp.exists())
+        git(self.root, "init", "-q", str(ambiguous)); (ambiguous / "a").write_text("own"); git(ambiguous, "add", "."); git(ambiguous, "commit", "-qm", "own", env=gitcall.STAMP)
+        with vc.opened(ambiguous, oid, "origin/release") as no_wd, vc.opened(ambiguous, git(ambiguous, "rev-parse", "HEAD"), "origin/release") as own_wd:
+            self.assertTrue(no_wd is None and own_wd and (own_wd / "a").read_text() == "own")
+        for exc_type in (RuntimeError, ValueError, record.StopRequested, gitcall.Stopped):
+            with self.assertRaises(exc_type), vc.opened(self.source, oid, "origin/release") as wd:
+                node = wd
+                for _ in range(1100 if exc_type is ValueError else 1):
+                    (node := node / "d").mkdir()
+                node.chmod(0o500); raise exc_type("boom")
+            self.assertEqual(list(config.TMP.iterdir()), [])
+        real = gitcall.run_capped
+        stop = lambda cmd, *a, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1)) if "checkout" in cmd else real(cmd, *a, **kw)
+        with patch.object(gitcall, "run_capped", stop), self.assertRaises(gitcall.Stopped), vc.opened(self.source, oid, "origin/release"):
+            pass
+        self.assertEqual(list(config.TMP.iterdir()), [])
 
 
 if __name__ == "__main__":
