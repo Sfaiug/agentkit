@@ -3,12 +3,38 @@
 import hashlib
 import io
 import json
-import re
 import time
 
-from . import config, gitcall, orch, record
+from . import config, gitcall, local_objects, orch, record, verification_history
 
-WINDOW = 1 << 16  # enough for a path or ref even with every byte JSON-escaped
+MAX_PENDING = 256
+WINDOW = 1 << 16  # fits a fully JSON-escaped path or ref plus MAX_PENDING SHA-256 pairs
+
+
+def _lineage(repo, previous, target, tip):
+    """Keep earlier observations across gaps. Only the verifier can clear incomplete."""
+    pending = previous.get("pending")
+    incomplete = previous.get("incomplete") is not False
+    if not (isinstance(pending, list) and len(pending) <= MAX_PENDING
+            and all(isinstance(pair, list) and len(pair) == 2
+                    and all(local_objects._oid(oid, len(tip)) for oid in pair) for pair in pending)):
+        pending, incomplete = [], True
+    if previous.get("target") != target:
+        return pending, True
+    if previous.get("tip") == tip:
+        return pending, incomplete
+
+    try:
+        revisions = verification_history.window(repo, previous.get("tip"), tip, MAX_PENDING)
+    except gitcall.Stopped:
+        revisions = None
+    # A window too long to prove or an eviction from the bounded list forces a whole check.
+    if revisions is None:
+        return pending, True
+    pending = pending + revisions
+    if len(pending) > MAX_PENDING:
+        return pending[-MAX_PENDING:], True
+    return pending, incomplete
 
 
 def _request(repo, env, previous):
@@ -22,15 +48,19 @@ def _request(repo, env, previous):
     # The ref pattern also matches descendants, and a direct ref has no default branch name.
     ref, branch, tip, kind = out.removesuffix("\n").split("\t")
     if (ref != config.RULES_REF or not branch.startswith("refs/remotes/origin/")
-            or kind != "commit" or not re.fullmatch(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", tip)):
+            or kind != "commit" or not local_objects._oid(tip)):
         return
     target = branch.removeprefix("refs/remotes/")
-    noticed = previous.get("noticed") if isinstance(previous, dict) else None
+    if not isinstance(previous, dict):
+        previous = {}
+    noticed = previous.get("noticed")
     if not (record.finite_number(noticed) and noticed > 0
             and previous.get("target") == target and previous.get("tip") == tip):
         noticed = time.time()
     if record.finite_number(noticed) and noticed > 0:
-        return {"target": target, "tip": tip, "noticed": noticed}
+        pending, incomplete = _lineage(repo, previous, target, tip)
+        return {"target": target, "tip": tip, "noticed": noticed,
+                "pending": pending, "incomplete": incomplete}
 
 
 def _previous(path, wanted):
