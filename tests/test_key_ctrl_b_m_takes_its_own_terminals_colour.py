@@ -41,7 +41,7 @@ class OwnColour:
         super().setUpClass()                        # the seat, as the class mixed in sets it up
         Terminal(cls.home, "--help").exit_code()    # the terminals' tmux is up to be set
         tmux = cls.home.bin / "tmux"                # the client a process below what started it
-        tmux.write_text(tmux.read_text().replace("\nexec ", "\n") + "exit\n")
+        cls.home.fake("tmux", tmux.read_text().replace("\nexec ", "\n") + "exit\n")
 
     def terminal(self, background, *args):
         """A terminal of that background, ak on it run with `args`."""
