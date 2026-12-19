@@ -7,19 +7,7 @@ import math
 import os
 from pathlib import Path
 
-from . import config, gitcall, retention
-
-
-def _store(repo, env):
-    # A pointer can change and change back during Git's checkout checks.
-    pointer = retention.fingerprint(Path(env["GIT_DIR"]))
-    own = gitcall.git_dir(repo, env=env).resolve(strict=True)
-    directory = retention.fingerprint(own)
-    shared = own / "commondir"
-    link = retention.fingerprint(shared) if shared.exists() else None
-    store = gitcall.common_dir(repo, env={**env, "GIT_DIR": str(own)}).resolve(strict=True)
-    found = store.stat()
-    return store, found.st_dev, found.st_ino, found.st_ctime_ns, pointer, directory, link
+from . import config, gitcall, verification_inputs
 
 
 def source(repo, command, seconds, cpus):
@@ -35,15 +23,24 @@ def source(repo, command, seconds, cpus):
     try:
         # Use the decimal written to JSON, so 2 and 2.0 agree without rounding large integers.
         exact = [str(Fraction(str(v))) for v in (seconds, cpus)]
-        # Compare the store on both sides of verification, including replacements at one path.
-        clean = dict.fromkeys(k for k in gitcall.tool_env() if k.startswith("GIT_"))
-        before = _store(repo, clean | gitcall._worktree_env(repo))
-        if _store(repo, gitcall._checkout_env(repo)) != before:
-            return None
+        env = gitcall._checkout_env(repo)
+        store = gitcall.common_dir(repo, env=env).resolve(strict=True)
+        # Verify the checkout's selection and the actual directory we hash. Even an
+        # ancestor can move away and back without changing the store's path or timestamps.
+        with verification_inputs._opened(store, verification_inputs._DIR, None) as fd:
+            found = os.fstat(fd)
+            held = dict(env, GIT_COMMON_DIR=f"/proc/{os.getpid()}/fd/{fd}")
+            head = gitcall._git_stdout(repo, "show-ref", "--verify", "--hash", "HEAD", env=held)
+            expected = b"\n".join((os.fsencode(store), os.fsencode(Path(repo).resolve()), head))
+            for view in (env, held):
+                named = gitcall._git_stdout(repo, "rev-parse", "--path-format=absolute",
+                                            "--git-common-dir", "--show-toplevel",
+                                            "--verify", "HEAD^{commit}", env=view)
+                if named != expected:
+                    return None
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, TypeError, ValueError):
         return None
-    store, device, inode, *_ = before
-    bound = [os.fsencode(store).hex(), device, inode, command, *exact]
+    bound = [os.fsencode(store).hex(), found.st_dev, found.st_ino, command, *exact]
     return hashlib.sha256(json.dumps(bound).encode()).hexdigest()
