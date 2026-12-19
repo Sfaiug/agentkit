@@ -1044,29 +1044,33 @@ def commit_leftovers(wt, log, artifacts, state):
     and a staged deletion of junk (`git rm --cached venv`) is committed with the rest.  The
     commit is built in an index of its own: `git commit -- venv` would add the link back
     from the worktree, and the real index keeps whatever else the executor staged.
+
+    Every git here works on `wt`'s own `.git` (`project_env`): never a checkout an inherited
+    GIT_DIR names, nor an enclosing one git would find with `wt`'s `.git` gone.
     """
-    real, sandbox = committable_paths(wt, artifacts)
+    env = project_env(wt)
+    real, sandbox = committable_paths(wt, artifacts, env)
     status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD",
-                 check=False).split("\0")
+                 check=False, env=env).split("\0")
     staged = dict(zip(status[1::2], status[::2]))
     junk = {p for p in sandbox if p in staged}
     gone = sorted(p for p in junk if staged[p] == "D")
     unstage = sorted(junk - set(gone))
-    sandbox = sorted(set(sandbox) | set(ignored_sandbox_paths(wt, artifacts)))
+    sandbox = sorted(set(sandbox) | set(ignored_sandbox_paths(wt, artifacts, env)))
     if sandbox:
         log(f"left {len(sandbox)} untracked sandbox files uncommitted: "
             f"{', '.join(sandbox[:3])}")
     try:
         if unstage:
-            git(wt, "reset", "-q", "--", *unstage)
+            git(wt, "reset", "-q", "--", *unstage, env=env)
             log(f"unstaged {len(unstage)} sandbox files the executor staged: "
                 f"{', '.join(unstage[:3])}")
         if not real and not gone:
             return
         if real:
-            add_paths(wt, real)
+            add_paths(wt, real, env=env)
         with tempfile.TemporaryDirectory() as tmp:
-            index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
             git(wt, "read-tree", "HEAD", env=index)
             if real:
                 add_paths(wt, real, env=index)
@@ -1106,7 +1110,7 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     return real, sandbox
 
 
-def ignored_sandbox_paths(wt, artifacts):
+def ignored_sandbox_paths(wt, artifacts, env):
     """Ignored `leftover_junk` files: invisible to `dirty_paths`, still uncommitted.
 
     Once the repository's .gitignore names the suite's sandbox prefix, a killed test's
@@ -1115,7 +1119,7 @@ def ignored_sandbox_paths(wt, artifacts):
     entries are expanded to the files inside them, so the count is files, not sandboxes.
     """
     out = git(wt, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
-              check=False)
+              check=False, env=env)
     found = []
     for entry in out.split("\0"):
         if not entry or entry in artifacts:

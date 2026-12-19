@@ -3,6 +3,7 @@ Offline."""
 
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -32,8 +33,8 @@ class LeftoverJunk(unittest.TestCase):
         for key in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG"):
             os.environ.pop(key, None)
 
-    def repo(self):
-        repo = Path(tempfile.mkdtemp(dir=self.root))
+    def repo(self, parent=None):
+        repo = Path(tempfile.mkdtemp(dir=parent or self.root))
         run.git(repo, "init", "-b", "main")
         run.git(repo, "config", "user.name", "fixture")
         run.git(repo, "config", "user.email", "fixture@localhost")
@@ -160,6 +161,27 @@ class LeftoverJunk(unittest.TestCase):
         (repo / "app.py").write_text("value = 2\n")
         gitcall.commit_leftovers(repo, [].append, set(), {"title": "Fix the API's rounding"})
         self.assertEqual(run.git(repo, "log", "-1", "--format=%s"), "Fix the API's rounding")
+
+    def test_only_the_workers_checkout_is_committed(self):
+        # git finds the enclosing checkout once the worker's .git is gone, and an inherited
+        # GIT_DIR and GIT_WORK_TREE name another checkout outright
+        reads = (("rev-parse", "HEAD"), ("ls-files", "--stage"), ("diff",))
+        for inherited in (True, False):
+            with self.subTest(inherited=inherited):
+                outer = self.repo()
+                child = self.repo(outer)
+                for checkout, value in ((outer, 2), (child, 3)):
+                    (checkout / "app.py").write_text(f"value = {value}\n")
+                untouched = [run.git(outer, *args) for args in reads]
+                if not inherited:
+                    shutil.rmtree(child / ".git")
+                with patch.dict(os.environ, {"GIT_DIR": str(outer / ".git"),
+                                             "GIT_WORK_TREE": str(outer)} if inherited else {}):
+                    gitcall.commit_leftovers(child, [].append, set(), {"title": "fix api"})
+                self.assertEqual([run.git(outer, *args) for args in reads], untouched)
+                if inherited:
+                    self.assertEqual(run.git(child, "show", "HEAD:app.py"), "value = 3")
+                    self.assertEqual(run.git(child, "status", "--porcelain"), "")
 
     def test_other_work_commits_and_artifacts_stay_out(self):
         repo = self.repo()
