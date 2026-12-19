@@ -243,6 +243,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         # Detached starts and unstarted resumes may no longer stand in the launch checkout.
         if "repo" in receipt:
             repo = receipt_repo(receipt)
+            jobs.check_job_clone(receipt, repo)
         else:
             repo = task_repo(meta, task_path, receipt.get("task_file"))  # receipts before preflight saved it
         scratch = repo is None

@@ -48,6 +48,35 @@ class JobDestinationFixture(LiveRuns):
 
 
 class JobDestination(JobDestinationFixture):
+    def test_worker_checks_destination_after_slot(self):
+        checkout = self.root / "current"
+        self.git(self.root, "clone", "-q", self.repo, checkout)
+        self.git(checkout, "update-ref", config.RULES_REF, "HEAD")
+        self.queue(checkout)
+        directory, receipt = self.start()
+
+        def pickup():
+            run.loop(self.cfg, directory, directory / "task.md", receipt["launch_opts"], self.logs.append)
+
+        with patch.object(run.gitcall, "no_auto_gc", side_effect=StopIteration) as setup, \
+                patch.object(run, "fetch_branches", side_effect=AssertionError("fetched")):
+            original = checkout.rename(self.root / "original")
+            self.git(self.root, "clone", "-q", self.repo, checkout)
+            with self.assertRaisesRegex(config.Error, "Restore the queued clone or start a new job"):
+                pickup()
+
+            checkout.rename(self.root / "replacement")
+            original.rename(checkout)
+            self.git(checkout, "remote", "set-url", "origin", self.other)
+            with self.assertRaisesRegex(config.Error, "Start a new job to use this origin"):
+                pickup()
+
+            self.git(checkout, "remote", "set-url", "origin", self.repo)
+            self.git(checkout, "checkout", "-qb", "next")
+            with self.assertRaises(StopIteration):
+                pickup()
+            setup.assert_called_once_with(checkout)
+
     def test_destination_change_blocks_before_models_and_at_launch(self):
         for before, after in ((None, self.other), (self.repo, self.other),
                               (self.repo, "none"), ("none", self.repo)):
