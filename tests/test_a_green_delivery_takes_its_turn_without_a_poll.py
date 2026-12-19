@@ -761,6 +761,257 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         finally:
             run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
 
+    def test_sibling_fetch_cannot_change_delivery_tip(self):
+        first = self.member("first", joined=1, **{"first.txt": "1\n"})
+        second = self.member("second", joined=2, **{"second.txt": "2\n"})
+        self.advance()
+        origin_tip = run.git(self.remote, "rev-parse", "refs/heads/main")
+        land.check_line(self.turn)
+
+        # A second local bare clone whose main has a different commit with the identical tree.
+        other, other_turn = self.same_tree_clone()
+        other_tip = gitcall.git(other, "commit-tree", run.git(other, "rev-parse", "main^{tree}"),
+                                "-p", self.base, "-m", "unrelated main", env=gitcall.STAMP)
+        self.assertNotEqual(other_tip, origin_tip)
+        run.git(other, "update-ref", "refs/heads/main", other_tip)
+
+        # 1. Sibling worktree fetches `other` into refs/remotes/origin/main after every fetch,
+        #    including across land_from_line and do_merge's initial and HTTP 502 retry gates.
+        sibling = self.root / "sibling"
+        run.git(self.repo, "worktree", "add", "--detach", str(sibling), self.base)
+        real_fetch = gitcall.fetch
+        raced = []
+
+        def fetch_then_sibling(wt, *args, **kw):
+            res = real_fetch(wt, *args, **kw)
+            raced.append(args)
+            run.git(sibling, "fetch", str(other), "+refs/heads/main:refs/remotes/origin/main")
+            return res
+
+        url = "https://github.com/acme/widget/pull/1"
+        lp = self.delivering(first, [])
+        delivered_parent, merge_calls = [], []
+
+        def deliver_first():
+            self.assertEqual(run.git(self.repo, "rev-parse", "refs/remotes/origin/main"), other_tip)
+            delivered_parent.append(run.git(self.repo, "rev-parse", "HEAD^"))
+            lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
+
+            def fake_gh(_cwd, *args, **_kw):
+                self.assertEqual(args[:2], ("pr", "merge"))
+                merge_calls.append(args)
+                return (1, "HTTP 502") if len(merge_calls) == 1 else (0, "")
+
+            def fake_merged(*_args):
+                run.git(self.repo, "push", "origin", "HEAD:main")
+                lp.state.update(state="pass", merged=True)
+                return True
+
+            pr_info = {"state": "open", "mergeable": True,
+                       "head": {"sha": lp.state["delivery_sha"]}, "base": {"ref": "main"}}
+            with patch.object(delivery, "require_review_pass"), \
+                    patch.object(delivery, "merge_body", return_value=[]), \
+                    patch.object(delivery, "pr_head", return_value=pr_info), \
+                    patch.object(delivery, "merged", side_effect=fake_merged), \
+                    patch.object(delivery.history, "close_step"), \
+                    patch.object(delivery.history, "open_step"), \
+                    patch.object(delivery.time, "sleep"), \
+                    patch.object(gitcall, "gh", side_effect=fake_gh):
+                return delivery.do_merge(lp, url, "origin/main")
+
+        try:
+            with patch.object(gitcall, "fetch", side_effect=fetch_then_sibling):
+                self.assertTrue(delivery.land_from_line(lp, "origin/main", deliver_first))
+        finally:
+            run.git(self.repo, "worktree", "remove", "--force", str(sibling))
+        self.assertGreaterEqual(len(raced), 4)
+        self.assertEqual(len(merge_calls), 2)
+        self.assertEqual(delivered_parent, [origin_tip])
+        self.assertEqual(record.read_state(first)["base_sha"], origin_tip)
+        self.assertEqual(record.read_state(first)["target_sha"], origin_tip)
+        main_tip = run.git(self.remote, "rev-parse", "refs/heads/main")
+        self.assertEqual(run.git(self.remote, "rev-parse", f"{main_tip}^"), origin_tip)
+
+        # 2. A custom fetch refspec mapping origin/main to decoy still integrates and merges onto main.
+        decoy_tip = gitcall.git(self.remote, "commit-tree",
+                                run.git(self.remote, "rev-parse", f"{main_tip}^{{tree}}"),
+                                "-p", origin_tip, "-m", "decoy branch", env=gitcall.STAMP)
+        self.assertNotEqual(decoy_tip, main_tip)
+        run.git(self.remote, "update-ref", "refs/heads/decoy", decoy_tip)
+        lp = self.delivering(second, [])
+        custom_parent, custom_merges = [], []
+
+        def deliver_second():
+            self.assertEqual(run.git(self.repo, "rev-parse", "refs/remotes/origin/main"), decoy_tip)
+            custom_parent.append(run.git(self.repo, "rev-parse", "HEAD^"))
+            lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
+
+            def fake_gh(_cwd, *args, **_kw):
+                self.assertEqual(args[:2], ("pr", "merge"))
+                custom_merges.append(args)
+                return 0, ""
+
+            def fake_merged(*_args):
+                run.git(self.repo, "push", "origin", "HEAD:main")
+                lp.state.update(state="pass", merged=True)
+                return True
+
+            with patch.object(delivery, "require_review_pass"), \
+                    patch.object(delivery, "merge_body", return_value=[]), \
+                    patch.object(delivery, "merged", side_effect=fake_merged), \
+                    patch.object(gitcall, "gh", side_effect=fake_gh):
+                return delivery.do_merge(lp, url, "origin/main")
+
+        run.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/decoy:refs/remotes/origin/main")
+        try:
+            self.assertTrue(delivery.land_from_line(lp, "origin/main", deliver_second))
+        finally:
+            run.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.assertEqual(len(custom_merges), 1)
+        self.assertEqual(custom_parent, [main_tip])
+        self.assertEqual(record.read_state(second)["target_sha"], main_tip)
+
+        # 3. Line change during remote_tip and lookup failure both stop delivery and hand off.
+        race_a = self.member("race-a", joined=3, **{"race-a.txt": "a\n"})
+        race_b = self.member("race-b", joined=4, **{"race-b.txt": "b\n"})
+        land.check_line(self.turn)
+        real_tip = delivery.remote_tip
+
+        def assert_stopped(lp_run, next_name, patch_ctx=None):
+            verdict = self.wait(lp_run.run_dir)
+            head = run.git(lp_run.wt, "rev-parse", "HEAD")
+            self.wake.reset_mock()
+            if patch_ctx is not None:
+                with patch_ctx:
+                    ok = delivery.land_from_line(
+                        lp_run, f"origin/{lp_run.target}", lambda: self.fail("delivered"))
+            else:
+                ok = delivery.land_from_line(
+                    lp_run, f"origin/{lp_run.target}", lambda: self.fail("delivered"))
+            self.assertFalse(ok)
+            saved = record.read_state(lp_run.run_dir)
+            self.assertTrue(saved["merge_failed"])
+            self.assertEqual(saved["waiting_on"], verdict)
+            self.assertNotIn("final_check", saved)
+            self.assertEqual(run.git(lp_run.wt, "rev-parse", "HEAD"), head)
+            self.assertEqual([c.args[0] for c in self.wake.call_args_list], [next_name])
+            return saved
+
+        def switch_during_lookup(cwd, source, ref):
+            res = real_tip(cwd, source, ref)
+            run.git(cwd, "remote", "set-url", "origin", str(other))
+            return res
+
+        lp = self.delivering(race_a, [])
+        try:
+            saved = assert_stopped(lp, race_b.name,
+                                   patch.object(delivery, "remote_tip", side_effect=switch_during_lookup))
+            self.assertIn(self.turn.name, saved["merge_note"])
+            self.assertIn(other_turn.name, saved["merge_note"])
+        finally:
+            run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
+
+        offline = self.root / "offline.git"
+
+        def hide_origin_after_fetch(wt, *args, **kw):
+            res = real_fetch(wt, *args, **kw)
+            self.remote.rename(offline)
+            return res
+
+        lp = self.delivering(race_a, [])
+        try:
+            saved = assert_stopped(lp, race_b.name,
+                                   patch.object(gitcall, "fetch", side_effect=hide_origin_after_fetch))
+            self.assertIn("refs/heads/main", saved["merge_note"])
+        finally:
+            if offline.exists():
+                offline.rename(self.remote)
+
+        # 4. Single-branch partial clone: non-default target available locally, absent commit
+        #    (must not trigger a promisor lazy fetch), and deleted remote branch with stale ref.
+        release_tip = run.git(self.remote, "rev-parse", "refs/heads/main")
+        run.git(self.remote, "update-ref", "refs/heads/release", release_tip)
+        run.git(self.remote, "config", "uploadpack.allowFilter", "true")
+        run.git(self.remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        single = self.root / "single"
+        run.git(self.root, "clone", "--single-branch", "--branch", "main", "--filter=blob:none",
+                self.remote.as_uri(), str(single))
+        run.git(single, "config", "user.name", "fixture")
+        run.git(single, "config", "user.email", "fixture@localhost")
+        release_turn = delivery.merge_lock_path(self.remote.as_uri(), "origin/release")
+
+        def release_member(name, joined, base_commit, **files):
+            branch = f"ak/{name}"
+            run.git(single, "checkout", "-b", branch, base_commit)
+            for path, text in files.items():
+                (single / path).write_text(text)
+            run.git(single, "add", ".")
+            run.git(single, "commit", "-m", name)
+            identity = run.commit_identity(single)
+            tree = run.git(single, "merge-tree", "--write-tree", release_tip, "HEAD")
+            directory = config.RUNS / name
+            directory.mkdir()
+            state = {
+                "run_id": name, "state": "waiting", "rounds": 3, "scope": "none",
+                "repo": str(single), "worktree": str(single), "branch": branch,
+                "base": "origin/release", "target": "release", "base_sha": base_commit,
+                "merge_method": "squash",
+                "review": {"verdict": "PASS", "done_when": True,
+                           "passed_head_sha": identity["head_sha"], **identity},
+                "waiting_on": {"line": release_turn.name, "joined": joined,
+                               "land": tree, "tested": tree},
+            }
+            record.save_state(directory, state)
+            return directory
+
+        def release_lp(directory):
+            state = record.read_state(directory)
+            state.update(state="running", merge_failed=False, merge_note=None)
+            lp_rel = SimpleNamespace(state=state, wt=single, run_dir=directory,
+                                     base_sha=state["base_sha"], target="release", log=lambda _: None)
+            lp_rel.write = lambda: record.save_state(directory, lp_rel.state)
+            lp_rel.write()
+            run.git(single, "checkout", state["branch"])
+            return lp_rel
+
+        rel_a = release_member("rel-a", 1, self.base, **{"rel-a.txt": "a\n"})
+        rel_b = release_member("rel-b", 2, self.base, **{"rel-b.txt": "b\n"})
+        rel_c = release_member("rel-c", 3, self.base, **{"rel-c.txt": "c\n"})
+        self.assertEqual(run.git(single, "rev-parse", "--verify", "--quiet",
+                                 "refs/remotes/origin/release", check=False), "")
+        lp_a = release_lp(rel_a)
+        rel_parent = []
+
+        def deliver_rel():
+            rel_parent.append(run.git(single, "rev-parse", "HEAD^"))
+            lp_a.state.update(state="pass", merged=True)
+            return True
+
+        self.assertTrue(delivery.land_from_line(lp_a, "origin/release", deliver_rel))
+        self.assertEqual(rel_parent, [release_tip])
+        self.assertEqual(record.read_state(rel_a)["target_sha"], release_tip)
+
+        # Advance release on origin outside single's refspec; stale ref and lazy fetch are refused.
+        run.git(self.repo, "fetch", "origin", "release")
+        run.git(self.repo, "checkout", "-b", "release-move", "FETCH_HEAD")
+        (self.repo / "unfetched.txt").write_text("new\n")
+        self.commit("advance release")
+        advanced_tip = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "push", "origin", "HEAD:refs/heads/release")
+        run.git(single, "update-ref", "refs/remotes/origin/release", release_tip)
+        saved = assert_stopped(release_lp(rel_b), rel_c.name)
+        self.assertIn("not locally available", saved["merge_note"])
+        self.assertEqual(gitcall.git(single, "rev-parse", "--verify", "--quiet",
+                                     f"{advanced_tip}^{{commit}}", check=False,
+                                     env=delivery._LOCAL_OBJECT_ENV), "")
+
+        # Delete release on origin while single still keeps its stale tracking ref.
+        run.git(self.remote, "update-ref", "-d", "refs/heads/release")
+        saved = assert_stopped(release_lp(rel_b), rel_c.name)
+        self.assertIn("refs/heads/release", saved["merge_note"])
+        self.assertEqual(run.git(single, "rev-parse", "--verify", "--quiet",
+                                 "refs/remotes/origin/release", check=False), release_tip)
+
 
 if __name__ == "__main__":
     unittest.main()
