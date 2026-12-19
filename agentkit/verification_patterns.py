@@ -114,7 +114,17 @@ def _words(blob):
                 yield part[0]
 
 
+class _GitPath(str):
+    """Round-trip gitcall.git_bytes names through the tree reader's name.encode()."""
+
+    def encode(self, encoding="utf-8", errors="surrogateescape"):
+        return super().encode(encoding, errors)
+
+
 def _query(git, empty, base_tree, tree, changed):
+    changed = list(map(_GitPath, changed))
+    if any(len(path.encode()) > 4096 for path in changed):
+        raise ValueError("oversized Git path")
     before = _lookup(git, empty, base_tree, changed)
     after = _lookup(git, empty, tree, changed)
     if before.keys() | after.keys() != set(changed):
@@ -208,10 +218,7 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree):
     if base_tree is not None:
         if len(base_tree) != len(tree) or empty in (tree, base_tree):
             return None
-        try:
-            if any(not _relative(p) or len(p.encode()) > 4096 for p in raw_changed):
-                return None
-        except UnicodeEncodeError:
+        if not all(map(_relative, raw_changed)):
             return None
     else:
         raw_changed = filter(_relative, raw_changed)

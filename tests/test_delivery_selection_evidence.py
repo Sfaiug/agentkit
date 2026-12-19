@@ -211,20 +211,22 @@ class SelectionEvidence(LiveRuns):
         self.git(self.wt, "commit", "-qm", msg)
 
     def test_impact_counts_frequency_shifts_per_path_in_protected_blobs(self):
+        removed = os.fsdecode(b"legacy_\xe9.old")
         tests = {"repeat": "DROP", "move": "moved", "single": "fresh " * 20,
                  "deleted": "answer", "unchanged": "steady", "binary": "\0fresh",
                  "guard": "rare_check('*.old')", "noise": "noise", "length": "ab " + "x" * 108}
-        self._commit({**tests, "old.old": "Rare__Answer moved", "unpriced": "answer",
+        self._commit({**tests, removed: "Rare__Answer moved", "unpriced": "answer",
                       "src": "steady drop drop drop drop"}, "seed identifiers")
         before = self.git(self.wt, "write-tree")
-        (self.wt / "old.old").unlink()
+        (self.wt / removed).unlink()
         self._commit({"src": "drop STEADY fresh ab " + "x" * 108, "new": "moved",
                       "data": "noise\0"}, "change counts")
         after = self.git(self.wt, "write-tree")
         for path in (*tests, "src", "new"):
             (self.wt / path).write_text("unrelated")
-        times = dict.fromkeys([*tests, "old.old", "./src", "new", "data"], 1.0)
-        changed = ["src", "new", "old.old", "data"]
+        times = dict.fromkeys([*tests, removed, "./src", "new", "data"], 1.0)
+        paths = gitcall.git_bytes(self.wt, "diff", "--name-only", "--no-renames", "-z", before, after)
+        changed = paths.split("\0")[:-1]
         with patch.object(verification_patterns, "_read_blobs", wraps=verification_patterns._read_blobs) as read:
             result = verification_patterns.impact(self.wt, before, after, times, changed)
         self.assertEqual(result, {"patterns": ["guard"],
