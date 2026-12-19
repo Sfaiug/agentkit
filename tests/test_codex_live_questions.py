@@ -440,6 +440,75 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
+    def test_skip_retry(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+
+        def queue(call, count=1, status="pending"):
+            notify.clear(SEAT)
+            self.looked("worked-on")
+            ids = [codex.question_id(call, n) for n in range(count)]
+            for title, qid in zip(("Which shape?", "Which size?"), ids):
+                watch.keep(SEAT, title, question_id=qid)
+            self.status = status
+            pane = "counting" if count == 1 else "queued"
+            self.looked(pane), self.looked(pane)
+            event = self.card_event()
+            self.assertEqual((event["status"], event["question_ids"]), (status, ids))
+            self.status, self.now = "delivered", event["next_attempt"] or self.now
+            return ids
+
+        def retry(sent):
+            before = len(self.posts)
+            notify.retry_pending(log=lambda _: None)
+            self.assertEqual(len(self.posts), before + sent)
+
+        queue("ordinary")
+        retry(1)
+
+        ids = queue("single")
+        token = "a" * 32
+        config.update_session(SEAT, codex_launch=token)
+        path = codex.path_for(config.session_record(SEAT))
+        receipt = {"launch": token, "skipped_questions": ids}
+        config._write_json(path, receipt)
+        pending = self.card_event()
+        retry(0)
+        self.assertEqual(self.card_event(), pending)
+        self.assertEqual(config._read_json(path), receipt)
+        watch.turn_ended(SEAT)
+        with notify.session_lock(SEAT):
+            notify.ask_kept(SEAT)
+        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids)
+        retry(1)
+
+        pair = queue("partial", 2)
+        config._write_json(path, {"launch": token, "skipped_questions": ids + pair[:1]})
+        with codex._locked_receipt(path):
+            retry(0)
+        retry(1)
+
+        both = queue("both", 2, "blocked")
+        config._write_json(path, {"launch": token, "skipped_questions": both})
+        with patch.dict(os.environ, {notify.SINK_ENV: "http://127.0.0.1/fixed"}):
+            retry(0)
+            config.update_session(SEAT, codex_launch="b" * 32)
+            retry(1)
+
+        with patch.object(notify.secrets, "token_hex", return_value="a" * 32):
+            queue("unreadable")
+        path = codex.path_for(config.session_record(SEAT))
+        self.assertLess(self.card_event()["id"], notify._page_id("build"))
+        self.status = "pending"
+        notify.page("build", "Check build", "Build is waiting", happened=True)
+        self.status, self.now = "delivered", self.now + 100000
+        path.write_bytes(b"[" * 10000)
+        retry(1)
+        self.assertTrue(notify.paged("build"))
+        self.assertEqual(self.card_event()["status"], "pending")
+        path.write_bytes(b"[]")
+        retry(1)
+
     def test_queued_retry_after_reply(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

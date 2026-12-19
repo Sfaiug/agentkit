@@ -1273,19 +1273,30 @@ def _pending_question_ids(session):
 
 
 def _queue_asked(session, event):
-    """Does a queue's event not out yet still ask one of its ids, on the seat's record or its
-    unresolved Stop notice?  Then it owns its retry, whatever the seat's word; None for any
-    other event.  An unreadable file raises config.Error rather than reading as answered: a
-    later read decides."""
+    """A queue may retry while one of its ids remains unskipped on the seat or stands on
+    its unresolved Stop notice. Return None for other events. An unreadable file raises
+    config.Error so a later read decides."""
     if (event["status"] not in ("pending", "blocked") or event.get("question_rule") != QUEUED_RULE
             or not event.get("question_ids")):
         return None
     from . import watch
+    from .harness import _plugins, strictly
     seat = config._read_json(config.seat_state_path(session), shared=True)
-    kept = watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
+    unasked = seat.get("unasked") if isinstance(seat, dict) else None
     notice = config._read_json(config.notify_path(session), shared=True)
-    return not set(event["question_ids"]).isdisjoint(
-        [q["id"] for q in kept] + notice_question_ids(notice))
+    ids = set(event["question_ids"])
+    if ids.intersection(notice_question_ids(notice)):
+        return True
+    kept = watch.questions_kept(unasked)
+    ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
+    if ids and (record := config.session_record(session)):
+        try:
+            with strictly():
+                for plugin in _plugins("skipped"):
+                    ids.difference_update(plugin.skipped(record, unasked, blocking=False))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise config.Error(str(exc)) from exc
+    return bool(ids)
 
 
 def _queue_event_ids(card, statuses):
