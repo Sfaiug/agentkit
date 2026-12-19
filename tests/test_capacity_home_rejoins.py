@@ -1,9 +1,5 @@
-"""A suite that starts on a helper while this host's places are taken splits into enough pieces for
-both: the places its first look here saw count, as many as fit at its own cost with the host at
-rest.  They only size the split: each piece here still takes a turn, and none runs while none is
-free.  Offline, on test_suite_helper's fakes and the gate's own turns: a machine fitting two VMs, a
-rival suite holding this host's turns, injected readings.
-"""
+"""A helper-started suite sizes its queue for both hosts. Each piece here still needs a turn
+at its own command's cost. Use test_suite_helper's fakes and the gate's real turns."""
 
 from contextlib import contextmanager
 import fcntl
@@ -49,9 +45,9 @@ class HomeRejoins(unittest.TestCase):
             self.ran.append((place, env["AK_SHARD"], env.get("AK_HEAVY_TURN")))
         return self.piece(place), "", False
 
-    def cost(self, command, cpus):
+    def cost(self, command, cpus, mem=MEM):
         gate.suite_cost(command, self.repo, None)[0].write_text(
-            json.dumps({"cpus": cpus, "mem_mb": MEM}))
+            json.dumps({"cpus": cpus, "mem_mb": mem}))
 
     @contextmanager
     def host(self, readings, rival=None, cpus=1):
@@ -94,14 +90,17 @@ class HomeRejoins(unittest.TestCase):
         return [heavy for place, _, heavy in self.ran if place == "here"]
 
     def test_a_home_whose_rival_ends_keeps_both_busy_each_piece_on_a_turn(self):
-        # Each VM holds its piece until seven run here at once; whichever place is free takes the
-        # rest.  With `returned`, the first piece sent there comes back, and that VM takes no other.
-        for returned in (0, helper.LOST, helper.FULL):
+        # Each VM holds its piece until home fills. A later command needs larger grants.
+        room = {"cpus": 7, "free_mb": 6000, "mem_total_mb": 6000}
+        self.cost(NEXT, 1, 3000)
+        for command, returned, places in ((SUITE, 0, 7), (SUITE, helper.LOST, 7),
+                                          (SUITE, helper.FULL, 7), (NEXT, 0, 2)):
             joined = threading.Event()
-            full = threading.Barrier(7, action=joined.set, timeout=10)
+            full = threading.Barrier(places, action=joined.set, timeout=10)
             at_once, most, back = 0, 0, [returned] * bool(returned)
-            with self.subTest(returned=returned), \
-                    self.host({"cpus": 7, **ROOMY}, rival=1) as rival:
+            prices = set()
+            with self.subTest(command=command, returned=returned), \
+                    patch.dict(os.environ, {"AK_MIN_FREE_MB": "0"}), self.host(room, rival=1) as rival:
                 def piece(place):
                     nonlocal at_once, most
                     if place == "there":
@@ -114,8 +113,8 @@ class HomeRejoins(unittest.TestCase):
                     with self.lock:
                         at_once += 1
                         most = max(most, at_once)
-                        nth = len(self.here())
-                    if nth <= 7:
+                        prices.update(cost[1] for cost in gate._heavy_held())
+                    if not joined.is_set():
                         full.wait()
                     with self.lock:
                         at_once -= 1
@@ -124,9 +123,10 @@ class HomeRejoins(unittest.TestCase):
                 self.assertEqual(len(rival.slots), 7)
                 self.piece = piece
                 with self.turn():
-                    self.assertEqual(self.split(), 2 * (7 + VMS))
-                self.assertEqual((set(self.here()), most), ({"1"}, 7))
-                self.assertEqual(len(self.ran), 18 + bool(returned))
+                    self.assertEqual(self.split(command), 2 * (places + VMS))
+                self.assertEqual(prices, {3000 if command == NEXT else MEM})
+                self.assertEqual((set(self.here()), most), ({"1"}, places))
+                self.assertEqual(len(self.ran), 2 * (places + VMS) + bool(returned))
                 self.assertEqual(gate._heavy_held(), [])
 
     def test_places_count_at_this_suite_s_cost_and_only_where_read(self):

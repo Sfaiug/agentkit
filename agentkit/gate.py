@@ -1813,10 +1813,10 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
     _GATE_HELD.seen = []    # what the first look here saw (`_acquire_gate_turn`)
     record = ExitStack()
     try:
-        _GATE_HELD.home = lambda elsewhere=None, path=log_path, **kw: _acquire_gate_turn(
-            run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere, **kw)
+        _GATE_HELD.home = lambda command, path=log_path, **kw: _acquire_gate_turn(
+            run_dir, path, log, command, cwd, context=context, **kw)
         sharded = command and cwd and names_shard(command)
-        _GATE_HELD.hold = (_GATE_HELD.home(wait=False, seen=_GATE_HELD.seen)
+        _GATE_HELD.hold = (_GATE_HELD.home(command, wait=False, seen=_GATE_HELD.seen)
                            if sharded and _home_tests() else None)
         if sharded and not _GATE_HELD.hold:
             cost = suite_cost(command, cwd, run_dir)[1:]
@@ -1839,7 +1839,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
                 log(f"suite runs here: {_GATE_HELD.here}")
         # A suite gone to a helper takes no turn here: those are for what cannot leave this host.
         if not (_GATE_HELD.hold or _GATE_HELD.away):
-            _GATE_HELD.hold = _GATE_HELD.home(elsewhere)
+            _GATE_HELD.hold = _GATE_HELD.home(command, elsewhere=elsewhere)
         yield
     finally:
         record.close()
@@ -2919,8 +2919,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 try:
                     while not (here or hold or pieces_left.defer) and waited():
                         # Pieces there write the gate log meanwhile: the wait leaves it be.
-                        hold = _GATE_HELD.hold = _GATE_HELD.home(path=Path(os.devnull),
-                                                                 until=until)
+                        hold = _GATE_HELD.hold = _GATE_HELD.home(
+                            command, path=Path(os.devnull), until=until)
                         if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
                             files.callback(let_go)
                             hold.uneven, pieces_left.hold, env, here = (
@@ -2970,7 +2970,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 nonlocal hold, deadline, env
                 joined[0] = None
                 began = time.monotonic()
-                hold = _GATE_HELD.hold = _GATE_HELD.home(elsewhere)
+                hold = _GATE_HELD.hold = _GATE_HELD.home(command, elsewhere=elsewhere)
                 queued = time.monotonic() - began
                 deadline += queued
                 if on_wait is not None:
