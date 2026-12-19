@@ -151,9 +151,10 @@ class DetachedHandoff(ResumeSandbox):
     def test_other_receipts_naming_this_pid_keep_their_ordinary_paths(self):
         caller, stale, stops = self.receipt("caller", state="interrupted"), {**self.own_id, "boot": "earlier-boot"}, []
         self.enterContext(patch.object(turns, "stop_run_tree", side_effect=lambda s, *_a, **_kw: stops.append(s["run_id"])))
-        # Same-run running replacement is left untouched; explicit recovery keeps ordinary liveness for a live legacy job.
+        # A same-run replacement is left alone, as from elsewhere while this birth is unread (never judged by /proc); a live legacy job keeps ordinary liveness.
         same = self.receipt("same-running-replacement", state="running", scope="none", ak_checkout=str(config.REPO), process_identity=stale)
         self.check_untouched([same.name], same, same, "could not verify", patches=[self.reads(dict(self.own_id), then=None)])
+        self.check_untouched([same.name], caller, same, "still running", patches=[self.reads(then=None), patch.object(record, "process_active", side_effect=AssertionError)])
         self.cmdline, live_job = "acme-job", self.receipt("acme-work", process_identity=None, started_at=self.own_id["started_at"])
         self.check_untouched([live_job.name], caller, live_job, f"still running as pid {os.getpid()}")
         self.assertEqual((self.driven, stops), ([], []))
