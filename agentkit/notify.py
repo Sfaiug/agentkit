@@ -1272,15 +1272,14 @@ def _pending_question_ids(session):
         if isinstance(qid := q.get("id"), str) and qid))
 
 
-def _queue_asked(session, event):
-    """A queue may retry while one of its ids remains unskipped on the seat or stands on
-    its unresolved Stop notice. Return None for other events. An unreadable file raises
-    config.Error so a later read decides."""
+def _queue_asked(session, event, *, retry=True):
+    """Does the seat or its unresolved Stop notice still ask one of the queue's ids?
+    Skipped ids stay kept for Stop, so only retries consult the launch receipt.
+    Return None for other events. An unreadable file raises config.Error so a later read decides."""
     if (event["status"] not in ("pending", "blocked") or event.get("question_rule") != QUEUED_RULE
             or not event.get("question_ids")):
         return None
     from . import watch
-    from .harness import _plugins, strictly
     seat = config._read_json(config.seat_state_path(session), shared=True)
     unasked = seat.get("unasked") if isinstance(seat, dict) else None
     notice = config._read_json(config.notify_path(session), shared=True)
@@ -1289,7 +1288,8 @@ def _queue_asked(session, event):
         return True
     kept = watch.questions_kept(unasked)
     ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
-    if ids and (record := config.session_record(session)):
+    if retry and ids and (record := config.session_record(session)):
+        from .harness import _plugins, strictly
         try:
             with strictly():
                 for plugin in _plugins("skipped"):
@@ -1438,7 +1438,7 @@ def _queue_replaced(session, card, answer):
     """
     event = _read_event(_card_key(card["episode"])) or {}
     if (not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
-            or event["status"] != "delivered" and _queue_asked(session, event) is not False):
+            or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False
     delivered = set(event["question_ids"])
     ids = (_confirmed_question_ids(session, answer)[0]

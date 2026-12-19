@@ -498,7 +498,15 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(notify.secrets, "token_hex", return_value="a" * 32):
             queue("unreadable")
         path = codex.path_for(config.session_record(SEAT))
-        self.assertLess(self.card_event()["id"], notify._page_id("build"))
+        path.write_bytes(b"\xff")
+        pending, before = self.card_event(), len(self.posts)
+        with patch.dict(os.environ, {config.SESSION_ENV: ""}):
+            self.assertEqual(notify.main(["needs", "Which port?", "--session", SEAT]), 0)
+        self.assertEqual(notify.last(SEAT)["text"], "Which port?")
+        self.assertEqual((self.card_event(), len(self.posts)), (pending, before))
+        retry(0)
+
+        self.assertLess(pending["id"], notify._page_id("build"))
         self.status = "pending"
         notify.page("build", "Check build", "Build is waiting", happened=True)
         self.status, self.now = "delivered", self.now + 100000
