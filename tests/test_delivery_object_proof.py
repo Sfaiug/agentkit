@@ -239,6 +239,31 @@ class ObjectProof(Sandbox):
             (objects / tree[:2] / tree[2:]).unlink()
             self.assertIsNone(read(tip))
 
+    def test_recorded_checks_the_format_of_the_store_it_borrows(self):
+        old, new, checkout = (self.root / name for name in ("old", "new", "current"))
+        git(self.root, "init", "-q", "--object-format=sha256", str(old))
+        git(self.root, "init", "-q", "--object-format=sha1", str(new))
+        # Only the wrong-format store can see the commit, through an alternate.
+        (old / ".git/objects/info/alternates").write_text(f"{self.fx['repo'] / '.git/objects'}\n")
+        checkout.mkdir()
+        live = checkout / ".git"
+        live.symlink_to(old / ".git")
+        read = lambda: verification_history.recorded(checkout, 40, ["origin/main"], [self.fx["side"]])
+        self.assertIsNone(read())
+        reader = local_objects.reader
+
+        @contextmanager
+        def switch(*args, **kw):
+            with reader(*args, **kw) as result:
+                replacement = checkout / ".git.next"
+                replacement.symlink_to(new / ".git")
+                replacement.replace(live)
+                yield result
+
+        with patch.object(local_objects, "reader", switch):
+            self.assertIsNone(read())
+        self.assertEqual(read(), {})
+
     def test_recorded_requires_exact_replies_and_propagates_stops(self):
         repo, side, tree = self.fx["repo"], self.fx["side"], self.fx["tree"]
         read = lambda: verification_history.recorded(repo, 40, ["origin/main"], [side])

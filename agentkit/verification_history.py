@@ -6,8 +6,11 @@ failed to write and every defect between two observations. The result only says 
 reports; it never certifies object contents, tests or safety.
 """
 
+from contextlib import contextmanager
+from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 from . import config, gitcall, local_objects, retention
 
@@ -61,6 +64,20 @@ def _checked(git, *args, input=b""):
     return out.stdout
 
 
+@contextmanager
+def _recorded_reader(checkout, algorithm):
+    # matches_format discards stderr. Give the reader and our strict format check the
+    # same Git directory even if the checkout's .git link or gitfile changes.
+    own = retention.git_directory(retention.resolved_directory(checkout), follow_links=True)
+    with tempfile.TemporaryDirectory() as pinned:
+        (Path(pinned) / ".git").symlink_to(own, target_is_directory=True)
+        with local_objects.reader(pinned, algorithm) as (git, _):
+            storage = _checked(git, "--git-dir", str(own), "rev-parse", "--show-object-format")
+            if storage != f"{algorithm}\n".encode():
+                raise ValueError("unexpected Git object format")
+            yield git
+
+
 def _batch(git, commits, suffix=""):
     for start in range(0, len(commits), _BATCH_SIZE):
         chunk = commits[start:start + _BATCH_SIZE]
@@ -80,13 +97,7 @@ def recorded(checkout, width, targets, commits):
             and all(local_objects._oid(commit, width) for commit in commits)):
         return None
     try:
-        algorithm = "sha1" if width == 40 else "sha256"
-        with local_objects.reader(checkout, algorithm) as (git, _):
-            # matches_format discards diagnostics accompanying a successful reply.
-            own = retention.git_directory(retention.resolved_directory(checkout), follow_links=True)
-            storage = _checked(git, "--git-dir", str(own), "rev-parse", "--show-object-format")
-            if storage != f"{algorithm}\n".encode():
-                return None
+        with _recorded_reader(checkout, "sha1" if width == 40 else "sha256") as git:
             for name in dict.fromkeys(targets):
                 ref = f"refs/remotes/{name}"
                 # The default branch ref itself cannot also hold branches beneath it.
