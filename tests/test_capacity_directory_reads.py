@@ -1,5 +1,6 @@
 """A shared list of runs belongs to the directory opened, even when a link switches back."""
 
+from functools import partial
 import os
 from pathlib import Path
 import resource
@@ -48,6 +49,17 @@ class DirectoryReads(Sandbox):
             self.assertIs(open_runs._listed(False), expected)
         lookup.assert_called_once_with(config.RUNS)
 
+    def peer_fails(self, *_):
+        with patch.object(os, "stat", side_effect=PermissionError):
+            self.assertEqual(open_runs._listed(False), [])
+
+    def confirm_other_directory(self, *_):
+        self.point(self.c)
+        peer = open_runs._listed(False)
+        self.assertEqual(peer, [str(config.RUNS / "check")])
+        self.assertIs(open_runs._listed(False), peer)
+        self.point(self.b)
+
     def test_link_names_b_at_stat_c_at_open_and_b_again_before_any_recheck(self):
         with after("stat", lambda _: self.point(self.c)), after("scandir", lambda _: self.point(self.b)):
             opened = open_runs._listed(False)
@@ -82,6 +94,78 @@ class DirectoryReads(Sandbox):
         self.assertEqual(result, [str(config.RUNS / name) for name in ("alias", "build")])
         self.warm(result)
 
+    def test_invalidated_listing_cannot_answer(self):
+        target = self.root / "target"
+        (self.b / "alias").symlink_to(target)
+        forget = partial(parsed.forget, config.RUNS, record.run_paths)
+        full, listing = partial(open_runs._listed, True), partial(open_runs._listed, False)
+        invalidations = {"forget": forget, "full listing": full,
+                         "listing, then forget": lambda: (listing(), forget()),
+                         "failed stat, then forget": lambda: (self.peer_fails(), forget()),
+                         "full listing, then failed stat": lambda: (full(), self.peer_fails()),
+                         "failed stat, then listing": lambda: (self.peer_fails(), listing()),
+                         "failed stat, listing, failed stat":
+                             lambda: (self.peer_fails(), listing(), self.peer_fails())}
+        for change, names in ((partial(self.point, self.c), ["check"]),
+                              (target.mkdir, ["alias", "build"])):
+            for how, invalidate in invalidations.items():
+                with self.subTest(names=names, how=how):
+                    self.point(self.b)
+                    if target.exists():
+                        target.rmdir()
+                    open_runs._listed(True)
+                    with after("stat", lambda _: (change(), invalidate())):
+                        listed = open_runs._listed(False)
+                    self.assertEqual(listed, [str(config.RUNS / name) for name in names])
+                    self.warm(listed)
+
+    def test_scan_cannot_keep_a_listing_changed_meanwhile(self):
+        target, scan = self.root / "target", open_runs._scan
+        (self.b / "alias").symlink_to(target)
+        forget = partial(parsed.forget, config.RUNS, record.run_paths)
+        listing = partial(open_runs._listed, False)
+        changes = {"forget": forget,
+                   "listing, then failed stat": lambda: (listing(), self.peer_fails()),
+                   "forget, then check": lambda: (forget(), self.confirm_other_directory()),
+                   "listing, then check": lambda: (listing(), self.confirm_other_directory())}
+        for how, change in changes.items():
+            with self.subTest(how):
+                if target.exists():
+                    target.rmdir()
+                self.point(self.c)
+                open_runs._listed(True)
+                self.point(self.b)
+
+                def changing(path):
+                    scanned = scan(path)
+                    target.mkdir()
+                    with patch.object(open_runs, "_scan", scan):
+                        change()
+                    return scanned
+
+                with patch.object(open_runs, "_scan", changing):
+                    self.assertEqual(open_runs._listed(False), [str(config.RUNS / "build")])
+                self.assertEqual(open_runs._listed(False),
+                                 [str(config.RUNS / name) for name in ("alias", "build")])
+
+    def test_scan_answers_for_itself_once_another_directory_is_published(self):
+        target, stat = self.root / "target", os.stat
+        (self.b / "alias").symlink_to(target)
+        open_runs._listed(False)
+        self.point(self.c)
+
+        def publish(_):
+            target.mkdir()
+            self.point(self.c)
+            with patch.object(os, "stat", stat):
+                open_runs._listed(False)
+            self.point(self.b)
+
+        with after("stat", lambda _: self.point(self.b)), after("scandir", publish):
+            listed = open_runs._listed(False)
+        self.assertEqual(listed, [str(config.RUNS / name) for name in ("alias", "build")])
+        self.assertEqual(open_runs._listed(False), listed)
+
     def test_failed_stat_forgets_only_an_unconfirmed_listing(self):
         def fail(_):
             self.assertIs(open_runs._listed(False), listing)
@@ -94,6 +178,9 @@ class DirectoryReads(Sandbox):
         with patch.object(os, "stat", side_effect=PermissionError):
             self.assertEqual(open_runs._listed(False), [])
         self.assertIsNone(parsed.kept(config.RUNS, record.run_paths))
+        listing = open_runs._listed(False)
+        with after("stat", self.peer_fails):
+            self.assertIs(open_runs._listed(False), listing)
 
     def test_older_scan_cannot_displace_a_concurrent_listing(self):
         def publish(_):
@@ -105,6 +192,12 @@ class DirectoryReads(Sandbox):
         self.assertEqual(older, [str(config.RUNS / "build")])
         self.assertEqual(self.peer, [str(config.RUNS / "check")])
         self.warm(self.peer)
+
+    def test_current_scan_displaces_a_confirmed_listing_of_another_directory(self):
+        with after("scandir", self.confirm_other_directory):
+            current = open_runs._listed(False)
+        self.assertEqual(current, [str(config.RUNS / "build")])
+        self.warm(current)
 
     def test_change_during_scan_leaves_no_listing_to_reuse(self):
         with after("scandir", lambda _: os.utime(self.b, (1, 1))):
