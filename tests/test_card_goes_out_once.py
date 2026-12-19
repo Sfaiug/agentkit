@@ -154,6 +154,70 @@ class CardGoesOutOnce(Sandbox):
         notify.retry_pending(log=lambda _line: None)
         self.assertEqual([request[2] for request in self.requests], [503])
 
+    def test_a_stale_retry_keeps_a_delivered_or_retired_event_as_it_is(self):
+        read = notify._read_event
+        installed = [0]
+        with patch.object(notify, "installed_at", side_effect=lambda: installed[0]):
+            for case in ("install", "close", "retired", "deleted"):
+                with self.subTest(case=case):
+                    for path in notify.outbox().glob("*.json"):
+                        path.unlink()
+                    self.requests.clear()
+                    installed[0], self.down, self.now = 0, True, 10000
+                    config.save_session(self.cfg, SEAT, "opus", ["opus"], {"cwd": str(self.root)})
+                    if case == "install":
+                        key = notify._page_id("boot")
+                        self.assertEqual(
+                            notify.page("boot", "Boot", "Boot completed", happened=True), 1)
+                    else:
+                        episode = f"ep-{case}"
+                        key = notify._card_key(episode)
+                        kind = "done" if case == "close" else "needs"
+                        with notify.session_lock(SEAT):
+                            self.assertEqual(notify._send_card(
+                                SEAT, kind, {"episode": episode, "word": "needs you"},
+                                {"reason": "Checks completed"}), 0)
+                    pending = read(key)
+                    self.assertEqual(pending["status"], "pending")
+                    self.down, self.now = False, pending["next_attempt"]
+
+                    def read_then_race(event_id):
+                        snapshot = read(event_id)
+                        if event_id == key and snapshot and snapshot["status"] == "pending":
+                            with patch.object(notify, "_read_event", new=read):
+                                if case in ("install", "close"):
+                                    notify.retry_pending()
+                                elif case == "retired":
+                                    with notify.session_lock(SEAT):
+                                        notify._retire({"episode": f"ep-{case}",
+                                                        "word": "needs you"})
+                                else:
+                                    (notify.outbox() / f"{key}.json").unlink()
+                            if case == "install":
+                                installed[0] = self.now
+                            elif case in ("close", "retired"):
+                                with notify.session_lock(SEAT):
+                                    orch.mark_owner_closed(SEAT)
+                        return snapshot
+
+                    logs = []
+                    with patch.object(notify, "_read_event", new=read_then_race):
+                        notify.retry_pending(log=logs.append)
+                    self.assertEqual(logs, [])
+                    self.assertEqual([request[2] for request in self.requests],
+                                     [503, 200] if case in ("install", "close") else [503])
+                    current = read(key)
+                    if case == "deleted":
+                        self.assertIsNone(current)
+                    elif case == "retired":
+                        self.assertEqual((current["status"], current["error"]),
+                                         ("disabled", "the question it asked is over"))
+                    else:
+                        self.assertEqual(current["status"], "delivered")
+                        self.assertEqual(current["receipt"]["message_id"], "2")
+                        if case == "install":
+                            self.assertTrue(notify.paged("boot"))
+
 
 if __name__ == "__main__":
     unittest.main()
