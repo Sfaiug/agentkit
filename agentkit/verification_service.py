@@ -90,9 +90,12 @@ def integrated(repo, base, head, line, tree, seal):
     never compared. The seal names trees and a command digest, never who sealed it or what a
     runner received. A git out of time raises gitcall.Stopped.
     """
-    if not isinstance(repo, (str, os.PathLike)):
+    try:
+        # Resolved once, so base and head are read from one repository.
+        repo = os.fspath(repo)
+    except TypeError:
         return None
-    pinned = verification_history.subject(repo, head)
+    pinned = isinstance(repo, str) and verification_history.subject(repo, head)
     origin = pinned and pinned[0] == tree and verification_history.subject(repo, base)
     if not (origin and origin[1:] == pinned[1:] and gate.names_shard(pinned[2])):
         return None

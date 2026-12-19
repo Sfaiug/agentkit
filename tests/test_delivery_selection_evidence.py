@@ -360,7 +360,9 @@ class SelectionEvidence(LiveRuns):
                      (base, head, "acme/main", tree, seal.replace(":", ": ")), (base, head, "", tree, None)):
             with self.subTest(args=args):
                 self.assertIsNone(verification_service.integrated(self.repo, *args))
-        self.assertIsNone(verification_service.integrated(object(), base, head, "acme/main", tree, seal))
+        nested = type("Nested", (), {"__fspath__": lambda _: self.repo})()
+        for repo in (object(), os.fsencode(self.repo), nested):
+            self.assertIsNone(verification_service.integrated(repo, base, head, "acme/main", tree, seal))
         for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
             with patch.object(local_objects, "reader", side_effect=exc):
                 self.assertRaises(type(exc), verification_service.integrated,
