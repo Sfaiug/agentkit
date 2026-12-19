@@ -227,11 +227,15 @@ def run_paths(path, fd=None):
     return paths
 
 
-def run_dirs():
+def _run_paths():
     try:
-        return [Path(name) for name in run_paths(config.RUNS)]
+        return run_paths(config.RUNS)
     except FileNotFoundError:
         return []
+
+
+def run_dirs():
+    return [Path(name) for name in _run_paths()]
 
 
 def runs_now():
@@ -277,21 +281,31 @@ def read_matching(directory, want):
         return answer
 
     try:
-        return parsed.read(directory / "run.json", _state, from_text=_parsed_or_none, select=(_named, wanted))
+        return parsed.read(os.path.join(directory, "run.json"), _state,
+                           from_text=_parsed_or_none, select=(_named, wanted))
     except (OSError, ValueError, RecursionError):
         if deciding:
             raise
         return None
 
 
+def _name(path):
+    if isinstance(path, Path):
+        return path.name
+    text = os.fspath(path).rstrip(os.sep)
+    while text.endswith(os.sep + "."):
+        text = text[:-2].rstrip(os.sep)
+    return "" if text in ("", ".") else os.path.basename(text)
+
+
 def matching(want, *, exclude=None):
     """Each (directory, record) from `read_matching` in `run_dirs` order, skipping `exclude`."""
-    excluded = Path(exclude).name if exclude is not None else None
-    for directory in run_dirs():
-        if excluded is not None and directory.name == excluded:
+    excluded = _name(exclude) if exclude is not None else None
+    for directory in _run_paths():
+        if excluded is not None and _name(directory) == excluded:
             continue
         if (state := read_matching(directory, want)) is not None:
-            yield directory, state
+            yield (directory if isinstance(directory, Path) else Path(directory)), state
 
 
 def matching_or_snapshot(want):
@@ -322,7 +336,7 @@ def _read_named(path):
 
 def saved_repo(run_dir):
     """Share the pass's saved record, otherwise reuse a whole or compact record if kept."""
-    path = run_dir / "run.json"
+    path = os.path.join(run_dir, "run.json")
     if look.passing() or (parsed.kept(path, _state) is None and parsed.kept(path, _named) is None):
         state = saved(run_dir)
     else:
@@ -340,8 +354,8 @@ def branches(repo):
     again by the next look.
     """
     repo, taken = str(repo), set()
-    for directory in run_dirs():
-        held = _read_named(directory / "run.json")
+    for directory in _run_paths():
+        held = _read_named(os.path.join(directory, "run.json"))
         # A branch that is no name, a damaged record's, reserves none and stops no other.
         if held is not None and held.get("repo") == repo and isinstance(held.get("branch"), str):
             taken.add(held["branch"])

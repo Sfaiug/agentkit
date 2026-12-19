@@ -37,7 +37,7 @@ class Fixture(Sandbox):
             "reviewer": "astra", "round_summaries": [], "stalls": [], "silence_minutes": 17})
         self.lp = run.Loop({}, self.run_dir, record.read_state(self.run_dir), {}, lambda _: None,
                            self.root, "", [], "")
-        self.stack.enter_context(patch.object(record, "run_dirs", return_value=[self.run_dir]))
+        self.stack.enter_context(patch.object(record, "run_paths", return_value=[str(self.run_dir)]))
         self.stack.enter_context(patch.object(record, "process_active", return_value=True))
 
     def loop_saves(self, step):
@@ -290,7 +290,7 @@ class Contract(Fixture):
                     loaded = record.read_state(archived, shared=shared)
                     self.assertEqual(loaded["policy"], bad)
                     self.assertEqual(record.kept_policy(loaded), {})
-                with patch.object(record, "run_dirs", return_value=[quota, retry, archived]), \
+                with patch.object(record, "run_paths", return_value=[str(quota), str(retry), str(archived)]), \
                         patch.object(watch, "parked_pick", return_value=("window refilled",)), \
                         patch.object(watch.transitions, "tick_admission", return_value=True):
                     self.assertEqual(record.branches(repo),

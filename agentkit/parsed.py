@@ -9,6 +9,7 @@ What comes back is every caller's: read it, never change it in place.
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -153,7 +154,7 @@ def read(path, parse, *, from_text=None, select=None, from_open=None):
         if from_open is not None:
             value, stamp, mature = from_open(path)
         else:
-            with path.open() as source:
+            with (path if isinstance(path, Path) else Path(path)).open() as source:
                 text, stamp, mature = measure(source.fileno, source.read)
             value = from_text(text)
         if select is not None and stamp is not None:

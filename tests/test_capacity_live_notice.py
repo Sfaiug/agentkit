@@ -99,7 +99,7 @@ class LiveNotice(Sandbox):
             ready.wait(timeout=10)
             return wakes(seat, census)
 
-        with patch.object(record, "run_dirs", wraps=record.run_dirs) as scans, parses() as opened, \
+        with patch.object(record, "run_paths", wraps=record.run_paths) as scans, parses() as opened, \
                 ThreadPoolExecutor(len(seats)) as pool:
             self.assertEqual(list(pool.map(ask, seats)), expected)
             self.assertEqual(scans.call_count, 1)
@@ -127,7 +127,7 @@ class LiveNotice(Sandbox):
             self.assertFalse(wakes("idle", [(None, {"run_id": "peer", "session": "idle",
                                                     "state": "running"})]))
         self.assertEqual(opened, [])
-        with look.one_look(), patch.object(record, "run_dirs", wraps=record.run_dirs) as scans:
+        with look.one_look(), patch.object(record, "run_paths", wraps=record.run_paths) as scans:
             record.runs()
             put("retry", "pass")
             put("finished", "running")
