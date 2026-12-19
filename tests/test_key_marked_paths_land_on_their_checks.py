@@ -8,6 +8,7 @@ from a branch marking them for main, is reviewed.
 import contextlib
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import sys
 import unittest
@@ -24,7 +25,7 @@ MARKED_CHANGE = {"write": {"shadow/port.py": "x = 2\n"}, "sh": "git rm -q shadow
 
 
 class MarkedPaths(unittest.TestCase):
-    def stage(self, change, *, from_dev=False, receipt=None, checks=("true",)):
+    def stage(self, change, *, from_dev=False, receipt=None):
         home = Home()
         self.addCleanup(home.close)
         home.env.update(AK_NOTIFY_SINK=None,
@@ -40,12 +41,19 @@ class MarkedPaths(unittest.TestCase):
         work = {**change, "commit": "the change", "final": "## Summary\nchanged it", "hand_in": [["done"]]}
         fakes = fakeadapter.install(home, claude=work, codex="pass")
         front = {"base": "dev", "target": "main"} if from_dev else None
+        run_dir = home.path / ".agentkit/runs/20261217-1200-marked-followup"
+        checks = ["true"]
+        if receipt and receipt["followup"].get("care"):
+            # A care follow-up proves its regression: the change's file is absent on main.
+            probe = run_dir / "regression/regression.sh"
+            probe.parent.mkdir(parents=True)
+            probe.write_text("test -f shadow/port.py\n")
+            checks = [f"bash {shlex.quote(str(probe))}"]
         task = taskfile.write(home, rig.path, done_when=checks, front=front)
         if receipt is None:
             done = home.ak("run", str(task), timeout=300)
         else:
-            run_dir = home.path / ".agentkit/runs/20261217-1200-marked-followup"
-            run_dir.mkdir(parents=True)
+            run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / "task.md").write_text(task.read_text())
             (run_dir / "log.txt").touch()
             home.write(run_dir.relative_to(home.path) / "run.json", {

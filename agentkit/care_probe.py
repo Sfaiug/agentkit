@@ -83,8 +83,13 @@ def compare(lp, cmds, head):
             if side == "base":
                 tests = prompts.changed_test_paths(private, head)
                 if tests and tests != prompts.changed_paths(private, head):
-                    gitcall.git(checkout, "restore", f"--source={head}", "--staged", "--worktree",
-                                "--", *(f":(literal){path}" for path in tests))
+                    # Only what base and head hold differently: git refuses the whole restore for
+                    # a test both lack, as one removed on a base the branch did not start from.
+                    differ = gitcall.git_bytes(checkout, "diff", "--name-only", "-z", "--no-renames",
+                                               base, head, "--", *(f":(literal){path}" for path in tests))
+                    if differ:
+                        gitcall.git(checkout, "restore", f"--source={head}", "--staged", "--worktree",
+                                    "--", *(f":(literal){path}" for path in differ.split("\0") if path))
             proof = prompts.proof_on(private, command, log, commit)
         if not proof or proof.get("killed") is not False or type(proof.get("returncode")) is not int:
             return None, f"regression.sh did not finish on {side} {commit}."

@@ -299,14 +299,22 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertNotIn("regression_checked", record.read_state(self.directory))
 
     def test_maintenance_lays_changed_tests_over_base_code_only(self):
+        # The base drops tests/gone.py after the branch took it, so neither side holds it.
+        (self.wt / "tests/gone.py").write_text("assert True\n")
+        self.commit("Add a test")
+        self.base = run.git(self.wt, "commit-tree", "-p", "HEAD", "-m", "Drop it", self.base + "^{tree}")
+        (self.wt / "tests/gone.py").unlink()
+        (self.wt / "tests/added.py").write_text("assert True\n")
         (self.wt / "tests/check.py").write_text("from broken import first\nassert first([]) is None\n")
         (self.wt / "tests/removed.py").unlink()
         (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
         self.commit("Handle empty input")
-        self.script.write_text("test ! -e tests/removed.py || exit 2\nPYTHONPATH=. python3 tests/check.py\n")
-        ok, text = run.verify_work(self.maintenance())
-        self.assertTrue(ok, text)
-        self.assertIn("IndexError", (self.directory / "regression-base.log").read_text())
+        self.script.write_text("test -e tests/added.py -a ! -e tests/removed.py || exit 2\n"
+                               "PYTHONPATH=. python3 tests/check.py\n")
+        for lp in (self.loop(), self.maintenance()):     # the ordinary run's overlay, then ours
+            ok, text = run.verify_work(lp)
+            self.assertTrue(ok, text)
+            self.assertIn("IndexError", (self.directory / "regression-base.log").read_text())
 
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
