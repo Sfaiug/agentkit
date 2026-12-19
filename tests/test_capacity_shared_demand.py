@@ -20,7 +20,7 @@ from agentkit import config, gate, host, orch, record  # noqa: E402
 SUITE, COST = "echo $AK_SHARD", (1.0, 410)
 
 
-class SharedDemandAdmission(unittest.TestCase):
+class SharedDemandFixture:
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".ak-test-shared-demand-", dir=REPO)))
         self.proc, self.cgroups, self.repo = (self.root / p for p in ("proc", "cgroups", "repo"))
@@ -81,6 +81,8 @@ class SharedDemandAdmission(unittest.TestCase):
         finally:
             held and held.release()
 
+
+class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
     def slots(self, command=SUITE, **kw):
         with self.hold(command, **kw) as held:
             return len(held.slots) if held else 0
@@ -93,6 +95,25 @@ class SharedDemandAdmission(unittest.TestCase):
                     fcntl.flock(fh := stack.enter_context(gate.gate_lock(self.repo, i).open("a")), fcntl.LOCK_EX)
                     gate._say_cost(fh, cost)
             yield
+
+    def test_initial_turns_use_the_quota_at_the_start_of_the_sample(self):
+        quota = self.runs_dir / "cpu.max"
+        quota.write_text("400000 100000\n")
+
+        def advance(delay):
+            self._advance(delay)
+            quota.write_text(f"{after * 100000} 100000\n")
+
+        with patch.object(host.time, "sleep", side_effect=advance) as sleep, \
+                patch.object(record, "run_paths", return_value=[]):
+            after = 10
+            self.set_rates(run=0, wait=0)
+            self.assertEqual(self.slots(), 4)
+            after = 2
+            self.set_rates(check=2, run=0, wait=0)
+            with self.others(3):
+                self.assertEqual(self.slots("true", landing=False), 1)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(0.1,), (0.1,)])
 
     def test_simulated_cgroup_demand_sharing_lending_and_reconsideration(self):
         for label, want, o in (  # 21 simulated cgroup cases: wait-age split, lending, seats, outside, quotas, one/many cores

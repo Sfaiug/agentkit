@@ -1140,7 +1140,8 @@ class _GateHold:
     """
 
     def __init__(self, files, slots, context=None, pieces=None, more=None, queued=None,
-                 cost=None):
+                 cost=None, landing_since=None):
+        self.landing_since = landing_since
         self.files, self.slots, self.context = files, slots, context
         self.pieces, self.more, self.queued, self.cost = pieces or len(slots), more, queued, cost
         self.idle, self.waiting, self.uneven, self.shown = list(slots), 0, False, False
@@ -1212,7 +1213,7 @@ class _GateHold:
                                 self.queue.enter_context(self.queued())
                                 self.shown = True
                     if idle:
-                        fits = _piece_fits(*cost)
+                        fits = _piece_fits(*cost, self.landing_since)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1442,10 +1443,14 @@ def _memory_candidates(memory, cost):
     return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb):
+def _piece_fits(cpus, mem_mb, landing_since):
     """An idle turn is already reserved. Only live room can have gone away."""
-    room = host.cpu_room()
-    if room is not None and _fits(room, cpus) < 1:
+    if landing_since is None:
+        room, shared = host.cpu_room(), None
+    else:
+        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
+        shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
+    if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False
     readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
     if _memory_pressure_reason(readings)[0]:
@@ -1513,6 +1518,18 @@ def _first_waiting_queued_at(now):
             and run_record.finite_number(now2 := time.time()) and at <= now2 and now2 - at < stale else None)
 
 
+def _effective_cpu(readings):
+    """The runs' CPU ceiling after use outside the slice."""
+    cpus = host._reading(readings, "cpus", "nproc")
+    cpu_quota = host._reading(readings, "slice_cpu_quota")
+    if cpu_quota is None:
+        if host._reading(readings, "slice_cpu_used") is None:
+            return None
+        cpu_quota = cpus
+    outside = host._reading(readings, "outside_cpu_used")
+    return min(cpu_quota, cpus - outside) if outside is not None and cpus is not None else cpu_quota
+
+
 def _shared_cpu_free(readings, effective, landing_since):
     """Additional measured CPU headroom for high-priority landing-line checks while lower-weight
     runs stall with a fresh waiter in first place, or without one when checks use CPU, builds wait
@@ -1551,20 +1568,14 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
     neither resource answers. Save only measured room for repricing in `seen`."""
     if _memory_pressure_reason(readings)[0]:
         return 0
-    cpu_quota = host._reading(readings, "slice_cpu_quota")
-    cpus = host._reading(readings, "cpus", "nproc")
-    used = host._reading(readings, "slice_cpu_used")
-    if cpu_quota is not None or (cpus is not None and used is not None):
-        if cpu_quota is None:
-            cpu_quota = cpus
-        outside = host._reading(readings, "outside_cpu_used")
-        if outside is not None and cpus is not None:
-            cpu_quota = min(cpu_quota, cpus - outside)
+    if (cpu_quota := _effective_cpu(readings)) is not None:
+        used = host._reading(readings, "slice_cpu_used")
         cpu_free = cpu_quota - used if used is not None else float(cpu_quota)
         if landing_since is not None and (shared := _shared_cpu_free(readings, cpu_quota, landing_since)) is not None:
             cpu_free = min(cpu_free, shared)
         cpu_whole = cpu_quota
     else:
+        cpus = host._reading(readings, "cpus", "nproc")
         load = host._reading(readings, "load", "load1", "load_1m")
         if cpus is not None and load is not None:
             cpu_free = cpus - load
@@ -1698,8 +1709,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
                         readings, held - idle, *cost, unit=pieces, others=others, check=True,
-                        seen=seen,
-                        **({"landing_since": landing_since} if line and landing_since is not None else {}))
+                        seen=seen, landing_since=landing_since if line else None)
                     while len(slots) < new_limit:
                         slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
                     candidates = []
@@ -1821,7 +1831,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     mark_gate_wait(run_dir, None)
                 if run_dir or is_landing:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
-    return _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost)
+    return _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
+                     landing_since=landing_since if line else None)
 
 
 @contextmanager
