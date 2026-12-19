@@ -49,6 +49,7 @@ class _CensusLock:
 
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
+_LISTINGS = {}             # (path, parse): changes seen by each in-flight directory read
 _LOCK = threading.Lock()
 CENSUS_LOCK = _CensusLock()
 
@@ -77,6 +78,17 @@ def _snapshot(key):
     return entry, entry.confirmations if entry is not None else 0
 
 
+def _changed(key, stamp):
+    if readers := _LISTINGS.get(key):
+        for changes in readers.values():
+            changes.add(stamp)
+
+
+def _store(key, entry):
+    _KEPT[key] = entry
+    _changed(key, entry.stamp)
+
+
 def _protected(entry):
     # A non-None kept entry stays put against sibling threads while a menu census is saving.
     return entry is not None and entry.value is not None and CENSUS_LOCK.held_by_other()
@@ -103,10 +115,27 @@ def read(path, parse, *, from_text=None, select=None, from_open=None):
     `from_open(path)` can instead return `measure`'s result for its own descriptor.
     With `select=(compact, want)`, keep just `compact(value)` for a rejected parse. A compact
     hit can rule out a record without opening it when there is no whole entry."""
-    path_only = from_text is None and from_open is None
     key = os.fspath(path), parse
+    if from_open is None:
+        return _read(path, key, from_text, select)
+    changes = set()
+    try:
+        return _read(path, key, from_text, select, from_open, changes)
+    finally:
+        with _LOCK:
+            if (readers := _LISTINGS.get(key)) is not None:
+                readers.pop(id(changes), None)
+                if not readers:
+                    del _LISTINGS[key]
+
+
+def _read(path, key, from_text, select, from_open=None, changes=()):
+    path_only = from_text is None and from_open is None
+    _, parse = key
     compact_key = (key[0], select[0]) if select is not None else None
     with _LOCK:
+        if from_open is not None:
+            _LISTINGS.setdefault(key, {})[id(changes)] = changes
         before, confirmations = _snapshot(key)
         before_hint = before.hint if before is not None else False
         shown = _snapshot(compact_key) if select is not None else (None, 0)
@@ -143,9 +172,13 @@ def read(path, parse, *, from_text=None, select=None, from_open=None):
                 if found is not before or before_hint:
                     return value
             if mature and not (value is None and _protected(found)):
-                _KEPT[key] = _Entry(stamp, value)
+                _store(key, _Entry(stamp, value))
         return value
     with _LOCK:
+        if changes:
+            # Only the current listing can answer now. A new scan starts after these changes.
+            before, confirmations = _snapshot(key)
+            changes.clear()
         hit = _match(_KEPT.get(key), stamp, before)
         if (ruled_out and before is None and key not in _KEPT
                 and _KEPT.get(compact_key) is compact and _match(compact, stamp)):
@@ -159,7 +192,7 @@ def read(path, parse, *, from_text=None, select=None, from_open=None):
             value = from_text(text)
         if select is not None and stamp is not None:
             with _LOCK:
-                hit = _match(_KEPT.get(key), stamp, before)
+                hit = _match(_KEPT.get(key), stamp, None if changes else before)
     if hit is not None:
         value = hit.value
     # Decide before publishing so two exclusions cannot confirm one another's temporary whole.
@@ -171,19 +204,23 @@ def read(path, parse, *, from_text=None, select=None, from_open=None):
         seen[compact_key] = shown
     if refused:
         _publish(path, key, seen, stamp, mature,
-                 None if value is None else select[0](value), compact_key)
+                 None if value is None else select[0](value), compact_key, changes)
         return None
-    answer = _publish(path, key, seen, stamp, mature, value, key)
+    answer = _publish(path, key, seen, stamp, mature, value, key, changes)
     if select is not None and answer is not value and answer is not None and not select[1](answer):
         return None
     return answer
 
 
-def _publish(path, key, seen, stamp, mature, value, into):
+def _publish(path, key, seen, stamp, mature, value, into, changes):
     """A selection guards both entries, even when keeping the whole."""
     before = seen[key][0]
 
     def store():
+        # A link repair need not change the directory stamp. A forget or a newer listing
+        # of this directory still counts after another directory has taken its place.
+        if None in changes or stamp in changes:
+            return
         if into != key:
             # Only a successful compact publication can retire an untouched, outdated whole.
             if before is not None and not _protected(before) and _snapshot(key) == seen[key]:
@@ -192,11 +229,12 @@ def _publish(path, key, seen, stamp, mature, value, into):
                 return
         elif value is None and _protected(_KEPT.get(key)):
             return
-        _KEPT[into] = _Entry(stamp, value)
+        _store(into, _Entry(stamp, value))
 
     with _LOCK:
         # A compact hit still needs the checks below if there is an old whole to retire.
-        if (into == key or before is None) and (match := _match(_KEPT.get(into), stamp, before)):
+        fallback = None if changes else before
+        if (into == key or before is None) and (match := _match(_KEPT.get(into), stamp, fallback)):
             return match.value
         if not mature:
             return value
@@ -263,6 +301,7 @@ def forget(path, parse):
     key = os.fspath(path), parse
     with _LOCK:
         _KEPT.pop(key, None)
+        _changed(key, None)
 
 
 def keep(path, parse, stamp, value):
@@ -270,4 +309,5 @@ def keep(path, parse, stamp, value):
     file whose stat no longer reads `stamp` is parsed again."""
     key, entry = (os.fspath(path), parse), _Entry(tuple(stamp), value, hint=True)
     with _LOCK:
-        _KEPT.setdefault(key, entry)
+        if key not in _KEPT:
+            _store(key, entry)
