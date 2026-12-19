@@ -147,6 +147,22 @@ class ReturningResume(ResumeSandbox):
             self.assertEqual(run.cmd_resume(self.argv), 1)
         self.untouched(transferred[0])
 
+    def test_a_transfer_while_the_install_is_read_stops_the_waiter_unheard(self):
+        self.receipt("holder", state="running", **self.other_owner)
+        now, taken = [float(self.counted.split()[1])], []
+        def updated_install():     # a successor takes the launch as the sleeping waiter looks for new code
+            self.replace(self.target)
+            taken.append((self.path.read_bytes(), self.log_path.read_bytes()))
+            return "rev2"
+        clock = Clock(lambda delay: (now.__setitem__(0, now[0] + delay), self.promote(now[0])))
+        clock.time = clock.monotonic = lambda: now[0]
+        with patch.object(gate, "time", clock), patch.object(run, "_PICKUP_START", "rev1"), \
+                patch.object(run, "installed_head", side_effect=updated_install), \
+                patch.object(run.os, "execv", side_effect=Replaced) as execv, patch.object(run, "loop", side_effect=AssertionError("work ran")):
+            self.assertEqual(run.cmd_resume(self.argv), 1)
+        execv.assert_not_called()
+        self.untouched(*taken[0])
+
     def test_host_box_failure_preserves_own_queue_and_never_speaks_in_replacement(self):
         original, moved = self.path.read_bytes(), self.target.with_name("collected")
         for mode, marker in (("waiter", self.counted), ("head", self.head_marker)):

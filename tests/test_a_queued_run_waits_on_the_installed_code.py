@@ -66,6 +66,22 @@ class QueuedRunWaitsOnTheInstalledCode(unittest.TestCase):
         self.assertIn(f"picked up agentkit {OLD}..{NEW} while waiting for a slot",
                       (self.run_dir / "log.txt").read_text())
 
+    def test_a_launch_another_process_took_moves_nothing_and_says_nothing(self):
+        """Taken while the install is read, or before it waits in the waiter, the launch stops
+        this process, which writes nothing into the log of whoever took it."""
+        log = (self.run_dir / "log.txt").read_bytes()
+
+        def taken():
+            record.save_state(self.run_dir, {**record.read_state(self.run_dir), "pid": os.getpid() + 1})
+            return NEW
+
+        for behind in (None, (1000.0, 5.0)):
+            with self.subTest(waiter=bool(behind)), patch.object(run, "installed_head", side_effect=taken), \
+                    self.assertRaises(record.StopRequested):
+                run.pickup_while_queued(self.run_dir, behind, execv=lambda *a: self.execs.append(a))
+        self.assertEqual((self.execs, (self.run_dir / "log.txt").read_bytes(), waiter.SLOT_WAIT_ENV in os.environ),
+                         ([], log, False))
+
     def test_a_launch_the_install_moves_under_as_it_starts_still_moves(self):
         """Its judgement and its wait read one version: the old one judged and the new one waited
         on, it would be neither judged on the new code nor moved to it."""
@@ -165,7 +181,7 @@ class QueuedRunWaitsOnTheInstalledCode(unittest.TestCase):
             return {"state": "running", "queued_at": self.queued_at}
 
         with patch.object(gate, "wait_for_slot", wait_for_slot), \
-                patch.object(run, "pickup_while_queued", lambda *a: offered.append(a)):
+                patch.object(run, "pickup_while_queued", lambda *a, **_kw: offered.append(a)):
             with run.run_slot(self.run_dir):
                 pass
         self.assertEqual(offered, [(self.run_dir, None)])
