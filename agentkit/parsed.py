@@ -52,7 +52,7 @@ class _CensusLock:
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
 _LISTINGS = set()          # one _Watch per read in progress
-_ABSENT = FileNotFoundError, NotADirectoryError, IsADirectoryError   # what proves no file
+_ABSENT = FileNotFoundError, NotADirectoryError, IsADirectoryError  # a file gone, unlike any stamp
 _LOCK = threading.Lock()
 CENSUS_LOCK = _CensusLock()
 
@@ -123,8 +123,7 @@ def _protected(entry):
 
 
 def measure(fileno, read, observe=None):
-    """Only an opened file unchanged across the read can vouch for the result. `observe` hears
-    each fstat, the one before the read even when the read fails."""
+    """Only a file unchanged across the read vouches for the result; `observe` gets each fstat."""
     try:
         info = os.fstat(fileno())
     except OSError:
@@ -142,8 +141,7 @@ def measure(fileno, read, observe=None):
 
 
 class _Refresh(tuple):
-    """A whole's key carrying what one compact lookup saw of the file, to retire the whole the
-    lookup proves obsolete. The stamp () is a file proven absent."""
+    """A whole's key with what one compact lookup saw of its file, to retire it once obsolete."""
     last = checked = answered = None
 
     def snapshot(self, compact):
@@ -151,11 +149,11 @@ class _Refresh(tuple):
         self.known = {compact and compact.stamp, whole and whole.stamp}
         return self.before
 
-    def stat(self, path):
+    def lookup(self, operation, *args):
         try:
-            return os.stat(path)
+            return operation(*args)
         except _ABSENT:
-            self.last = ()
+            self.last = _ABSENT
             raise
 
     def observe(self, stamp):
@@ -167,30 +165,27 @@ class _Refresh(tuple):
         return self.answered
 
     def recheck(self, path, now):
-        # A failed stat proves nothing newer than what the lookup saw since its snapshot.
-        latest = _restat(path)
-        self.checked, self.last = (self.before, self.last) if latest is None else (now, latest)
+        latest = _restat(path, missing=_ABSENT)
+        # A failed stat proves no change since the snapshot, nor an import the lookup never saw.
+        self.checked, self.last = (now if latest else self.before, latest), latest or self.last
         return latest
 
-    def stale(self, entry):
-        return entry is not None and self.last not in (None, entry.stamp)
-
     def retire(self, path):
-        # Checked unlocked first, so a warm lookup ends without taking the lock.
-        while self.stale(_KEPT.get(self)):
+        # Unlocked first, so a warm lookup finding no whole or the current one takes no lock.
+        while self.last not in (None, getattr(_KEPT.get(self), "stamp", self.last)):
             with _LOCK:
                 now = entry, hits = _snapshot(self)
-                if not self.stale(entry) or _protected(entry):
+                if entry is None or entry.stamp == self.last or _protected(entry):
                     return
                 confirmed = hits or not entry.hint
                 if confirmed and self.answered:
                     return  # A snapshot answer cannot displace another reader's confirmed whole.
-                # Obsolete if untouched since the last look, or never confirmed and seen replaced.
-                if now == (self.checked or self.before) or (
-                        self.checked and not confirmed and entry.stamp in self.known):
-                    return _retire(self)
                 if self.checked:
-                    return
+                    look, latest = self.checked
+                    if confirmed and now != look or latest is None and entry.stamp not in self.known:
+                        return
+                if self.checked or now == self.before:
+                    return _retire(self)
             self.recheck(path, now)
 
 
@@ -233,11 +228,11 @@ def _read(path, key, from_text, select, from_open=None, preferred=None, watch=No
     try:
         # Keep the second chance a compact read had after a failed whole lookup.
         try:
-            info = preferred.stat(path) if preferred is not None else os.stat(path)
+            info = preferred.lookup(os.stat, path) if preferred is not None else os.stat(path)
         except OSError:
             if whole is None:
                 raise
-            info = preferred.stat(path)
+            info = preferred.lookup(os.stat, path)
     except OSError:
         if before is not None or ruled_out or preferred is not None:
             with _LOCK:
@@ -284,7 +279,7 @@ def _read(path, key, from_text, select, from_open=None, preferred=None, watch=No
             changes.clear()
             if not competing and (match := preferred.match(stamp, whole)):
                 return match.value
-        elif changes:
+        elif changes and from_open is not None:
             # Only the current listing can answer now. A new scan starts after these changes.
             before, confirmations = _snapshot(key)
             changes.clear()
@@ -296,7 +291,8 @@ def _read(path, key, from_text, select, from_open=None, preferred=None, watch=No
         if from_open is not None:
             value, stamp, mature = from_open(path)
         else:
-            with (path if isinstance(path, Path) else Path(path)).open() as source:
+            opened = (path if isinstance(path, Path) else Path(path)).open
+            with (preferred.lookup(opened) if preferred else opened()) as source:
                 text, stamp, mature = measure(source.fileno, source.read,
                                               preferred and preferred.observe)
             if preferred is not None and stamp is not None:
@@ -348,7 +344,7 @@ def _publish(path, key, seen, stamp, mature, value, into, changes, preferred=Non
         _store(into, _Entry(stamp, value))
 
     with _LOCK:
-        if match := _whole(preferred, stamp):
+        if match := preferred and preferred.match(stamp):
             return match.value
         # A compact hit still needs the checks below if there is an old whole to retire.
         fallback = None if changes else before
@@ -366,7 +362,7 @@ def _publish(path, key, seen, stamp, mature, value, into, changes, preferred=Non
     # Another reader kept or confirmed a different file. Recheck the path and both entries.
     latest = preferred.recheck(path, now[preferred]) if preferred else _restat(path)
     with _LOCK:
-        if match := _whole(preferred, stamp):
+        if match := preferred and preferred.match(stamp):
             return match.value
         if into == key and (match := _match(_KEPT.get(key), stamp)):
             return match.value
@@ -379,11 +375,11 @@ def _stamp(info):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
 
 
-def _restat(path):
+def _restat(path, *, missing=None):
     try:
         return _stamp(os.stat(path))
     except _ABSENT:
-        return ()
+        return missing
     except OSError:
         return None
 

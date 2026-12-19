@@ -96,7 +96,7 @@ class ReplacedRecords(OverlappingReads):
     def test_stat_a_open_b_then_import_before_or_during_recheck(self):
         self.targets()
         cases = (("a", None, "a", "a"), ("a", None, EIO, None), ("c", None, EIO, "c"), ("c", "a", EIO, None),
-                 ("a", "a", EIO, None), ("a", "a", "b", None), ("c", "a", "a", "a"), ("a", "c", EIO, "c"))
+                 ("a", "a", EIO, None), ("a", "a", "b", None), ("c", "a", "a", "a"), ("a", "c", EIO, "c"), ("a", "c", "b", None))
         for name, again, final, kept in cases:
             self.point("a", forget=True)
             with self.on_stat(self.path, lambda n: self.point("b")):
@@ -159,9 +159,10 @@ class ReplacedRecords(OverlappingReads):
 
     def test_retiring_a_whole_does_not_let_an_older_read_republish(self):
         self.targets("c")
-        for (lookup, expected), transient in product(((self.other_branches, {"ak/c"}), (self.saved_repo, self.other)), (False, True)):
+        lookups = (self.other_branches, {"ak/c"}), (self.saved_repo, self.other)
+        for (lookup, expected), transient, at in product(lookups, (False, True), ((record, "_parsed"), (os, "stat"))):
             self.point("a", forget=True)
-            older = self.blocked(self.shared, at=(record, "_parsed"))
+            older = self.blocked(self.shared, at=at)
             self.point("b")
             self.assertEqual(self.shared()["branch"], "ak/b")
             self.point("c")
