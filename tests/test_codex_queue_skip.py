@@ -136,6 +136,8 @@ class CodexQueueSkip(Sandbox):
         for i, (a, b, row, pick) in enumerate((
                 ("Small box", "Smaller box", "1. Small box", 0), ("Small · 2. Medium", "Mini", "1. Small · 2. Medium", 0),
                 ("Small · 2. Medium", "Mini", "1. Smal", 0), ("Small ·  2. Medium", "Mini", "1. Small ·  2. Medium", 0),
+                ("Small example · 2. Medium", "Mini", "1. Small example ·", 0),
+                ("Small example · 2. Medium", "Mini", "1. Small example · 2", 0),
                 ("Small example · 2. Medium", "Mini", "1. Small example · 2.", 0),
                 ("Small example · 2. · 3. Medium", "Mini", "1. Small example · 2. · 3. Medium", 0),
                 ("Small example · 2. · 3. Medium", "Mini", "1. Mini", 1))):

@@ -62,7 +62,7 @@ def _matches_title(text, title):
 def _match_option(matched, title, option1):
     # Clipped same-title cards: compare only plain opening ASCII words (never parse option separators).
     plain = lambda s: (clean := SEP.sub(" ", s)).isascii() and clean.isprintable()
-    if not plain(option1) or not (m := WORD.match(option1)):
+    if not (m := WORD.match(option1)):
         return set()
     vis, prefix, items = m.group(1), title + " Options: 1. ", []
     for q in matched:
