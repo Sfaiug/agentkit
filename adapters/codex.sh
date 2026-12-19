@@ -178,7 +178,7 @@ auth() {
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
   # The key itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
-  tok=$(tokenof); [ -n "$tok" ] || {
+  tok=$(tokenof); [[ $tok = *[![:space:]]* ]] || {
     echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; return 1; }
   # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
   # in auth.json is judged below as today.
@@ -444,6 +444,10 @@ login)
   if [ -s "$AUTH" ]; then
     stage=$(mktemp -d "$LOGIN/.login.XXXXXX") || exit 1
     trap 'rm -rf -- "$stage"' EXIT
+    # Both login and status must enforce the selected home's workspace restrictions.
+    if [ -f "$LOGIN/config.toml" ]; then
+      cp -- "$LOGIN/config.toml" "$stage/config.toml" || exit 1
+    fi
     unset OPENAI_API_KEY CODEX_API_KEY
     export CODEX_HOME="$stage"
     codex -c "$STORE" login --device-auth || exit $?

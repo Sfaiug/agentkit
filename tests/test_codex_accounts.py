@@ -36,6 +36,8 @@ if args[-2:] == ["login", "--device-auth"]:
     auth.unlink(missing_ok=True)    # as codex 0.163's: the old login goes first
     if result == "invalid":
         auth.write_text('{}')
+    elif result == "blank":
+        auth.write_text('{"tokens":{"access_token":"   ","refresh_token":""}}')
     elif result == "expired":
         auth.write_text('{"tokens":{"access_token":"tok-stale","expires_at":1}}')
     elif result != "cancel":    # cut short: exit 0, no login
@@ -55,6 +57,8 @@ else:
 if "FAKE_STANDING" in os.environ:
     standing = Path(os.environ["FAKE_STANDING"])
     call["standing"] = standing.read_text() if standing.is_file() else None
+    config = home / "config.toml"
+    call["config"] = config.read_text() if config.is_file() else None
     call["mode"] = home.stat().st_mode & 0o777
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps(call) + "\n")
@@ -219,8 +223,10 @@ class CodexAccounts(unittest.TestCase):
         def renew(account, own, token):
             auth = own / "auth.json"
             old, inode = auth.read_text(), auth.stat().st_ino
+            config = f'forced_chatgpt_workspace_id = "id-{token}"\n'
+            (own / "config.toml").write_text(config)
             self.env["FAKE_STANDING"] = str(auth)
-            for result in ("cancel", "failure", "invalid", "expired", "rejected", "success"):
+            for result in ("cancel", "failure", "invalid", "expired", "rejected", "blank", "success"):
                 with self.subTest(result=result):
                     self.env["FAKE_RESULT"] = result
                     proc, calls = self.adapter(account, "login", "again", stdin=secondary)
@@ -230,6 +236,7 @@ class CodexAccounts(unittest.TestCase):
                     self.assertEqual(device["args"][-2:], ["login", "--device-auth"])
                     for call in calls:
                         self.assertEqual(call["standing"], old)
+                        self.assertEqual(call["config"], config)
                         self.assertEqual(call["mode"], 0o700)
                         self.assertEqual(call["home"], device["home"])
                         self.assertEqual(call["keys"], [None, None])
