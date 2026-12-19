@@ -123,6 +123,7 @@ class LaunchGrace(Sandbox):
         nonpos = (0, -1, -0.5)
         for bad in (None, False, "soon", True, math.nan, math.inf, -math.inf, 10 ** 400, *nonpos):
             is_nonpos = not isinstance(bad, bool) and bad in nonpos
+            self.assertFalse(handback.launch_grace({**base, "launch_started_at": bad, "queued_at": None, "started_at": "soon"}, 10), bad)
             if not is_nonpos:
                 self.assertFalse(handback.launch_grace({**base, "launch_started_at": bad, "queued_at": bad, "started_at": bad}, 10), bad)
             fallbacks = ({"queued_at": place, "started_at": handoff - 60},
