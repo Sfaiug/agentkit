@@ -363,7 +363,10 @@ def write_job(infos, seat, opts, parallel):
     for info in infos:
         repo = info["checkout"]
         if repo not in destinations:
-            destinations[repo] = {"repo": str(repo), "clone_id": local_clone.identity(repo, create=True)}
+            origin = local_clone.origin_digest(repo)
+            destinations[repo] = {"repo": str(repo),
+                                  "clone_id": local_clone.identity(repo, create=True),
+                                  "origin_digest": origin}
     job_dir = job_make_id(infos[0]["title"])
     job_dir.mkdir(parents=True)
     (job_dir / "log.txt").touch()
@@ -900,13 +903,22 @@ def job_checkout(task, text=None):
 
 
 def check_job_clone(task, saved):
-    if saved and "clone_id" in task:
+    if not saved:
+        return
+    if "clone_id" in task:
         try:
             clone_id = local_clone.identity(saved)
         except config.Error as exc:
             raise RefusedTask(f"{exc}. Restore the queued clone or start a new job.") from exc
         if clone_id != task["clone_id"]:
             raise RefusedTask(f"The local clone at {saved} changed. Start a new job to use this clone.")
+    if "origin_digest" in task:
+        try:
+            origin = local_clone.origin_digest(saved)
+        except config.Error as exc:
+            raise RefusedTask(f"{exc}. Restore the queued origin or start a new job.") from exc
+        if origin != task["origin_digest"]:
+            raise RefusedTask(f"The origin settings at {saved} changed. Start a new job to use this origin.")
 
 
 def job_refusal(cfg, meta, cmds, path, opts, checkout):
