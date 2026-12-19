@@ -7,13 +7,23 @@ the endpoints are not seen.  The caller owns the root and its parent and changes
 either endpoint.
 """
 
+from contextlib import contextmanager
 import hashlib
 import os
 import stat
 
 MAX_ENTRIES = 100_000  # entries frozen at most, root included; a larger checkout is refused
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_DIR = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW  # held by path: only listing needs read access
 _FAILED = (OSError, ValueError, TypeError, MemoryError)  # anything else, such as a stop, propagates
+
+
+@contextmanager
+def _opened(name, flags, dir_fd):
+    fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _record(dir_fd, name):
@@ -27,8 +37,11 @@ def _record(dir_fd, name):
     if kind != stat.S_IFREG:
         raise OSError(f"unsupported file type: {name}")
     # Nothing changes during an endpoint, so this opens the regular file just seen, never a FIFO.
-    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd), "rb") as file:
-        return kind, mode, hashlib.file_digest(file, "sha256").digest()
+    digest = hashlib.sha256()
+    with _opened(name, os.O_RDONLY, dir_fd) as fd:
+        while chunk := os.read(fd, 1 << 18):
+            digest.update(chunk)
+    return kind, mode, digest.digest()
 
 
 def _walk(root, tree, visit):
@@ -71,7 +84,8 @@ def freeze(root):
         # other entry's name to its record.
         nonlocal left
         node["."], subdirs = _record(fd, "."), []
-        with os.scandir(fd) as entries:
+        with (_opened(".", os.O_RDONLY | os.O_DIRECTORY, fd) as listing,
+              os.scandir(listing) as entries):
             for entry in entries:
                 if (left := left - 1) < 0:
                     raise OSError("more entries than MAX_ENTRIES")

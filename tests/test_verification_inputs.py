@@ -1,5 +1,5 @@
 """A frozen verification checkout guards its original raw entries and modes; additions pass."""
-import os, resource, subprocess, sys, tempfile, unittest
+import os, resource, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,13 +18,20 @@ class VerificationInputs(unittest.TestCase):
         (p / "link").symlink_to("dangling")
         self.git("init", "-q", "--template=")
         self.git("add", "-A")
+        (self.base / "outer").chmod(0o300)  # a parent its owner may pass through but not list
+        self.addCleanup((self.base / "outer").chmod, 0o700)
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.p), *args], capture_output=True, check=True)
 
     def test_additions_pass_and_raw_changes_fail(self):
         p, script, link = self.p, self.p / "script", self.p / "link"
+        originals = [p, *(Path(d) / n for d, dirs, files in os.walk(p) for n in dirs + files)]
+        ctimes = lambda: [x.lstat().st_ctime_ns for x in originals]
+        before = ctimes()
+        time.sleep(0.02)  # past a coarse clock tick, so any write would change a ctime
         guard = inputs.freeze(str(p))
+        self.assertEqual((guard(), ctimes()), (True, before))  # neither writes nor restores
         (p / "empty/out.log").write_text("ok")
         (p / "artifacts").mkdir()
         self.assertTrue(guard())
@@ -37,8 +44,8 @@ class VerificationInputs(unittest.TestCase):
                 lambda: (p / "sub/blob").write_bytes(b"x" * 299_999 + b"y"),
                 lambda: (p / ".git/HEAD").write_bytes(b"ref: refs/heads/other\n"),
                 lambda: (p / ".gitattributes").unlink(),
-                *(lambda t=t, m=m: t.chmod(m)
-                  for t, m in ((script, 0o755), (p / "empty", 0o711), (p, 0o711))),
+                *(lambda t=t, bit=bit: t.chmod((t.stat().st_mode & 0o7777) ^ bit)
+                  for t, bit in ((script, 0o100), (script, 0o040), (p / "empty", 0o002), (p, 0o001))),
                 lambda: (link.unlink(), link.symlink_to("other")),
                 lambda: (link.unlink(), link.write_text("dangling")),
                 lambda: (p / ".git/index").unlink()):  # the last: a capture needs the index
@@ -93,7 +100,7 @@ class VerificationInputs(unittest.TestCase):
         guard, fds = inputs.freeze(self.p), len(os.listdir("/proc/self/fd"))
         with patch.object(os, "stat", side_effect=MemoryError):
             self.assertEqual((inputs.freeze(self.p), guard()), (None, False))
-        with patch.object(os, "readlink", side_effect=PermissionError):
+        with patch.object(os, "read", side_effect=PermissionError):  # with a listing and a file open
             self.assertEqual((inputs.freeze(self.p), guard()), (None, False))
         with patch.object(os, "stat", side_effect=record.StopRequested("stop")):
             self.assertRaises(record.StopRequested, inputs.freeze, self.p)
