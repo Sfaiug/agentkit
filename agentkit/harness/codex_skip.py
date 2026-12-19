@@ -15,6 +15,7 @@ BLUE = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*38;5;75m([^\x1
 HIGHLIGHT = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*(?:1;7|7;1|7)m› (\d+)\. ([^\x1b\s][^\x1b]*?)(?:{RESET}[ ]*)*$")
 OPTION = re.compile(r"^    \d+\. \S")
 WORD = re.compile(r"([A-Za-z0-9]+)(?: |\Z)")
+SEP = re.compile(r" · [0-9]+\. ")
 
 
 def _blue(line):
@@ -60,14 +61,15 @@ def _matches_title(text, title):
 
 def _match_option(matched, title, option1):
     # Clipped same-title cards: compare only plain opening ASCII words (never parse option separators).
-    if not (m := WORD.match(option1)):
+    plain = lambda s: (clean := SEP.sub(" ", s)).isascii() and clean.isprintable()
+    if not plain(option1) or not (m := WORD.match(option1)):
         return set()
     vis, prefix, items = m.group(1), title + " Options: 1. ", []
     for q in matched:
-        if not q["text"].startswith(prefix) or not (m := WORD.match(tail := q["text"][len(prefix):])):
+        if not (plain(q["text"]) and q["text"].startswith(prefix)) or not (m := WORD.match(tail := q["text"][len(prefix):])):
             return set()
         items.append((q["id"], m.group(1), tail))
-    hits = [(qid, tail) for qid, word, tail in items if word.startswith(vis)]
+    hits = [(qid, tail) for qid, word, tail in items if (word == vis if " " in option1 else word.startswith(vis))]
     vis_norm = " ".join(part for part in option1.split(" ") if part)
     ids = {qid for qid, _ in hits}
     return ids if len(ids) == 1 and all(tail.startswith(vis_norm) for _, tail in hits) else set()
