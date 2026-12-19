@@ -92,7 +92,8 @@ def _read_legacy_file(parent, path, repo):
 def _has_legacy_url(data):
     for line in data.split(b"\n"):
         before_nul = line.partition(b"\0")[0]
-        if before_nul.startswith(b"URL:") and before_nul[4:].strip():
+        # Git's sane_ctype treats only space, tab and CR as line whitespace, not VT or FF.
+        if before_nul.startswith(b"URL:") and before_nul[4:].strip(b" \t\r"):
             return True
     return False
 
@@ -124,18 +125,22 @@ def _active_values(raw):
 
 
 def _rewrite_tables(repo, env):
-    rules = _origin_git(repo, env, "config", "--null", "--get-regexp",
-                        r"^url\..*\.(push)?insteadof$", absent=1)
+    # Use --list rather than --get-regexp so non-UTF-8 keys are not dropped in UTF-8 locales.
+    rules = _origin_git(repo, env, "config", "--null", "--list", absent=1)
     instead_of, push_instead_of = {}, {}
     if not rules:
         return instead_of, push_instead_of
     for entry in rules.split(b"\0")[:-1]:
         key, sep, prefix = entry.partition(b"\n")
-        if not sep:
-            raise config.Error(f"Cannot read origin settings at {repo}")
-        if key.endswith(b".pushinsteadof"):
+        if not key.startswith(b"url."):
+            continue
+        if key.endswith(b".pushinsteadof") and len(key) >= 18:
+            if not sep:
+                raise config.Error(f"Cannot read origin settings at {repo}")
             push_instead_of.setdefault(key[4:-14], []).append(prefix)
-        else:
+        elif key.endswith(b".insteadof") and len(key) >= 14:
+            if not sep:
+                raise config.Error(f"Cannot read origin settings at {repo}")
             instead_of.setdefault(key[4:-10], []).append(prefix)
     return instead_of, push_instead_of
 

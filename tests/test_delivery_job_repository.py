@@ -160,6 +160,26 @@ class JobRepository(JobDestinationFixture):
         with patch.dict(os.environ, after):
             self.assertEqual(listed, subprocess.run(cmd, check=True, capture_output=True).stdout)
             self.assert_blocked()
+        # Non-UTF-8 rewrite keys stay visible in UTF-8 locales for both unchanged and moved push URLs.
+        raw_first = os.fsencode(self.root / "caf") + b"\xe9"
+        utf8_repo = self.clone_with_rules("rw-nonutf8")
+        self.git(utf8_repo, "remote", "remove", "origin")
+        self.git(utf8_repo, "update-ref", config.RULES_REF, "HEAD")
+        subprocess.run(["git", "-C", str(utf8_repo), "config", "--add", "remote.origin.url", raw_first],
+                       check=True)
+        subprocess.run(["git", "-C", str(utf8_repo), "config", "--add", "remote.origin.url",
+                        b"shortcut:\n../second"], check=True)
+        subprocess.run(["git", "-C", str(utf8_repo), "config", b"url.../second.insteadOf",
+                        b"shortcut:\n../second"], check=True)
+        with patch.dict(os.environ, LC_ALL="C"):
+            self.queue(utf8_repo)
+        with patch.dict(os.environ, LC_ALL="C.UTF-8"):
+            self.assertEqual(self.start_and_clear()["repo"], str(utf8_repo))
+            self.queue(utf8_repo)
+            with patch.dict(os.environ, GIT_CONFIG_COUNT="1",
+                            GIT_CONFIG_KEY_0=os.fsdecode(b"url." + raw_first + b".pushInsteadOf"),
+                            GIT_CONFIG_VALUE_0="shortcut:"):
+                self.assert_blocked()
 
     def test_unchanged_origin_ignores_inactive_shadowed_reordered_or_reset_rewrites(self):
         # Explicit pushurl disables pushInsteadOf.
@@ -303,6 +323,17 @@ class JobRepository(JobDestinationFixture):
         self.queue(nul_repo)
         (nul_repo / ".git" / "branches" / "origin").mkdir(parents=True)
         self.assert_blocked()
+        # VT and FF are valid legacy URL path bytes in Git, so branches/origin is not consulted.
+        for byte in (b"\x0b", b"\x0c"):
+            with self.subTest(ws_byte=byte):
+                ws_repo = self.clone_with_rules(f"legacy-ws-{byte[0]:x}")
+                self.git(ws_repo, "remote", "remove", "origin")
+                self.git(ws_repo, "update-ref", config.RULES_REF, "HEAD")
+                (ws_repo / ".git" / "remotes").mkdir(exist_ok=True)
+                (ws_repo / ".git" / "remotes" / "origin").write_bytes(b"URL: " + byte + b"\n")
+                self.queue(ws_repo)
+                (ws_repo / ".git" / "branches" / "origin").mkdir(parents=True)
+                self.assertEqual(self.start_and_clear()["repo"], str(ws_repo))
         entry = self.repo / ".git" / "remotes" / "origin"
         entry.mkdir(parents=True)
         before = len(os.listdir("/proc/self/fd"))
