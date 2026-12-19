@@ -1372,13 +1372,11 @@ def _unit_group(name, caller):
 def _memory_ceilings(readings, check, others):
     """Whether a shared slice or unit bounds the host estimate, and each limit as
     (other turns sharing it, free, ceiling). An unnamed holder may share any group."""
-    def unnamed(cost):
-        return not cost or len(cost) < 3 or not cost[2]
-
     def inside(group):
         if not group:
             return others
-        return [cost for cost in others if unnamed(cost) or Path(cost[2]).is_relative_to(group)]
+        return [cost for cost in others if not cost or len(cost) < 3 or not cost[2]
+                or Path(cost[2]).is_relative_to(group)]
 
     if named := readings.get("memory_groups"):
         return False, [(inside(group), free, cap) for group, free, cap in named]
@@ -1395,7 +1393,8 @@ def _memory_ceilings(readings, check, others):
 
     high = readings.get("slice_memory_high_mb")
     unit = host._unit_memory(readings, usable=usable)
-    relative = host.process_cgroup() if usable(high) or unit else None
+    cap = host._reading(readings, "unit_memory_max_mb")
+    relative = host.process_cgroup() if usable(high) or unit or usable(cap) else None
     caller = (host.cgroup_path(relative) if relative and
               not {".", ".."}.intersection(relative.split("/")) else None)
     ceilings = []
@@ -1408,11 +1407,9 @@ def _memory_ceilings(readings, check, others):
         ceilings.append(limit(_unit_group(name, caller), used, high))
     shared = bool(ceilings)
     free = host._reading(readings, "unit_memory_max_headroom_mb")
-    cap = host._reading(readings, "unit_memory_max_mb")
     if run_record.finite_number(free):
-        # Keep measured hard caps local to the check. A holder without a group
-        # cannot be ruled out of that cap.
-        ceilings.append(([cost for cost in others if unnamed(cost)], free, cap))
+        # The aggregate names no ancestor, but every turn below the caller shares its caps.
+        ceilings.append((inside(caller), free, cap))
     elif usable(cap):
         ceilings.append((others, None, cap))
     return shared, ceilings

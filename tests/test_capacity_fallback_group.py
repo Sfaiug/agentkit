@@ -120,12 +120,18 @@ class FallbackGroup(unittest.TestCase):
             self.room(0, False, **limits, unit_memory_current_mb=500, unit_memory_high_mb=2000)
             self.room(3, True, **limits, unit_limits=[[500, 2000, 500, "own"]])
 
-    def test_measured_hard_cap_keeps_room_beside_known_outside_holders(self):
-        with self.holding("outside"):
-            for free, places in ((2000, 4), (1000, 2), (0, 0)):
-                self.room(places, places == 4, cpus=16, mem_total_mb=10000, free_mb=7500,
-                          unit_memory_max_mb=2000, unit_memory_max_headroom_mb=free)
-            self.room(0, False, unit_memory_max_mb=2000)
+    def test_measured_hard_cap_includes_the_callers_subtree(self):
+        for tree, path, inside in ((self.cg, "own/check", True), (self.cg, "own/check/worker", True),
+                                   (self.cg, "own/check-extra", False), (self.cg, "outside", False),
+                                   (self.other, "own/check", False)):
+            with self.subTest(tree=tree, path=path), self.holding(path, tree=tree):
+                self.room(0 if inside else 3, not inside, check_cpu_limit=3,
+                          unit_memory_max_mb=2000, unit_memory_max_headroom_mb=1500)
+                for free, places in ((2000, 4), (1000, 2), (0, 0)):
+                    self.room(0 if inside else places, not inside and places == 4,
+                              cpus=16, mem_total_mb=10000, free_mb=7500,
+                              unit_memory_max_mb=2000, unit_memory_max_headroom_mb=free)
+                self.room(0, False, unit_memory_max_mb=2000)
 
     def test_busy_home_can_rejoin_a_helper_at_its_known_ceiling(self):
         log = self.root / "live.log"
