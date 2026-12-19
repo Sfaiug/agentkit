@@ -1191,7 +1191,7 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
         config.RUN_DIR_ENV: str(run_dir), _RESUME_CHECKED_ENV: str(run_dir) if checked else ""})
     child = ([sys.executable, str(versions.live() / "bin" / "ak"), "run"]
              + [a for a in argv if a != "--bg"])
-    with gate.slot_lock(), run_record.recovery_lock(run_dir):
+    with gate.slot_lock(run_dir):
         previous = run_record.read_state(run_dir) or {}
         if seat_launch(previous):
             # These are siblings owned by the seat, not descendants for the ending's
@@ -1417,7 +1417,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         cmds = taskfile.done_when(body, path)
         repo = (receipt_repo(receipt, path) if "scratch" in receipt
                 else task_repo(meta, path, task_file))
-    with gate.admission():
+    with gate.admission(run_dir):
         if match:
             plan_line, plan_check = claim_plan_match(
                 session_at_launch, Path(task_file), cmds,
@@ -2287,7 +2287,7 @@ def resume_run(argv, seen=None):
         expected = dict(state)
         if leaves_line(state, cfg):
             # Let in as a delivery, it holds no PASS that stands: it asks again, as work.
-            with gate.slot_lock(), run_record.recovery_lock(run_dir):
+            with gate.slot_lock(run_dir):
                 if run_record.read_state(run_dir) != expected:
                     raise config.Error("the run changed while choosing recovery; select it again")
                 state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
@@ -2400,8 +2400,7 @@ def resume_run(argv, seen=None):
         taskfile.done_when(body, run_dir / "task.md")
     def lock_unchanged(held):
         try:
-            held.enter_context(gate.slot_lock())
-            held.enter_context(run_record.recovery_lock(run_dir))
+            held.enter_context(gate.slot_lock(run_dir))
         except FileNotFoundError:
             if returning:
                 return False
