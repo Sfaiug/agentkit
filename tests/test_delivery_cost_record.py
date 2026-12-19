@@ -43,10 +43,13 @@ class CostSource(Sandbox):
             self.assertNotEqual(other, key)
         self.assertNotEqual(source(repo, TARGET, 2**53, 2), source(repo, TARGET, 2**53 + 1, 2))
 
-    def during(self, repo, change=lambda: None, restore=lambda: None, name="_checkout_env"):
+    def during(self, repo, change=lambda: None, restore=lambda: None, name="_checkout_env", plain=False):
         read = getattr(gitcall, name)
 
         def changed(*args, **kwargs):
+            env = kwargs.get("env") or {}
+            if plain and (env.get("GIT_COMMON_DIR") or env.get("GIT_DIR") != str(repo / ".git")):
+                return read(*args, **kwargs)
             change()
             try:
                 return read(*args, **kwargs)
@@ -58,9 +61,10 @@ class CostSource(Sandbox):
 
     def test_linked_worktrees_share_a_source_only_with_their_own_store(self):
         repo, other, linked = self.project("acme"), self.project("other"), self.root / "linked"
-        git(repo, "commit", "--allow-empty", "-qm", "only here", env=gitcall.STAMP)
         key = source(repo, TARGET, 4, 2)
         self.assertIsNotNone(key)
+        advance = lambda: git(repo, "commit", "--allow-empty", "-qm", "next", env=gitcall.STAMP)
+        self.assertEqual(self.during(repo, advance, name="_git_stdout"), key)
         add = lambda: git(repo, "worktree", "add", "-q", "--detach", str(linked))
         self.assertEqual(self.during(repo, add), key)
         self.assertEqual(self.during(linked, lambda: git(repo, "config", "ak.unrelated", "new")), key)
@@ -74,19 +78,14 @@ class CostSource(Sandbox):
         link, target = gitcall.git_dir(linked) / "commondir", self.root / "location"
         link.unlink()
         link.symlink_to(target)
-
-        def point(checkout):
-            target.write_bytes(os.fsencode(checkout / ".git") + b"\n")
-
+        point = lambda checkout: target.write_bytes(os.fsencode(checkout / ".git") + b"\n")
         point(other)
         self.assertIsNone(source(linked, TARGET, 4, 2))
         self.assertIn(self.during(linked, lambda: point(repo), lambda: point(other)), (key, None))
 
     def test_stores_sharing_a_cost_path_keep_distinct_sources_even_after_a_move(self):
-        alpha = self.project("alpha", self.root / "alpha.git")
-        beta = self.project("beta", self.root / "beta.git")
-        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[0],
-                         gate.suite_cost(TARGET, beta, None)[0])
+        alpha, beta = (self.project(name, self.root / f"{name}.git") for name in ("alpha", "beta"))
+        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[0], gate.suite_cost(TARGET, beta, None)[0])
         key = source(beta, TARGET, 4, 2)
         self.assertIsNotNone(key)
         self.assertNotEqual(source(alpha, TARGET, 4, 2), key)
@@ -122,8 +121,8 @@ class CostSource(Sandbox):
 
         pointer.write_bytes(original)
         swap()
-        for name in ("_checkout_env", "_git_stdout"):
-            self.assertIn(self.during(repo, swap, swap, name), (key, None))
+        for name, plain in (("_checkout_env", False), ("_git_stdout", False), ("_git_stdout", True)):
+            self.assertIn(self.during(repo, swap, swap, name, plain), (key, None))
         swap()
         observed = self.during(repo, restore=lambda: swap(store, neighbor), name="common_dir")
         self.assertIn(observed, (key, None))
@@ -137,9 +136,8 @@ class CostSource(Sandbox):
         for command in ("", None, 1):
             self.assertIsNone(source(repo, command, 4, 2))
         self.assertIsNone(source("", TARGET, 4, 2))    # git -C "" would use the caller's checkout
-        with patch.object(gitcall, "common_dir", side_effect=gitcall.Stopped):
-            with self.assertRaises(gitcall.Stopped):
-                source(repo, TARGET, 4, 2)
+        with patch.object(gitcall, "common_dir", side_effect=gitcall.Stopped), self.assertRaises(gitcall.Stopped):
+            source(repo, TARGET, 4, 2)
         git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
         self.assertIsNone(source(repo, TARGET, 4, 2))
 
