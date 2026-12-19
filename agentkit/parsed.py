@@ -141,8 +141,14 @@ def read(path, parse, *, from_text=None, select=None, from_open=None, prefer=Non
         return _read(path, key, from_text, select, from_open, changes, preferred, watch)
     finally:
         if watch:
-            with _LOCK:
-                _release(watch, changes)
+            try:
+                with _LOCK:
+                    _release(watch, changes)
+            except BaseException:
+                # Even entering the lock can be interrupted. Finish unregistering before unwinding.
+                with _LOCK:
+                    _release(watch, changes)
+                raise
 
 
 def _read(path, key, from_text, select, from_open=None, changes=(), preferred=None, watch=()):
