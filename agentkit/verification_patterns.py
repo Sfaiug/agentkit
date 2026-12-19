@@ -1,7 +1,4 @@
-"""Probable cross-file test rules from simple filename patterns in the protected target tree.
-
-Heuristic counterfactual hints only, never a dependency claim, approval or reason to skip checks.
-"""
+"""Probable cross-file test rules from simple filename patterns in the protected target tree."""
 
 from collections.abc import Iterable, Mapping
 import fnmatch, hashlib, posixpath, re, subprocess
@@ -10,17 +7,13 @@ from pathlib import PurePosixPath
 
 from . import config, gitcall, local_objects, record, suite_maintenance
 
-MAX_CHANGED = 4_096
-MAX_TESTS = 20_000
-MAX_BYTES = 64 * 1024 * 1024
-MAX_PATTERNS_PER_BLOB = 64
-MAX_COMBINATIONS = 200_000
-MAX_OUTPUT = 64
+MAX_CHANGED, MAX_TESTS, MAX_BYTES = 4_096, 20_000, 64 * 1024 * 1024
+MAX_PATTERNS_PER_BLOB, MAX_COMBINATIONS, MAX_OUTPUT = 64, 200_000, 64
 _LOOKUP_BATCH, _LOOKUP_BYTES, _SIZE_BATCH = 500, 64 * 1024, 1_000
 _READ_BATCH_OIDS, _READ_BATCH_BYTES = 512, 4 * 1024 * 1024
-_QUOTED = re.compile(
-    rb"""(['"`])(?=[A-Za-z0-9._/*-]{0,255}\.)(?=[A-Za-z0-9._/*-]{0,255}\*)([A-Za-z0-9._/*-]{3,256})\1"""
-)
+_DOT = re.compile(r"^(?:\./)+")
+_STRING = re.compile(rb'"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|`[^`\r\n]*`')
+_SIMPLE = re.compile(rb"[A-Za-z0-9._/*+@~=, -]*")
 
 
 def _relative(path):
@@ -53,12 +46,9 @@ def _lookup_batches(names):
 def _blob_sizes(git, oids):
     sizes, total = {}, 0
     for batch in _chunks(oids, lambda _: 1, _SIZE_BATCH, _SIZE_BATCH):
-        res = git("cat-file", "--batch-check",
-                  input="".join(f"{o}\n" for o in batch).encode("ascii"))
-        if res.returncode or res.stderr or not res.stdout.endswith(b"\n"):
-            return None
-        lines = res.stdout[:-1].split(b"\n")
-        if len(lines) != len(batch):
+        res = git("cat-file", "--batch-check", input="".join(f"{o}\n" for o in batch).encode("ascii"))
+        lines = res.stdout[:-1].split(b"\n") if res.stdout.endswith(b"\n") else ()
+        if res.returncode or res.stderr or len(lines) != len(batch):
             return None
         for oid, raw in zip(batch, lines):
             parts = raw.decode("ascii").split(" ")
@@ -71,29 +61,27 @@ def _blob_sizes(git, oids):
 
 
 def _read_blobs(git, batch, sizes):
-    res = git("cat-file", "--batch",
-              input="".join(f"{o}\n" for o in batch).encode("ascii"))
+    res = git("cat-file", "--batch", input="".join(f"{o}\n" for o in batch).encode("ascii"))
     if res.returncode or res.stderr:
         return None
     data, pos, found = res.stdout, 0, []
     for oid in batch:
-        size = sizes[oid]
-        head = f"{oid} blob {size}\n".encode("ascii")
-        if not data.startswith(head, pos):
+        head = f"{oid} blob {sizes[oid]}\n".encode("ascii")
+        end = pos + len(head) + sizes[oid]
+        if not data.startswith(head, pos) or data[end:end + 1] != b"\n":
             return None
-        pos, end = pos + len(head), pos + len(head) + size
-        if data[end:end + 1] != b"\n":
-            return None
-        found.append((oid, data[pos:end]))
+        found.append((oid, data[pos + len(head):end]))
         pos = end + 1
     return found if pos == len(data) else None
 
 
 def _patterns(blob):
     found = []
-    for match in _QUOTED.finditer(blob):
-        pat = match[2].decode("ascii")
-        if pat not in found and _relative(pat):
+    for match in _STRING.finditer(blob):
+        raw = match[0][1:-1]
+        if (2 <= len(raw) <= 256 and b"." in raw and b"*" in raw
+                and raw[:1] != b" " and raw[-1:] != b" " and _SIMPLE.fullmatch(raw)
+                and _relative(pat := raw.decode("ascii")) and pat not in found):
             found.append(pat)
             if len(found) >= MAX_PATTERNS_PER_BLOB:
                 break
@@ -112,9 +100,8 @@ def _matches_any(pats, changed, local, remaining):
 
 
 def matches(checkout, tree, times, changed_paths, excluded=()):
-    """Timed existing regular test files in `tree` whose quoted filename patterns match
-    `changed_paths`, in (measured seconds, name) order once each; None if unavailable or over
-    bounds."""
+    """Timed existing regular test files in `tree` matching `changed_paths` in (seconds, name)
+    order once each; None when unavailable or over bounds."""
     if (not isinstance(tree, str) or not local_objects._oid(tree := tree.lower())
             or not isinstance(times, Mapping)
             or isinstance(changed_paths, (str, bytes, bytearray))
@@ -123,16 +110,24 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
     raw_changed = list(islice(changed_paths, MAX_CHANGED + 1))
     if len(raw_changed) > MAX_CHANGED:
         return None
-    changed = list(dict.fromkeys(p for p in raw_changed if _relative(p)))
-    if not changed:
+    if not (changed := list(dict.fromkeys(p for p in raw_changed if _relative(p)))):
         return []
-    skip = set(excluded or ()) | set(changed)
-    candidates = {name: float(raw) for name, raw in times.items()
-                  if isinstance(name, str) and name not in skip and suite_maintenance._file(name)
-                  and len(name.encode()) <= 4096 and record.finite_number(raw) and raw >= 0}
-    if len(candidates) > MAX_TESTS:
-        return None
-    if not candidates:
+    raw_skip = [p for p in (excluded or ()) if isinstance(p, str)]
+    skip = set(changed) | set(raw_skip) | {_DOT.sub("", p) for p in raw_skip if len(p) <= 4096}
+    candidates, by_path = {}, {}
+    for scanned, (name, raw) in enumerate(times.items(), 1):
+        if scanned > MAX_TESTS * 5:
+            return None
+        if not isinstance(name, str) or len(name) > 4096 or name in skip:
+            continue
+        path = _DOT.sub("", name)
+        if (path not in skip and suite_maintenance._file(path)
+                and len(path.encode()) <= 4096 and record.finite_number(raw) and raw >= 0):
+            if len(candidates) >= MAX_TESTS:
+                return None
+            candidates[name] = float(raw)
+            by_path.setdefault(path, []).append(name)
+    if not by_path:
         return []
     by_dir = {}
     for path in changed:
@@ -146,13 +141,13 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
             if tree == empty:
                 return []
             by_blob = {}
-            for batch in _lookup_batches(list(candidates)):
+            for batch in _lookup_batches(list(by_path)):
                 if (found := suite_maintenance._blobs(git, empty, tree, batch)) is None:
                     return None
-                for name, oid in found.items():
-                    if name not in candidates or not local_objects._oid(oid, len(tree)):
+                for path, oid in found.items():
+                    if path not in by_path or not local_objects._oid(oid, len(tree)):
                         return None
-                    by_blob.setdefault(oid, []).append(name)
+                    by_blob.setdefault(oid, []).append(path)
             if not by_blob or (sizes := _blob_sizes(git, oids := list(by_blob))) is None:
                 return [] if not by_blob else None
             remaining, matched = MAX_COMBINATIONS, []
@@ -162,13 +157,13 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
                 for oid, blob in blobs_read:
                     if not (pats := _patterns(blob)):
                         continue
-                    for name in by_blob[oid]:
+                    for path in by_blob[oid]:
                         hit, remaining = _matches_any(
-                            pats, changed, by_dir.get(posixpath.dirname(name), ()), remaining)
+                            pats, changed, by_dir.get(posixpath.dirname(path), ()), remaining)
                         if hit is None:
                             return None
                         if hit:
-                            matched.append((candidates[name], name))
+                            matched.extend((candidates[name], name) for name in by_path[path])
     except (gitcall.Stopped, record.StopRequested):
         raise
     except (config.Error, OSError, RuntimeError, ValueError, subprocess.SubprocessError):

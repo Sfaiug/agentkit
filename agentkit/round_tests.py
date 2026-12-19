@@ -112,8 +112,7 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _publish(context, decided_at, repository_id, line, budget, proposals,
-             path_matches=(), pattern_matches=()):
+def _publish(context, decided_at, repository_id, line, budget, proposals, path_matches=(), pattern_matches=()):
     """Atomically publish one selection proposal per round and head, leaving the first intact."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
     at, budget_seconds = _finite(decided_at), _finite(budget, non_negative=True)
