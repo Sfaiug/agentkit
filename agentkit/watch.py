@@ -56,7 +56,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, entries, load as harness_load, says
+from .harness import LIMITED, SPENT, _plugins, entries, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
 
@@ -2703,14 +2703,15 @@ def _prompt_turn(name):
 def _turn_questions(name, data=None):
     """Kept native questions owned by the current turn (native id when available, else
     `prompted_at`), not yet replied to or explicitly skipped."""
-    from .harness import codex_skip
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = [q for q in questions_kept(unasked)
             if isinstance(q.get("id"), str) and q["id"]
             and q.get("native_turn", q.get("prompted_at")) == current]
-    if kept and (skipped := set(codex_skip.skipped(config.session_record(name), unasked))):
+    if kept:
+        record = config.session_record(name)
+        skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
         kept = [q for q in kept if q["id"] not in skipped]
     if not kept:
         return []
