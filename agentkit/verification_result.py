@@ -21,7 +21,8 @@ def complete(rows, digest, began, ended):
     pieces `AK_SHARD=k/N suite`, each k once, of one repository's one split: `digest` the
     lowercase SHA-256 of the JSON `[suite]`, each piece exited 0, neither rerun nor narrowed, and
     requested, started and finished in that order within began..ended.  None for anything else."""
-    if not (type(rows) is list and 2 <= len(rows) <= PIECES and _moment(began) and _moment(ended)):
+    if not (type(rows) is list and 2 <= len(rows) <= PIECES and type(digest) is str
+            and _moment(began) and _moment(ended)):
         return None
     wholes, shares = set(), set()
     for row in rows:
@@ -41,6 +42,7 @@ def complete(rows, digest, began, ended):
     (repository, split, count, suite), *others = wholes
     # Comparing with str(k) admits one spelling of each share and parses no number from text.
     if (others or count != str(len(rows)) or shares != {str(k) for k in range(1, len(rows) + 1)}
+            or not suite.strip()      # a blank suite runs no command
             or hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode()).hexdigest() != digest):
         return None
     return repository, split, len(rows)

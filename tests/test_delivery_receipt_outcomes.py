@@ -196,15 +196,17 @@ class DeliveryReceipts(Sandbox):
                 self.assertIsNone(verification_result.complete(case, whole, 9000, 10000))
         # another digest, a moment outside the decision, or a decision of no finite positive moments
         for args in ((digest("python3 tests/other.py"), 9000, 10000), (whole.upper(), 9000, 10000),
-                     (None, 9000, 10000), (whole, 9000.5, 10000), (whole, 9000, 9999), (whole, True, 10000),
+                     (None, 9000, 10000), (type("Text", (str,), {})(whole), 9000, 10000),
+                     (whole, 9000.5, 10000), (whole, 9000, 9999), (whole, True, 10000),
                      (whole, 0, 10000), (whole, 9000, float("inf"))):
             with self.subTest(args):
                 self.assertIsNone(verification_result.complete(rows, *args))
-        # a suite holding NUL or a newline, or too long to read
-        for tail in ("\0", "\n", " " * verification_result.TEXT):
-            with self.subTest(tail[:1]):
+        # a blank suite, one holding NUL or a newline, or one too long to read
+        for suite in (" \t ", SUITE + "\0", SUITE + "\n", SUITE + " " * verification_result.TEXT):
+            with self.subTest(suite[:30]):
                 self.assertIsNone(verification_result.complete(
-                    [having(row, command=row[2] + tail) for row in rows], digest(SUITE + tail), 9000, 10000))
+                    [having(row, command=row[2].replace(SUITE, suite)) for row in rows], digest(suite),
+                    9000, 10000))
 
 
 class MaintenanceSource(unittest.TestCase):
