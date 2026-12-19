@@ -1,0 +1,226 @@
+"""Back from a lightweight waiter or head pickup, a resume carries on only its own queued launch (offline)."""
+
+from contextlib import redirect_stdout
+import errno, io, json, os, sys, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox
+from fixtures.clock import Clock
+from fixtures.hand_in import submitting
+from agentkit import box, config, gate, history, host, job as jobs, record, run, versions, waiter, worker
+
+BOX_REFUSED = config.Error("worker box cannot start: no room")
+TASK_FULL = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+
+
+class ReturningResume(ResumeSandbox):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, AGENTKIT_RUN="", AK_PARENT_RUN="", AK_RUN_LOG=""))
+        self.enterContext(patch.object(host, "alive", side_effect=lambda pid: pid in (os.getpid(), self.other_pid)))
+        for obj, attr, value in ((host, "process_cgroup", None), (run.gc, "before_run", None), (run, "collect_usage", {}),
+                                 (run.usage, "pick_order", ["opus", "astra"]), (run, "resume_models", ("opus", "astra"))):
+            self.enterContext(patch.object(obj, attr, return_value=value))
+        self.roles, self.counted = [], None
+        self.enterContext(patch.object(worker, "call", side_effect=submitting(self.work)))
+        self.kills = self.enterContext(patch.object(worker, "kill_marked", return_value=True))
+        self.target = self.receipt("target", queued_at=BASE - 10, base=None, base_sha=None, branch=None, repo=None)
+        self.path, self.log_path = self.target / "run.json", self.target / "log.txt"
+        self.argv = self.wait_and_promote(self.target, self.promote)
+        self.head_marker = self.pickup_at_head(self.target)
+        self.enterContext(patch.dict(os.environ, {config.RUN_DIR_ENV: str(self.target), waiter.SLOT_WAIT_ENV: self.counted}))
+
+    def wait_and_promote(self, target, on_sleep):
+        real_main = waiter.main
+        def capture(argv):
+            try:
+                return real_main(argv)
+            finally:
+                self.counted = os.environ.get(waiter.SLOT_WAIT_ENV)
+        with patch.object(waiter, "main", side_effect=capture):
+            return super().wait_and_promote(target, on_sleep)
+
+    def pickup_at_head(self, target):
+        seen, cap = [], lambda _e, l: (seen.append((list(l), os.environ.get(waiter.SLOT_WAIT_ENV))), (_ for _ in ()).throw(Replaced()))
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(target)}), \
+                patch.object(sys, "argv", [str(REPO / "bin" / "ak"), "run", "resume", target.name]), \
+                patch.object(run, "_PICKUP_START", "rev1"), self.assertRaises(Replaced):
+            os.environ.pop(waiter.SLOT_WAIT_ENV, None)
+            run.pickup_while_queued(target, execv=cap, current="rev2")
+        self.assertEqual((seen[0][0][2:4], len((seen[0][1] or "").split())), (["run", "resume"], 1))
+        return seen[0][1]
+
+    def promote(self, now, name=None):
+        for run_id in ("holder", "ahead"):
+            with record.record(config.RUNS / run_id) as state:
+                state.update(state="pass", slot_waiting=False)
+        (config.RUNS / ".slots.queue").write_text(json.dumps({"at": now, "queue": [name or self.target.name]}))
+
+    def work(self, cfg, name, body, workspace, out_dir, role, session, **_kw):
+        self.roles.append(role)
+        return ((workspace / "done").write_text("ok\n"), (0, "## Summary\nFixed Acme.", "build", False))[1] if role == "executor-scratch" else (0, "VERDICT: PASS\n## Findings\n- none", "review", False)
+
+    def untouched(self, before, log_before=None, target=None):
+        target = target or self.target
+        path = target / "run.json"
+        self.assertEqual((path.read_bytes() if path.exists() else None, (target / "result.md").exists(), self.roles, self.stops),
+                         (before, False, [], []))
+        log_before is not None and self.assertEqual((target / "log.txt").read_bytes(), log_before)
+        [spy.assert_not_called() for spy in (*self.spies, self.kills)]
+
+    def ended(self, call):
+        code, result = None, None
+        with patch.object(run, "lone_run", return_value=True), \
+                patch.object(run.os, "_exit", side_effect=SystemExit) as exited, redirect_stdout(io.StringIO()):
+            try:
+                result = call()
+            except SystemExit:
+                code = exited.call_args.args[0]
+        return code, result
+
+    def flaky_identity(self):
+        drop, orig = [], host.process_identity
+        return drop, patch.object(host, "process_identity", side_effect=lambda p: None if p == os.getpid() and drop and drop.pop() else orig(p))
+
+    def test_head_pickup_marks_resume_only_clears_failed_exec_and_preserves_accounting(self):
+        for behind in (None, (BASE, BASE)):  # failed exec leaves no marker set on head or waiter pickup
+            with self.subTest(failed_exec=bool(behind)), patch.dict(os.environ, {config.RUN_DIR_ENV: str(self.target)}), \
+                    patch.object(sys, "argv", [str(REPO / "bin" / "ak"), "run", "resume", self.target.name]), patch.object(run, "_PICKUP_START", "rev1"):
+                os.environ.pop(waiter.SLOT_WAIT_ENV, None)
+                self.assertFalse(run.pickup_while_queued(self.target, behind, execv=lambda *_a: (_ for _ in ()).throw(OSError("exec failed")), current="rev2"))
+                self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)
+        for cli in (["run", "acme.md"], ["run", "--review-pr", "https://github.com/acme/repo/pull/1"]):  # other launches unchanged
+            seen = []
+            with self.subTest(launch=cli[1]), patch.dict(os.environ, {config.RUN_DIR_ENV: str(self.target)}), \
+                    patch.object(sys, "argv", [str(REPO / "bin" / "ak"), *cli]), patch.object(run, "_PICKUP_START", "rev1"):
+                os.environ.pop(waiter.SLOT_WAIT_ENV, None)
+                self.assertTrue(run.pickup_while_queued(self.target, execv=lambda _e, l: seen.append((l, os.environ.get(waiter.SLOT_WAIT_ENV))), current="rev2"))
+                self.assertEqual((seen[0][1], waiter.SLOT_WAIT_ENV in os.environ), (None, False))
+        before_wait, probed, (drop, id_patch) = history.get(self.target.name)["slot_wait_seconds"], [], self.flaky_identity()
+        with id_patch, patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: self.head_marker}), \
+                patch.object(box, "check", side_effect=lambda: (probed.append(str(self.target) in getattr(record._RECOVERY_HELD, "paths", ())), drop.append(True))), \
+                patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": None}):
+            self.assertEqual(run.cmd_resume(self.argv), 0, self.log_path.read_text())
+            self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)
+        self.passed()
+        self.assertEqual((probed, history.get(self.target.name)["slot_wait_seconds"]), ([False], before_wait))
+
+    def test_stale_and_replaced_returns_are_left_as_found(self):
+        identity, pin, original, moved = self.own["process_identity"], str(config.HOME / "previous-ak"), self.path.read_bytes(), self.target.with_name("collected")
+        (job := config.JOBS / self.target.name).mkdir(parents=True)
+        cases = (("changed start ticks", dict(process_identity={**identity, "ticks": identity["ticks"] + 1}), {}),
+                 ("changed boot", dict(process_identity={**identity, "boot": "another-boot"}), {}),
+                 ("live replacement", self.other_owner, {}), ("transfer", dict(state="queued", slot_waiting=True, **self.other_owner), {}),
+                 ("dead replacement", dict(pid=self.other_pid + 1), {}), ("dead pinned replacement", dict(pid=self.other_pid + 1, ak_checkout=pin), {}),
+                 ("admitted", dict(state="running", slot_waiting=False), {}), ("stopped", dict(state="stopped", verdict="STOPPED", slot_waiting=False), {}),
+                 ("removed from queue", dict(slot_waiting=False), {}), ("changed run id", dict(run_id="other"), {}),
+                 ("pending handoff", dict(launch_pending=True), {}), ("missing receipt", None, {}), ("collected", "collect", {}),
+                 ("changed directory", {}, {config.RUN_DIR_ENV: str(config.RUNS / "other")}), ("same-named job", {}, None))
+        for mode, marker in (("waiter", self.counted), ("head", self.head_marker)):
+            for case, changes, env in cases:
+                with self.subTest(mode=mode, case=case), patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: marker, **(env or {})}), \
+                        patch.object(versions, "enter") as enter, patch.object(jobs, "cmd_job_resume") as job_resume, \
+                        patch.object(box, "check", side_effect=AssertionError("box probe ran on stale return")):
+                    moved.exists() and moved.rename(self.target)
+                    jobs.receipt_path(job).unlink(missing_ok=True)
+                    env is None and jobs.save_job(job, {"job_id": job.name, "tasks": []})
+                    job_before = jobs.receipt_path(job).read_bytes() if env is None else None
+                    self.path.write_bytes(original)
+                    self.target.rename(moved) if changes == "collect" else self.path.unlink() if changes is None else record.save_state(self.target, {**json.loads(original), **changes})
+                    check_dir = moved if changes == "collect" else self.target
+                    before, log_before = ((check_dir / "run.json").read_bytes() if (check_dir / "run.json").exists() else None), (check_dir / "log.txt").read_bytes()
+                    versions.dispatch(["run", "resume", *self.argv])
+                    self.assertEqual(run.cmd_resume(self.argv), 1)
+                    self.untouched(before, log_before, target=check_dir)
+                    self.assertEqual((enter.call_count, job_resume.call_count), (0, 0))
+                    job_before is not None and self.assertEqual(jobs.receipt_path(job).read_bytes(), job_before)
+            moved.exists() and moved.rename(self.target)
+
+    def test_host_box_failure_preserves_own_queue_and_never_speaks_in_replacement(self):
+        original, moved = self.path.read_bytes(), self.target.with_name("collected")
+        for mode, marker in (("waiter", self.counted), ("head", self.head_marker)):
+            for failure in (BOX_REFUSED, TASK_FULL):
+                self.path.write_bytes(original); self.log_path.write_text("")
+                held, (drop, id_patch) = [], self.flaky_identity()
+                def fail_probe(err=failure, d=drop):
+                    held.append(str(self.target) in getattr(record._RECOVERY_HELD, "paths", ())); d.append(True); raise err
+                with self.subTest(mode=mode, genuine=type(failure).__name__), id_patch, \
+                        patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: marker}), patch.object(box, "check", side_effect=fail_probe):
+                    self.assertEqual(self.ended(lambda: run.cmd_resume(self.argv)), (os.EX_TEMPFAIL, None))
+                self.assertEqual(held, [False]); self.untouched(original)
+                isinstance(failure, config.Error) and self.assertIn("worker box cannot start", self.log_path.read_text())
+        for case, mutate in (("replaced", lambda: self.replace(self.target)),
+                             ("dead replacement", lambda: record.save_state(self.target, {**json.loads(original), "pid": self.other_pid + 1})),
+                             ("stopped", lambda: record.save_state(self.target, {**json.loads(original), "state": "stopped", "slot_waiting": False})),
+                             ("removed", self.path.unlink), ("collected", lambda: self.target.rename(moved))):
+            for failure in (BOX_REFUSED, TASK_FULL, None):
+                moved.exists() and moved.rename(self.target)
+                self.path.write_bytes(original); self.log_path.write_text("replacement log\n")
+                expected_log, after_mutate = self.log_path.read_bytes(), []
+                def race(fn=mutate, err=failure, name=case):
+                    self.assertNotIn(str(self.target), getattr(record._RECOVERY_HELD, "paths", ()))
+                    fn(); after_mutate.append(original if name == "collected" else (self.path.read_bytes() if self.path.exists() else None))
+                    if err is not None:
+                        raise err
+                with self.subTest(case=case, failure=type(failure).__name__ if failure else "ok"), patch.object(box, "check", side_effect=race):
+                    self.assertEqual(self.ended(lambda: run.cmd_resume(self.argv)), (None, 1))
+                moved.exists() and moved.rename(self.target); self.untouched(after_mutate[0], expected_log)
+        self.path.write_bytes(original); self.log_path.write_text("replacement log\n")
+        expected_log, real_parse, snap = self.log_path.read_bytes(), run.taskfile.parse_task, []
+        with patch.object(run.taskfile, "parse_task", side_effect=lambda p: (self.replace(self.target), snap.append(self.path.read_bytes()), real_parse(p))[2]):
+            self.assertEqual(run.cmd_resume(self.argv), 1)
+        self.untouched(snap[0], expected_log)
+
+    def test_its_own_return_is_admitted_with_its_counted_wait_and_fingerprint(self):
+        began, since = map(float, self.counted.split())
+        self.assertEqual(history.get(self.target.name)["slot_wait_seconds"], since - began)
+        clock, admission, admitted, probed, (drop, id_patch) = Clock(lambda _: self.fail("an extra poll")), gate.admission, [], [], self.flaky_identity()
+        clock.time = clock.monotonic = lambda: since + 3
+        with id_patch, patch.object(box, "check", side_effect=lambda: (probed.append(str(self.target) in getattr(record._RECOVERY_HELD, "paths", ())), drop.append(True))), \
+                patch.object(gate, "time", clock), patch.object(gate, "admission", side_effect=lambda: (admitted.append(record.read_state(self.target)["process_identity"]), admission())[1]), \
+                patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": None}):
+            self.assertEqual(run.cmd_resume(self.argv), 0, self.log_path.read_text())
+            self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)
+        self.passed()
+        self.assertEqual((probed, admitted, history.get(self.target.name)["slot_wait_seconds"]), ([False], [self.own["process_identity"]], since + 3 - began))
+        old, make = self.receipt("old-round", queued_at=BASE - 10, rounds=2, round_summaries=[{"round": 1, "verdict": "FAIL"}],
+                                 base=None, base_sha=None, branch=None, repo=None), self.receipt
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(old), waiter.SLOT_WAIT_ENV: ""}), \
+                patch.object(self, "receipt", side_effect=lambda n, *a, **kw: make(n, *a, **({**kw, "first": True} if n == "ahead" else kw))):
+            argv = self.wait_and_promote(old, lambda now: self.promote(now, old.name))
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(old), waiter.SLOT_WAIT_ENV: self.counted}), \
+                patch.object(run, "drive", side_effect=lambda _c, d, *_a, **_kw: 0 if gate.wait_for_slot(d)["state"] == "running" else 2):
+            self.assertEqual(run.cmd_resume(argv), 0)
+        self.assertEqual((record.read_state(old)["state"], record.read_state(old)["queued_at"]), ("running", BASE - 10))
+        record.save_state(old, {**record.read_state(old), "state": "pass", "slot_waiting": False})
+        legacy = self.receipt("legacy-return", queued_at=BASE - 10, process_identity=None, started_at=self.own["process_identity"]["started_at"],
+                              base=None, base_sha=None, branch=None, repo=None)
+        real_read, cmd = Path.read_bytes, b"\x00".join(x.encode() for x in ("python3", "/opt/ak/bin/ak", "run", "resume", legacy.name)) + b"\x00"
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(legacy), waiter.SLOT_WAIT_ENV: self.head_marker}), \
+                patch.object(Path, "read_bytes", lambda p: cmd if str(p) == f"/proc/{os.getpid()}/cmdline" else real_read(p)), \
+                patch.object(run, "drive", side_effect=lambda _c, d, *_a, **_kw: 0 if gate.wait_for_slot(d)["state"] == "running" else 2):
+            self.assertEqual(run.cmd_resume([legacy.name]), 0)
+        self.assertEqual((record.read_state(legacy)["state"], record.read_state(legacy)["process_identity"]), ("running", self.own["process_identity"]))
+
+    def test_explicit_fresh_resume_reads_under_lock_after_probe_and_recovers_dead_waiter(self):
+        [os.environ.pop(key) for key in (config.RUN_DIR_ENV, waiter.SLOT_WAIT_ENV)]
+        replaced = []
+        with patch.object(box, "check", side_effect=lambda: (self.assertNotIn(str(self.target), getattr(record._RECOVERY_HELD, "paths", ())),
+                                                             self.replace(self.target), replaced.append(self.path.read_bytes()))), \
+                self.assertRaisesRegex(config.Error, f"still running as pid {self.other_pid}"):
+            run.cmd_resume([self.target.name])
+        self.untouched(replaced[0])
+        record.save_state(self.target, {**record.read_state(self.target), "state": "queued", "slot_waiting": True,
+                                        "resume_from": "interrupted", "pid": self.other_pid + 1})
+        self.assertEqual(run.cmd_resume([self.target.name]), 0, self.log_path.read_text())
+        self.passed()
+
+    def passed(self, target=None):
+        state = record.read_state(target or self.target)
+        self.assertEqual((state["state"], state["verdict"], state["pid"], state["queued_at"]), ("pass", "PASS", os.getpid(), BASE - 10))
+        self.assertEqual((self.roles, len(self.stops)), (["executor-scratch", "reviewer-scratch"], 1))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -209,7 +209,7 @@ def pinned(state):
 
 
 def dispatch(argv):
-    from . import record, worker
+    from . import record, waiter, worker
     if argv[:2] == ["run", "--lander"]:
         with checkout(config.REPO) as path:
             enter(path)
@@ -223,9 +223,10 @@ def dispatch(argv):
         state = (record.read_state(run_dir) if run_dir else None) or {}
         # one in flight, resumed from outside its run, may end before the version it names reads it
         # again, as one that version carries on and this one refuses (`transitions.rescoped`): this
-        # one decides, and its slot enters that version for the work (`run.run_slot`)
-        in_flight = (argv[1] == "resume" and state.get("state") in record.ACTIVE
-                     and os.environ.get(config.RUN_DIR_ENV) != str(run_dir))
+        # one decides, and its slot enters that version for the work (`run.run_slot`); so does a
+        # returning continuation (waiter or head pickup), which tells its own receipt from a replacement's pin
+        in_flight = argv[1] == "resume" and (bool(os.environ.get(waiter.SLOT_WAIT_ENV, "").strip()) or (
+            state.get("state") in record.ACTIVE and os.environ.get(config.RUN_DIR_ENV) != str(run_dir)))
         if code := not in_flight and pinned(state):
             with checkout(code) as path:
                 enter(path)
