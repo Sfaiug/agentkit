@@ -1,6 +1,5 @@
 """A branch lookup sees a replacement published during its compact hit."""
 
-from concurrent.futures import ThreadPoolExecutor
 from itertools import count, product
 import json, os, sys, unittest
 from pathlib import Path
@@ -8,23 +7,21 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import parses
-from test_delivery_parsed_selection import EIO, Selection
+from test_capacity_select_needed import OverlappingReads
+from test_delivery_parsed_selection import EIO
 from agentkit import look, menu, parsed, record
 
 
-class BranchLookup(Selection):
+class BranchLookup(OverlappingReads):
     def setUp(self):
         super().setUp()
-        self.pool = self.enterContext(ThreadPoolExecutor(1))
         self.write("ak/old")
 
-    def write(self, branch, **fields):
-        self.directory, self.path = self.receipt("fix-api", branch=branch, notes="payload", **fields)
-
-    def branches(self): return record.branches(self.repo)
-    def shared(self): return record.read_state(self.directory, shared=True)
     def saved_repo(self): return record.saved_repo(self.directory)
     def named(self): return record._read_named(self.path)
+
+    def failing_stats(self, n):
+        return patch.object(os, "stat", side_effect=[EIO] * n + [self.path.stat()])
 
     def warm(self, lookup, expected):
         with self.on_stat() as stats, parses() as opened:
@@ -32,28 +29,39 @@ class BranchLookup(Selection):
         self.assertEqual((stats, opened), (["fix-api"], []))
 
     def test_publication_even_if_a_failed_read_then_evicts_it(self):
-        def replace():
-            self.write("ak/new")
-            if peer == self.shared:
-                whole = peer()
-                self.assertEqual(whole["branch"], "ak/new")
-                self.assertIs(parsed.kept(self.path, record._state)[1], whole)
-            else:
-                self.assertEqual(peer(), {"ak/new"})
-            if evict:
-                with self.fail_on(os, "stat", self.path):
-                    self.assertEqual(peer(), None if peer == self.shared else set())
-                self.assertIsNone(parsed.kept(self.path, parser))
-
-        for peer, evict in product((self.shared, self.branches), (False, True)):
-            with self.subTest(peer=peer.__name__, evict=evict):
-                parser = record._state if peer == self.shared else record._named
-                self.forget(self.path)
-                self.write("ak/old")
+        for peer, evict, late in product((self.shared, self.branches), (False, True), (False, True)):
+            with self.subTest(peer=peer.__name__, evict=evict, late=late):
+                self.write("ak/old", forget=True)
                 self.assertEqual(self.branches(), {"ak/old"})
-                with self.on_stat(self.path, lambda n: n == 1 and self.pool.submit(replace).result(10)):
-                    self.assertEqual(self.branches(), {"ak/new"})
-                self.warm(self.branches, {"ak/new"})
+                older = self.blocked(self.shared, at=(record, "_parsed")) if late else None
+                lookup = self.blocked(self.branches)
+                self.write("ak/replacement")
+                if peer == self.shared:
+                    whole = peer()
+                    self.assertEqual(whole["branch"], "ak/replacement")
+                    self.assertIs(parsed.kept(self.path, record._state)[1], whole)
+                else:
+                    self.assertEqual(peer(), {"ak/replacement"})
+                if evict:
+                    with self.fail_on(os, "stat", self.path):
+                        self.assertEqual(peer(), None if peer == self.shared else set())
+                    self.assertIsNone(parsed.kept(self.path, record._state if peer == self.shared else record._named))
+                if older:
+                    self.assertEqual(older()["branch"], "ak/old")
+                self.assertEqual(lookup(), {"ak/replacement"})
+                self.warm(self.branches, {"ak/replacement"})
+
+    def test_compact_published_during_stat_then_superseded(self):
+        other = str(self.root / "other")
+        self.assertEqual(self.shared()["branch"], "ak/old")
+        self.write("ak/middle")
+        lookup = self.blocked(self.saved_repo)
+        self.assertEqual(self.branches(), {"ak/middle"})
+        self.write("ak/replacement", repo=other)
+        self.assertEqual(self.shared()["repo"], other)
+        with self.fail_on(os, "stat", self.path):
+            self.assertIsNone(self.shared())
+        self.assertEqual(lookup(), other)
 
     def test_matching_whole_and_transient_stat(self):
         self.assertEqual(self.branches(), {"ak/old"})
@@ -62,13 +70,9 @@ class BranchLookup(Selection):
         self.assertIs(self.named(), hint)
         self.assertTrue(parsed._KEPT[str(self.path), record._state].hint)
 
-        def transient(n):
-            if n == 1:
-                raise EIO
-
-        with self.on_stat(self.path, transient) as stats, parses() as opened:
+        with self.failing_stats(1) as stat, parses() as opened:
             self.assertIs(self.named(), hint)
-        self.assertEqual((len(stats), opened), (2, []))
+        self.assertEqual((stat.call_count, opened), (2, []))
         with self.fail_on(os, "stat", self.path):
             self.assertEqual(self.branches(), set())
         self.assertIsNone(parsed.kept(self.path, record._named))
@@ -95,13 +99,7 @@ class BranchLookup(Selection):
 
         point(second)
         parsed.forget(self.path, record._named)
-        real_open = Path.open
-
-        def switch(path, *args, **kwargs):
-            point(first)
-            return real_open(path, *args, **kwargs)
-
-        with patch.object(Path, "open", switch), patch.object(record, "_parsed", side_effect=AssertionError):
+        with self.on_stat(self.path, lambda n: point(first)), patch.object(record, "_parsed", side_effect=AssertionError):
             self.assertIs(self.named(), whole)
         self.assertIsNone(parsed.kept(self.path, record._named))
 
@@ -140,10 +138,6 @@ class BranchLookup(Selection):
             def __exit__(self, *exc):
                 return lock.__exit__(*exc)
 
-        def fail(n):
-            if n <= failures:
-                raise EIO
-
         self.shared()
         self.write("ak/compact")
         for lookup, failures in product((self.branches, self.saved_repo), range(3)):
@@ -151,7 +145,7 @@ class BranchLookup(Selection):
                 self.branches()
                 entries = count(1)
                 try:
-                    with patch.object(parsed, "_LOCK", Interrupt()), self.on_stat(self.path, fail):
+                    with patch.object(parsed, "_LOCK", Interrupt()), self.failing_stats(failures):
                         lookup()
                 except KeyboardInterrupt:
                     self.write(f"ak/next-{at}")

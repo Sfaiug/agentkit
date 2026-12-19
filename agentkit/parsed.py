@@ -134,7 +134,9 @@ def read(path, parse, *, from_text=None, select=None, from_open=None, prefer=Non
     preferred = (key[0], prefer) if prefer is not None and from_text is not None else None
     if from_open is None and preferred is None:
         return _read(path, key, from_text, select)
-    watch, changes = [], set()
+    # Either entry can appear and disappear again while stat is in progress.
+    watch = [key] if preferred is None else [key, preferred]
+    changes = set()
     try:
         return _read(path, key, from_text, select, from_open, changes, preferred, watch)
     finally:
@@ -152,12 +154,6 @@ def _read(path, key, from_text, select, from_open=None, changes=(), preferred=No
         before_hint = before.hint if before is not None else False
         shown = _snapshot(compact_key) if select is not None else (None, 0)
         whole, hits = _snapshot(preferred) if preferred is not None else (None, 0)
-        if from_open is not None:
-            watch.append(key)
-        elif (preferred is not None and before is not None
-              and (whole is None or whole.stamp != before.stamp)):
-            # A different publication can disappear again before stat returns.
-            watch.extend((key, preferred))
         for each in watch:
             _LISTINGS.setdefault(each, {})[id(changes)] = changes
     compact = shown[0]
@@ -171,7 +167,7 @@ def _read(path, key, from_text, select, from_open=None, changes=(), preferred=No
                 raise
             info = os.stat(path)
     except OSError:
-        if before is not None or ruled_out:
+        if before is not None or ruled_out or preferred is not None:
             with _LOCK:
                 if preferred is not None:
                     _release(watch, changes)
@@ -207,12 +203,14 @@ def _read(path, key, from_text, select, from_open=None, changes=(), preferred=No
     with _LOCK:
         if preferred is not None:
             _release(watch, changes)
-            if match := _whole(preferred, stamp, whole):
-                return match.value
-            # A confirmed whole can also mean the path switched back during stat.
-            competing = (any(s is not None and s != stamp for s in changes)
-                         or (whole is not None and whole.confirmations != hits))
+            # A matching whole from before stat is a valid snapshot. A late whole
+            # may come from an older descriptor, so check for competing changes first.
+            if whole is None or whole.stamp != stamp:
+                competing = (any(s is not None and s != stamp for s in changes)
+                             or (whole is not None and whole.confirmations != hits))
             changes.clear()
+            if not competing and (match := _whole(preferred, stamp, whole)):
+                return match.value
         elif changes:
             # Only the current listing can answer now. A new scan starts after these changes.
             before, confirmations = _snapshot(key)
