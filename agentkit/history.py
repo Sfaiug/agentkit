@@ -94,9 +94,10 @@ MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
               ("executor_harness", "TEXT"), ("executor_model", "TEXT"),
               ("reviewer_effort", "TEXT"), ("reviewer_harness", "TEXT"),
               ("reviewer_model", "TEXT"), ("first_approved_at", "REAL"),
-              ("first_approved_head", "TEXT"), ("has_shards", "INTEGER DEFAULT 0"))
-# Columns of runs kept only to measure delivery (`delivery_latency`), left out of a run's status.
-MEASURES = ("first_approved_at", "first_approved_head")
+              ("first_approved_head", "TEXT"), ("has_shards", "INTEGER DEFAULT 0"),
+              ("merge_observed_at", "REAL"))
+# Columns of runs kept only to measure delivery, left out of a run's status.
+MEASURES = ("first_approved_at", "first_approved_head", "merge_observed_at")
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -680,6 +681,13 @@ def approved(run_id, at, head, *, log=None):
     _write(lambda connection: connection.execute(
         "UPDATE runs SET first_approved_at=?, first_approved_head=? "
         "WHERE run_id=? AND first_approved_at IS NULL", (at, head, run_id)), log)
+
+
+def observed_merge(run_id, at):
+    """Keep the first local save of a reviewed merge. The server's merge time is unknown."""
+    _write(lambda connection: connection.execute(
+        "UPDATE runs SET merge_observed_at=? WHERE run_id=? AND merge_observed_at IS NULL",
+        (at, run_id)))
 
 
 def _update(connection, run_id, fields):

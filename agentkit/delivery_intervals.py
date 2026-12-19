@@ -38,6 +38,22 @@ def _run_id(v):
             and not any(c in "/\\" or ord(c) < 32 or ord(c) == 127 for c in v))
 
 
+def _real_head(head):
+    return isinstance(head, str) and bool(_REAL_HEAD.fullmatch(head) and head.strip("0"))
+
+
+def reviewed_merge(run_id, previous, state, at):
+    """A maintainer decision can mark a run merged while leaving its reviewed head intact."""
+    review, head = state.get("review"), state.get("delivery_sha")
+    return (state.get("merged") is True and previous.get("merged", False) is False
+            and previous.get("run_id") == run_id == state.get("run_id")
+            and _run_id(run_id) and _time(at) is not None
+            and state.get("delivery_conflict", False) is False
+            and state.get("foreign", False) is False and state.get("merge_note") in (None, "")
+            and isinstance(review, dict) and review.get("verdict") == "PASS"
+            and _real_head(head) and review.get("head_sha") == head)
+
+
 def _covered(decider, raw_members, batch_size):
     if not isinstance(raw_members, str) or type(batch_size) is not int or batch_size <= 0: return None
     try: members = json.loads(raw_members)
@@ -98,7 +114,7 @@ def samples(db, line, since, now):
                     "WHERE run_id IN ({}) AND typeof(approved_at) IN ('integer','real') "
                     "AND typeof(reviewed_head_sha)='text'", latest):
             when, head = _time(at, now), _text(raw_head, enc)
-            if when is not None and head and _REAL_HEAD.fullmatch(head) and head.strip("0"):
+            if when is not None and _real_head(head):
                 approvals.setdefault(run_id, []).append(when)
     result = []
     for run_id, (check_end, check_start, _rowid) in sorted(
