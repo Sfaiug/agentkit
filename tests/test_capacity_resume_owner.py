@@ -16,7 +16,7 @@ TASK = "---\nrepo: none\nrounds: 1\n---\n# Acme fix\n\n## Done when\n```bash\nte
 GOOD_ROUND = {"round": 1, "verdict": "PASS", "done_when": True, "summary": "Added Acme"}
 
 
-class CapacityResumeOwner(Sandbox):
+class ResumeSandbox(Sandbox):
     def setUp(self):
         super().setUp()
         self.addCleanup(lambda: [waiter._KEPT.popitem()[1].close() for _ in range(len(waiter._KEPT))])
@@ -91,6 +91,8 @@ class CapacityResumeOwner(Sandbox):
         self.assertEqual((waiter_argv[3], relaunch[0][0][2:4]), (waiter.__file__, ["run", "resume"]))
         return relaunch[0][0][4:]
 
+
+class CapacityResumeOwner(ResumeSandbox):
     def test_promoted_waiter_superseded_owner_leaves_replacement_alone(self):
         target = self.receipt("target", queued_at=BASE - 10)
         self.check_untouched(self.wait_and_promote(target, lambda now: (self.replace(target), (config.RUNS / ".slots.queue").write_text(json.dumps({"at": now, "queue": [target.name]})))), target, target, f"still running as pid {self.other_pid}")

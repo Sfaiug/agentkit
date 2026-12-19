@@ -1993,7 +1993,7 @@ def _resume_child_dir(argv):
 
 
 class _UnreadableResume(config.Error):
-    """Initial locked reread refused a gone or damaged receipt: no error transition or cleanup."""
+    """A gone, damaged or unproven receipt refused before anything acted on it: no error transition or cleanup."""
 
 
 def _readable_last_round(state, *, allow_bad_row=False):
@@ -2043,8 +2043,9 @@ def _valid_resume_receipt(state):
                     for e in summaries))
 
 
-def _owns_queued_resume(run_dir, state):
-    """Whether `state` still names this process's own queued resume launch for `run_dir`."""
+def _owns_queued_resume(run_dir, state, seen):
+    """Whether `state` still names this process's own queued resume launch for `run_dir`, as `seen`
+    holds this process (`_observed`)."""
     if (not isinstance(state, dict) or state.get("run_id") != run_dir.name or state.get("state") != "queued" or state.get("slot_waiting") is not True
             or not isinstance(state.get("resume_from"), str) or state["resume_from"] not in _RESUME_ORIGINS
             or type(state.get("pid")) is not int or state["pid"] != os.getpid() or not _valid_resume_receipt(state)
@@ -2056,8 +2057,32 @@ def _owns_queued_resume(run_dir, state):
         if not (isinstance(scope, str) and scope_is_real(scope) and re.fullmatch(rf"{pat}(?:\.(?:scope|service))?", scope)
                 and (not re.fullmatch(rf"{pat}\.(?:scope|service)", unit) or unit in _scope_units(scope))):
             return False
-    # Read process identity once: a second failing read must never fall back to PID liveness.
-    if not isinstance(current := host.process_identity(os.getpid()), dict):
+    return _born_as(run_dir, state, seen)
+
+
+def _observed(seen, key, read):
+    """What `read` says of this process, kept in `seen` for the rest of its resume once it says it,
+    a /proc miss read again once: what proved a launch goes on proving it, whatever a later read
+    says, and a read that fails never falls back to PID liveness."""
+    if not seen.get(key):
+        seen[key] = read() or read()
+    return seen[key]
+
+
+def _own_birth(seen):
+    return _observed(seen, "birth", lambda: host.process_identity(os.getpid()))
+
+
+def _own_args():
+    try:
+        return Path(f"/proc/{os.getpid()}/cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+    except OSError:
+        return []
+
+
+def _born_as(run_dir, state, seen):
+    """Whether this process, as `seen` holds it, is the birth `state` saved for its launch."""
+    if not isinstance(current := _own_birth(seen), dict):
         return False
     saved, started = state.get("process_identity"), state.get("started_at")
     if saved is not None:
@@ -2067,20 +2092,29 @@ def _owns_queued_resume(run_dir, state):
     # Legacy launches lack process_identity: require finite birth time and this exact resume cmdline.
     if not (run_record.finite_number(started) and run_record.finite_number(birth := current.get("started_at")) and birth <= started + 1):
         return False
-    try:
-        args = Path(f"/proc/{os.getpid()}/cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
-    except OSError:
-        return False
+    args = _observed(seen, "args", _own_args)
     return any(Path(arg).name == "ak" and args[i + 1:i + 3] == ["run", "resume"] and "--bg" not in args[i + 3:]
                and (parsed := resume_args(args[i + 3:])) is not None and parsed[0] == run_dir.name for i, arg in enumerate(args))
+
+
+def _reused(state, birth):
+    """Whether `birth`, this process's, proves the receipt naming its pid another process's."""
+    if not isinstance(birth, dict):
+        return False
+    if saved := state.get("process_identity"):
+        return any(saved.get(key) != birth.get(key) for key in ("boot", "ticks"))
+    started = state.get("started_at")
+    return bool(run_record.finite_number(started) and run_record.finite_number(born := birth.get("started_at"))
+                and born > started + 1)
 
 
 def cmd_resume(argv):
     """Resume interrupted/exhausted work or obtain the review missing from a legacy PASS."""
     if depth_refused():
         return 2
+    seen = {}
     try:
-        return resume_run(argv)
+        return resume_run(argv, seen)
     except _UnreadableResume as exc:
         raise config.Error(str(exc)) from None
     except Exception as exc:
@@ -2099,7 +2133,7 @@ def cmd_resume(argv):
                 pass  # Collection took the run before we could lock it. Keep the resume error.
             else:
                 state = None if (directory / "run.json").is_symlink() else run_record.read_state(directory)
-                if _owns_queued_resume(directory, state):
+                if _owns_queued_resume(directory, state, seen):
                     # Narrow any real scope on the single error transition so cleanup and reap never expand it.
                     state = mark_state(directory, "error", str(exc), narrow_scope=True)
                     record_result(directory, state, logger(directory))
@@ -2122,7 +2156,8 @@ def resume_args(argv):
     return argv[0], n_rounds
 
 
-def resume_run(argv):
+def resume_run(argv, seen=None):
+    seen = {} if seen is None else seen     # this process as this resume reads it (`_observed`)
     ids = [arg for arg in argv if not arg.startswith("-") and arg != "--bg"]
     if ids and jobs.receipt_path(config.JOBS / ids[0]).exists():
         result = jobs.cmd_job_resume(argv)
@@ -2169,12 +2204,16 @@ def resume_run(argv):
     # The lander's verdict authorizes the member to take back its own record.
     if landing_line(state) and not any(key in state["waiting_on"] for key in ("land", "fix")):
         raise config.Error(f"{run_id} is in line to land; only the lander moves it")
-    child = (os.environ.get(config.RUN_DIR_ENV) == str(run_dir) and
-             state.get("state") == "queued" and state.get("resume_from") and
-             state.get("pid") == os.getpid() and run_record.process_active(state))
-    admitted = (not background and state.get("state") == "running"
-                and state.get("pid") == os.getpid() and run_record.process_active(state)
-                and state.get("ak_checkout") == str(config.REPO))
+    # This pid is alive whatever receipt names it, so only its birth says whether the receipt is this
+    # process's: one this run's directory hands it is acted on only as proved by that birth, and left
+    # for recovery as it is otherwise.
+    own = state.get("state") in run_record.ACTIVE and type(state.get("pid")) is int and state["pid"] == os.getpid()
+    handed = os.environ.get(config.RUN_DIR_ENV) == str(run_dir)
+    if own and handed and not _born_as(run_dir, state, seen):
+        raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
+    child = own and handed and state["state"] == "queued" and state.get("resume_from")
+    admitted = (own and handed and not background and state["state"] == "running"
+                and not state.get("launch_pending") and state.get("ak_checkout") == str(config.REPO))
     if admitted:
         # Admission execs the launch into its immutable checkout, keeping its pid and slot.
         wt = Path(state["worktree"]) if state.get("worktree") else None
@@ -2190,16 +2229,31 @@ def resume_run(argv):
         if state.get("review_pr"):
             return drive(cfg, run_dir, opts, log,
                          job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
+        expected = dict(state)
         if leaves_line(state, cfg):
             # Let in as a delivery, it holds no PASS that stands: it asks again, as work.
             with gate.slot_lock(), run_record.recovery_lock(run_dir):
-                state.update(state="queued", slot_waiting=True)
+                if run_record.read_state(run_dir) != expected:
+                    raise config.Error("the run changed while choosing recovery; select it again")
+                state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
                 run_record.save_state(run_dir, state)
         return drive(cfg, run_dir, opts, log, prior=state if wt else None)
-    if not child and state.get("state") in run_record.ACTIVE:
-        if run_record.process_active(state):
-            raise config.Error(f"{run_id} is still running as pid {state['pid']}")
-        state = reap(run_dir, state)
+    active = not child and state.get("state") in run_record.ACTIVE
+    # a receipt naming this pid with another birth is dead, whatever a later read of /proc says
+    if active and not (own and _reused(state, _own_birth(seen))) and run_record.process_active(state):
+        raise config.Error(f"{run_id} is still running as pid {state['pid']}")
+    # this run's child, or this pid, reaps and takes a launch its launcher died handing over only
+    # with its own birth read
+    if state.get("launch_pending") and (own or handed) and not _own_birth(seen):
+        raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
+    if active:
+        with run_record.recovery_lock(run_dir):
+            # reaped only as it was judged: a launch that took the receipt since is not this one's,
+            # and a run that ended for rescoping since says so
+            if (current := run_record.read_state(run_dir)) != state:
+                raise config.Error(current and rescoped(current)
+                                   or "the run changed while choosing recovery; select it again")
+            state = reap(run_dir, state, dead=state if own and _reused(state, _own_birth(seen)) else None)
     # what a loop that ended since the first look left, read again by `reap` once it is gone
     if why := rescoped(state):
         raise config.Error(why)
@@ -2391,9 +2445,9 @@ def resume_run(argv):
     with gate.slot_lock(), run_record.recovery_lock(run_dir):
         if run_record.read_state(run_dir) != expected:
             raise config.Error("the run changed while choosing recovery; select it again")
-        owner = run_record.process_owner()
-        if child and owner["process_identity"] is None and expected.get("process_identity"):
-            owner["process_identity"] = expected["process_identity"]
+        # the birth this resume read of itself, which its error path proves the receipt by again
+        owner = ({"pid": os.getpid(), "process_identity": _own_birth(seen)} if own or handed
+                 else run_record.process_owner())
         now, handoff = time.time(), pending_handoff(expected)
         place = inherited_place(expected, handoff)
         state.update(resume_from=state["state"], state="queued", slot_waiting=True,
