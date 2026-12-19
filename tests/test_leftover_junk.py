@@ -163,22 +163,30 @@ class LeftoverJunk(unittest.TestCase):
         self.assertEqual(run.git(repo, "log", "-1", "--format=%s"), "Fix the API's rounding")
 
     def test_only_the_workers_checkout_is_committed(self):
-        # an inherited GIT_DIR and GIT_WORK_TREE, or the worker's own core.worktree, name
-        # another checkout outright, and git finds the enclosing one once the worker's .git is gone
+        # what an inherited variable or the worker's own core.worktree names is another
+        # repository, and so is the enclosing checkout git finds once the worker's .git is
+        # gone, even under a name with a colon, which splits a GIT_CEILING_DIRECTORIES
         reads = (("rev-parse", "HEAD"), ("ls-files", "--stage"), ("diff",))
-        for how in ("inherited", "configured", "gone"):
+        for how in ("GIT_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    "core.worktree", "gone"):
             with self.subTest(how=how):
-                outer = self.repo()
+                outer = self.repo(tempfile.mkdtemp(prefix="build:", dir=self.root))
                 child = self.repo(outer)
                 for checkout, value in ((outer, 2), (child, 3)):
                     (checkout / "app.py").write_text(f"value = {value}\n")
+                # held in the outer store already, the worker's edit is never written to its own
+                run.git(outer, "hash-object", "-w", "--", str(child / "app.py"))
                 untouched = [run.git(outer, *args) for args in reads]
-                if how == "configured":
-                    run.git(child, "config", "core.worktree", str(outer))
+                objects = str(outer / ".git" / "objects")
+                inherited = {"GIT_DIR": {how: str(outer / ".git"), "GIT_WORK_TREE": str(outer)},
+                             "GIT_OBJECT_DIRECTORY": {how: objects},
+                             # quoted, as git splits this list on colons too
+                             "GIT_ALTERNATE_OBJECT_DIRECTORIES": {how: f'"{objects}"'}}.get(how, {})
+                if how == "core.worktree":
+                    run.git(child, "config", how, str(outer))
                 if how == "gone":
                     shutil.rmtree(child / ".git")
-                with patch.dict(os.environ, {"GIT_DIR": str(outer / ".git"), "GIT_WORK_TREE":
-                                             str(outer)} if how == "inherited" else {}):
+                with patch.dict(os.environ, inherited):
                     gitcall.commit_leftovers(child, [].append, set(), {"title": "fix api"})
                 self.assertEqual([run.git(outer, *args) for args in reads], untouched)
                 if how != "gone":

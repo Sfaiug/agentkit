@@ -330,15 +330,21 @@ STOPS = {"rebase": ("rebase-merge", "rebase-apply"), "merge": ("MERGE_HEAD",),
 
 def in_progress(wt, *hows):
     """Is a `git <how>` of `hows` still sitting in the worktree, unfinished?"""
-    # Let Git enforce ownership and discovery limits, but don't let it skip
-    # a broken .git and report an enclosing checkout's conflict instead.
     here = Path(os.path.realpath(wt))
     root = next((p for p in (here, *here.parents) if os.path.lexists(p / ".git")), here)
-    env = project_env(root)
+    own = own_git_dir(wt, project_env(root))
+    return any((own / name).exists() for how in hows for name in STOPS[how])
+
+
+def own_git_dir(wt, env):
+    """The git directory `env` pins for `wt`, once git's own discovery from `wt` finds it too.
+    Only discovery refuses a checkout of dubious ownership, whose config may run commands on
+    any read, and a pinned `.git` that discovery skips (broken, or gone) for an enclosing
+    checkout's is no checkout git would work on."""
     own = git_dir(wt, env={**env, "GIT_DIR": None})
     if git_dir(wt, env=env) != own:
         raise config.Error(f"git found a different checkout from {wt}")
-    return any((own / name).exists() for how in hows for name in STOPS[how])
+    return own
 
 
 def gh(cwd, *args, timeout=None, once=False):
@@ -1045,25 +1051,27 @@ def commit_leftovers(wt, log, artifacts, state):
     commit is built in an index of its own: `git commit -- venv` would add the link back
     from the worktree, and the real index keeps whatever else the executor staged.
 
-    Every git here works on `wt` alone: never a checkout an inherited GIT_DIR or GIT_WORK_TREE
-    names (`_worktree_env`) or `wt`'s core.worktree names, nor an enclosing one git would find
-    with `wt`'s `.git` gone.  Git still finds `wt`'s `.git` itself, as only its discovery
-    refuses a checkout of dubious ownership, and keeps the caller's config.
+    Every git here works on `wt` alone, whatever an inherited variable or `wt`'s core.worktree
+    names (`project_env`), and only on a `.git` git finds there itself (`own_git_dir`).  The
+    caller's config and choice of replacement objects name no repository, so they stay.
     """
-    env = {**_worktree_env(wt), "GIT_DIR": None, "GIT_WORK_TREE": str(Path(wt).absolute()),
-           "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(wt))}
-    real, sandbox = committable_paths(wt, artifacts, env)
-    status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD",
-                 check=False, env=env).split("\0")
-    staged = dict(zip(status[1::2], status[::2]))
-    junk = {p for p in sandbox if p in staged}
-    gone = sorted(p for p in junk if staged[p] == "D")
-    unstage = sorted(junk - set(gone))
-    sandbox = sorted(set(sandbox) | set(ignored_sandbox_paths(wt, artifacts, env)))
-    if sandbox:
-        log(f"left {len(sandbox)} untracked sandbox files uncommitted: "
-            f"{', '.join(sandbox[:3])}")
+    env = {name: value for name, value in project_env(wt).items() if name not in (
+        "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE")}
+    env["GIT_WORK_TREE"] = str(Path(wt).absolute())
     try:
+        own_git_dir(wt, env)
+        real, sandbox = committable_paths(wt, artifacts, env)
+        status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD",
+                     check=False, env=env).split("\0")
+        staged = dict(zip(status[1::2], status[::2]))
+        junk = {p for p in sandbox if p in staged}
+        gone = sorted(p for p in junk if staged[p] == "D")
+        unstage = sorted(junk - set(gone))
+        sandbox = sorted(set(sandbox) | set(ignored_sandbox_paths(wt, artifacts, env)))
+        if sandbox:
+            log(f"left {len(sandbox)} untracked sandbox files uncommitted: "
+                f"{', '.join(sandbox[:3])}")
         if unstage:
             git(wt, "reset", "-q", "--", *unstage, env=env)
             log(f"unstaged {len(unstage)} sandbox files the executor staged: "
