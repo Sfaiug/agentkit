@@ -120,19 +120,24 @@ class LaunchGrace(Sandbox):
             self.assertEqual((saved["queued_at"], saved["launch_started_at"]), (expected_place, handoff), directory.name)
         base = {"state": "queued", "launch_pending": True, "pid": DEAD, "process_identity": self.launcher,
                 "launch_owner": {"pid": DEAD, "process_identity": self.launcher}}
-        for bad in (None, 0, -1, -0.5, False, "soon", True, math.nan, math.inf, -math.inf, 10 ** 400):
-            for fallback in ({"queued_at": place, "started_at": handoff - 60},
-                             {"queued_at": None, "started_at": place},
-                             {"queued_at": "soon", "started_at": place}):
+        nonpos = (0, -1, -0.5)
+        for bad in (None, False, "soon", True, math.nan, math.inf, -math.inf, 10 ** 400, *nonpos):
+            is_nonpos = not isinstance(bad, bool) and bad in nonpos
+            if not is_nonpos:
+                self.assertFalse(handback.launch_grace({**base, "launch_started_at": bad, "queued_at": bad, "started_at": bad}, 10), bad)
+            fallbacks = ({"queued_at": place, "started_at": handoff - 60},
+                         {"queued_at": None, "started_at": place},
+                         {"queued_at": "soon", "started_at": place},
+                         *(() if is_nonpos else ({"queued_at": bad, "started_at": place},)))
+            for fallback in fallbacks:
                 receipt = {**base, "launch_started_at": bad, **fallback}
                 self.assertTrue(handback.launch_grace(receipt, handoff + GRACE), (bad, fallback))
                 self.assertTrue(handback.launch_grace(receipt, place + GRACE - 1), (bad, fallback))
                 self.assertFalse(handback.launch_grace(receipt, place + GRACE), (bad, fallback))
-            self.assertFalse(handback.launch_grace({**base, "launch_started_at": bad, "queued_at": None, "started_at": "soon"}, 10), bad)
-        for nonpos in (0, -1, -0.5):
-            self.assertFalse(handback.launch_grace({**base, "queued_at": nonpos, "started_at": place}, place + 1), nonpos)
-            self.assertTrue(handback.launch_grace({**base, "queued_at": nonpos}, 10), nonpos)
-            self.assertTrue(handback.launch_grace({**base, "queued_at": None, "started_at": nonpos}, 10), nonpos)
+        for stamp in nonpos:
+            self.assertFalse(handback.launch_grace({**base, "queued_at": stamp, "started_at": place}, place + 1), stamp)
+            self.assertTrue(handback.launch_grace({**base, "queued_at": stamp}, 10), stamp)
+            self.assertTrue(handback.launch_grace({**base, "queued_at": None, "started_at": stamp}, 10), stamp)
 
     def test_a_long_queued_waiter_whose_new_launcher_died_is_not_launched_again_at_once(self):
         directory = self.receipt("20261218-1200-acme-waiter")
