@@ -174,8 +174,10 @@ class LaunchGrace(Sandbox):
         fg_known = self.receipt("20261218-1203-fg-known")
         self.handoff(fg_known)
         self.assertNoRevive(fg_known, self.foreground(fg_known, {"pid": DEAD + 3, "process_identity": self.child}), STAMP + 2)
-        worktree = config.WORK / "acme"
-        worktree.mkdir()
+
+    def test_unidentified_foreground_keeps_its_grace_until_its_slot_clears_it(self):
+        # Alone in line: the count cap holds a waiter behind any earlier one, so its slot check would never end.
+        (worktree := config.WORK / "acme").mkdir()
         fg_unknown = self.receipt("20261218-1203-fg-unknown", worktree=str(worktree), rounds=1, round_summaries=[])
         self.handoff(fg_unknown)
         unknown = self.foreground(fg_unknown, {"pid": os.getpid(), "process_identity": None}, now=STAMP + 5)
@@ -185,8 +187,9 @@ class LaunchGrace(Sandbox):
             self.assertEqual((watch.dead_loop(unknown, fg_unknown, STAMP + GRACE - 1) is None,
                               watch.dead_loop(unknown, fg_unknown, STAMP + GRACE) is not None), (True, True))
         with patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": self.child}), \
-                patch.dict(os.environ, {"AK_MAX_RUNS": "4"}), patch.object(time, "time", return_value=STAMP + 2), \
-                patch.object(run.gc, "before_run"), patch.object(run, "history_start"), patch.object(run, "join_session_project", side_effect=Died):
+                patch.dict(os.environ, {"AK_MAX_RUNS": "4", "AK_HOST_READINGS": '{"cpus": 8, "free_mb": 20000, "load": 0}'}), \
+                patch.object(time, "time", return_value=STAMP + 2), patch.object(run.gc, "before_run"), patch.object(run, "history_start"), \
+                patch.object(run, "join_session_project", side_effect=Died):
             with run.run_slot(fg_unknown, unknown), self.assertRaises(Died):
                 self.assertNoHandoff(record.read_state(fg_unknown))
                 run.loop(self.cfg, fg_unknown, fg_unknown / "task.md", {}, lambda _: None, unknown)
