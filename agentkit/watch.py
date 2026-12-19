@@ -3632,10 +3632,11 @@ def announce_state(session, cfg=None, look=False, **facts):
         previous = seat_read(name)
         if facts.get("live") is None:
             facts["live"] = previous
-        answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
-        # what it was decided from goes beside it: a classifier-only write since (a typing
-        # preflight's) is a reading nobody has published yet (`unseen`)
+        # what it was decided from goes beside it, read before deciding: a classifier-only write
+        # since (a typing preflight's), or an answer or skip, is a reading nobody has published yet
+        # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
+        answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -4871,10 +4872,12 @@ def unseen(launched, harness, pane):
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
-        # a launch back at full height retires them at the look this wakes (`_clipped_queue`)
         limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
         frame = asks and limit is not None and _launch_frame(name, orch.seat_socket({"name": name}))
-        asks = None if frame and frame[0] >= limit else asks
+        if frame and frame[0] >= limit:
+            # hiding none, unlike any reading published: it wakes the look that retires them
+            # (`_clipped_queue`), published before them or since
+            asks = [asks[0], []]
         if _question_ids(previous.get("clipped_questions")):
             found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
                                                         frame=frame)

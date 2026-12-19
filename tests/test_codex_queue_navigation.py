@@ -191,14 +191,22 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertFalse(seen())
             reply(ids[0])
             self.assertEqual((state(), watch.unseen(SEAT, "codex", drawn), seen()), (("needs you", ids[1:]), True, False))
-            rows = ["", "  \x1b[38;5;75m" + ASKS[1]["title"] + "\x1b[39m", "  \x1b[1;7m› 1. Round\x1b[0m", ""]
-            codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", receipt)()()
+            reply(ids[1])
+            rows = ["", "  \x1b[38;5;75m" + asks[2]["title"] + "\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m", ""]
+            decide, skip = watch.session_state, codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", receipt)
+
+            def skipping(*args, **kw):      # the last question skipped as Needs you is published
+                answer = decide(*args, **kw)
+                (save := skip()) and save()
+                return answer
+
             self.assertEqual(state(), ("needs you", ids[2:]))
-            reply(ids[2])
-            self.assertEqual((state(), look(), len(self.posts)), (("working", None), "working", 1))
-            # A full-height launch clearing a second call's questions retires them; a resize revives none.
+            with patch.object(watch, "session_state", side_effect=skipping):
+                self.assertTrue(seen())
+            self.assertEqual((state(), seen(), look(), len(self.posts)), (("working", None), False, "working", 1))
+            # A second call's questions cleared at full height before any look retire there; a resize revives none.
             later = [codex.question_id("call-later", n) for n in range(3)]
-            self.assertEqual((ask("call-later"), look(), state()), (None, "needs you", ("needs you", later)))
+            self.assertEqual((seen(), ask("call-later")), (False, None))
             frame.return_value = (9, "\n".join(COMPOSER))
             self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch._first_asks(SEAT, watch.seat_read(SEAT))),
                              (True, [["acme", "first"], later]))
