@@ -159,7 +159,7 @@ class DeliveryReceipts(Sandbox):
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute(f"SELECT {PIECE} FROM checks").fetchall()
 
-    def sealed_split(self, tips=0):
+    def sealed_split(self, tips=0, *, evidence=None, outcome="pass"):
         self.pieces("1/3")  # same run and head before the decision
         state = {"waiting_on": {"line": "main"}}
         identity = {"tree_sha": "b" * 40, "head_sha": "c" * 40}
@@ -170,7 +170,89 @@ class DeliveryReceipts(Sandbox):
                 with closing(sqlite3.connect(history.path())) as db, db:
                     db.executemany("INSERT INTO checks(run_id, kind) VALUES ('land', 'tip')", [()] * tips)
             self.record_pieces(("2/2", "1/2"))
-            result.outcome, result.marks = "pass", [0, 0]
+            result.outcome, result.evidence = outcome, evidence
+            result.marks = [codes[-1] for codes in evidence[2]] if evidence else [0, 0]
+
+    def test_a_recovered_failure_inside_a_passing_piece_is_still_visible(self):
+        self.sealed_split(evidence=([], ["test_api"], [[0], [1, 0]]))
+        with closing(sqlite3.connect(history.path())) as db:
+            seal, = db.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
+            label = hashlib.sha256(b"test_api").hexdigest()
+            self.assertEqual(verification_result.clean_split(1), ("a" * 12, "b" * 24, 2))
+            self.assertEqual(verification_result.reference(1), {
+                "seal": seal, "head_sha": "c" * 40, "outcome": "pass", "labels": [],
+                "flaky": [label], "attempts": [1, 2], "clean": False})
+            for attempts, flaky in (([1, 2], []), ([1, 1], [label]), ([1], []), ([1, 1, 1], [])):
+                with db:
+                    raw = json.dumps(dict(v=1, attempts=attempts, labels=[], flaky=flaky))
+                    db.execute("UPDATE landing_decisions SET verification_alert=?", (raw,))
+                self.assertIs(verification_result.reference(1)["clean"], False)
+
+    def test_a_red_alert_survives_incomplete_command_rows_but_requires_a_sealed_decision(self):
+        self.sealed_split(evidence=([{"tests": ["test_api"]}], ["test_api"], [[0], [1, 1]]),
+                          outcome="fail")
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("DELETE FROM checks")
+            seal, = db.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
+            label = hashlib.sha256(b"test_api").hexdigest()
+            self.assertEqual(verification_result.reference(1), {
+                "seal": seal, "head_sha": "c" * 40, "outcome": "fail", "labels": [label],
+                "flaky": [label], "attempts": [1, 2], "clean": False})
+            for change in ("decision='probe'", "run_id=' '", "outcome='short'", "finished_at=NULL",
+                           "started_at=0", "finished_at=started_at-1", "through_check=after_check",
+                           "after_check=-1", "verification_shadow=NULL", "tree_sha=head_sha"):
+                with self.subTest(change):
+                    with db:
+                        other = db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions "
+                                           "WHERE rowid=1").lastrowid
+                        db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=?", (other,))
+                    self.assertIsNone(verification_result.reference(other))
+
+    def test_the_seal_alert_and_pieces_share_one_snapshot(self):
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        reader = history._connect(readonly=True)
+        with closing(sqlite3.connect(history.path())) as writer:
+            seal, = writer.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
+            changed = seal.replace(digest(SUITE), digest("other")) + " "
+
+            def change_before_pieces(sql):
+                if "FROM checks" in sql:
+                    with writer:
+                        writer.execute("UPDATE landing_decisions SET verification_shadow=?", (changed,))
+                        writer.execute("UPDATE checks SET rerun=1")
+
+            reader.set_trace_callback(change_before_pieces)
+            with patch.object(history, "_connect", return_value=reader) as connect:
+                during = verification_result.reference(1)
+            connect.assert_called_once_with(readonly=True)
+            self.assertEqual((during["seal"], during["clean"]), (seal, True))
+            with writer:
+                writer.execute("UPDATE checks SET rerun=0")
+            after = verification_result.reference(1)
+            self.assertEqual((after["seal"], after["clean"]), (changed, False))
+
+    def test_missing_malformed_or_oversized_alerts_have_no_reference(self):
+        self.sealed_split()
+        self.assertIsNone(verification_result.reference(1))
+        a, b = "a" * 64, "b" * 64
+        fields = dict(v=1, labels=[], flaky=[], attempts=[1, 1])
+        raw = json.dumps(fields)
+        invalid = [None, raw.encode(), "{", "[]", raw[:-1] + ', "v":1}', raw + " " * 65536,
+                   json.dumps(dict(v=1, labels=[], attempts=[1]))]
+        for field, values in (
+                ("v", [True, 1.0, 2]), ("extra", [[]]), ("labels", [[a], ""]),
+                ("flaky", [[b, a], [a, a], [a.upper()], [a[:-1]], [{}], None]),
+                ("attempts", [[], "1", [True], [1.0], [0], [17], [1] * 1025])):
+            invalid.extend(json.dumps({**fields, field: value}) for value in values)
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute("ALTER TABLE landing_decisions ADD COLUMN verification_alert TEXT")
+            for bad in invalid:
+                with self.subTest(str(bad)[:100]):
+                    with db:
+                        db.execute("UPDATE landing_decisions SET verification_alert=?", (bad,))
+                    self.assertIsNone(verification_result.reference(1))
+            self.assertEqual(verification_result.clean_split(1), ("a" * 12, "b" * 24, 2))
 
     def test_only_the_original_whole_check_in_the_sealed_window_counts(self):
         self.sealed_split()
@@ -206,7 +288,7 @@ class DeliveryReceipts(Sandbox):
             self.assertIsNone(verification_result.clean_split(decision))
 
     def test_an_oversized_piece_stops_the_read_before_the_rest_are_decoded(self):
-        self.sealed_split()
+        self.sealed_split(evidence=([], [], [[0], [0]]))
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("UPDATE checks SET command=?", ("x" * (verification_result.TEXT + 1),))
         large = 0
@@ -222,10 +304,12 @@ class DeliveryReceipts(Sandbox):
         with patch.object(history, "_connect", return_value=reader):
             self.assertIsNone(verification_result.clean_split(1))
         self.assertLessEqual(large, 1)
+        self.assertIs(verification_result.reference(1)["clean"], False)
 
     def test_the_work_limit_abstains_but_an_interruption_reaches_the_caller(self):
-        self.sealed_split(tips=20000)
+        self.sealed_split(tips=20000, evidence=([], [], [[0], [0]]))
         self.assertIsNone(verification_result.clean_split(1))
+        self.assertIs(verification_result.reference(1)["clean"], False)
 
         # Interrupt at the first Python line once SQLite is searching for checks.
         reader = history._connect(readonly=True)
