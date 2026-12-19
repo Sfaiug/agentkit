@@ -1,13 +1,15 @@
 """Costly-file evidence can borrow objects, never fetch them."""
 
-import json
+import itertools, json
 import os
 from pathlib import Path
 import shlex, shutil, subprocess, tempfile, unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, record, verification_checkout as vc
+from agentkit import (config, delivery_latency, gate, gitcall, record, verification_checkout as vc,
+                      verification_worker as vw, worker)
 from agentkit.suite_maintenance import expensive
 
 
@@ -264,6 +266,82 @@ class LocalObjects(Sandbox):
         with patch.object(gitcall, "run_capped", stop), self.assertRaises(gitcall.Stopped), vc.opened(self.source, oid, "origin/release"):
             pass
         self.assertEqual(list(config.TMP.iterdir()), [])
+
+    def test_verification_worker_runs_the_pinned_rule_once_offline_in_a_private_checkout(self):
+        def version(command):
+            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
+            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        (start := self.root / "start").write_text("exit 3\n")
+        inherited = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "2/3", "AK_ONLY": str(start),
+                     "AK_TIMES": str(start), "AK_RAN": str(start), "BASH_ENV": str(start), "ENV": str(start),
+                     "CDPATH": "/", "GIT_DIR": str(self.source / ".git"), "GIT_ALLOW_PROTOCOL": ""}
+        # The real checkout is never written, the share is the whole suite under a held turn, Git
+        # clones only locally, and the network holds only loopback.
+        boxed = (f"touch {shlex.quote(str(self.source))}/x; test -z \"$AK_ONLY$AK_TIMES$AK_RAN$CDPATH$GIT_DIR\" && test"
+                 ' "$AK_SHARD $AK_HEAVY_TURN $GIT_OPTIONAL_LOCKS $GIT_ALLOW_PROTOCOL" = "1/1 1 0 file" && git clone -q "file://$PWD" c'
+                 " && test \"$(sed 1,2d /proc/net/dev | cut -d: -f1 | tr -d ' ')\" = lo")
+        # Tests the suite lists with Git: none passes, and none is listed where Git fails quietly.
+        listed = "git ls-tree -rz --name-only {} -- dir | xargs -0 -r -n 1 grep -qx expected"
+        (self.source / "HEAD").touch(); git(self.source, "add", "HEAD")    # a file named as a revision
+        slow, long = version("sleep 30"), version("true #" + "x" * 40 * os.sysconf("SC_PAGE_SIZE"))
+        (fixture := self.root / "fixture").write_bytes(b"x" * (1 << 20))    # past any pipe's buffer
+        # A reader stopping Git short (SIGPIPE) may have left tests unlisted: a named failure stands.
+        cut = f"git cat-file blob {git(self.source, 'hash-object', '-w', str(fixture))} | head -c 1 >/dev/null"
+        cases = [(self.source, version(command), want) for command, want in (
+            (boxed, "pass"), ('echo t >"$AK_FAILED"; exit 1', "fail"), ('echo t >"$AK_FAILED"', "unknown"),
+            ('echo t >"$AK_FLAKY"', "unknown"), ('echo t >"$AK_NOT_THERE"', "unknown"),
+            (f"exit {gate.SUITE_BUSY}", "unknown"), ("chmod +x dir/test", "unknown"),
+            (listed.format("HEAD~99"), "unknown"), ('printf { >>"$GIT_TRACE2_EVENT"', "unknown"),
+            ('coproc git cat-file --batch-check; echo HEAD >&"${COPROC[1]}"; read -r <&"${COPROC[0]}"; kill -9 $!',
+             "unknown"),    # a Git process killed after it answered, before its end
+            (f'{cut}; echo t >"$AK_FAILED"; exit 1', "fail"), (cut, "unknown"), (f"{cut}; exit 1", "unknown"),
+            (listed.format("HEAD"), "fail"), ("exit 1", "fail"))]
+        # The box hides a store under /tmp, so Git there lists no test. A failure naming none is no
+        # verdict where Git in the box reads no whole history, as in a partial or shallow clone; a
+        # named one is, there too.
+        transient = tempfile.TemporaryDirectory(dir="/tmp"); self.addCleanup(transient.cleanup)
+        moved, shallow, lean = Path(transient.name) / "acme", self.root / "shallow", self.root / "lean"
+        git(self.root, "clone", "-q", "--no-local", str(self.source), str(moved))
+        named, failing = version('echo t >"$AK_FAILED"; exit 1'), cases[-1][1]
+        git(self.source, "config", "uploadpack.allowFilter", "true")
+        git(self.root, "clone", "-q", "--filter=blob:none", self.source.as_uri(), str(lean))
+        git(lean, "cat-file", "blob", f"{failing}:AGENTS.md")    # fetched now, as the box fetches none
+        head = version("test -f dir/test")
+        git(self.root, "clone", "-q", "--depth", "2", self.source.as_uri(), str(shallow))
+        cases += [(moved, cases[-2][1], "unknown"), (lean, failing, "unknown"), (lean, named, "fail"),
+                  (shallow, named, "fail"), (shallow, head, "pass")]
+        (self.source / "AGENTS.md").write_text("---\ntests: false\n---\n")
+        late = SimpleNamespace(monotonic=itertools.count(0, 10**6).__next__)
+        # The rule the checkout borrows breaks once it opened: Git in the box finds it, unreadable.
+        rule = self.source / ".git/objects" / (blob := git(self.source, "rev-parse", f"{named}:AGENTS.md"))[:2] / blob[2:]
+
+        def breaking(root, freeze=vw.verification_inputs.freeze):
+            guard = freeze(root)
+            rule.chmod(0o600); rule.write_bytes(b"broken\n")
+            return guard
+        with patch.object(worker, "boxed", wraps=worker.boxed) as runs:
+            got = [vw.check(repo, oid, "origin/main", inherited)["outcome"] for repo, oid, _ in cases]
+            with patch.object(delivery_latency, "TARGETS", (1,)):
+                got.append(vw.check(self.source, slow, "origin/main", inherited)["outcome"])
+            # A named failure needs no time left; Git's trace must be written, and within its size.
+            for name, value, oid in (("time", late, named), ("time", late, failing), ("TRACE", ".git/none/trace", head),
+                                     ("TRACE_BYTES", 1, head), ("verification_inputs", SimpleNamespace(freeze=breaking), named)):
+                with patch.object(vw, name, value):
+                    got.append(vw.check(self.source, oid, "origin/main", inherited)["outcome"])
+        self.assertEqual((got, [run.kwargs["stdin"] for run in runs.call_args_list if run.args[0][0] == "bash"]),
+                         ([want for *_, want in cases] + ["unknown", "fail"] + ["unknown"] * 4,
+                          [subprocess.DEVNULL] * (len(cases) + 6)))
+        # No verdict without a rule, a target, bwrap, a command one argument holds or a box its HOME allows.
+        base, nowhere = git(self.source, "rev-list", "--max-parents=0", "HEAD", "--"), {**inherited, "PATH": "/nowhere"}
+        declined = [vw.check(self.source, oid, target, env) for oid, target, env in (
+            (base, "origin/main", inherited), (head, "main", inherited), (head, "origin/main", nowhere),
+            (long, "origin/main", inherited))]
+        (closed := self.root / ".ssh").mkdir(mode=0); self.addCleanup(closed.chmod, 0o700)
+        self.assertEqual(declined + [vw.check(self.source, head, "origin/main", inherited), list(config.TMP.iterdir()),
+                                     (self.source / "x").exists(), git(self.source, "status", "--porcelain")],
+                         [None] * 5 + [[], False, "M AGENTS.md"])
 
 
 if __name__ == "__main__":
