@@ -11,6 +11,14 @@ failing it keeps all debt and frees the active slot.  Failure or a miss on any s
 latches a hold through later passes until a reviewed reset outside this window, and oldest
 outstanding age >= `max_lag` also holds.  Any invalid input or evidence fails closed as
 `(None, None, True)` without inspecting or invoking rejected objects.
+
+`offer(requests, previous, taken=None)` only chooses whose request, from verification.json's
+rows, gets the next shadow turn across projects, returning JSON state for the next call (`{}` at
+first) and a `[checkout, target, tip, noticed]` ticket or None; a ticket is neither permission to
+run nor coverage.  A project waits from its earliest outstanding notice while its ticket follows
+its newest request, because ordering by the newest notice kept moving busy projects to the back.
+`taken` acknowledges the previous poll's observation, so a newer request is never consumed; a
+missing or retargeted request waits anew, and malformed rows or state count for nothing.
 """
 
 from fractions import Fraction
@@ -78,3 +86,31 @@ def next_check(events, now, max_lag):
     to_start = queue[-1][0] if active is None else None
     must_hold = held or (Fraction(now) - Fraction(oldest) >= Fraction(max_lag))
     return (to_start, oldest, must_hold)
+
+
+def _valid(checkout, target, tip, noticed):
+    return (type(checkout) is str and type(target) is str and checkout and target
+            and _commit_id(tip, None) > 0 and _positive(noticed))
+
+
+def offer(requests, previous, taken=None):
+    """The next state, and the oldest waiting project's newest request as a ticket or None."""
+    state, previous = {}, previous if type(previous) is dict else {}
+    for checkout, row in requests.items() if type(requests) is dict else ():
+        row = row if type(row) is dict else {}
+        new = [row.get("target"), row.get("tip"), row.get("noticed")]
+        if not _valid(checkout, *new):
+            continue
+        old, since = previous.get(checkout), new[2]
+        if (type(old) is list and len(old) == 4 and _valid(checkout, *old[:3]) and old[0] == new[0]
+                and (old[3] is None or _positive(old[3]))):
+            # None: admitted, so this observation needs no turn until it changes.
+            since = None if taken == [checkout, *old[:3]] else old[3]
+            if since is None and old[1:3] != new[1:]:
+                since = new[2]
+        state[checkout] = [*new, since]
+    waiting = [checkout for checkout, record in state.items() if record[3] is not None]
+    if not waiting:
+        return state, None
+    first = min(waiting, key=lambda checkout: (state[checkout][3], checkout))
+    return state, [first, *state[first][:3]]

@@ -343,5 +343,81 @@ class VerificationQueue(unittest.TestCase):
                                  (None, None, True))
 
 
+def _row(tip, noticed, target="origin/main"):
+    return {"target": target, "tip": tip, "noticed": noticed}
+
+
+class Offer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from agentkit import verification_queue
+        cls.offer = staticmethod(verification_queue.offer)
+
+    def poll(self, requests, previous, taken=None):
+        before = json.dumps([requests, previous, taken])
+        state, ticket = self.offer(requests, previous, taken)
+        self.assertEqual(json.dumps([requests, previous, taken]), before)
+        self.assertEqual(json.loads(json.dumps(state, allow_nan=False)), state)
+        return state, ticket
+
+    def test_the_earliest_wait_gets_its_newest_request_and_admission_ends_only_that(self):
+        a, b, c, d = _sha(1), _sha(2), _sha(3, 64), _sha(4)
+        live = {"/beta": _row(c, 2), "/acme": _row(a, 2), "/fix-api": _row(d, 3)}
+        state, ticket = self.poll(live, {})
+        self.assertEqual(ticket, ["/acme", "origin/main", a, 2])
+        live["/acme"] = _row(b, 6)
+        # A ticket the last poll never observed admits nothing, and an update keeps the wait.
+        state, ticket = self.poll(live, state, ["/acme", "origin/main", b, 6])
+        self.assertEqual(ticket, ["/acme", "origin/main", b, 6])
+        live["/acme"] = _row(a, 9)
+        state, ticket = self.poll(live, state, ticket)
+        self.assertEqual(ticket, ["/beta", "origin/main", c, 2])
+        state, ticket = self.poll(live, state, ticket)
+        self.assertEqual(ticket, ["/fix-api", "origin/main", d, 3])
+        state, ticket = self.poll(live, state, ticket)
+        self.assertEqual(ticket, ["/acme", "origin/main", a, 9])
+        state, ticket = self.poll(live, state, ticket)
+        self.assertIsNone(ticket)
+        self.assertIsNone(self.poll(live, state)[1])
+
+    def test_a_missing_or_retargeted_request_waits_anew(self):
+        a, b = _sha(1), _sha(2)
+        live = {"/acme": _row(a, 1), "/beta": _row(b, 5)}
+        state, ticket = self.poll(live, {})
+        self.assertEqual(ticket[0], "/acme")
+        self.assertEqual(self.poll(dict(live, **{"/acme": _row(a, 8, "origin/trunk")}), state)[1][0],
+                         "/beta")
+        state, ticket = self.poll(live, state, ticket)
+        self.assertEqual(ticket[0], "/beta")
+        gone = self.poll({"/beta": live["/beta"]}, state)[0]
+        self.assertEqual(self.poll(live, gone)[1][0], "/acme")
+
+    def test_malformed_rows_state_and_tickets_count_for_nothing(self):
+        a, b = _sha(1), _sha(2)
+        good = {"/acme": dict(_row(a, 5), shown=[1]), "/beta": _row(b, 3)}
+        valid = {"/acme": ["origin/main", a, 5, 1], "/beta": ["origin/main", b, 3, 3]}
+        acme = ["/acme", "origin/main", a, 5]
+        self.assertEqual(self.offer(good, valid), (valid, acme))
+        for row in (None, [], {"tip": a, "noticed": 5}, _row(a, 5, ""), _row(a, 5, 3), _row(None, 5),
+                    _row("A" * 40, 5), _row("0" * 64, 5), _row("a" * 41, 5), _row(a + "\n", 5),
+                    _row(a, 0), _row(a, -1), _row(a, True), _row(a, "5"), _row(a, float("inf")),
+                    _row(a, float("nan"))):
+            with self.subTest(row=row):
+                self.assertEqual(self.offer(dict(good, **{"/acme": row}), valid),
+                                 ({"/beta": valid["/beta"]}, ["/beta", "origin/main", b, 3]))
+        for requests in (None, [("/beta", good["/beta"])], {"": good["/beta"]}, {7: good["/beta"]}):
+            self.assertEqual(self.offer(requests, valid), ({}, None))
+        # Without a usable record /acme waits from its own notice, behind /beta.
+        for previous in (None, [], *({**valid, "/acme": record} for record in (
+                None, valid["/acme"][:3], ["origin/main", a, 5, 0], ["origin/main", a, 5, "1"],
+                ["origin/main", "A" * 40, 5, 1], ["origin/main", a, "5", 1]))):
+            with self.subTest(previous=previous):
+                self.assertEqual(self.offer(good, previous)[1][0], "/beta")
+        self.assertEqual(self.offer(good, valid, acme)[1][0], "/beta")
+        for taken in (acme[:3], [*acme[:3], 6], ["/beta", *acme[1:]], acme[:1] * 4):
+            with self.subTest(taken=taken):
+                self.assertEqual(self.offer(good, valid, taken)[1], acme)
+
+
 if __name__ == "__main__":
     unittest.main()
