@@ -152,6 +152,85 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertNotEqual(other_turn, self.turn)
         return other, other_turn
 
+    def test_integration_keeps_its_line(self):
+        first = self.member("first")
+        covered = self.member("covered", joined=2)
+        last = self.member("last", joined=3, **{"extra.txt": "branch\n"})
+        self.advance()
+        land.check_line(self.turn)
+        other, other_turn = self.same_tree_clone()
+        git_out = gitcall.git_out
+
+        def refuse(lp):
+            verdict = self.wait(lp.run_dir)
+            self.wake.reset_mock()
+            self.assertFalse(delivery.land_from_line(
+                lp, "origin/main", lambda: self.fail("delivered on a different line")))
+            saved = record.read_state(lp.run_dir)
+            self.assertTrue(saved["merge_failed"])
+            self.assertIn(self.turn.name, saved["merge_note"])
+            self.assertIn(other_turn.name, saved["merge_note"])
+            self.assertEqual(saved["waiting_on"], verdict)
+            self.assertNotIn("final_check", saved)
+            self.assertFalse(saved.get("on_target"))
+            run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
+            lp.state.update(merge_failed=False, merge_note=None)
+            lp.write()
+
+        def refuse_after(lp, command, *, conflict=False):
+            def change_origin(wt, *args, **kw):
+                result = git_out(wt, *args, **kw)
+                if args[0] == command and "--abort" not in args:
+                    self.assertEqual(bool(result[0]), conflict)
+                    run.git(wt, "remote", "set-url", "origin", str(other))
+                return result
+
+            with patch.object(gitcall, "git_out", side_effect=change_origin):
+                refuse(lp)
+
+        lp = self.delivering(first, [])
+        head = lp.state["review"]["head_sha"]
+        refuse_after(lp, "fetch")
+        self.assertEqual(run.git(self.repo, "rev-parse", "HEAD"), head)
+        self.assertEqual(self.wake.call_args.args[0], covered.name)
+        refuse_after(lp, "rebase")
+
+        def deliver():
+            run.git(self.repo, "push", "origin", "HEAD:main")
+            lp.state.update(state="pass", merged=True)
+            return True
+
+        self.assertTrue(delivery.land_from_line(lp, "origin/main", deliver))
+        self.assertEqual(record.read_state(first)["final_check"]["outcome"], "passed")
+
+        lp = self.delivering(covered, [])
+        refuse_after(lp, "diff")
+        self.assertFalse(delivery.land_from_line(lp, "origin/main", lambda: self.fail("covered")))
+        self.assertTrue(lp.state["on_target"])
+
+        # The last member reads its tested tree from the saved check receipt.
+        passed = land.passed
+
+        def read_pass(turn, tree):
+            evidence = passed(turn, tree)
+            self.assertIsNotNone(evidence)
+            run.git(self.repo, "remote", "set-url", "origin", str(other))
+            return evidence
+
+        with patch.object(land, "passed", side_effect=read_pass):
+            refuse(self.delivering(last, []))
+
+        run.git(self.repo, "checkout", "main")
+        run.git(self.repo, "merge", "--ff-only", "origin/main")
+        self.advance(**{"moved.txt": "new\n"})
+        refuse_after(self.delivering(last, []), "rebase")
+        self.advance(**{"extra.txt": "target\n"})
+        lp = self.delivering(last, [])
+        refuse_after(lp, "rebase", conflict=True)
+        self.assertFalse(gitcall.in_progress(self.repo, "rebase"))
+        self.assertFalse(delivery.land_from_line(lp, "origin/main", lambda: self.fail("conflict")))
+        self.assertEqual(self.wait(last), {"line": self.turn.name, "joined": 3})
+
     def test_verdict_belongs_to_checked_destination(self):
         first, second = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
                          for n in (1, 2)]
