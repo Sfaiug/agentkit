@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 import urllib.error
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -1029,7 +1029,7 @@ def _read_event(event_id):
         return None
 
 
-def _attempt(event, *, session=None):
+def _attempt(event, *, session=None, after=None):
     """Return success only for a delivered, disabled, or durably retryable event."""
     if event["status"] in ("delivered", "disabled"):
         return 0
@@ -1080,8 +1080,7 @@ def _attempt(event, *, session=None):
     receipt = {}
     post(event["payload"], [], event["message"], receipt)
     event["status"] = receipt["status"]
-    if event["status"] == "delivered":
-        history.owner_time("paged", time.time(), session=session)
+    paged_at = time.time() if event["status"] == "delivered" else None
     event["receipt"] = {k: receipt[k] for k in ("message_id", "webhook") if k in receipt}
     if receipt.get("error"):
         event["error"] = receipt["error"]
@@ -1092,6 +1091,13 @@ def _attempt(event, *, session=None):
     else:
         event["next_attempt"] = None
     _write_event(event)
+    if paged_at is not None:
+        # Persist the receipt first (and defer past outbox_lock when asked) so a history lookup
+        # waiting on a harness lock cannot leave a delivered event pending on disk.
+        if after is not None:
+            after(history.owner_time, "paged", paged_at, session=session)
+        else:
+            history.owner_time("paged", paged_at, session=session)
     if event["status"] == "pending":
         print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
               file=sys.stderr)
@@ -1158,7 +1164,8 @@ def retry_pending(dry_run=False, log=print):
                 log(f"would retry notification {event['id']} ({event['status']})")
                 continue
             session = config.resolve_session(event["session"]) if event["session"] else None
-            with session_lock(session) if session else nullcontext(session) as session, outbox_lock():
+            with (session_lock(session) if session else nullcontext(session) as session,
+                  ExitStack() as after, outbox_lock()):
                 event = _read_event(path.stem)
                 if _dropped(event, session, log):
                     continue
@@ -1167,7 +1174,7 @@ def retry_pending(dry_run=False, log=print):
                         session and event.get("episode") and event["kind"] == "needs"
                         and watch.session_state(session)["word"] != "needs you"):
                     continue    # no longer needing you (working, or a result awaiting delivery)
-                _attempt(event, session=session)
+                _attempt(event, session=session, after=after.callback)
                 _remember_retry(event, session)
         except (OSError, ValueError, config.Error) as exc:
             log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
@@ -1466,7 +1473,7 @@ def _send_card(session, kind, card, answer, completion=None):
             and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
             or question and question == card.get("delivered_question")):
         return 0
-    with outbox_lock():
+    with ExitStack() as after, outbox_lock():
         event = _read_event(key)
         fresh = event is None
         if fresh:
@@ -1493,7 +1500,7 @@ def _send_card(session, kind, card, answer, completion=None):
             terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
         elif _queue_asked(session, event) is False:
             return 0
-        return _attempt(event, session=session)
+        return _attempt(event, session=session, after=after.callback)
 
 
 def page(key, about, text, line=None, owed=False, mention=True, happened=False):
@@ -1508,7 +1515,7 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False):
     `line` where given, pinging the owner if `mention`."""
     payload = card_payload("needs", about, line, mention)
     key = _page_id(key)
-    with outbox_lock():
+    with ExitStack() as after, outbox_lock():
         event = _read_event(key)
         if event is None:
             event = {"id": key, "session": None, "kind": "needs", "text": text,
@@ -1520,7 +1527,7 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False):
             if not owed and _dropped(event, None):
                 return 0
             event.update(text=text, payload=payload, message=text)     # what is true now, until out
-        _attempt(event)
+        _attempt(event, after=after.callback)
         return 0 if event["status"] in ("delivered", "disabled") else 1
 
 

@@ -6,6 +6,7 @@ Read through the look, the ladder and the card pass over the seat's `UserPromptS
 sandbox HOME, a fixed clock, tmux and Discord faked.
 """
 
+import fcntl
 import json
 import os
 import unittest
@@ -1025,6 +1026,57 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
         retry()
         self.assertEqual(len(self.posts), before + 1)
+
+    def test_receipt_before_history(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        real_owner_time, seen = history.owner_time, []
+        def record_time(kind, at, waited=None, *, session=None, log=None):
+            if kind == "paged":
+                ev = self.card_event()
+                self.assertEqual((ev["status"], session), ("delivered", SEAT))
+                with (notify.outbox() / ".lock").open("a") as fh, notify.name_lock(SEAT, wait=False) as free:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertFalse(free)
+                seen.append((ev["id"], at))
+            return real_owner_time(kind, at, waited, session=session, log=log)
+        def queue(call, status):
+            watch.seat_write(SEAT, unasked=None)
+            self.looked("worked-on")
+            qid = codex.question_id(call, 0)
+            watch.keep(SEAT, "Which shape?", question_id=qid)
+            self.status = status
+            self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+            ev = self.card_event()
+            self.assertEqual((ev["status"], ev["question_ids"]), (status, [qid]))
+            return ev
+        def poll(posts, paged):
+            self.assertEqual(self.looked("counting")[0], "needs you")
+            notify.retry_pending(log=lambda _: None)
+            self.assertEqual((len(self.posts), len(seen)), (posts, paged))
+        def fail_remember(*_a, **_kw):
+            self.now += 5
+            raise OSError("disk")
+        with patch.object(history, "owner_time", side_effect=record_time):
+            fresh = queue("fresh", "delivered")
+            self.assertEqual((len(self.posts), seen), (1, [(fresh["id"], self.now)]))
+            poll(1, 1)
+            retried = queue("retry", "pending")
+            notify.retry_pending(log=lambda _: None)    # resting in backoff
+            self.assertEqual((len(self.posts), len(seen)), (2, 1))
+            self.status, self.now = "delivered", retried["next_attempt"]
+            notify.retry_pending(log=lambda _: None)
+            self.assertEqual((len(self.posts), seen[-1]), (3, (retried["id"], self.now)))
+            poll(3, 2)
+            failed = queue("remember", "pending")
+            self.status, self.now = "delivered", failed["next_attempt"]
+            post_at, logs = self.now, []
+            with patch.object(notify, "_remember_retry", side_effect=fail_remember):
+                notify.retry_pending(log=logs.append)
+            self.assertEqual((bool(logs), len(self.posts), seen[-1]), (True, 5, (failed["id"], post_at)))
+            poll(5, 3)
+            self.assertEqual([r[0] for r in history.owner(0, self.now + 1) if r[1] == "paged"],
+                             [at for _, at in seen])
 
 
 if __name__ == "__main__":
