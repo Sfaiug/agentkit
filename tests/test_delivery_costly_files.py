@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import gitcall, local_objects
+from agentkit import gitcall, local_objects, verification_delta
 from agentkit.suite_maintenance import _blobs, expensive
 
 
@@ -219,6 +219,44 @@ class CostlyFiles(Sandbox):
         for repo in empty:
             for source, tree in empty.items():
                 self.assertEqual(expensive(repo, tree, present), [] if source == repo else None)
+
+    def test_a_raw_report_of_two_trees_prices_the_files_a_change_touches(self):
+        def report(before, after):
+            return gitcall.git(self.repo, "diff-tree", "-r", "--raw", "-z", "--no-renames", before, after,
+                               decode=bytes)
+
+        (self.repo / "b").unlink()
+        (self.repo / "d").rename(self.repo / "a/d")
+        for name in ("c", " caf\xe9\u00a01 "):
+            (self.repo / os.fsdecode(name.encode())).write_text("edited")
+        (self.repo / ":foo?.sh").chmod(0o644)
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+        raw = report(self.tree, tree)
+        prices = {"b": 2, "c": 1.5, "a/d": 0.25, " caf\xe9\u00a01 ": 0, "a": 4, "z": 9}
+        self.assertEqual(verification_delta.parse(raw, self.tree, tree, prices),
+                         {"base": self.tree, "tree": tree, "changed": 6, "removed": 1,
+                          "names": [" caf\xe9\u00a01 ", "a/d", "c"], "seconds": 1.75})
+        zero, blob = b"0" * len(tree), self.git("rev-parse", f"{tree}:c").encode()
+
+        def add(oid, path):
+            return raw + b":000000 100644 %b %b A\0%b\0" % (zero, oid, path)
+
+        self.assertEqual(verification_delta.parse(add(blob, b"e"), self.tree, tree, prices)["changed"], 7)
+        for out in (add(blob, b"c"), add(zero, b"e"), add(blob, b"a//e"), add(blob, b"a/.GiT/e"),
+                    add(blob, b"e\0f"), add(blob + b"0" * 24, b"e"), raw.replace(b" M\0", b" X\0"), raw[:-1],
+                    raw + b":100644 100644 %b %b M\0e\0" % (blob, blob)):
+            with self.subTest(out=out):
+                self.assertIsNone(verification_delta.parse(out, self.tree, tree, prices))
+        self.assertIsNone(verification_delta.parse(raw, self.tree, tree, {**prices, "a//d": 1}))
+        with patch.object(verification_delta, "LIMIT", len(raw) - 1):
+            self.assertIsNone(verification_delta.parse(raw, self.tree, tree, prices))
+        self.assertIsNone(verification_delta.parse(b"", self.tree, "b" * (104 - len(tree)), {}))
+        (self.repo / "link").unlink()
+        (self.repo / "link").symlink_to("c")
+        self.git("add", "link")
+        linked = self.git("write-tree")
+        self.assertIsNone(verification_delta.parse(report(tree, linked), tree, linked, {}))
 
 
 if __name__ == "__main__":
