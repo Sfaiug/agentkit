@@ -1,14 +1,14 @@
 """Local Git object and parent-chain proof for candidate merge evidence."""
 
 from contextlib import contextmanager
-import hashlib, json, os, shlex, shutil, subprocess, sys, unittest, zlib
+import copy, hashlib, json, os, shlex, shutil, subprocess, sys, unittest, zlib
 from types import MappingProxyType
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_delivery_local_objects import git
 from agentkit import (
-    gitcall, local_objects, verification_coverage, verification_history, verification_service,
+    gitcall, local_objects, verification, verification_coverage, verification_history, verification_service,
 )
 
 
@@ -321,6 +321,76 @@ class ObjectProof(Sandbox):
             "commit": repaired, "tree": tip_tree, "outcome": "unknown", "command_sha256": None,
             "seconds": None, "unanswered": [[fx["tip"], tree(fx["tip"])], [broken, tree(broken)], [repaired, tip_tree]],
         })
+
+
+    def test_observe_pays_only_a_whole_run_of_tips_own_rule_and_carries_what_stays_unpaid(self):
+        fx, repo, calls = self.fx, self.fx["repo"], []
+        run = lambda *args: git(repo, *args, env=gitcall.STAMP)
+        tree = lambda commit: run("rev-parse", f"{commit}^{{tree}}")
+        pair = lambda commit: [commit, tree(commit)]
+        digest = lambda cmd: hashlib.sha256(json.dumps([cmd], separators=(",", ":")).encode()).hexdigest()
+        def commit(path, text):
+            (repo / path).write_text(text)
+            return (run("add", path), run("commit", "-qm", path), run("rev-parse", "HEAD"))[2]
+        def go(since, to, previous=None, **diff):
+            def probe(r, c):
+                calls.append(c)
+                return {"commit": c, "tree": tree(c), "kind": "whole", "rules": run("rev-parse", f"{c}:AGENTS.md"),
+                        "command_sha256": digest("bin/check"), "seconds": 1, "outcome": "pass", **diff}
+            return verification_service.observe(repo, since, to, previous, probe)
+        run("checkout", "-q", fx["tip"])
+        focused = commit("AGENTS.md", "---\ntests: bin/check --only api\n---\n")
+        whole = commit("AGENTS.md", "---\ntests: bin/check\n---\n")
+        owed = [pair(focused), pair(whole)]
+
+        # A passing subset, another rule or command, or a kind that is not the plain "whole" pays nothing.
+        class SubStr(str): pass
+        for diff in ({"kind": "selected"}, {"kind": SubStr("whole")}, {"kind": None}, {"tree": tree(focused)},
+                     {"rules": run("rev-parse", f"{focused}:AGENTS.md")}, {"command_sha256": digest("bin/check --only api")}):
+            with self.subTest(diff=diff):
+                obs, debt = go(fx["tip"], whole, **diff)
+                self.assertEqual((obs["outcome"], obs["seconds"], debt),
+                                 ("unknown", None, {"unanswered": owed, "failed": None, "incomplete": False}))
+
+        # A whole failure stays visible: a later green tip pays itself, never the failure or earlier debt.
+        failed = go(fx["tip"], whole, outcome="fail")[1]
+        self.assertEqual(failed, {"unanswered": owed, "failed": pair(whole), "incomplete": False})
+        green, kept = commit("dir/tip.py", "green\n"), copy.deepcopy(failed)
+        calls.clear()
+        obs, debt = go(whole, green, failed, release=True)
+        self.assertEqual((calls, obs, debt, failed), ([green], {
+            "commit": green, "tree": tree(green), "outcome": "pass", "command_sha256": digest("bin/check"),
+            "seconds": 1, "unanswered": []}, kept, kept))
+
+        # Cold, off tip's first-parent line or past MAX_PENDING, tip alone is observed and coverage turns incomplete.
+        for since in (None, fx["other"], fx["side"]):
+            with self.subTest(since=since):
+                self.assertEqual(go(since, green, failed), (obs, dict(kept, incomplete=True)))
+        self.assertEqual(go(None, green, outcome="fail")[1], {"unanswered": [pair(green)], "failed": pair(green), "incomplete": True})
+        with patch.object(verification, "MAX_PENDING", 1):
+            self.assertEqual(go(fx["tip"], whole)[1], {"unanswered": [], "failed": None, "incomplete": True})
+
+        # No subject runs no worker: in a whole window tip stays owed; alone, or unchanged, there is nothing to observe.
+        calls.clear()
+        obs, debt = go(fx["merged"], fx["tip"])
+        self.assertEqual((obs["outcome"], debt["unanswered"]), ("unknown", [pair(fx["tip"])]))
+        self.assertEqual([go(None, fx["tip"]), go(whole, "f" * 40), go(green, green), calls], [None, None, None, []])
+
+        # A malformed account, or one at odds with Git's IDs or trees, refuses before the worker runs.
+        for bad in ({"unanswered": [], "failed": None}, dict(kept, unanswered=[["a" * 64, "b" * 64]], failed=None),
+                    dict(kept, unanswered=[[green, tree(whole)]])):
+            with self.subTest(bad=bad):
+                self.assertEqual([go(whole, green, bad), go(None, green, bad)], [None, None])
+        self.assertEqual((calls, failed), ([], kept))
+
+        # Stops propagate from the worker and from reading the subject, which an unchanged window never reads.
+        with self.assertRaises(gitcall.Stopped):
+            verification_service.observe(repo, whole, green, None, lambda *_: (_ for _ in ()).throw(gitcall.Stopped("x")))
+        with patch.object(verification_history, "subject", side_effect=gitcall.Stopped("x")):
+            self.assertIsNone(go(green, green))
+            with self.assertRaises(gitcall.Stopped):
+                go(whole, green)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
