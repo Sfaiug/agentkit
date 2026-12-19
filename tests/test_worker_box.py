@@ -1013,6 +1013,21 @@ class WorkerBox(unittest.TestCase):
                 self.assertIn(str(program), diagnostic)
                 self.assertNotIn("Traceback", diagnostic)
 
+    def test_an_offline_check_has_a_loopback_network_of_its_own(self):
+        probe = ("import os, socket\nprint(os.stat('/proc/self/ns/net').st_ino)\n"
+                 "server = socket.create_server(('127.0.0.1', 0))\n"
+                 "socket.create_connection(server.getsockname()).sendall(b'ak')\n"
+                 "assert server.accept()[0].recv(2) == b'ak'\n")
+        activity = self.root / "check.log"
+        for offline in (False, True):
+            with self.subTest(offline=offline), activity.open("wb") as output:
+                code, _, killed = worker.boxed(
+                    [sys.executable, "-c", probe], 10, env=dict(os.environ), cwd=self.root,
+                    activity=activity, output=output, stderr=subprocess.STDOUT, offline=offline)
+                self.assertEqual((code, killed), (0, False), activity.read_text())
+                self.assertEqual(int(activity.read_text()) != os.stat("/proc/self/ns/net").st_ino,
+                                 offline)
+
     def test_silence_kills_unmarked_detached_children_too(self):
         code, _, session, killed, _ = self.hang("exit")
         self.assertEqual((code, session, killed), (worker.TIMEOUT, "fixture-session", True))
