@@ -1,6 +1,6 @@
 """Default branches requested for shadow verification, never evidence of coverage or freshness."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from copy import deepcopy
 import hashlib
 import io
@@ -83,8 +83,7 @@ def _request(repo, env, previous):
 
 def _previous(path, wanted):
     """Bound a single entry, never the number of checkouts a previous pass could have seen."""
-    decoder = json.JSONDecoder(parse_constant=int, object_pairs_hook=waiter._strict)
-    digest, kept = hashlib.sha256(), {}
+    decoder, digest, kept = json.JSONDecoder(), hashlib.sha256(), {}
     with config.open_regular(path) as raw, io.TextIOWrapper(raw, "utf-8", newline="") as stream:
         text, pos, eof = "", 0, False
 
@@ -106,7 +105,7 @@ def _previous(path, wanted):
         if not take("}"):
             while True:
                 key, pos = decoder.raw_decode(text, pos)
-                if not isinstance(key, str) or key in kept or not take(":"):
+                if not isinstance(key, str) or not take(":"):
                     raise ValueError
                 row, pos = decoder.raw_decode(text, pos)
                 if key in wanted:
@@ -156,9 +155,12 @@ def _revision(target, tip):
 
 def _requests(wanted):
     path = config.STATE / "verification.json"
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError
-    _, rows = _previous(path, wanted)
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return
+        _, rows = _previous(path, wanted)
+    except _STORAGE_ERRORS:
+        return
     return {key: row for key, row in rows.items()
             if isinstance(row, dict) and _revision(row.get("target"), row.get("tip"))
             and _positive(row.get("noticed")) and type(row.get("incomplete")) is bool
@@ -218,10 +220,9 @@ def _save(path, state):
     return False
 
 
-def _offer(registered, eligible, previous, rows):
-    attempts = {k: v for k, v in previous["attempts"].items() if k in registered}
+def _offer(state, eligible, rows):
+    attempts, old = state["attempts"], state["waiting"]
     requests = {k: row for k, row in rows.items() if not _same(attempts.get(k), row["target"], row["tip"])}
-    old = previous["waiting"]
     waiting, _ = verification_queue.offer(requests, old)
     # Notice times order arrivals within a poll. Across polls the wall clock can go backwards.
     tail = max((item[3] for item in old.values()), default=0)
@@ -229,22 +230,22 @@ def _offer(registered, eligible, previous, rows):
         if key not in old or old[key][0] != waiting[key][0]:
             tail += 1
             waiting[key][3] = tail
+    state["waiting"] = waiting
     ready = {k: row for k, row in requests.items() if Path(k) in eligible}
-    _, ticket = verification_queue.offer(ready, waiting)
-    return {"waiting": waiting, "attempts": attempts}, ticket
+    return verification_queue.offer(ready, waiting)[1]
 
 
-@contextmanager
-def _admit(context):
+class _Admission:
     """Let admission clean up on failure without letting it suppress a failure or stop."""
-    with context as slot:
-        try:
-            yield slot
-            return
-        except BaseException as exc:
-            failure = exc
-            raise
-    raise failure
+
+    def __init__(self, context):
+        self.context = context
+
+    def __enter__(self):
+        return self.context.__enter__()
+
+    def __exit__(self, *exc):
+        self.context.__exit__(*exc)
 
 
 def consume(registered, eligible, turn, visit):
@@ -255,12 +256,13 @@ def consume(registered, eligible, turn, visit):
             if not stack.enter_context(config.seat_file_lock(path.with_suffix(".lock"), wait=False)):
                 return
             previous = _ledger(path)
-            registered = set(map(str, registered))
-            rows = _requests(registered)
         except _STORAGE_ERRORS:
             return
 
-        state, ticket = _offer(registered, eligible, previous, rows)
+        registered = set(map(str, registered))
+        state = {name: {k: v for k, v in entries.items() if k in registered} for name, entries in previous.items()}
+        rows = _requests(registered)
+        ticket = _offer(state, eligible, rows) if rows is not None else None
         if state != previous and not _save(path, state):
             return
         if ticket is None:
@@ -268,13 +270,8 @@ def consume(registered, eligible, turn, visit):
 
         key, target, tip, _ = ticket
         repo, row = Path(key), rows[key]
-        with _admit(turn(repo, deepcopy(row))) as slot:
-            if slot is None:
-                return
-            try:
-                if _requests({key}).get(key) != row:
-                    return
-            except _STORAGE_ERRORS:
+        with _Admission(turn(repo, deepcopy(row))) as slot:
+            if slot is None or _requests({key}) != {key: row}:
                 return
             prior = state["attempts"].get(key)
             del state["waiting"][key]

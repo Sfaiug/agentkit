@@ -185,7 +185,9 @@ class ProjectFetch(Sandbox):
             verification.consume({repo}, {repo}, turn, visit)
             write.assert_not_called()
         turn.assert_called_once()
+        self.shadow.unlink()
         verification.consume(set(), {repo}, turn, visit)
+        self.run_fetch(1)
         verification.consume({repo}, {repo}, turn, visit)
         self.assertEqual([call.args[2] for call in visit.call_args_list], [None, None])
 
@@ -218,6 +220,8 @@ class ProjectFetch(Sandbox):
             self.shadow.write_text(json.dumps({str(repo): self.request(tip, at)}))
             verification.consume({repo}, {repo}, turn, visit)
 
+        with patch.object(turn.return_value, "__enter__", side_effect=StopIteration), self.assertRaises(StopIteration):
+            step("a", 1)
         step("a", 1)
         visit.side_effect = OSError("caller")
         with self.assertRaisesRegex(OSError, "caller"):
@@ -281,6 +285,10 @@ class ProjectFetch(Sandbox):
         broken = self.revision(up)
         self.git(up, "revert", "--no-edit", "HEAD")
         fixed = self.revision(up)
+        check(20, 20, [broken, fixed])
+        rows = json.loads(self.shadow.read_bytes())
+        rows[str(repo)]["noticed"] = float("nan")
+        self.shadow.write_text(json.dumps(rows))
         check(20, 20, [broken, fixed])
         with patch.object(orch, "replace_file", wraps=orch.replace_file) as write:
             check(30, 20, [broken, fixed])
