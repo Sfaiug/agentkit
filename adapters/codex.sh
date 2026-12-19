@@ -117,7 +117,7 @@ who() {
 }
 
 # The access token auth.json currently holds, and whether $REFUSED holds its (or $1's) digest.
-tokenof() { jq -r '.tokens.access_token? // .access_token? | strings | select(length > 0)' "$AUTH" 2>/dev/null || true; }
+tokenof() { jq -r '.tokens.access_token? // .access_token? | strings | select(test("[^[:space:]]"))' "$AUTH" 2>/dev/null || true; }
 digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 refused() {
   local rec tok=${1:-}

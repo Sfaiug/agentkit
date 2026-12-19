@@ -182,10 +182,11 @@ class CodexAccounts(unittest.TestCase):
                 proc, _ = self.adapter(account, "auth", *seat)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn(str(own / "auth.json"), proc.stdout)
-            self.login(own, token, expires=1)    # spent, while the other login is still good
-            proc, _ = self.adapter(account, "auth")
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn(str(own / "auth.json"), proc.stderr)
+            for bad, expires in ((token, 1), ("   ", VALID)):
+                self.login(own, bad, expires)
+                proc, _ = self.adapter(account, "auth")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(str(own / "auth.json"), proc.stderr)
             self.login(own, token)
         self.each(auth)
 
