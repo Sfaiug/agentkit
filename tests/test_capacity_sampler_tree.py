@@ -81,6 +81,23 @@ class SamplerTree(unittest.TestCase):
             self.assertIn(50, self.sample())
         self.assertEqual(history.get("run")["peak_rss_mb"], 3.5)
 
+    def test_subreaper_adopts_grandchild_after_its_own_lists_were_read(self):
+        self.children()
+
+        def exit_after_stat(pid, proc_root):
+            stat = self.stat(pid, proc_root)
+            if int(pid) == 20 and not stat.exited:
+                # The zombie's empty list is still readable. Only the ancestor shows the move.
+                (self.proc / "20/stat").write_text(stat_line(20, "worker", "Z", 10, 123))
+                (self.proc / "20/task/21").rename(self.proc / "gone")
+                (self.proc / "40/stat").write_text(stat_line(40, "worker", "S", 10, 123))
+                (self.proc / "10/task/10/children").write_text("30 40 ")
+            return stat
+
+        with patch.object(host, "proc_stat", exit_after_stat):
+            self.assertIn(50, self.sample())
+        self.assertEqual(history.get("run")["peak_rss_mb"], 3.5)
+
     def test_one_bad_thread_list_discards_the_partial_tree_for_this_sample(self):
         self.children()
         path = self.proc / "20/task/21/children"

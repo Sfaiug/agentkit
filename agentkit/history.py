@@ -1815,11 +1815,8 @@ def _rss_pids(pid):
         return {tid: (tasks / tid / "children").read_bytes() for tid in tids}
 
     def task_children(parent):
-        # An exiting thread can move a live child to a list we already read, then return EOF.
-        lists = child_lists(parent)
-        if lists != child_lists(parent):
-            raise ValueError
-        for data in lists.values():
+        snapshots[parent] = child_lists(parent)
+        for data in snapshots[parent].values():
             for word in data.split():
                 if not word.isdigit() or not (child := int(word)):
                     raise ValueError
@@ -1842,14 +1839,18 @@ def _rss_pids(pid):
                 todo.append(child)
         return pids
 
-    try:
-        return walk()
-    except (OSError, ValueError):
-        table = {}
-        for entry in os.listdir(host.PROC):
-            if entry.isdigit() and (stat := host.proc_stat(entry, host.PROC)) is not None:
-                table.setdefault(stat.ppid, []).append(int(entry))
-        return walk(table)
+    snapshots = {}
+    with contextlib.suppress(OSError, ValueError):
+        pids = walk()
+        # An exit can move a child to an earlier thread or ancestor. Recheck after the whole walk.
+        if all(child_lists(parent) == lists for parent, lists in snapshots.items()):
+            return pids
+
+    table = {}
+    for entry in os.listdir(host.PROC):
+        if entry.isdigit() and (stat := host.proc_stat(entry, host.PROC)) is not None:
+            table.setdefault(stat.ppid, []).append(int(entry))
+    return walk(table)
 
 
 def sample_rss(run_id, pid=None, *, log=None):
