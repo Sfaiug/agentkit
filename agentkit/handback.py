@@ -2196,9 +2196,8 @@ def reap(run_dir, state, memory_probe=None, dead=None):
     A scope the kernel ended for its memory cap is the exception: that is a `fail`,
     with the cap in the reason, not an interruption to resume.  `memory_probe`
     stands in for the manager so a test can say what the scope reported without
-    asking a real one.  `dead` is a receipt its caller proved names a reused pid by its own
-    birth: dead whatever /proc says here while the record read under the lock is exactly it, and
-    left as it is otherwise.
+    asking a real one.  `dead` is a receipt its caller proved names a reused pid: dead whatever
+    /proc says while the record read under the lock is exactly it, and left as it is otherwise.
     """
     state = run_record.read_state(run_dir) or state
     if state.get("state") not in run_record.ACTIVE and not transitions.needs_recovery(state):

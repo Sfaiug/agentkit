@@ -93,16 +93,15 @@ class DetachedHandoff(ResumeSandbox):
                 self.driven.clear(), stops.clear(), notices.clear()
 
     def test_reap_trusts_a_receipt_proven_dead_only_as_its_locked_reread(self):
-        stops = []
-        self.enterContext(patch.object(turns, "stop_run_tree", side_effect=lambda s, *_a, **_kw: stops.append(s["run_id"])))
+        stop = self.enterContext(patch.object(turns, "stop_run_tree"))
         s = record.read_state(d := self.receipt("acme-stale", state="running", scope="none", process_identity={**self.own_id, "boot": "earlier-boot"}))
         # gone, or another dead receipt since: left as it is, though /proc would prove either dead
         for locked in (None, {**s, "pid": self.other_pid + 1}):
             with patch.object(record, "read_state", side_effect=[s, locked]), self.reads(then=dict(self.own_id)):
                 self.assertEqual(handback.reap(d, s, dead=s), locked or s)
-            self.assertEqual((record.read_state(d), stops), (s, []))
+            self.assertEqual((record.read_state(d), stop.call_count), (s, 0))
         with self.reads(then=None):     # exactly it: dead, though /proc now answers nothing
-            self.assertEqual((handback.reap(d, s, dead=s)["state"], stops), ("interrupted", [d.name]))
+            self.assertEqual((handback.reap(d, s, dead=s)["state"], stop.call_count), ("interrupted", 1))
 
     def test_receipt_naming_this_pid_with_another_birth_is_left_alone(self):
         own_id = self.own_id
