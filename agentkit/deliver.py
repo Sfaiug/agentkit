@@ -652,6 +652,8 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 
 
 _COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
+# Never trigger a partial-clone promisor fetch when probing whether a commit is local.
+_LOCAL_OBJECT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def landed(url, origin, sha, target, source, current, *, revert):
@@ -998,9 +1000,8 @@ def do_merge(lp, url, upstream):
                 return roundloop.note(lp, "the delivery SHA is not the tested and reviewed commit", failed=True)
             if ready:
                 if (lp.state.get("waiting_on") or {}).get("line"):
-                    gitcall.fetch(lp.wt, "origin", "--prune", check=True)
-                    if not roundloop.integrated(lp.wt, upstream):
-                        return rejoin_line(lp, upstream, "the PR's target moved")
+                    if not _line_target_ready(lp, upstream, fetch=True):
+                        return False
                 body = [] if method == "rebase" else merge_body(lp, lp.state["delivery_sha"], url)
                 rc, out = gitcall.gh(lp.run_dir, "pr", "merge", url, MERGE_METHODS[method],
                              "--match-head-commit", lp.state["delivery_sha"], *body)
@@ -1046,8 +1047,8 @@ def do_merge(lp, url, upstream):
             # integration path as a BEHIND retry before authorizing the new head.
             head = lp.state["delivery_sha"]
             if (lp.state.get("waiting_on") or {}).get("line"):
-                if not roundloop.integrated(lp.wt, upstream):
-                    return rejoin_line(lp, upstream, "the PR's target moved")
+                if not _line_target_ready(lp, upstream, fetch=False):
+                    return False
             elif not roundloop.integrate(lp, upstream):
                 return False
             if gitcall.git(lp.wt, "rev-parse", "HEAD") != head:
@@ -1254,10 +1255,41 @@ def _target_tip(lp, upstream, turn):
         roundloop.note(lp, f"origin advertised an invalid object ID for {ref}", failed=True)
         return None
     if gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
-                   f"{tip}^{{commit}}", check=False) != tip:
+                   f"{tip}^{{commit}}", check=False, env=_LOCAL_OBJECT_ENV) != tip:
         roundloop.note(lp, f"origin {ref} commit {tip[:12]} is not locally available", failed=True)
         return None
     return tip
+
+
+def _fetch_target_tip(lp, upstream, turn, *, fetch=True):
+    """Check `turn`, optionally fetch `origin --prune`, and return `origin`'s local target commit."""
+    if not on_checked_line(lp, upstream, turn):
+        return None
+    if fetch:
+        try:
+            gitcall.fetch(lp.wt, "origin", "--prune", check=True)
+        except config.Error:
+            if not _origin_ready(lp, fetch_only=True):
+                return None
+            raise
+        if not on_checked_line(lp, upstream, turn):
+            return None
+    return _target_tip(lp, upstream, turn)
+
+
+def _line_target_ready(lp, upstream, *, fetch):
+    """Verify a queued PR still integrates `origin`'s advertised target; False stops or rejoins."""
+    saved = (lp.state.get("waiting_on") or {}).get("line")
+    turn = saved_turn_path(saved)
+    if turn is None:
+        return roundloop.note(lp, f"saved landing line {saved!r} is not a genuine lock name",
+                              failed=True)
+    tip = _fetch_target_tip(lp, upstream, turn, fetch=fetch)
+    if tip is None:
+        return False
+    if not roundloop.integrated(lp.wt, tip):
+        return rejoin_line(lp, upstream, "the PR's target moved", checked_turn=turn)
+    return True
 
 
 def land_from_line(lp, upstream, deliver):
@@ -1274,17 +1306,7 @@ def land_from_line(lp, upstream, deliver):
                                   failed=True)
         try:
             with landing_weight(lp), merge_lock(lp, upstream):
-                if not on_checked_line(lp, upstream, turn):
-                    return False
-                try:
-                    gitcall.fetch(lp.wt, "origin", "--prune", check=True)
-                except config.Error:
-                    if not _origin_ready(lp, fetch_only=True):
-                        return False
-                    raise
-                if not on_checked_line(lp, upstream, turn):
-                    return False
-                tip = _target_tip(lp, upstream, turn)
+                tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
                 how = roundloop.how_to_integrate(lp)
