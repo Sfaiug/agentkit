@@ -281,13 +281,18 @@ def resident_bytes(pid, proc_root=PROC):
         return None
 
 
-def _unit_memory(readings):
-    """(used, high, raw, name, swap) for the cgroup the gate reads, or None.
+def _unit_memory(readings, *, usable=None):
+    """(used, high, raw, name, swap) for the nearest limited unit, or None.
 
-    ``used`` excludes reclaimable file cache; ``raw`` includes it or is None
-    where the readings predate it; neither includes ``swap``. A list carries the nearest
-    limit first, so the first valid entry wins.
+    Admission needs measured use and takes the first numeric scalar under each name.
+    Checks pass `usable` to skip unavailable readings and keep a ceiling even without use.
+    Only raw includes reclaimable file cache. Neither figure includes swap.
     """
+    def available(used, high):
+        if usable is not None:
+            return usable(high)
+        return _number(used) is not None and _number(high) is not None
+
     limits = readings.get("unit_limits")
     if isinstance(limits, (tuple, list)):
         for entry in limits:
@@ -295,22 +300,26 @@ def _unit_memory(readings):
                 continue
             if len(entry) == 2:
                 used, high = entry
-                if (_number(used) is not None and _number(high) is not None
-                        and high >= 0):
+                if available(used, high) and high >= 0:
                     return (used, high, None, None, 0.0)
             elif len(entry) >= 3:
                 used, high, raw = entry[0], entry[1], entry[2]
                 name = entry[3] if len(entry) > 3 else None
                 swap = _number(entry[4] if len(entry) > 4 else None) or 0.0
-                if (_number(used) is None or _number(high) is None
-                        or high < 0):
+                if not available(used, high) or high < 0:
                     continue
                 raw = _number(raw)
                 name = name if isinstance(name, str) and name else None
                 return (used, high, raw, name, swap)
-    current = _reading(readings, "unit_memory_current_mb", "memory_current_mb")
-    high = _reading(readings, "unit_memory_high_mb", "memory_high_mb")
-    if current is not None and high is not None and high >= 0:
+
+    def read(*names):
+        if usable is None:
+            return _reading(readings, *names)
+        return next((value for name in names if usable(value := readings.get(name))), None)
+
+    current = read("unit_memory_current_mb", "memory_current_mb")
+    high = read("unit_memory_high_mb", "memory_high_mb")
+    if available(current, high) and high >= 0:
         raw = _reading(readings, "unit_memory_raw_mb", "unit_memory_with_cache_mb",
                        "memory_raw_mb")
         name = readings.get("unit_memory_name", readings.get("unit_name"))
@@ -1133,9 +1142,7 @@ def _slice_memory(cgroup):
             high = _read_number(base / "memory.max", bytes_to_mb=True)
         if high is None:
             return None
-        used = held_mb(base)
-        swap = _swap_mb(base)
-        return None if used is None else (used, high, swap)
+        return held_mb(base), high, _swap_mb(base)
     except OSError:
         return None
 
