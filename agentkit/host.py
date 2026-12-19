@@ -818,7 +818,7 @@ def _combine_rates(rates, plus, minus=(), *, clamp=False):
     return max(0.0, value) if clamp else value
 
 
-def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
+def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None, *, during=None):
     """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window.
 
     Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
@@ -831,9 +831,11 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None):
     first_stalls = {path: value for path in pressure_paths
                     if (value := _pressure_total(path)) is not None}
     stalls_start = time.monotonic_ns() if first_stalls else None
-    if not first_rates and not first_stalls:
-        return _Rates(), None
-    time.sleep(delay)
+    # A caller's measurement must run exactly once, even without a single readable counter.
+    if during is not None:
+        during()
+    elif first_rates or first_stalls:
+        time.sleep(delay)
     second_rates = {cgroup: _usec_read(cgroup, identities=identities) for cgroup in first_rates}
     rates_ns = time.monotonic_ns() - rates_start if first_rates else 0
     second_stalls = {path: _pressure_total(path) for path in first_stalls}
@@ -919,7 +921,7 @@ CPU_WEIGHT_MAX = 10000   # the kernel's top cpu.weight
 def _cpu_weight(cgroup, weights=None):
     try:
         if weights is None:
-            return int((cgroup / "cpu.weight").read_text())
+            return int(_read_counter(cgroup / "cpu.weight") or "")
         weights[cgroup] = None
         text, identity = _group_text(cgroup / "cpu.weight", True)
         value = int(text or "")
@@ -1330,11 +1332,40 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = slice_dir
     if memory_only:
         return _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check)
-    cpus = cpu_count()
+    readings = _cpu_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window)
+    # Read memory headroom after CPU sampling so use rising in that wait leaves no room.
+    readings.update(_memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check))
     try:
-        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
-    except Exception:
-        cpu_quota = None
+        load = float((PROC / "loadavg").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        load = None
+    readings["load"] = load
+    readings["slice_cpu_pressure"] = _slice_pressure(cpu_dir, "cpu")
+    readings["slice_cpu_stat"] = _slice_cpu_stat(cpu_dir, priority)
+    if caller_cpu_limit:
+        readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
+    if check:
+        readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
+    return readings
+
+
+def cpu_room_with_usage(slice_dir, cpu_dir):
+    """Measure cgroup use over the same interval as the runnable counts."""
+    injected = _injected()
+    if injected is not None:
+        return cpu_room(), injected
+    room = None
+
+    def look():
+        nonlocal room
+        room = cpu_room()
+
+    readings = _cpu_readings(None, None, slice_dir(), cpu_dir(), True, during=look)
+    return room, readings
+
+
+def _cpu_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window=None,
+                  during=None):
     pressure_paths = ()
     if pressure_window is not None:
         pressure_paths = {PROC / "pressure/cpu"}
@@ -1362,7 +1393,9 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
             *(lower or ()), *scopes, *stalls))]
-        if pressure_window is not None:
+        if during is not None:
+            rates, _ = _sample_cpu(targets, identities=identities, during=during)
+        elif pressure_window is not None:
             rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window, identities)
         else:
             try:
@@ -1386,15 +1419,14 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
             outside = _combine_rates(rates, (whole,), (shared_dir,), clamp=True)
     elif pressure_window is not None:
         cpu_pressure = _cpu_pressure(pressure_paths, pressure_window)
-    # Read memory headroom after CPU sampling so use rising in that wait leaves no room.
-    readings = _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check)
+    elif during is not None:
+        during()
+    cpus = cpu_count()
     try:
-        load = float((PROC / "loadavg").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        load = None
-    readings["load"], readings["cpus"] = load, cpus
-    readings["slice_cpu_pressure"] = _slice_pressure(cpu_dir, "cpu")
-    readings["slice_cpu_stat"] = _slice_cpu_stat(cpu_dir, priority)
+        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
+    except Exception:
+        cpu_quota = None
+    readings = {"cpus": cpus}
     readings["slice_cpu_quota"] = cpu_quota
     readings["slice_cpu_used"] = cpu_used
     readings["outside_cpu_used"] = outside
@@ -1404,10 +1436,6 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     readings["building_cpu_used"], readings["building_cpu_waited"] = building
     if pressure_window is not None:
         readings["cpu_pressure"] = cpu_pressure
-    if caller_cpu_limit:
-        readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
-    if check:
-        readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
     return readings
 
 

@@ -20,7 +20,7 @@ from agentkit import config, gate, host, orch, record  # noqa: E402
 SUITE, COST = "echo $AK_SHARD", (1.0, 410)
 
 
-class SharedDemandAdmission(unittest.TestCase):
+class SharedDemandFixture:
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".ak-test-shared-demand-", dir=REPO)))
         self.proc, self.cgroups, self.repo = (self.root / p for p in ("proc", "cgroups", "repo"))
@@ -81,6 +81,8 @@ class SharedDemandAdmission(unittest.TestCase):
         finally:
             held and held.release()
 
+
+class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
     def slots(self, command=SUITE, **kw):
         with self.hold(command, **kw) as held:
             return len(held.slots) if held else 0
