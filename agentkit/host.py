@@ -1,6 +1,7 @@
 """Read-only host and cgroup counters, with no policy and no agentkit import but `pair_clock`,
 which loads none either."""
 
+import contextvars
 import functools
 import json
 import locale
@@ -21,6 +22,7 @@ PROC = Path("/proc")
 OWN_CGROUP = PROC / "self/cgroup"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 HOST_DRIVE = Path("/etc/ak-host-drive")     # WSL2's mount of the Windows drive holding its disk
+_PINNED_CGROUP = contextvars.ContextVar("ak_pinned_cgroup", default=...)
 
 
 def cpu_count():
@@ -174,9 +176,19 @@ def _cgroup_text(pid="self", cgroup_file=None):
 
 def process_cgroup(pid="self", cgroup_file=None):
     """The unified cgroup holding a process, relative to the cgroup root, or None."""
+    if pid == "self" and (pinned := _PINNED_CGROUP.get()) is not ... and cgroup_file in (None, pinned[0]):
+        return pinned[1]
     text = _cgroup_text(pid, cgroup_file)
     return next((row[3:] for row in (text or "").splitlines()
                  if row.startswith("0::")), None)
+
+
+def _usable_cgroup(relative):
+    """Usable unified cgroup path (root-relative, no NUL, `.` or `..`), or None."""
+    if not relative or not relative.startswith("/") or "\0" in relative:
+        return None
+    parts = () if relative == "/" else relative[1:].split("/")
+    return None if any(part in ("", ".", "..") for part in parts) else relative
 
 
 def cgroup_contains(name, pid="self"):
@@ -340,7 +352,7 @@ def _slice_or_unit_memory(readings):
 def _read_number(path, *, bytes_to_mb=False):
     try:
         value = path.read_text().strip()
-    except (OSError, ValueError):
+    except OSError:
         return None
     if value == "max":
         return None
@@ -379,7 +391,7 @@ def _reclaimable_mb(path):
     """
     try:
         text = path.read_text()
-    except (OSError, ValueError):
+    except OSError:
         return None
     values = []
     for line in text.splitlines():
@@ -443,14 +455,10 @@ def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(
     what checks reserve under it; file cache counts as used where memory.stat cannot say how
     much of it reclaim frees, as under a cap (`_unit_memory_limits`).
     """
-    relative = process_cgroup(cgroup_file=cgroup_file)
-    parts = () if relative == "/" else (
-        relative[1:].split("/") if relative and relative.startswith("/") and "\0" not in relative
-        else None)
-    if parts is None or any(part in ("", ".", "..") for part in parts):
+    relative = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
+    if not relative:
         return None, [], None
-    root = cgroup_path(cgroup_root=cgroup_root)
-    own = root.joinpath(*parts)
+    root, own = cgroup_path(cgroup_root=cgroup_root), cgroup_path(relative, cgroup_root)
     start = runs if own.parent == runs and own.name in run_units else own
     groups, units = [], []
     for group in (start, *start.parents):
@@ -586,7 +594,7 @@ def _read_regular(name, dir_fd, flags, encoding):
         with os.fdopen(fd, "r", encoding=encoding, newline="") as file:
             fd = -1
             return file.read()
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError):
         return None
     finally:
         if fd >= 0:
@@ -1377,23 +1385,28 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
             if kept is not None:
                 return {**injected, "slice_cpu_used": kept}
         return injected
-    def locate(sl=slice_dir, cd=cpu_dir):
-        sl, cd = (sl() if callable(sl) else sl), (cd() if callable(cd) else cd)
-        return sl, sl if cd is None else cd
+    def locate(sl=slice_dir, cd=cpu_dir, *, read=False):
+        if shared_memory:
+            token = _PINNED_CGROUP.set((cgroup_file, _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))))
+        try:
+            sl, cd = (sl() if callable(sl) else sl), (cd() if callable(cd) else cd)
+            cd = sl if cd is None else cd
+            memory = (cgroup_file, cgroup_root, sl, cd, all_limits, check, shared_memory, units)
+            return _memory_readings(*memory) if read else (sl, cd, memory)
+        finally:
+            if shared_memory:
+                _PINNED_CGROUP.reset(token)
 
-    slice_dir, cpu_dir = locate()
-    memory = (cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check, shared_memory, units)
     if memory_only:
-        return _memory_readings(*memory)
+        return locate(read=True)
+    slice_dir, cpu_dir, memory = locate()
     background = check and all_limits and not priority
     readings = {} if background else _cpu_limits(slice_dir, cpu_dir, cgroup_root)
     readings.update(_cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority,
                                pressure_window, background=background))
     # Read memory headroom after CPU sampling so use rising in that wait leaves no room;
-    # re-locate slices for shared memory in case membership moved across trees meanwhile.
-    if shared_memory:
-        memory = (cgroup_file, cgroup_root, *locate(), all_limits, check, shared_memory, units)
-    readings.update(_memory_readings(*memory))
+    # one validated membership read after sampling drives both locators and the shared walk.
+    readings.update(locate(read=True) if shared_memory else _memory_readings(*memory))
     try:
         load = float((PROC / "loadavg").read_text().split()[0])
     except (OSError, ValueError, IndexError):
