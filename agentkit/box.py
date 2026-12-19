@@ -421,7 +421,7 @@ def inside(argv):
 
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
-            home_overlay=False, drain=False):
+            home_overlay=False, drain=False, offline=False):
     """Yield spawn arguments; wait for teardown, and with drain, a check's, for its output EOF.
 
     `state` names a manifest's paths, expanded from the environment; `places` are literal
@@ -429,15 +429,17 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     as it does the credentials. With an out dir, /run is copied without services or /run/user, and
     temporary and runtime directories are the box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
-    HOME without child mounts, beneath the writable places and credential masks. A sync to disk
-    returns at once (`syncs`), so spawn with the `pass_fds` yielded.
+    HOME without child mounts, beneath the writable places and credential masks. `offline` gives
+    the box a network of its own, holding only loopback. A sync to disk returns at once (`syncs`),
+    so spawn with the `pass_fds` yielded.
     """
     clean = {key: value for key, value in env.items() if key not in TOKENS}
     # The network stays the host's, as a harness reaches its model's API from here: /run copied
     # without its sockets keeps host services out of reach, but a socket elsewhere (under HOME)
-    # and every abstract socket stay reachable.
-    cmd = ["bwrap", "--unshare-user", "--unshare-pid", "--as-pid-1", "--die-with-parent",
-           "--new-session"]
+    # and every abstract socket stay reachable. Offline, bubblewrap brings the new namespace's
+    # loopback up, or fails the launch on a host that cannot make one: never a networked command.
+    cmd = ["bwrap", "--unshare-user", "--unshare-pid", *(["--unshare-net"] if offline else []),
+           "--as-pid-1", "--die-with-parent", "--new-session"]
     _walls(cmd)
     at = len(cmd)
     if out_dir is not None:
