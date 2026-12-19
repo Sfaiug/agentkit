@@ -81,10 +81,28 @@ def _protected(entry):
     return entry is not None and entry.value is not None and CENSUS_LOCK.held_by_other()
 
 
-def read(path, parse, *, from_text=None, select=None):
+def measure(fileno, read):
+    """Only an opened file unchanged across the read can vouch for the result."""
+    try:
+        info = os.fstat(fileno())
+    except OSError:
+        return read(), None, False
+    mature = time.time_ns() - info.st_ctime_ns >= FRESH
+    value = read()
+    stamp = _stamp(info)
+    try:
+        after = _stamp(os.fstat(fileno()))
+    except OSError:
+        after = None
+    return value, stamp if stamp == after else None, mature
+
+
+def read(path, parse, *, from_text=None, select=None, from_open=None):
     """Reuse `parse(path)` while its stat is unchanged. With `from_text`, stamp the opened file.
+    `from_open(path)` can instead return `measure`'s result for its own descriptor.
     With `select=(compact, want)`, keep just `compact(value)` for a rejected parse. A compact
     hit can rule out a record without opening it when there is no whole entry."""
+    path_only = from_text is None and from_open is None
     key = os.fspath(path), parse
     compact_key = (key[0], select[0]) if select is not None else None
     with _LOCK:
@@ -101,7 +119,7 @@ def read(path, parse, *, from_text=None, select=None):
                 if (before is not None
                         and not _protected(before)
                         and (_KEPT.get(key) is before and before.hint == before_hint
-                             if from_text is None
+                             if path_only
                              else _snapshot(key) == (before, confirmations))):
                     del _KEPT[key]
                 if ruled_out and _snapshot(compact_key) == shown:
@@ -109,7 +127,7 @@ def read(path, parse, *, from_text=None, select=None):
         raise
     stamp = _stamp(info)
     # ctime, which no `touch` sets back, on time_ns, which tests faking time.time leave real
-    if from_text is None:
+    if path_only:
         with _LOCK:
             if match := _match(_KEPT.get(key), stamp):
                 return match.value
@@ -132,25 +150,12 @@ def read(path, parse, *, from_text=None, select=None):
                 and _KEPT.get(compact_key) is compact and _match(compact, stamp)):
             return None
     if hit is None:
-        # Stamp and age-check the opened descriptor across the read so a same-tick or in-place
-        # rewrite cannot pair old or torn bytes with a matching stamp.
-        with path.open() as source:
-            try:
-                info = os.fstat(source.fileno())
-            except OSError:
-                info = None
-            else:
-                mature = time.time_ns() - info.st_ctime_ns >= FRESH
-            text = source.read()
-            if info is not None:
-                try:
-                    after = os.fstat(source.fileno())
-                except OSError:
-                    info = None
-        value = from_text(text)
-        stamp = _stamp(info) if info is not None else None
-        if stamp is not None and _stamp(after) != stamp:
-            stamp = None
+        if from_open is not None:
+            value, stamp, mature = from_open(path)
+        else:
+            with path.open() as source:
+                text, stamp, mature = measure(source.fileno, source.read)
+            value = from_text(text)
         if select is not None and stamp is not None:
             with _LOCK:
                 hit = _match(_KEPT.get(key), stamp, before)

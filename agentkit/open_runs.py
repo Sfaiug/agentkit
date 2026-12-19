@@ -7,7 +7,11 @@ directories as one list of strings.  A full read looks at every run again, its p
 and itself classified again, so a run at rest that moved, or a symlink that did, shows by then.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import os
 from pathlib import Path
+import threading
 import time
 
 from . import config, look, parsed, record
@@ -27,13 +31,48 @@ CEILING = 60             # seconds a run at rest is late at most: a full read co
                          # change
 
 
+_SCAN_FD = os.scandir in os.supports_fd and hasattr(os, "O_DIRECTORY")
+
+
+def _scan(path):
+    if _SCAN_FD:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return parsed.measure(lambda: fd, lambda: record.run_paths(path, fd))
+        except OSError as exc:
+            # scandir duplicates the descriptor. A path scan needs only one.
+            if exc.errno not in (errno.EMFILE, errno.ENFILE):
+                raise
+        finally:
+            os.close(fd)
+    return record.run_paths(path), None, False
+
+
+def _listing(path):
+    # A Python signal handler can raise between os.open and storing its return value.
+    if threading.current_thread() is not threading.main_thread():
+        return _scan(path)
+    gate, future = threading.Lock(), None
+
+    def scan():
+        with gate:
+            if future is None:   # interrupted before the pool could track its worker
+                return
+        return _scan(path)
+
+    with ThreadPoolExecutor(1) as pool:
+        with gate:
+            future = pool.submit(scan)
+        return future.result()
+
+
 def _listed(full):
     """Keep the listing between full reads while the runs directory is unchanged."""
     if full:
         # A link's target can be repaired without touching the runs directory.
         parsed.forget(config.RUNS, record.run_paths)
     try:
-        return parsed.read(config.RUNS, record.run_paths)
+        return parsed.read(config.RUNS, record.run_paths, from_open=_listing)
     except OSError:
         return []
 

@@ -25,28 +25,10 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.hookdrive import ROOT, Hooks
+from test_key_a_turn_s_end_is_looked_at_warm import AUDIT
 
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
-# `python3 script args`, with `pid<TAB>ppid<TAB>event<TAB>what` to $LOOK_READS for each open or
-# listing under HOME and each socket bound, and for the hook's client as it starts
-AUDIT = r"""
-import os, runpy, sys
-def _read(event, args, home=os.environ["HOME"] + "/",
-          log=os.open(os.environ["LOOK_READS"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)):
-    what = (event in ("open", "os.scandir") and args[0] or event == "socket.bind" and args[1]
-            or event == "client" and "-")
-    if isinstance(what, (str, os.PathLike)) and (
-            event in ("socket.bind", "client") or os.fspath(what).startswith(home)):
-        os.write(log, f"{os.getpid()}\t{os.getppid()}\t{event}\t{os.fspath(what)}\n".encode())
-sys.addaudithook(_read)
-del sys.argv[0]
-sys.path.insert(0, os.path.dirname(sys.argv[0]))
-if sys.argv[0].endswith("looker.py"):
-    sys.audit("client")
-    __import__("warm").WAIT = None
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -128,6 +110,8 @@ class Warm(unittest.TestCase):
 
     def test_a_looker_up_looks_on_the_runs_it_read(self):
         looker = self.warm()
+        self.assertIn(("os.scandir", str(self.runs)), {
+            (event, what) for pid, _, event, what in self.read() if pid == looker})
         self.prompt()
         forks, forked = self.forks(looker)
         self.assertTrue(forks, "the looker's fork looked")

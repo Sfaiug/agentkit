@@ -39,6 +39,13 @@ def _read(event, args, home=os.environ["HOME"] + "/",
           log=os.open(os.environ["LOOK_READS"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)):
     what = (event in ("open", "os.scandir") and args[0] or event == "socket.bind" and args[1]
             or event == "client" and "-")
+    if event == "os.scandir" and isinstance(args[0], int):
+        what = home + ".agentkit/runs"
+        try:
+            if not os.path.samefile(args[0], what):
+                return
+        except OSError:
+            return
     if isinstance(what, (str, os.PathLike)) and (
             event in ("socket.bind", "client") or os.fspath(what).startswith(home)):
         os.write(log, f"{os.getpid()}\t{os.getppid()}\t{event}\t{os.fspath(what)}\n".encode())
@@ -140,6 +147,8 @@ class Warm(unittest.TestCase):
 
     def test_a_looker_up_looks_on_the_runs_it_read(self):
         looker = self.warm()
+        self.assertIn(("os.scandir", str(self.runs)), {
+            (event, what) for pid, _, event, what in self.read() if pid == looker})
         self.stop()
         forks, forked = self.forks(looker)
         self.assertEqual({what for event, what in forked if event == "open"} & self.resting, set())
