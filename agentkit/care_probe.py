@@ -5,13 +5,14 @@ replaced the file or its folder: the command carries the bytes and reads no path
 """
 
 from contextlib import ExitStack
+import copy
 import hashlib
 import os
 from pathlib import Path
 import shlex
 import stat
 
-from . import turns
+from . import gitcall, hand_in, prompts, turns, verification_checkout
 
 # Four characters a byte still fits one 128 KiB Linux argument (MAX_ARG_STRLEN).
 LIMIT = 16 * 1024
@@ -60,3 +61,38 @@ def _read(run_dir):
             return None
         with open(fd, "rb", closefd=False) as file:
             return file.read(LIMIT + 1)
+
+
+def compare(lp, cmds, head):
+    """Run one capture in two fresh checkouts. Return the receipt or None, and the gate log."""
+    captured = capture(lp.run_dir, cmds)
+    if not captured or cmds != lp.every:
+        return None, "Maintenance requires a valid regression.sh as its only per-round check."
+    command, digest = captured
+    base = lp.base_sha
+    private = copy.copy(lp)
+    # The tree is already prepared. proof_on must never record checkout recovery for it.
+    private.scratch = True
+    for side, commit, expected, log in (
+            ("head", head, 0, lp.round_dir / "donewhen.log"),
+            ("base", base, 1, lp.run_dir / "regression-base.log")):
+        with verification_checkout.opened(lp.wt, commit, lp.upstream) as checkout:
+            if checkout is None:
+                return None, f"Could not check out {side} {commit} for regression.sh."
+            private.wt = checkout
+            if side == "base":
+                tests = prompts.changed_test_paths(private, head)
+                if tests and tests != prompts.changed_paths(private, head):
+                    gitcall.git(checkout, "restore", f"--source={head}", "--staged", "--worktree",
+                                "--", *(f":(literal){path}" for path in tests))
+            proof = prompts.proof_on(private, command, log, commit)
+        if not proof or proof.get("killed") is not False or type(proof.get("returncode")) is not int:
+            return None, f"regression.sh did not finish on {side} {commit}."
+        if proof["returncode"] != expected:
+            return None, (f"regression.sh must exit {expected} on {side} {commit}.\n"
+                          + hand_in.proof_text(proof))
+        if side == "head":
+            text = f"$ {cmds[0]}\n" + hand_in.proof_text(proof)
+    if lp.state.get("base_sha") != base or capture(lp.run_dir, cmds) != captured:
+        return None, "The base commit or regression.sh changed during verification."
+    return {"head_sha": head, "base_sha": base, "script_sha256": digest}, text
