@@ -168,8 +168,9 @@ class CapacityAncestorMemory(Sandbox):
             for stalled in (None, "r"):
                 with patch.object(stuck, "slot_stall", return_value=stalled):
                     self.check(False, (self.runs_dir, dict(swap=0)), (self.slice_dir, dict(high="max", cap="max", current=1000, pressure=PSI)), msg=("psi", text, peak, stalled))
-        for bad, strain in product((None, "0::/..\n", *bad_prefixes), ("swap", "pressure")):
-            self.check(False, (b[1], dict(high=4000, current=2000)), *self.strained(self.default, strain), peak=500, at=self.worker_dir, during=lambda t=bad: self.join(t), msg=("during-bad", bad, strain))
+        for bad, strain, want in product((None, "0::/..\n", "0::/a\x00b\n", *bad_prefixes), ("swap", "pressure"), (False, True)):
+            groups = self.strained(b, strain) if want else ((b[1], dict(high=4000, current=2000)), *self.strained(self.default, strain))
+            self.check(want, *groups, peak=500, at=b[3] if want else self.worker_dir, trees=(b,), during=lambda t=bad: self.join(t), msg=("during-bad", bad, strain, want))
         for before, after, want in ((1000, 1900, False), (1900, 1000, True)):
             self.check(want, (self.service, dict(cap=2000, current=before)), peak=500, during=lambda a=after: self.set_group(self.service, cap=2000, current=a))
         with patch.object(host, "_unit_memory_limits", side_effect=AssertionError("extra walk")), patch.object(host, "_read_number", wraps=host._read_number) as read:
