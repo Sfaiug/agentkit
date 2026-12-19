@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gate, host, orch, worker  # noqa: E402
+from agentkit import config, gate, host, orch, record, worker  # noqa: E402
 
 SUITE, COST = "echo $AK_SHARD", (0.5, 410)
 REAL_AFFINITY = getattr(os, "sched_getaffinity", None)
@@ -64,6 +64,21 @@ class CheckCpuCeiling(unittest.TestCase):
         path = directory / name
         path.unlink(missing_ok=True) if text is None else path.write_text(text)
 
+    def background(self, usage, change, **kw):
+        for group in usage:
+            self.write(group, "cpu.stat", "usage_usec 1000000\n")
+
+        def advance(delay):
+            for group, cores in usage.items():
+                self.write(group, "cpu.stat", f"usage_usec {1000000 + round(cores * 1000000)}\n")
+            change()
+
+        with patch.object(host.time, "sleep", side_effect=advance) as sleep, \
+                patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]):
+            readings = host.host_readings(check=True, all_limits=True, **kw)
+        sleep.assert_called_once_with(kw.get("pressure_window", 0.1))
+        return readings
+
     def derived(self, readings=None, *, running=0, unit=True, others=()):
         return gate.derived_heavy_limit(readings, running=running, job_cpus=COST[0],
                                         job_mem_mb=COST[1], unit=unit, others=others)
@@ -98,6 +113,133 @@ class CheckCpuCeiling(unittest.TestCase):
         finally:
             for fh in held:
                 fh.close()
+
+    def test_background_pairs_each_final_ceiling_with_its_own_use(self):
+        service = self.slice_dir.parent
+        self.write(self.slice_dir, "cpu.max", "300000 100000\n")
+        self.write(self.runs_dir, "cpu.max", "200000 100000\n")
+        self.write(self.worker_dir, "cpu.max", "150000 100000\n")
+
+        def change():
+            self.write(service, "cpuset.cpus.effective", "0-3\n")
+            self.write(self.runs_dir, "cpu.max", "125000 100000\n")
+            self.write(self.worker_dir, "cpu.max", "50000 100000\n")
+
+        usage = {self.cgroups: 6, service: 3.75, self.slice_dir: 2.75,
+                 self.runs_dir: 1, self.worker_dir: 0.25}
+        r = self.background(usage, change, slice_dir=self.slice_dir, cpu_dir=self.runs_dir)
+        self.assertCountEqual(r["cpu_groups"], [(8, 6), (4, 3.75), (3, 2.75), (1.25, 1), (0.5, 0.25)])
+        self.assertEqual((r["slice_cpu_quota"], r["check_cpu_limit"]), (1.25, 0.5))
+
+    def test_background_follows_moved_caller_and_runs_limits(self):
+        self.write(self.worker_dir, "cpu.max", "50000 100000\n")
+        self.write(self.runs_dir, "cpu.max", "100000 100000\n")
+
+        def change():
+            self.membership.write_text("0::/other.scope\n")
+            other = self.cgroups / "other.scope"
+            other.mkdir()
+            self.write(other, "cpu.max", "75000 100000\n")
+            self.write(other, "cpu.stat", "usage_usec 1000000\n")
+            self.write(self.runs_dir, "cpu.max", None)
+            self.write(self.slice_dir, "cpuset.cpus.effective", "1,3-4\n")
+
+        usage = {self.cgroups: 5, self.slice_dir: 2, self.runs_dir: 1, self.worker_dir: 0}
+        r = self.background(usage, change, slice_dir=self.slice_dir, cpu_dir=self.runs_dir,
+                            pressure_window=0.25)
+        self.assertCountEqual(r["cpu_groups"], [(8, 5), (3, 2), (0.75, None)])
+        self.assertEqual((r["slice_cpu_quota"], r["check_cpu_limit"]), (3, 0.75))
+
+    def test_background_keeps_rates_of_sampled_groups_the_walk_missed(self):
+        # The caller moves into a sibling the building's sum already samples.
+        for scope in (self.worker_dir, self.sibling_dir):
+            self.write(scope, "cpu.weight", "100\n")
+        self.write(self.sibling_dir, "cpu.max", "50000 100000\n")
+        moved = f"0::{self.worker_rel.replace('worker', 'sibling')}\n"
+        r = self.background({self.sibling_dir: 0.25}, lambda: self.membership.write_text(moved),
+                            slice_dir=self.slice_dir, cpu_dir=self.runs_dir)
+        self.assertEqual(r["check_cpu_limit"], 0.5)
+        self.assertIn((0.5, 0.25), r["cpu_groups"])
+        # The runs slice is made, as at a first launch, then made again, each after the walk
+        # and before its counter's first read.
+        shutil.rmtree(self.runs_dir)
+        walk = host._cpu_identities
+
+        def made(*args):
+            identities = walk(*args)
+            if self.runs_dir.exists():
+                self.runs_dir.rename(self.root / "retired.slice")
+            self.runs_dir.mkdir()
+            self.write(self.runs_dir, "cpu.max", "50000 100000\n")
+            self.write(self.runs_dir, "cpu.stat", "usage_usec 1000000\n")
+            return identities
+
+        for _ in range(2):
+            with patch.object(host, "_cpu_identities", made):
+                r = self.background({}, lambda: self.write(self.runs_dir, "cpu.stat", "usage_usec 1250000\n"),
+                                    slice_dir=self.slice_dir, cpu_dir=self.runs_dir)
+            self.assertEqual((r["slice_cpu_used"], r["slice_cpu_quota"]), (0.25, 0.5))
+            self.assertIn((0.5, 0.25), r["cpu_groups"])
+
+    def test_background_only_steady_counters_count_even_at_zero_load(self):
+        self.write(self.slice_dir, "cpu.max", "300000 100000\n")
+        self.write(self.runs_dir, "cpu.max", "200000 100000\n")
+        self.write(self.worker_dir, "cpuset.cpus.effective", "0\n")
+
+        def change():
+            self.write(self.cgroups, "cpu.stat", None)
+            self.write(self.slice_dir, "cpu.stat", "usage_usec 0\n")
+            self.write(self.runs_dir, "cpu.stat", "usage_usec 1000000.0\n")
+
+        usage = {self.cgroups: 2, self.slice_dir: 1, self.runs_dir: 0, self.worker_dir: 0}
+        r = self.background(usage, change)
+        self.assertCountEqual(r["cpu_groups"], [(8, None), (3, None), (2, None), (1, 0)])
+
+    def test_background_replacement_after_last_counter_has_no_rate(self):
+        self.write(self.cgroups, "cpu.max", "400000 100000\n")
+        self.write(self.slice_dir, "cpu.max", "250000 100000\n")
+        self.write(self.slice_dir, "cpuset.cpus.effective", "2-4\n")
+        (self.runs_dir / "cpu.max").symlink_to(self.slice_dir / "cpu.max")
+
+        def finish(paths, *_):
+            rates = host._Rates.fromkeys(paths, 1.0)
+            rates.steady = set(paths)
+            self.worker_dir.rename(self.root / "old")
+            self.worker_dir.mkdir()
+            self.write(self.worker_dir, "cpu.max", "50000 100000\n")
+            return rates
+
+        with patch.object(host, "_cpu_rates", side_effect=finish):
+            r = host.host_readings(check=True, all_limits=True, slice_dir=self.slice_dir,
+                                   cpu_dir=self.runs_dir)
+        self.assertCountEqual(r["cpu_groups"], [(8, 1), (4, 1), (2.5, 1), (3, 1), (0.5, None)])
+
+    def test_background_renamed_caller_shares_one_quota_with_direct_slice(self):
+        renamed = self.cgroups / "new.scope"
+        sample, read = host._cpu_rates, host._read_cgroup_file
+
+        def finish(*args, **kw):
+            rates = sample(*args, **kw)
+            self.worker_dir.rename(renamed)
+            self.membership.write_text("0::/new.scope\n")
+            self.write(renamed, "cpu.max", "50000 100000\n")
+            return rates
+
+        def change_after_read(fd, name):
+            text = read(fd, name)
+            if name == "cpu.max" and text:
+                self.write(renamed, name, "100000 100000\n")
+            return text
+
+        with patch.object(host, "_cpu_rates", finish), patch.object(host, "_read_cgroup_file", change_after_read):
+            r = self.background({self.worker_dir: 0.25}, lambda: None, cpu_dir=Path(os.path.relpath(renamed)))
+        self.assertCountEqual(r["cpu_groups"], [(8, None), (0.5, 0.25)])
+        self.assertEqual((r["check_cpu_limit"], r["slice_cpu_quota"]), (0.5, 0.5))
+
+    def test_background_stop_during_sampling_propagates(self):
+        with patch.object(host, "_cpu_rates", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            host.host_readings(check=True, all_limits=True)
 
     def test_affinity_cgroup_path_changing_limits_and_run_marker(self):
         # 8-core host with 2-CPU affinity takes 4 half-core turns (not 16), with and without marker.
@@ -265,6 +407,9 @@ class CheckCpuCeiling(unittest.TestCase):
         self.write(self.runs_dir, "cpu.max", "150000 100000\n")
         self.write(self.root, "secret.max", "50000 100000\n")
         (self.worker_dir / "cpu.max").symlink_to(self.root / "secret.max")
+        r = self.background({self.worker_dir: 0.25}, lambda: None, cpu_dir=self.worker_dir)
+        self.assertEqual((r["slice_cpu_quota"], r["check_cpu_limit"]), (0.5, 1.5))
+        self.assertIn((0.5, 0.25), r["cpu_groups"])
         self.assertEqual(self.derived(), 3)
         shutil.rmtree(self.worker_dir)
         self.assertEqual(self.derived(), 3)

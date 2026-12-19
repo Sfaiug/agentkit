@@ -531,8 +531,10 @@ def _slice_cpu_stat(slice_dir, priority=False):
     return counters
 
 
-def _parse_cpu_max(text):
+def _parse_cpu_max(text, *, direct=False):
     """Finite positive CPU quota in cores from `cpu.max` text, or None (`max` sets none)."""
+    if direct and text:
+        text = " ".join(text.split())
     match = re.fullmatch(r"([0-9]+) ([0-9]+)\n?", text) if text else None
     if not match:
         return None
@@ -599,15 +601,8 @@ def _slice_cpu_quota(cgroup):
     if cgroup is None:
         return None
     try:
-        parts = (cgroup / "cpu.max").read_text().split()
-        if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
-            return None
-        allow, period = int(parts[0]), int(parts[1])
-        if allow <= 0 or period <= 0:
-            return None
-        cores = allow / period
-        return cores if math.isfinite(cores) and cores > 0 else None
-    except (OSError, ValueError, ZeroDivisionError, OverflowError):
+        return _parse_cpu_max((cgroup / "cpu.max").read_text(), direct=True)
+    except (OSError, ValueError):
         return None
 
 
@@ -620,19 +615,15 @@ def _affinity_cpus():
     return affinity if affinity > 0 else None
 
 
-def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
-    """Tightest finite positive CPU limit on the runs cgroup path, or None.
-
-    Walks named components from `cgroup_path` toward `cpu_dir` without following links inside
-    it, taking every `cpu.max` and narrower `cpuset.cpus.effective`, bounded by `cpus` (keeping
-    an explicit `cpu.max` at host CPUs).  Rejects parent components; unrelated directories keep
-    the two-slice `cpu.max` behavior.
-    """
-    if slice_dir is None or cpu_dir is None:
-        return _slice_cpu_quota(cpu_dir)
-    slice_path, cpu_path = Path(slice_dir), Path(cpu_dir)
+def _runs_cpu_groups(slice_dir, cpu_dir, cgroup_root):
+    """Runs path directories with their open descriptors. Single and unrelated slices keep
+    the direct cpu.max reader."""
+    if cpu_dir is None:
+        return
+    slice_path, cpu_path = Path(cpu_dir if slice_dir is None else slice_dir), Path(cpu_dir)
     if cpu_path.absolute() == slice_path.absolute():
-        return _slice_cpu_quota(cpu_path)
+        yield from _cpu_path(cpu_path)
+        return
     root = cgroup_path("", cgroup_root)
     bases = [root, root.absolute()]
     norm_root = Path(os.path.abspath(root))
@@ -647,27 +638,28 @@ def _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus):
     if slice_rel is not None and cpu_rel is not None:
         if any(p in ("", ".", "..") or "/" in p or "\0" in p
                for p in (*slice_rel.parts, *cpu_rel.parts)):
-            return None
+            return
         if slice_rel == cpu_rel:
-            return _slice_cpu_quota(cpu_path)
+            yield from _cpu_path(cpu_path)
+            return
     if (slice_rel is None or cpu_rel is None
             or cpu_rel.parts[:len(slice_rel.parts)] != slice_rel.parts):
-        return min((q for q in (_slice_cpu_quota(cpu_path), _slice_cpu_quota(slice_path))
-                    if q is not None), default=None)
-    return _path_cpu_limit(root, cpu_rel.parts, cpus)
+        yield from _cpu_path(cpu_path)
+        yield from _cpu_path(slice_path)
+        return
+    yield from _cpu_path(root, cpu_rel.parts)
 
 
-def _path_cpu_limit(root, parts, cpus):
-    """Tightest finite positive `cpu.max` or smaller `cpuset.cpus.effective` along `parts`
-    under `root`, without following links inside `root`, bounded by `cpus`, or None."""
+def _cpu_path(root, parts=None):
+    """Walk only as far as we can open without following links inside the root."""
     dir_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
     try:
         dir_fd = os.open(root, dir_flags)
     except OSError:
-        return None
-    limits = []
+        return
+    group = root
     try:
-        for part in (None, *parts):
+        for part in (None, *(parts or ())):
             if part is not None:
                 try:
                     next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
@@ -675,30 +667,76 @@ def _path_cpu_limit(root, parts, cpus):
                     break
                 os.close(dir_fd)
                 dir_fd = next_fd
-            cpu_max = _parse_cpu_max(_read_cgroup_file(dir_fd, "cpu.max"))
-            if cpu_max is not None:
-                limits.append(cpu_max)
-            mask = _parse_cpuset_effective(_read_cgroup_file(dir_fd, "cpuset.cpus.effective"))
-            if mask is not None and (cpus is None or mask < cpus):
-                limits.append(mask)
+                group = group / part
+            yield group, dir_fd, parts is None
     finally:
         os.close(dir_fd)
-    return (min(min(limits), cpus) if cpus is not None else min(limits)) if limits else None
 
 
-def _check_cpu_limit(cgroup_file=None, cgroup_root=None, cpus=None):
-    """This process's tightest finite positive CPU ceiling in cores, or None: its affinity
-    count and any `cpu.max` or smaller `cpuset.cpus.effective` along its own unified cgroup
-    path."""
-    limits = [affinity] if (affinity := _affinity_cpus()) is not None else []
+def _cpu_identity(group, fd=None):
+    try:
+        info = group.stat() if fd is None else os.fstat(fd)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir):
+    """Sample even uncapped ancestors: a limit can appear during the window."""
+    return {group: _cpu_identity(group, fd)
+            for path in (_runs_cpu_groups(slice_dir, cpu_dir, cgroup_root),
+                         _check_cpu_groups(cgroup_file, cgroup_root))
+            for group, fd, _ in path}
+
+
+def _cpu_path_limit(path, cpus, groups):
+    """Read shared ancestors once, retaining each ceiling with the group it caps."""
+    limits = []
+    for group, fd, direct in path:
+        key = (_cpu_identity(group, fd) or group) if groups is not None else None
+        if groups is not None and key in groups:
+            text, ceilings = groups[key]
+            # Only a link can give the direct slice a CPU quota the caller walk refused.
+            if direct and text is None:
+                try:
+                    os.readlink("cpu.max", dir_fd=fd)
+                except OSError:
+                    continue
+        else:
+            text, ceilings = None, set()
+            if not direct:
+                text = _read_cgroup_file(fd, "cpu.max")
+                mask = _parse_cpuset_effective(_read_cgroup_file(fd, "cpuset.cpus.effective"))
+                if mask is not None and (cpus is None or mask < cpus):
+                    ceilings.add(mask)
+        if direct and text is None:
+            text = _read_regular("cpu.max", fd, 0, "utf-8")
+        if groups is not None:
+            groups[key] = text, ceilings
+        if (cpu_quota := _parse_cpu_max(text, direct=direct)) is not None:
+            ceilings.add(cpu_quota)
+        if not direct and ceilings:
+            limits.append(min(ceilings) if cpus is None else min(cpus, *ceilings))
+        elif cpu_quota is not None:
+            limits.append(cpu_quota)
+    return min(limits, default=None)
+
+
+def _check_cpu_groups(cgroup_file, cgroup_root):
     relative = process_cgroup(cgroup_file=cgroup_file)
     if relative and relative.startswith("/") and "\0" not in relative:
         parts = () if relative == "/" else tuple(relative[1:].split("/"))
         if not any(part in ("", ".", "..") for part in parts):
-            path_limit = _path_cpu_limit(cgroup_path("", cgroup_root), parts, cpus)
-            if path_limit is not None:
-                limits.append(path_limit)
-    return (min(min(limits), cpus) if cpus is not None else min(limits)) if limits else None
+            yield from _cpu_path(cgroup_path("", cgroup_root), parts)
+
+
+def _check_cpu_limit(cgroup_file=None, cgroup_root=None, cpus=None, groups=None):
+    """This process's tightest CPU ceiling, including its affinity."""
+    limit = _cpu_path_limit(_check_cpu_groups(cgroup_file, cgroup_root), cpus, groups)
+    affinity = _affinity_cpus()
+    if affinity is None:
+        return limit
+    return min(value for value in (affinity, limit, cpus) if value is not None)
 
 
 def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
@@ -742,11 +780,11 @@ def _group_text(file, verify):
         os.close(fd)
 
 
-def _usec_read(path, stalled="full", identities=None):
+def _usec_read(path, stalled="full", identities=None, *, hold=False):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
     once, its count below 2**64.  Other finite values still read as before, with no exact count;
-    non-finite values are unread."""
+    non-finite values are unread.  `hold` names in `identities` a group it does not name yet."""
     pressure = path.name == "cpu.pressure"
     avg = r"[0-9]+\.[0-9]{2}"
     name, key, form = ((f"{stalled} ", "(?:some|full) ",
@@ -755,6 +793,8 @@ def _usec_read(path, stalled="full", identities=None):
     try:
         file = path if pressure else path / "cpu.stat"
         text, identity = _group_text(file, identities is not None)
+        if hold and identity is not None:
+            identities.setdefault(file.parent, identity)
         same = identities is None or (identity is not None
                                       and identities.get(file.parent) == identity)
         rows = [line for line in (text or "").splitlines() if line.startswith(name)]
@@ -824,8 +864,9 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None, *, du
     Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
     A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
+    # A group none named is held to the directory its first read finds.
     first_rates = {cgroup: read for cgroup in cgroups
-                   if (read := _usec_read(cgroup, identities=identities))[0] is not None}
+                   if (read := _usec_read(cgroup, identities=identities, hold=True))[0] is not None}
     # Subtract integer nanoseconds before converting so long uptimes keep subsecond precision.
     rates_start = time.monotonic_ns() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
@@ -1302,7 +1343,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     read `slice_dir`, so sibling CPU is reclaimable.
     `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup in the
     same sample window before memory is read;
-    `all_limits` includes hard memory caps and enclosing groups;
+    `all_limits` includes hard memory caps and enclosing groups. For nonpriority checks,
+    `cpu_groups` pairs each host, caller and runs ceiling with its group's steady use;
     `caller_cpu_limit` includes this process's affinity and enclosing `cpu.max` ceiling;
     `check` includes this process's affinity and own unified cgroup CPU ceiling, and each
     memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
@@ -1332,8 +1374,10 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = slice_dir
     if memory_only:
         return _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check)
-    readings = _cpu_limits(slice_dir, cpu_dir, cgroup_root)
-    readings.update(_cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window))
+    background = check and all_limits and not priority
+    readings = {} if background else _cpu_limits(slice_dir, cpu_dir, cgroup_root)
+    readings.update(_cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority,
+                               pressure_window, background=background))
     # Read memory headroom after CPU sampling so use rising in that wait leaves no room.
     readings.update(_memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check))
     try:
@@ -1345,18 +1389,30 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     readings["slice_cpu_stat"] = _slice_cpu_stat(cpu_dir, priority)
     if caller_cpu_limit:
         readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
-    if check:
+    if check and not background:
         readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
     return readings
 
 
-def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None):
+def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None, *, cgroup_file=None, rates=None, identities=None):
     cpus = cpu_count()
+    readings = {"cpus": cpus}
+    groups = {} if rates is not None else None
+    if groups is not None:
+        readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, cpus, groups)
     try:
-        cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
-    except Exception:
-        cpu_quota = None
-    return {"cpus": cpus, "slice_cpu_quota": cpu_quota}
+        runs = _runs_cpu_groups(slice_dir, cpu_dir, cgroup_root)
+        readings["slice_cpu_quota"] = _cpu_path_limit(runs, cpus, groups)
+    except (OSError, ValueError, TypeError):
+        readings["slice_cpu_quota"] = None
+    if groups is not None:
+        root = cgroup_path("", cgroup_root)
+        groups.setdefault(_cpu_identity(root) or root, (None, set()))[1].add(cpus)
+        steady = getattr(rates, "steady", ())
+        used = {identity: rates[group] for group, identity in identities.items() if group in steady}
+        readings["cpu_groups"] = [(limit, used.get(identity))
+                                  for identity, (_, limits) in groups.items() for limit in limits]
+    return readings
 
 
 def cpu_room_with_usage(slice_dir, cpu_dir):
@@ -1377,7 +1433,7 @@ def cpu_room_with_usage(slice_dir, cpu_dir):
 
 
 def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window=None,
-               during=None):
+               during=None, background=False):
     pressure_paths = ()
     if pressure_window is not None:
         pressure_paths = {PROC / "pressure/cpu"}
@@ -1388,7 +1444,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             pressure_paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
     cpu_used = outside = cpu_pressure = None
     building = shared = (None, None)
-    if cpu_dir is not None:
+    if cpu_dir is not None or background:
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
@@ -1401,10 +1457,13 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             observed = {} if priority else None
             scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
             identities = {} if priority else None
+        if background:
+            # A group made again before its first read is measured as the one it now is.
+            walked, identities = _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir), {}
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(lower or ()), *scopes, *stalls))]
+            *(walked if background else ()), *(lower or ()), *scopes, *stalls))]
         if during is not None:
             rates, _ = _sample_cpu(targets, identities=identities, during=during)
         elif pressure_window is not None:
@@ -1412,7 +1471,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         else:
             try:
                 rates = _cpu_rates(targets, 0.1, identities)
-            except Exception:
+            except (OSError, ValueError, OverflowError):
                 rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
         if scopes and all(path in rates for path in (*scopes, *stalls)):
@@ -1434,6 +1493,9 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
     elif during is not None:
         during()
     readings = {"slice_cpu_used": cpu_used, "outside_cpu_used": outside}
+    if background:
+        readings.update(_cpu_limits(slice_dir, cpu_dir, cgroup_root, cgroup_file=cgroup_file,
+                                    rates=rates, identities=walked | identities))
     if priority:
         readings["kept_cpu"], readings["seats_cpu_used"] = shared
     # What the runs building ran on a CPU, and stood still waiting for one, in cores.
