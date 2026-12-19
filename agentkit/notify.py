@@ -1239,17 +1239,16 @@ def _retire(card):
     """A question's episode ends: its card, if Discord has not taken it yet, never goes out, and
     one it took stays as it went.  Called under the seat's lock, which a retry takes too, so a
     late card goes out only while its question stands.  An unsent card is looked up too:
-    `_send_card` queues its event before it marks the card sent.  Returns any native question
-    ids whose card Discord actually took."""
+    `_send_card` queues its event before it marks the card sent.  Returns its event where
+    Discord actually took it, else {}."""
     if card.get("word") != "needs you":
-        return []
+        return {}
     with outbox_lock():
         event = _read_event(_card_key(card["episode"]))
         if event and event["status"] not in ("delivered", "disabled"):
             event.update(status="disabled", error="the question it asked is over", next_attempt=None)
             _write_event(event)
-    ids = event.get("question_ids") if event and event.get("status") == "delivered" else None
-    return [qid for qid in ids if isinstance(qid, str) and qid] if isinstance(ids, list) else []
+    return event if event and event["status"] == "delivered" else {}
 
 
 QUEUED_RULE = "asking.queued"
@@ -1318,12 +1317,16 @@ def _queue_notice_open(session, card):
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
-    prev = card.get("delivered_question_ids")
-    seen = [q for q in (*(prev if isinstance(prev, list) else ()), *_retire(card)) if isinstance(q, str) and q]
+    went = _retire(card)
+    seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
+            for q in ids if isinstance(q, str) and q]
     if seen:
         open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
+    # The last current question Discord took: [id, at] names one question, so it is never news again.
+    if question := went.get("current_question") or card.get("delivered_question"):
+        carried["delivered_question"] = question
     return carried
 
 
@@ -1443,11 +1446,14 @@ def _send_card(session, kind, card, answer, completion=None):
     payload = card_payload(kind, session)
     key = _card_key(card["episode"])
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    question_ids, candidates = (_confirmed_question_ids(session, answer)
-                                if kind == "needs" and _read_event(key) is None else ([], []))
+    asking = kind == "needs" and _read_event(key) is None
+    question_ids, candidates = _confirmed_question_ids(session, answer) if asking else ([], [])
     delivered = card.get("delivered_question_ids")
+    # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
+    question = answer.get("current_question") if asking else None
     if (candidates and isinstance(delivered, list)
-            and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}):
+            and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
+            or question and question == card.get("delivered_question")):
         return 0
     with outbox_lock():
         event = _read_event(key)
@@ -1464,8 +1470,9 @@ def _send_card(session, kind, card, answer, completion=None):
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
                     event["question_rule"] = answer["question_rule"]
-            if "wait_origin" in answer:
-                event["wait_origin"] = answer["wait_origin"]
+            for field in ("wait_origin", "current_question"):
+                if field in answer:
+                    event[field] = answer[field]
             _write_event(event)
         card["sent"] = True
         if kind == "done" and event.get("completion"):
