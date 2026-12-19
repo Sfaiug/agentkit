@@ -37,14 +37,17 @@ def inspect(repo, checkpoint, tip, limit, probe):
     revisions = verification_history.window(repo, checkpoint, tip, limit)
     if not revisions:
         return None
+    # Validate the window with the coverage ledger before spending the caller's probe; opaque
+    # per-commit obligations keep earlier revisions unpaid even when trees match.
+    obligations = [(commit, {_SUITE: None}) for commit, _ in revisions]
+    all_owed = verification_coverage.outstanding(obligations, {})
+    if all_owed is None:
+        return None
     newest, tree = revisions[-1]
     accepted = _usable(probe(repo, newest), newest, tree)
     outcome, digest, seconds = accepted if accepted is not None else ("unknown", None, None)
-    # Opaque per-commit obligations keep earlier revisions unpaid even when trees match.
-    owed = verification_coverage.outstanding(
-        [(commit, {_SUITE: None}) for commit, _ in revisions],
-        {newest: (_SUITE,)} if outcome == "pass" else {},
-    )
+    owed = (verification_coverage.outstanding(obligations, {newest: (_SUITE,)})
+            if outcome == "pass" else all_owed)
     if owed is None:
         return None
     trees = dict(revisions)
