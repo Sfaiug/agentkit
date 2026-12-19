@@ -5,6 +5,7 @@ Offline: real Git and checks, sandbox records, fake process ownership and wakes.
 
 from concurrent.futures import Future
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -72,9 +73,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         return {frozenset(name for name in files if name.startswith("member-"))
                 for _, files in self.checked}
 
-    def hints(self, trees, now, kept=None, read=lambda name: record.read_state(config.RUNS / name)):
-        kept = land._trees(self.turn)[1] if kept is None else kept
-        return [release_batch.prefix(tree, self.turn.name, now, kept, read) for tree in trees]
+    def hints(self, trees, now):
+        return [release_batch.pending(tree, self.turn, now) for tree in trees]
 
     def resume_writes(self, name, _log):
         with record.record(config.RUNS / name) as current:
@@ -542,7 +542,9 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
 
         def hint(kept=kept, now=1_000_001, state=tail, tree=trees[0]):
             reads = []
-            return self.hints([tree], now, kept, lambda name: reads.append(name) or state)[0], reads
+            result = release_batch.prefix(tree, self.turn.name, now, kept,
+                                          lambda name: reads.append(name) or state)
+            return result, reads
 
         def present(entry, fields):     # None removes a field
             return {key: value for key, value in {**entry, **fields}.items() if value is not None}
@@ -639,6 +641,14 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             "members": [member.name for member in batch], "trees": batch_trees}})
         # The earlier green prefix stays ahead of the batch's tail, underneath its own pairs.
         self.assertEqual(hints, [(1, 3, 1_000_100), (2, 3, 1_000_100), None])
+        tail = record.read_state(batch[-1])
+        after = tail["waiting_on"]["after"]
+        after[prefix[1].name] = after[prefix[0].name]
+        record.save_state(batch[-1], tail)
+        self.assertEqual(self.hints(batch_trees, 1_000_101), hints)
+        after[batch[0].name] = after.pop(batch[0].name)
+        record.save_state(batch[-1], tail)
+        self.assertEqual(self.hints(batch_trees, 1_000_101), [None] * 3)
         # Replacing an earlier code's tree entry retains it in `passed` alongside fresh delivery.
         cache = self.turn.with_suffix(".green")
         data = json.loads(cache.read_text())
@@ -657,6 +667,115 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 "members": [member.name for member in batch], "trees": batch_trees})
         self.assertEqual(json.loads(cache.read_text())["passed"]["older-code"]["at"], 1_000_050)
         self.assert_cleaned()
+
+    def delivery_records(self):
+        members = self.members(count=3)
+        with patch.object(land, "_code", return_value="d" * 40):
+            land.check_line(self.turn)
+        tree = self.wait(members[0])["land"]
+        at = land.passed(self.turn, tree)["at"]
+
+        def hint():
+            return release_batch.pending(tree, self.turn, at + 1)
+
+        self.assertEqual(hint(), (1, 3, at))
+        return self.turn.with_suffix(".green"), members[-1] / "run.json", hint
+
+    def test_pending_needs_two_private_bounded_unambiguous_records(self):
+        green, last, hint = self.delivery_records()
+        for path in (green, last):
+            raw = path.read_bytes()
+            for bad in (b"{", b'{"trees":[]}', b'{"extra":{"x":1,"x":2},' + raw[1:],
+                        b'{"extra":NaN,' + raw[1:], raw.ljust((8 << 20) + 1)):
+                with self.subTest(path=path.name, start=bad[:25]):
+                    path.write_bytes(bad)
+                    self.assertIsNone(hint())
+            path.write_bytes(raw.ljust(8 << 20))
+            self.assertIsNotNone(hint())
+            path.write_bytes(raw)
+            link = self.root / "other"
+            link.hardlink_to(path)
+            self.assertIsNone(hint())
+            link.unlink()
+
+        for path in (green, last, last.parent, self.turn.parent):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        self.assertIsNone(hint())
+        green.chmod(0o600)
+        self.assertIsNone(hint())
+        last.parent.chmod(0o700)
+        self.assertIsNotNone(hint())
+        last.parent.chmod(0o755)
+        last.chmod(0o600)
+        self.assertIsNotNone(hint())
+
+    def test_pending_never_follows_links_or_waits_for_a_writer(self):
+        green, last, hint = self.delivery_records()
+        aside = self.root / "aside"
+        original = os.open
+
+        def nonblocking(name, flags, **kw):
+            self.assertTrue(flags & os.O_NONBLOCK)
+            return original(name, flags, **kw)
+
+        for path in (green, last, last.parent):
+            path.rename(aside)
+            self.assertIsNone(hint())
+            path.symlink_to(aside)
+            self.assertIsNone(hint())
+            path.unlink()
+            os.mkfifo(path)
+            with patch.object(os, "open", nonblocking):
+                self.assertIsNone(hint())
+            path.unlink()
+            aside.rename(path)
+        with patch.object(os, "read", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested):
+                hint()
+
+    def test_pending_rechecks_both_records_and_their_directories_after_the_last_read(self):
+        green, last, hint = self.delivery_records()
+        read, stat = os.read, os.stat
+
+        def during(change):
+            def after_read(fd, size):
+                raw = read(fd, size)
+                if os.path.samestat(os.fstat(fd), last.stat()):
+                    change()
+                return raw
+
+            with patch.object(os, "read", after_read):
+                return hint()
+
+        def replace(path):
+            fresh = self.root / "fresh"
+            fresh.write_bytes(path.read_bytes())
+            fresh.replace(path)
+
+        def swap_folder():
+            moved = last.parent.rename(self.root / "moved")
+            last.parent.symlink_to(moved)
+
+        expected = hint()
+        for path in (green, last):
+            with self.subTest(path=path.name):
+                os.utime(path.parent, (1, 1))
+                self.assertEqual(during(lambda: (path.parent / "other").mkdir()), expected)
+                self.assertIsNone(during(lambda: replace(path)))
+                self.assertIsNone(during(lambda: os.utime(path, (1, 1))))
+
+                # An in-place write can land in the same timestamp tick as the original.
+                before, raw = path.stat(), path.read_bytes()
+
+                def same_tick(name, **kw):
+                    return before if name == path.name else stat(name, **kw)
+
+                with patch.object(os, "stat", same_tick):
+                    changed = during(lambda: path.write_bytes(b" " * len(raw)))
+                path.write_bytes(raw)
+                self.assertIsNone(changed)
+        self.assertEqual(hint(), expected)
+        self.assertIsNone(during(swap_folder))
 
     def test_batch_delivery_omits_single_unbatched_suiteless_failed_and_over_red(self):
         # Single member
