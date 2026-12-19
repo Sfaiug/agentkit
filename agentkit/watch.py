@@ -3226,8 +3226,8 @@ class AskOrigins:
 
 
 def keep(name, text, question_id=None, ask_origin=None):
-    """Keep that question back for its turn's end, after those the seat kept already: a turn
-    that asks twice asks both once it ends.  The seat's newer word ends its `ak wait` here."""
+    """Keep the question for its turn's end after any already kept. Return whether the
+    write succeeded. The seat's newer word ends its `ak wait` here."""
     try:
         with seat_lock(name):
             data = seat_read(name)
@@ -3243,6 +3243,8 @@ def keep(name, text, question_id=None, ask_origin=None):
             _seat_put(name, data, {**fields, "unasked": _kept(kept)})
     except (OSError, config.Error) as exc:
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def turn_ended(name):

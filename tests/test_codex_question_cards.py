@@ -6,6 +6,7 @@ with questionItemId; accepted, turn completion and the disappearing card are not
 import json
 import os
 import unittest
+from errno import ENOSPC
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -74,6 +75,18 @@ class CodexQuestionCards(Sandbox):
         self.stopped()
         self.assertEqual(questions.pending(SEAT), TEXTS)
         self.assertFalse(notify.answer_written(SEAT))
+        self.assertEqual(questions.pending(SEAT), TEXTS)
+
+    def test_a_failed_write_blocks_the_card_until_retry(self):
+        first = dict(CALL, tool_input={'questions': ASKS[:1]})
+        second = dict(CALL, tool_use_id='call-next', tool_input={'questions': ASKS[1:]})
+        self.assertIsNone(codex.ask(first))
+        with patch.object(watch, '_seat_put', side_effect=OSError(ENOSPC, 'No space left on device')):
+            result = codex.ask(second)
+        self.assertEqual(result['decision'], 'block')
+        self.assertIn('Ask again', result['reason'])
+        self.assertEqual(questions.pending(SEAT), TEXTS[:1])
+        self.assertIsNone(codex.ask(second))
         self.assertEqual(questions.pending(SEAT), TEXTS)
 
     # Independent work remains `working`; an actual answer resolves its question,

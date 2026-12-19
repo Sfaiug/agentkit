@@ -1850,7 +1850,7 @@ def keep_back(name, text, question_id=None, ask_origin=None):
     does.  No notice lock is taken, so the stop hook keeps one without waiting on it."""
     from . import watch
     asks_first(text)
-    watch.keep(name, text, question_id=question_id, ask_origin=ask_origin)
+    return watch.keep(name, text, question_id=question_id, ask_origin=ask_origin)
 
 
 def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, question_id=None,
@@ -1875,8 +1875,8 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
     try:
         own = name == config.current_session()      # the seat's own word
         if kind == "needs" and own and event_id is None and watch.keeps_back(name):
-            keep_back(name, text, question_id=question_id, ask_origin=ask_origin)
-            return 0
+            kept = keep_back(name, text, question_id=question_id, ask_origin=ask_origin)
+            return 0 if kept else 1
         with session_lock(name) as name:
             _said(name, kind, text, event_id, question_ids={question_key(text): question_id},
                   wait_origin=wait_origin)
