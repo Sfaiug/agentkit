@@ -1612,17 +1612,21 @@ def declared(wt, key):
     return front_value(text, key)
 
 
-def front_value(text, key):
-    """`key`'s value, None if missing, or empty for `tests: none` and `health: none`."""
+def front_values(text, key):
+    """Each of `key`'s values in order, empty for `tests: none` and `health: none`."""
     match = FRONT.match(text)
-    if not match:
-        return None
-    for line in match.group(1).splitlines():
+    values = []
+    for line in match.group(1).splitlines() if match else ():
         name, sep, value = line.strip().partition(":")
         if sep and name.strip() == key and value.strip():
             value = value.strip()
-            return "" if key in ("tests", "health") and value == "none" else value
-    return None
+            values.append("" if key in ("tests", "health") and value == "none" else value)
+    return values
+
+
+def front_value(text, key):
+    """`key`'s first value, None if missing, or empty for `tests: none` and `health: none`."""
+    return next(iter(front_values(text, key)), None)
 
 
 def declared_at(wt, ref, key, env=None):
