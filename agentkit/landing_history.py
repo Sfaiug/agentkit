@@ -449,7 +449,35 @@ def _forecast(scratch, base, tree):
         return payload
 
 
-def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through):
+def _record_comparison(db, forecast, alert, labels, flaky, where, args):
+    """Which groups selected each alerted file, independent of what actually ran."""
+    from . import land
+    data = json.loads(forecast)
+    selected = {}
+    for group in sorted((*data["seconds"], "unpriced")):
+        for digest in data[group]:
+            selected.setdefault(digest, []).append(group)
+
+    def matches(names):
+        # A case suffix can hold the only trace of a decoding error.
+        if any("\ufffd" in name for name in names):
+            raise ValueError("invalid test name")
+        files = {land._file(name) for name in names}
+        if not all(map(suite_maintenance._file, files)):
+            raise ValueError("invalid test file")
+        return {key: selected.get(key, []) for key in _digests(files)}
+
+    payload = json.dumps({"v": 1, "alert": hashlib.sha256(alert.encode()).hexdigest(),
+                          "forecast": hashlib.sha256(forecast.encode()).hexdigest(),
+                          "labels": matches(labels), "flaky": matches(flaky)}, separators=(",", ":"))
+    if len(payload) <= _PAYLOAD_BYTES:
+        _attach(db, "verification_comparison", payload,
+                where + " AND verification_forecast=? COLLATE BINARY AND verification_alert=? COLLATE BINARY",
+                (*args, forecast, alert))
+
+
+def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through,
+                               forecast):
     """Only the runner's returned names and attempt counts, before any isolation."""
     from . import gate
     outcome = result.outcome
@@ -474,13 +502,18 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
             return
         labels.extend(tests)
     confirmed = _digests(labels)
-    payload = json.dumps({"v": 1, "labels": confirmed if outcome == "fail" else [],
+    if outcome == "pass":
+        labels, confirmed = [], []
+    flaky = flaky.copy()
+    payload = json.dumps({"v": 1, "labels": confirmed,
                           "flaky": _digests(flaky), "attempts": list(map(len, exits))},
                          separators=(",", ":"))
     if len(payload) <= _PAYLOAD_BYTES:
         where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
-        _attach(db, "verification_alert", payload, where,
-                (row, *stack, head, started, finished, outcome, seal, after, through))
+        args = row, *stack, head, started, finished, outcome, seal, after, through
+        alert = _attach(db, "verification_alert", payload, where, args)
+        if alert and forecast and (labels or flaky):
+            _optional(db, _record_comparison, forecast, alert, labels, flaky, where, args)
 
 
 def _optional(db, writer, *args):
@@ -517,14 +550,14 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
             "CASE WHEN ?6='hold' THEN ?8 END, ?9 "
             "FROM runs WHERE run_id=?2", (*stack, decision, head, now, after))
         if row.rowcount:
-            seal = None
+            seal = stored = None
             if shadow is not None:
                 seal = _optional(db, _record_verification_shadow, row.lastrowid, stack, head, now, shadow)
                 if seal and forecast:
-                    _optional(db, _attach, "verification_forecast", forecast,
-                              _OPEN + "AND verification_shadow=? AND after_check=?",
-                              (row.lastrowid, *stack, head, now, seal, after))
-            return row.lastrowid, stack, now, seal, after
+                    stored = _optional(db, _attach, "verification_forecast", forecast,
+                                       _OPEN + "AND verification_shadow=? AND after_check=?",
+                                       (row.lastrowid, *stack, head, now, seal, after))
+            return row.lastrowid, stack, now, seal, after, stored
 
     if inserted := history._write(write):
         if decision == "hold":
@@ -555,7 +588,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
         except Exception:
             pass
     started = _start(line, directory.name, tree, batch, decision, head, shadow=payload, forecast=forecast)
-    row, stack, started_at, seal, lower = started or (None,) * 5
+    row, stack, started_at, seal, lower, forecast = started or (None,) * 6
     after = _checks_mark() if collect and decision == "check" and started else None
     result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None)
     normal = False
@@ -590,7 +623,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                     (finished, result.outcome, upper, row)).rowcount
                 if updated == 1 and normal and seal:
                     _optional(db, _record_verification_alert, result, row, stack, head,
-                              started_at, finished, seal, lower, upper)
+                              started_at, finished, seal, lower, upper, forecast)
                 return updated
 
             updated = history._write(finish)

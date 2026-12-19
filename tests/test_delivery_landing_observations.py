@@ -18,6 +18,10 @@ PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "AND c.rowid<=d.through_check WHERE c.kind='landing' ")
 
 
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 class LandingHistoryFixture(LanderFixture):
     def setUp(self):
         super().setUp()
@@ -116,12 +120,18 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                          [("first", "test_api.sh")])
 
     def test_a_failed_stack_is_not_attribution_to_its_deciding_run(self):
-        self.failed_stack()
-        (failed,), *isolation, (passed,) = self.rows(
-            "SELECT verification_alert FROM landing_decisions ORDER BY rowid")
+        prices = '{"test_api.sh":0,"base.txt":1,"tip.txt":1}'
+        with patch.object(suite_times, "handed", return_value=prices):
+            self.failed_stack()
+        (failed, raw), *isolation, (passed, comparison) = self.rows(
+            "SELECT verification_alert, verification_comparison FROM landing_decisions ORDER BY rowid")
         self.assert_alert(failed, [1, 1, 2], failed=True)
-        self.assertEqual(isolation, [(None,)] * 3)
+        data = json.loads(raw)
+        self.assertEqual(data["labels"], {digest("test_api.sh"): ["related10", "related30", "related60"]})
+        self.assertEqual(data["flaky"], {})
+        self.assertEqual(isolation, [(None, None)] * 3)
         self.assert_alert(passed, [1, 1, 1])
+        self.assertIsNone(comparison)
 
     def test_an_unwritable_alert_cannot_undo_the_failure_or_stop_isolation(self):
         with closing(sqlite3.connect(history.path())) as db:
@@ -261,6 +271,61 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             expected = (names + free)[:64]
             self.assertEqual(data[key], sorted(hashlib.sha256(n.encode()).hexdigest() for n in expected))
             self.assertEqual(data["seconds"][key], seconds)
+
+    def test_comparison_groups_flaky_cases_by_file_and_keeps_misses(self):
+        self.member("first", **{"old.zz": "x", "café.zz": "needle"})
+        names = ["old.zz::one", "old.zz::two", "café.zz#part", "other.zz::test", "ref.zz#block"]
+        suite = 'printf "%s\\n" ' + " ".join(names) + ' >>"$AK_FLAKY"'
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", "ref.zz": "needle('*.zz')"})
+        prices = '{"old.zz":2,"ref.zz":12,"base.txt":1,"tip.txt":1}'
+        with patch.object(suite_times, "handed", return_value=prices):
+            land.check_line(self.turn)
+        (raw, alert, comparison), = self.rows("SELECT verification_forecast, verification_alert, "
+                                             "verification_comparison FROM landing_decisions")
+        self.assertEqual(json.loads(alert)["flaky"], sorted(map(digest, names)))
+        self.assertEqual(json.loads(comparison), {
+            "v": 1, "forecast": digest(raw), "alert": digest(alert), "labels": {},
+            "flaky": {digest("old.zz"): ["direct"], digest("café.zz"): ["unpriced"],
+                      digest("other.zz"): [], digest("ref.zz"): ["patterns", "related30", "related60"]}})
+
+    def test_comparison_requires_both_original_payloads_and_cannot_undo_the_alert(self):
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        state = {"waiting_on": {"line": "main"}}
+
+        def check(names, flake="a#left\tright"):
+            with (patch.object(suite_times, "handed", return_value='{"base.txt":1}'),
+                  landing_history.check(self.root / "first", state, identity, "check", None,
+                                        shadow=(tree, tree, (SUITE,)), scratch=self.repo) as attempt):
+                attempt.outcome, attempt.marks = "fail", [1]
+                attempt.evidence = ([{"tests": names}], [flake], [[1, 0, 1]])
+            return self.rows("SELECT verification_alert, verification_comparison FROM landing_decisions "
+                             "ORDER BY rowid DESC LIMIT 1")[0]
+
+        names = ["a::one", "a#two", "b::three [left\tright]"]
+        alert, raw = check(names)
+        self.assertEqual(json.loads(raw)["labels"], {digest("a"): [], digest("b"): []})
+        self.assertEqual(json.loads(raw)["flaky"], {digest("a"): []})
+        bad = "a::bad\ufffdname"
+        original, comparison = check(names, bad)
+        self.assertEqual(json.loads(original)["flaky"], [digest(bad)])
+        self.assertIsNone(comparison)
+        # 950 digests fit in an alert but even empty group lists take the comparison past 64 KiB.
+        for invalid in (["a", "../bad::case"], ["a", bad], ["bad\tfile#case"], list(map(str, range(950)))):
+            original, comparison = check(invalid)
+            self.assertEqual(json.loads(original)["labels"], sorted(map(digest, invalid)))
+            self.assertIsNone(comparison)
+        with closing(sqlite3.connect(history.path())) as db:
+            for column in ("verification_forecast", "verification_alert"):
+                db.execute("CREATE TRIGGER changed AFTER UPDATE OF verification_alert ON landing_decisions "
+                           f"BEGIN UPDATE landing_decisions SET {column}={column}||' ' "
+                           "WHERE rowid=NEW.rowid; END")
+                expected = alert + " " if column == "verification_alert" else alert
+                self.assertEqual(check(names), (expected, None))
+                db.execute("DROP TRIGGER changed")
+            db.execute("CREATE TRIGGER full BEFORE UPDATE OF verification_comparison ON landing_decisions "
+                       "BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+            self.assertEqual(check(names), (alert, None))
 
     def test_a_failed_forecast_leaves_the_whole_check_and_its_evidence_intact(self):
         first = self.member("first")
