@@ -460,7 +460,7 @@ def _record_comparison(db, forecast, alert, labels, flaky, where, args):
 
     def matches(names):
         # A case suffix can hold the only trace of a decoding error.
-        if any(re.search(r"[\x00-\x1f\x7f-\x9f\ufffd]", name) for name in names):
+        if any("\ufffd" in name for name in names):
             raise ValueError("invalid test name")
         files = {land._file(name) for name in names}
         if not all(map(suite_maintenance._file, files)):

@@ -293,7 +293,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         tree = identity["tree_sha"]
         state = {"waiting_on": {"line": "main"}}
 
-        def check(names, flake="a#retry"):
+        def check(names, flake="a#left\tright"):
             with (patch.object(suite_times, "handed", return_value='{"base.txt":1}'),
                   landing_history.check(self.root / "first", state, identity, "check", None,
                                         shadow=(tree, tree, (SUITE,)), scratch=self.repo) as attempt):
@@ -302,7 +302,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             return self.rows("SELECT verification_alert, verification_comparison FROM landing_decisions "
                              "ORDER BY rowid DESC LIMIT 1")[0]
 
-        names = ["a::one", "a#two", "b::three"]
+        names = ["a::one", "a#two", "b::three [left\tright]"]
         alert, raw = check(names)
         self.assertEqual(json.loads(raw)["labels"], {digest("a"): [], digest("b"): []})
         self.assertEqual(json.loads(raw)["flaky"], {digest("a"): []})
@@ -311,7 +311,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(json.loads(original)["flaky"], [digest(bad)])
         self.assertIsNone(comparison)
         # 950 digests fit in an alert but even empty group lists take the comparison past 64 KiB.
-        for invalid in (["a", "../bad::case"], ["a", bad], ["a#bad\tname"], list(map(str, range(950)))):
+        for invalid in (["a", "../bad::case"], ["a", bad], ["bad\tfile#case"], list(map(str, range(950)))):
             original, comparison = check(invalid)
             self.assertEqual(json.loads(original)["labels"], sorted(map(digest, invalid)))
             self.assertIsNone(comparison)
