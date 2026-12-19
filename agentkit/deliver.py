@@ -62,16 +62,22 @@ def _check_delivery_origin(lp):
         raise _OriginChanged(f"origin settings at {lp.wt} changed since joining the line")
 
 
+def _origin_ready(lp):
+    try:
+        _check_delivery_origin(lp)
+    except _OriginChanged as exc:
+        return roundloop.note(lp, str(exc), failed=True)
+    return True
+
+
 def _pushing_to_origin(args):
     return len(args) >= 2 and args[-2] == "origin" and "--" not in args[:-2]
 
 
 def push(lp):
     require_review_pass(lp)
-    try:
-        _check_delivery_origin(lp)
-    except _OriginChanged as exc:
-        return roundloop.note(lp, str(exc), failed=True)
+    if not _origin_ready(lp):
+        return False
     branch = lp.state["branch"]
     head = gitcall.git(lp.wt, "rev-parse", "HEAD", check=False)
     if lp.state.get("merge_method") == "rebase":
@@ -128,11 +134,13 @@ def git_push(lp, *args):
     """`git push` with `args`, as `gitcall.git_out` answers it, GitHub refusing it for a reason
     of its own waited out and tried again up to GITHUB_RETRIES times: the same push over the
     same lease, so a retry can never replace what anyone pushed meanwhile."""
-    check = _pushing_to_origin(args)
+    check = (lambda: _check_delivery_origin(lp)) if (
+        _pushing_to_origin(args) and "delivery_origin_digest" in lp.state) else None
+    extra = {"before_retry": check} if check else {}
     for tried in range(1, GITHUB_RETRIES + 1):
         if check:
-            _check_delivery_origin(lp)
-        rc, out = gitcall.git_out(lp.wt, "push", *args)
+            check()
+        rc, out = gitcall.git_out(lp.wt, "push", *args, **extra)
         refused = REMOTE_REJECTED.search(out) if rc else None
         if not refused:
             return rc, out
@@ -143,8 +151,8 @@ def git_push(lp, *args):
         time.sleep(delay)
         history.open_step(lp.state.get("run_id"), step, log=lp.log)
     if check:
-        _check_delivery_origin(lp)
-    return gitcall.git_out(lp.wt, "push", *args)
+        check()
+    return gitcall.git_out(lp.wt, "push", *args, **extra)
 
 
 def github_body(text, run_id, tail=""):
@@ -1113,17 +1121,20 @@ def join_line(lp, upstream, deliver):
     if (lp.state.get("waiting_on") or {}).get("line"):
         return land_from_line(lp, upstream, deliver)
     require_review_pass(lp)
-    if not lp.state.get("review_pr") and "delivery_origin_digest" not in lp.state:
-        try:
-            lp.state["delivery_origin_digest"] = local_clone.origin_digest(lp.wt)
-        except (config.Error, OSError):
-            return roundloop.note(lp, f"cannot read origin settings at {lp.wt}", failed=True)
     with landing_mark(lp):
         if not roundloop.integrate(lp, upstream):
             return False
     require_review_pass(lp)
-    lp.state.update(state="waiting", waiting_on={"line": turn_path(lp, upstream).name,
-                                               "joined": time.time()},
+    digest = None
+    if not lp.state.get("review_pr") and "delivery_origin_digest" not in lp.state:
+        try:
+            digest = local_clone.origin_digest(lp.wt)
+        except (config.Error, OSError):
+            return roundloop.note(lp, f"cannot read origin settings at {lp.wt}", failed=True)
+    line = turn_path(lp, upstream).name
+    if digest is not None:
+        lp.state["delivery_origin_digest"] = digest
+    lp.state.update(state="waiting", waiting_on={"line": line, "joined": time.time()},
                     error="waiting for the lander", finished_at=None)
     lp.state.pop("recovery_pending", None)
     lp.write()
@@ -1163,6 +1174,8 @@ def release_line(run_dir, log):
 
 
 def on_checked_line(lp, upstream, turn):
+    if not _origin_ready(lp):
+        return False
     try:
         current = turn_path(lp, upstream).name
     except ValueError as exc:
@@ -1474,6 +1487,8 @@ def merge(lp):
     # and says so with exit 1.  `--no-merge` is how a run opts out of the job in the first place.
     if shutil.which("gh") is None:
         return roundloop.note(lp, "no `gh` on PATH; push and open the PR yourself", failed=True)
+    if not _origin_ready(lp):
+        return False
     if "origin" not in gitcall.git(lp.wt, "remote", check=False).split():
         return roundloop.note(lp, f"{lp.state['repo']} has no `origin` remote to merge into", failed=True)
     upstream = lp.target if lp.target.startswith("origin/") else f"origin/{lp.target}"

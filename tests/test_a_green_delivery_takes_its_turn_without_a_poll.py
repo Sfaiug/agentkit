@@ -5,6 +5,7 @@ Offline: real Git and checks, sandbox records, fake processes and wakes, an inje
 """
 
 import fcntl
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -531,6 +532,28 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
 
         assert_refused("unreadable-origin", lambda: None, lambda: None, deliver=unreadable_before_push)
 
+        # Malformed origin config on a green wake reports unreadable settings via both paths.
+        cfg_path = self.repo / ".git" / "config"
+        raw_cfg = cfg_path.read_bytes()
+        run.git(self.repo, "checkout", lp.state["branch"])
+        head_before = run.git(self.repo, "rev-parse", "HEAD")
+        lp.state = record.read_state(lp.run_dir)
+        lp.state.update(state="running", merge_failed=False, merge_note=None)
+        lp.write()
+        cfg_path.write_bytes(raw_cfg + b'\n[remote "origin"]\n\tpushurl\n')
+        try:
+            self.assertFalse(delivery.land_from_line(lp, "origin/main", lambda: delivery.push(lp)))
+            direct_note = record.read_state(lp.run_dir)["merge_note"]
+            with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                    patch.object(delivery, "rights", return_value=("acme/widget", "WRITE")):
+                self.assertFalse(delivery.merge(lp))
+            merge_note = record.read_state(lp.run_dir)["merge_note"]
+        finally:
+            cfg_path.write_bytes(raw_cfg)
+        self.assertIn("cannot read origin", direct_note.lower())
+        self.assertIn("cannot read origin", merge_note.lower())
+        self.assertEqual(run.git(self.repo, "rev-parse", "HEAD"), head_before)
+
         # A push retry inside git_push rechecks before sending to origin again.
         pushes = []
 
@@ -556,6 +579,30 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         for text in (saved["merge_note"], (lp.run_dir / "run.json").read_text(), *said):
             self.assertNotIn("secret-redirect", text)
 
+        # A timeout retry inside gitcall.tool_run also rechecks before retrying git push.
+        timeout_pushes = []
+        real_run_capped = gitcall.run_capped
+
+        def timeout_once(cmd, **kw):
+            if cmd[:4] == ["git", "-C", str(self.repo), "push"]:
+                timeout_pushes.append(cmd)
+                if len(timeout_pushes) == 1:
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return real_run_capped(cmd, **kw)
+
+        said.clear()
+        with patch.object(gitcall, "run_capped", side_effect=timeout_once), \
+                patch.object(gitcall, "time", Clock(redirect_during_retry)):
+            self.assertFalse(deliver_ready(lp))
+        run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+        saved = record.read_state(lp.run_dir)
+        self.assertEqual(len(timeout_pushes), 1)
+        self.assertTrue(saved["merge_failed"])
+        self.assertFalse(saved.get("delivery_sha"))
+        for text in (saved["merge_note"], (lp.run_dir / "run.json").read_text(), *said):
+            self.assertNotIn("secret-redirect", text)
+
         # Restoring the original origin settings lets the queued run push normally.
         self.assertTrue(deliver_ready(lp))
         self.assertEqual(branch_tip(self.remote, "ak/redirected"),
@@ -563,10 +610,48 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertEqual(branch_tip(second, "ak/redirected"), "")
         self.assertEqual(record.read_state(lp.run_dir)["origin_digest"], "a" * 64)
 
-        # Positive control: a separately configured push destination kept from join is honored.
+        # A changed fetch URL query on the same line is refused before fetch without leaking it.
+        file_url = "file://localhost" + str(self.remote)
+        run.git(self.repo, "remote", "set-url", "origin", file_url)
+        file_turn = delivery.turn_path(lp, "origin/main")
+        q_lp, q_said = make_run("query-check", join=False, **{"query.txt": "q\n"})
+        q_lp.state.pop("waiting_on", None)
+        q_lp.state["state"] = "running"
+        q_lp.write()
+        self.assertFalse(delivery.join_line(q_lp, "origin/main", lambda: delivery.push(q_lp)))
+        self.assertEqual(q_lp.state["waiting_on"]["line"], file_turn.name)
+        land.check_line(file_turn)
+        run.git(self.repo, "remote", "set-url", "origin", file_url + "?token=secret-query-token")
+        self.assertEqual(delivery.turn_path(q_lp, "origin/main"), file_turn)
+        try:
+            self.assertFalse(deliver_ready(q_lp))
+        finally:
+            run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
+        q_saved = record.read_state(q_lp.run_dir)
+        self.assertTrue(q_saved["merge_failed"])
+        for text in (q_saved["merge_note"], (q_lp.run_dir / "run.json").read_text(), *q_said):
+            self.assertNotIn("secret-query-token", text)
+
+        # Failed integration before joining does not pin a stale digest; a separate push
+        # destination configured before the first actual join is honored.
         separate = bare("separate-push")
+        sep_lp, _ = make_run("separate", join=False, receipt_digest="b" * 64,
+                             **{"separate.txt": "s\n"})
+        sep_lp.state.pop("waiting_on", None)
+        sep_lp.state["state"] = "running"
+        sep_lp.write()
+        offline = self.root / "offline.git"
+        self.remote.rename(offline)
+        try:
+            self.assertFalse(delivery.join_line(sep_lp, "origin/main", lambda: delivery.push(sep_lp)))
+            self.assertNotIn("delivery_origin_digest", record.read_state(sep_lp.run_dir))
+        finally:
+            offline.rename(self.remote)
         run.git(self.repo, "remote", "set-url", "--push", "origin", str(separate))
-        sep_lp, _ = make_run("separate", receipt_digest="b" * 64, **{"separate.txt": "s\n"})
+        sep_lp.state = record.read_state(sep_lp.run_dir)
+        sep_lp.state.update(state="running", merge_failed=False, merge_note=None)
+        sep_lp.write()
+        self.assertFalse(delivery.join_line(sep_lp, "origin/main", lambda: delivery.push(sep_lp)))
         land.check_line(self.turn)
         self.assertTrue(deliver_ready(sep_lp))
         self.assertEqual(branch_tip(separate, "ak/separate"),
