@@ -29,6 +29,22 @@ class CapacitySampleRepo(Sandbox):
             self.assertEqual(history.recent_peak_rss_mb(), expected)
         self.assertCountEqual(names, opened)
 
+    def test_only_possible_suite_paths_need_parsing(self):
+        self.measured("done", 200)
+        self.measured("failed", 400, state="fail")
+        self.measured("nested", 900, SUITE)
+        self.measured("smoke", 900, f"./build/{history.SANDBOX_REPO}/")
+        with patch.object(history, "Path", wraps=Path) as paths:
+            self.sample(300, "done", "failed", "nested", "smoke")
+        self.assertFalse({"acme", REAL} & {call.args[0] for call in paths.call_args_list})
+
+    def test_suite_names_still_match_whole_path_components(self):
+        for name in (f"{history.SANDBOX_REPO}-copy", f"{history.SANDBOX_REPO}/child",
+                     ".agentkit/tmp", "other.agentkit/tmp/acme", ".agentkit/tmp2/acme"):
+            self.assertFalse(history.sandbox(name), name)
+        for name in (Path(SUITE), Path(history.SANDBOX_REPO), ".agentkit//./tmp/acme"):
+            self.assertTrue(history.sandbox(name), name)
+
     def test_branch_reservation_saves_every_open_and_keeps_the_same_median(self):
         self.measured("done", 200)
         self.measured("failed", 400, state="fail")
