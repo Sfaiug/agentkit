@@ -2123,6 +2123,53 @@ def conclude_memory_cap(run_dir, state, reason):
     return state
 
 
+def _birth(owner):
+    """A process's (pid, boot, ticks) birth when all three are recorded, else None."""
+    pid, ident = (owner.get("pid"), owner.get("process_identity")) if isinstance(owner, dict) else (None, None)
+    if (type(pid) is int and isinstance(ident, dict)
+            and isinstance(ident.get("boot"), str) and ident["boot"] and type(ident.get("ticks")) is int):
+        return pid, ident["boot"], ident["ticks"]
+    return None
+
+
+def taken_over(state):
+    """Whether a process of known identity took the launch over from its latest handoff."""
+    owner, current = state.get("launch_owner"), _birth(state)
+    return (isinstance(owner, dict) and type(owner.get("pid")) is int
+            and (owner.get("process_identity") is None or _birth(owner) is not None)
+            and current is not None and _birth(owner) != current)
+
+
+def clear_launch(state, *, keep_pending=False):
+    """Drop handoff evidence on refusal without a child, slot claim or explicit abandonment."""
+    for key in ("launch_started_at", "launch_owner", *(() if keep_pending else ("launch_pending",))):
+        state.pop(key, None)
+
+
+def adopt_launch(state, *, keep_clock=True, drop_owner=True):
+    """Drop handoff pending status under lock; clear ownership on adoption and retire the clock
+    once identified or no longer queued."""
+    if state.get("launch_pending"):
+        state["launch_pending"] = False
+    identified = state.get("state") != "queued" or _birth(state) is not None
+    if drop_owner or identified:
+        state.pop("launch_owner", None)
+    if not keep_clock or identified:
+        state.pop("launch_started_at", None)
+
+
+def launch_grace(state, now):
+    """Whether a queued launch is still inside QUEUED_GRACE from its latest valid handoff or
+    queue start; False once taken over by a known process or ended naming no process."""
+    pending, identity = state.get("launch_pending"), state.get("process_identity")
+    if (state.get("state") != "queued" or not (pending or not identity) or taken_over(state)
+            or (pending is False and state.get("pid") is None)):
+        return False
+    place = next(filter(run_record.finite_number, (state.get("queued_at"), state.get("started_at"))), None)
+    starts = [at for at in (state.get("launch_started_at"), place) if run_record.finite_number(at)]
+    return bool(starts) and now - max(starts) < QUEUED_GRACE
+
+
 def reap(run_dir, state, memory_probe=None):
     """Keep dead loops and abandoned launch receipts as unfinished, explicitly recoverable work.
 
@@ -2153,10 +2200,8 @@ def reap(run_dir, state, memory_probe=None):
         if (status in run_record.ACTIVE and isinstance(holding, (int, float))
                 and not isinstance(holding, bool) and time.time() < holding):
             return state  # the tick is waiting out this dead loop's backoff before its next try
-        grace = (status == "queued" and
-                 (state.get("launch_pending") or not state.get("process_identity")) and
-                 time.time() - (state.get("queued_at") or state.get("started_at") or 0) < QUEUED_GRACE)
-        if status in run_record.ACTIVE and not grace and not run_record.process_active(state):
+        if (status in run_record.ACTIVE and not launch_grace(state, time.time())
+                and not run_record.process_active(state)):
             cap_reason = (memory_cap_reason(state, probe=memory_probe)
                           if status == "running" else None)
             if cap_reason:

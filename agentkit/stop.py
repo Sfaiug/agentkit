@@ -409,7 +409,8 @@ def end(run_dir, *, keep, why, log=None, extra=None, owner_check=False, only_if=
                     "notification_pending", "pending_inbox", "quota_dry", "refusal_retry",
                     "waiting_for", "login_resume_at", "login_back_at", "stall_resume_at",
                     "resume_after", "error_retry_at", "error_retries", "error_since", "waiting_on",
-                    "waiting_resume_at", "slot_waiting", "launch_pending", "resume_from"):
+                    "waiting_resume_at", "slot_waiting", "launch_pending", "launch_started_at",
+                    "launch_owner", "resume_from"):
             current.pop(key, None)
         current.update(extra or {})
         run_record.save_state(run_dir, current)
