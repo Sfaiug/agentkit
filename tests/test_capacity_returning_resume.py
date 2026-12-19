@@ -139,10 +139,10 @@ class ReturningResume(ResumeSandbox):
 
     def test_a_transfer_at_admission_leaves_the_replacement_queued(self):
         admission, transferred = gate.admission, []
-        def transfer():     # after its own queue entry is saved, before it asks for the slot
+        def transfer(*held):     # after its own queue entry is saved, before it asks for the slot
             record.save_state(self.target, {**record.read_state(self.target), **self.other_owner})
             transferred.append(self.path.read_bytes())
-            return admission()
+            return admission(*held)
         with patch.object(gate, "admission", side_effect=transfer):
             self.assertEqual(run.cmd_resume(self.argv), 1)
         self.untouched(transferred[0])
@@ -229,7 +229,7 @@ class ReturningResume(ResumeSandbox):
         clock, admission, admitted, probed, (drop, id_patch) = Clock(lambda _: self.fail("an extra poll")), gate.admission, [], [], self.flaky_identity()
         clock.time = clock.monotonic = lambda: since + 3
         with id_patch, patch.object(box, "check", side_effect=lambda: (probed.append(str(self.target) in getattr(record._RECOVERY_HELD, "paths", ())), drop.append(True))), \
-                patch.object(gate, "time", clock), patch.object(gate, "admission", side_effect=lambda: (admitted.append(record.read_state(self.target)["process_identity"]), admission())[1]), \
+                patch.object(gate, "time", clock), patch.object(gate, "admission", side_effect=lambda *held: (admitted.append(record.read_state(self.target)["process_identity"]), admission(*held))[1]), \
                 patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": None}):
             self.assertEqual(run.cmd_resume(self.argv), 0, self.log_path.read_text())
             self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)

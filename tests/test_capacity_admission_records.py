@@ -60,11 +60,11 @@ class AdmissionRecords(Sandbox):
         self.under, self.between, lock = [], None, gate.slot_lock
 
         @contextmanager
-        def watched():
+        def watched(*held):
             if self.between:    # a change after the read before the lock
                 self.between()
                 self.between = None
-            with lock(), parses() as names:
+            with lock(*held), parses() as names:
                 yield
             self.under.extend(names)
         self.stack.enter_context(patch.object(gate, "slot_lock", watched))

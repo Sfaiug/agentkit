@@ -55,21 +55,36 @@ QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
 
 
 @contextmanager
-def slot_lock():
-    """One atomic count-and-claim across seats, processes and job threads."""
+def slot_lock(run_dir=None):
+    """One atomic count-and-claim across seats, processes and job threads.
+
+    With `run_dir`, that run's receipt lock too, taken under this one as every version takes it,
+    and waited for holding neither: a run holds its own through its checkout (`run.run_slot`), and
+    a rival waiting there under this lock held every launch; waiting for this one holding the
+    receipt deadlocks a version that takes this one first."""
     config.RUNS.mkdir(parents=True, exist_ok=True)
-    with (config.RUNS / ".slots.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    while True:
+        if run_dir:
+            with run_record.recovery_lock(run_dir):
+                pass
+        with ExitStack() as held:
+            fcntl.flock(held.enter_context((config.RUNS / ".slots.lock").open("a")), fcntl.LOCK_EX)
+            try:
+                if run_dir:
+                    held.enter_context(run_record.recovery_lock(run_dir, wait=False))
+            except BlockingIOError:     # taken again since it was free: wait for it again
+                continue
+            yield
+            return
 
 
 @contextmanager
-def admission():
+def admission(run_dir=None):
     """`slot_lock` for a check (`claim_slot`), the records it counts read first with the lock free,
     so under it only those changed since are parsed again (`run_record.unended`): a host keeps
     a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026)."""
     run_record.unended()
-    with slot_lock():
+    with slot_lock(run_dir):
         yield
 
 
@@ -659,7 +674,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 behind = True
                 continue
         limit = config.max_runs()
-        with admission(), run_record.recovery_lock(run_dir):
+        with admission(run_dir):
             state = run_record.read_state(run_dir) or {}
             if validate is not None:
                 validate(state)

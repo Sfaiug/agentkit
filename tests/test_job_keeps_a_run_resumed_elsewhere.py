@@ -50,10 +50,10 @@ class KeptRunChangedElsewhere(Sandbox):
         checked = gate.slot_lock
 
         @contextmanager
-        def slot_lock():
+        def slot_lock(*held):
             if elsewhere:
                 record.save_state(run_dir, {**record.read_state(run_dir), **elsewhere})
-            with checked():
+            with checked(*held):
                 yield
 
         with patch.object(gate, "slot_lock", slot_lock):

@@ -107,14 +107,14 @@ class HourlyRetry(Sandbox):
         self.assertFalse(self.receipt.exists())
 
     def test_retry_cannot_release_or_claim_a_replaced_or_missing_receipt(self):
-        def replace_before_lock():
+        def replace_before_lock(*held):
             nonlocal replacement
             if change is None:
                 self.receipt.unlink()
             else:
                 self.change(**change)
                 replacement = self.receipt.read_bytes()
-            return lock()
+            return lock(*held)
 
         def review():
             with patch.object(gate, hook, replace_before_lock):

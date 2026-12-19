@@ -87,6 +87,34 @@ class PinnedReturn(ReturningResume):
         self.assertEqual([(pin["ak_checkout"], pin["frozen_since"], pin["thawed_at"]) for pin in self.pins], [(str(config.REPO), now + 2, now + 1)])
         self.enter.assert_called_once_with(config.REPO)
 
+    def test_a_rival_waits_for_either_lock_holding_neither(self):
+        """The receipt's lock is held through the checkout: a poll or a launch waiting for it under the
+        host's slot lock held every other launch until that checkout was done, and one waiting for the
+        slot lock holding the receipt deadlocks a process of a version taking the slot lock first."""
+        flock, waited = fcntl.flock, []
+        locks = config.RUNS / ".slots.lock", self.target / record.RECOVERY_LOCK
+
+        def observed(fd, operation):
+            if not operation & fcntl.LOCK_NB:
+                lock = os.fstat(fd if isinstance(fd, int) else fd.fileno())
+                for path, other in (locks, locks[::-1]):
+                    if path.exists() and os.path.samestat(lock, path.stat()):
+                        with other.open("a") as free:
+                            flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)   # BlockingIOError: waited holding it
+                        waited.append(path.name)
+            return flock(fd, operation)
+
+        def stopped(_state):
+            raise record.StopRequested
+        before = self.path.read_bytes()
+        with patch.object(fcntl, "flock", observed):
+            with self.assertRaises(record.StopRequested):
+                gate.wait_for_slot(self.target, validate=stopped)
+            with self.assertRaisesRegex(config.Error, "the run changed"):
+                run.spawn_bg(self.target, ["resume", self.target.name], expected={})
+        self.assertEqual(waited, [record.RECOVERY_LOCK, ".slots.lock"] * 2)
+        self.untouched(before)
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(PinnedReturn(n) for n in loader.getTestCaseNames(PinnedReturn) if n in vars(PinnedReturn))

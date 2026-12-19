@@ -22,14 +22,14 @@ class QueuedOwner(ReturningResume):
             now += delay
             self.promote(now)
 
-        def before_read():
+        def before_read(*held):
             if poll.call_count == expected and changes:
                 with record.record(self.target) as state:
                     state.update(changes)
                     if state["state"] != "queued":
                         state.pop("resume_from")
                 self.before = self.path.read_bytes(), self.log_path.read_bytes()
-            return admission()
+            return admission(*held)
 
         clock = Clock(release)
         clock.time = clock.monotonic = lambda: now

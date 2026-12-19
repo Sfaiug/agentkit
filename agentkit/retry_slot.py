@@ -30,7 +30,7 @@ def released(receipt, check):
     run_dir = receipt.run_dir
     release = failed = False
     try:
-        with gate.slot_lock(), record.record(run_dir) as state:
+        with gate.slot_lock(run_dir), record.record(run_dir) as state:
             if state.get("transient_wait") == receipt.written.get("transient_wait"):
                 state["transient_wait"] = receipt["transient_wait"]
             check(state, "running")
@@ -41,7 +41,7 @@ def released(receipt, check):
                 state.update(state="queued", slot_waiting=False, slot_wait_reason="model retry backoff")
                 for key in ("queued_at", "slot_waited", "slot_wait_kind"):
                     state.pop(key, None)
-    except record.Unreadable as exc:
+    except (record.Unreadable, FileNotFoundError) as exc:    # no receipt, or no folder to lock it in
         raise record.StopRequested(f"{run_dir.name}: lost the retry receipt") from exc
     except OSError:
         # Even a failed write may have replaced the receipt. Check after the full sleep.
@@ -50,7 +50,7 @@ def released(receipt, check):
     if not release:
         return
     try:
-        with gate.slot_lock(), record.record(run_dir) as state:
+        with gate.slot_lock(run_dir), record.record(run_dir) as state:
             if failed and state.get("state") == "running":
                 check(state, "running")
                 return
@@ -58,7 +58,7 @@ def released(receipt, check):
             state.update(slot_waiting=True, queued_at=time.time())
             state.pop("slot_wait_reason", None)
         gate.wait_for_slot(run_dir, validate=lambda state: check(state, "queued", True))
-        with gate.slot_lock(), record.record(run_dir) as state:
+        with gate.slot_lock(run_dir), record.record(run_dir) as state:
             check(state, "running")
     except (OSError, config.Error) as exc:
         # An ordinary loop error would write an ending over a possible new owner.
