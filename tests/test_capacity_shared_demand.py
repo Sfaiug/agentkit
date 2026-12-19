@@ -45,7 +45,7 @@ class SharedDemandAdmission(unittest.TestCase):
                 (os, "open", nonblocking), *((config, n, self.root / n.lower()) for n in ("HOME", "RUNS", "STATE")), (host, "PROC", self.proc),
                 (host, "cpu_count", lambda: self.cpus), (os, "sched_getaffinity", lambda _p=0: self.affinity), (orch, "slice_cgroup", lambda: self.slice_dir),
                 (orch, "run_slice_cgroup", lambda: self.runs_dir), (gate, "suite_cost", lambda *_: (None, *self.cost)), (gate.time, "time", lambda: self.now),
-                (host.time, "monotonic_ns", lambda: self.clock), (host.time, "sleep", self._advance), *((record, fn, lambda *_a, **_k: self.fail("archive scan")) for fn in ("runs_now", "runs", "run_dirs"))):
+                (host.time, "monotonic_ns", lambda: self.clock), (host.time, "sleep", self._advance), *((record, fn, lambda *_a, **_k: self.fail("archive scan")) for fn in ("runs_now", "runs", "run_dirs", "run_paths"))):
             self.enterContext(patch.object(obj, attr, val))
         self.set_rates()
 
