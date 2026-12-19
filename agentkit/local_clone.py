@@ -69,49 +69,115 @@ def _legacy_absent(parent, path):
         return False
 
 
+def _read_legacy_file(parent, path, repo):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR) and _legacy_absent(parent, path):
+            return None
+        raise config.Error(f"Cannot read origin settings at {repo}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise config.Error(f"Cannot read origin settings at {repo}")
+        chunks = []
+        while chunk := os.read(fd, 8192):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError:
+        raise config.Error(f"Cannot read origin settings at {repo}") from None
+    finally:
+        os.close(fd)
+
+
 def _check_legacy_origin(repo, env):
-    # Without a non-empty remote.origin.url, Git tries remotes/origin and branches/origin,
-    # warning and continuing when either cannot be read.
+    # Without an active remote.origin.url, Git reads remotes/origin and consults
+    # branches/origin only when remotes/origin is absent or provides no URL: line.
     try:
         common = gitcall.common_dir(repo, env=env)
     except gitcall.Stopped:
         raise gitcall.Stopped(f"Cannot read origin settings at {repo}") from None
     except (config.Error, OSError):
         raise config.Error(f"Cannot read origin settings at {repo}") from None
-    for folder in ("remotes", "branches"):
-        parent = common / folder
-        path = parent / "origin"
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        except OSError as exc:
-            if exc.errno in (errno.ENOENT, errno.ENOTDIR) and _legacy_absent(parent, path):
-                continue
-            raise config.Error(f"Cannot read origin settings at {repo}") from None
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise config.Error(f"Cannot read origin settings at {repo}")
-            os.read(fd, 1)
-        except OSError:
-            raise config.Error(f"Cannot read origin settings at {repo}") from None
-        finally:
-            os.close(fd)
+    remotes = _read_legacy_file(common / "remotes", common / "remotes" / "origin", repo)
+    if remotes is not None and any(line.startswith(b"URL:") and line[4:].strip()
+                                   for line in remotes.split(b"\n")):
+        return
+    _read_legacy_file(common / "branches", common / "branches" / "origin", repo)
 
 
-def _matching_rewrites(repo, env, raw_urls):
-    if not raw_urls:
-        return b""
+def _active_values(raw):
+    # In Git, an empty remote.origin.{url,pushurl} clears earlier values for that key.
+    values = []
+    for value in raw.split(b"\0")[:-1] if raw else ():
+        if value:
+            values.append(value)
+        else:
+            values.clear()
+    return values
+
+
+def _rewrite_tables(repo, env):
     rules = _origin_git(repo, env, "config", "--null", "--get-regexp",
                         r"^url\..*\.(push)?insteadof$", absent=1)
+    instead_of, push_instead_of = {}, {}
     if not rules:
-        return b""
-    matched = []
+        return instead_of, push_instead_of
     for entry in rules.split(b"\0")[:-1]:
-        _, sep, prefix = entry.partition(b"\n")
+        key, sep, prefix = entry.partition(b"\n")
         if not sep:
             raise config.Error(f"Cannot read origin settings at {repo}")
-        if any(url.startswith(prefix) for url in raw_urls):
-            matched.append(entry + b"\0")
-    return b"".join(matched)
+        if key.endswith(b".pushinsteadof"):
+            push_instead_of.setdefault(key[4:-14], []).append(prefix)
+        else:
+            instead_of.setdefault(key[4:-10], []).append(prefix)
+    return instead_of, push_instead_of
+
+
+def _rewrite_one(url, table):
+    best_len, best_base = -1, None
+    for base, prefixes in table.items():
+        for prefix in prefixes:
+            if url.startswith(prefix) and len(prefix) > best_len:
+                best_len, best_base = len(prefix), base
+    return None if best_base is None else best_base + url[best_len:]
+
+
+def _effective_list(repo, raw_list, listed, tables, *, push_instead_of):
+    if not raw_list:
+        return None
+    if listed is not None and (len(raw_list) == 1 or listed.count(b"\n") == len(raw_list)):
+        body = listed.removesuffix(b"\n")
+        return [body] if len(raw_list) == 1 else body.split(b"\n")
+    instead_of, push_table = tables()
+    rewritten = []
+    for url in raw_list:
+        out = _rewrite_one(url, push_table) if push_instead_of else None
+        if out is None:
+            out = _rewrite_one(url, instead_of)
+        rewritten.append(url if out is None else out)
+    if listed is not None and b"".join(url + b"\n" for url in rewritten) != listed:
+        raise config.Error(f"Cannot read origin settings at {repo}")
+    return rewritten
+
+
+def _hash_part(digest, tag, value):
+    if value is None:
+        digest.update(f"{tag}:none\n".encode())
+    else:
+        digest.update(f"{tag}:{len(value)}\n".encode())
+        digest.update(value)
+        digest.update(b"\n")
+
+
+def _hash_list(digest, tag, items):
+    if items is None:
+        digest.update(f"{tag}:none\n".encode())
+        return
+    digest.update(f"{tag}:{len(items)}\n".encode())
+    for item in items:
+        digest.update(f"{len(item)}\n".encode())
+        digest.update(item)
+        digest.update(b"\n")
 
 
 def origin_digest(repo):
@@ -125,18 +191,24 @@ def origin_digest(repo):
                               absent=1)
     config_pushurls = _origin_git(repo, env, "config", "--null", "--get-all",
                                   "remote.origin.pushurl", absent=1)
-    raw_fetch = config_urls.split(b"\0")[:-1] if config_urls else []
-    raw_push = config_pushurls.split(b"\0")[:-1] if config_pushurls else []
-    if fetch_urls is None or not any(raw_fetch):
+    active_fetch, active_push = _active_values(config_urls), _active_values(config_pushurls)
+    if fetch_urls is None or not active_fetch:
         _check_legacy_origin(repo, env)
-    rewrites = _matching_rewrites(repo, env, raw_fetch + raw_push)
+    cached = None
+
+    def tables():
+        nonlocal cached
+        if cached is None:
+            cached = _rewrite_tables(repo, env)
+        return cached
+
+    eff_fetch = _effective_list(repo, active_fetch, fetch_urls, tables, push_instead_of=False)
+    eff_push = _effective_list(repo, active_push or active_fetch, push_urls, tables,
+                               push_instead_of=not active_push)
     digest = hashlib.sha256()
-    for tag, value in (("fetch", fetch_urls), ("push", push_urls), ("url", config_urls),
-                       ("pushurl", config_pushurls), ("rewrites", rewrites)):
-        if value is None:
-            digest.update(f"{tag}:none\n".encode())
-        else:
-            digest.update(f"{tag}:{len(value)}\n".encode())
-            digest.update(value)
-            digest.update(b"\n")
+    for tag, value in (("fetch", fetch_urls), ("push", push_urls),
+                       ("url", config_urls), ("pushurl", config_pushurls)):
+        _hash_part(digest, tag, value)
+    _hash_list(digest, "eff_fetch", eff_fetch)
+    _hash_list(digest, "eff_push", eff_push)
     return digest.hexdigest()

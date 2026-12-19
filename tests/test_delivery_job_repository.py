@@ -132,6 +132,52 @@ class JobRepository(JobDestinationFixture):
                     self.assertEqual(listed, subprocess.run(cmd, check=True, capture_output=True).stdout)
                     self.assert_blocked()
 
+    def test_unchanged_origin_ignores_inactive_shadowed_reordered_or_reset_rewrites(self):
+        # Explicit pushurl disables pushInsteadOf.
+        dest = str(self.other)
+        self.git(self.repo, "remote", "add", "origin", dest)
+        self.git(self.repo, "remote", "set-url", "--push", "origin", dest)
+        self.queue(self.repo)
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0=f"url.{self.root / 'unused'}.pushInsteadOf",
+                        GIT_CONFIG_VALUE_0=dest):
+            self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+        # Longer prefix shadows shorter prefix.
+        self.git(self.repo, "config", "--replace-all", "remote.origin.url", "shortcut:acme")
+        self.git(self.repo, "config", "--unset-all", "remote.origin.pushurl")
+        self.git(self.repo, "config", f"url.{self.other}.insteadOf", "shortcut:acme")
+        self.queue(self.repo)
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0=f"url.{self.root / 'unused'}/.insteadOf",
+                        GIT_CONFIG_VALUE_0="shortcut:"):
+            self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+        # Reordering two independent active rewrite rules keeps the same origin.
+        self.git(self.repo, "config", "--replace-all", "remote.origin.url", "shortcut:fetch")
+        self.git(self.repo, "config", "--replace-all", "remote.origin.pushurl", "shortcut:push")
+        first = {"GIT_CONFIG_COUNT": "2",
+                 "GIT_CONFIG_KEY_0": f"url.{self.repo}.insteadOf", "GIT_CONFIG_VALUE_0": "shortcut:fetch",
+                 "GIT_CONFIG_KEY_1": f"url.{self.other}.insteadOf", "GIT_CONFIG_VALUE_1": "shortcut:push"}
+        second = {"GIT_CONFIG_COUNT": "2",
+                  "GIT_CONFIG_KEY_0": first["GIT_CONFIG_KEY_1"], "GIT_CONFIG_VALUE_0": first["GIT_CONFIG_VALUE_1"],
+                  "GIT_CONFIG_KEY_1": first["GIT_CONFIG_KEY_0"], "GIT_CONFIG_VALUE_1": first["GIT_CONFIG_VALUE_0"]}
+        with patch.dict(os.environ, first):
+            self.queue(self.repo)
+        with patch.dict(os.environ, second):
+            self.assertEqual(self.start_and_clear()["repo"], str(self.repo))
+        # Rules matching only URLs discarded by an empty reset do not change origin.
+        for key in ("remote.origin.url", "remote.origin.pushurl"):
+            with self.subTest(reset=key):
+                repo = self.clone_with_rules(f"reset-{key.rsplit('.', 1)[-1]}")
+                self.git(repo, "config", "--replace-all", "remote.origin.url", dest)
+                self.git(repo, "config", "--add", key, "shortcut:stale")
+                self.git(repo, "config", "--add", key, "")
+                self.git(repo, "config", "--add", key, dest)
+                self.queue(repo)
+                with patch.dict(os.environ, GIT_CONFIG_COUNT="1",
+                                GIT_CONFIG_KEY_0=f"url.{self.root / 'unused'}/.insteadOf",
+                                GIT_CONFIG_VALUE_0="shortcut:"):
+                    self.assertEqual(self.start_and_clear()["repo"], str(repo))
+
     def test_git_config_env_matches_fetch_via_base_env(self):
         self.git(self.repo, "remote", "add", "origin", str(self.other))
         override = self.root / "override.gitconfig"
@@ -195,15 +241,30 @@ class JobRepository(JobDestinationFixture):
                 target.unlink()
                 self.assert_blocked()
                 entry.unlink()
-        # An unreadable remotes/origin blocks even when Git falls back to branches/origin.
-        fallback = self.clone_with_rules("legacy-fallback")
-        self.git(fallback, "remote", "remove", "origin")
-        self.git(fallback, "update-ref", config.RULES_REF, "HEAD")
-        (fallback / ".git" / "branches").mkdir(exist_ok=True)
-        (fallback / ".git" / "branches" / "origin").write_text(f"{self.other}\n")
-        self.queue(fallback)
-        (fallback / ".git" / "remotes" / "origin").mkdir(parents=True)
-        self.assert_blocked()
+        # An unreadable remotes/origin blocks even when Git falls back to branches/origin,
+        # including after an empty remote.origin.url reset.
+        for reset in (False, True):
+            with self.subTest(reset=reset):
+                fallback = self.clone_with_rules(f"legacy-fallback-{reset}")
+                self.git(fallback, "remote", "remove", "origin")
+                self.git(fallback, "update-ref", config.RULES_REF, "HEAD")
+                if reset:
+                    self.git(fallback, "config", "--add", "remote.origin.url", str(self.root / "old"))
+                    self.git(fallback, "config", "--add", "remote.origin.url", "")
+                (fallback / ".git" / "branches").mkdir(exist_ok=True)
+                (fallback / ".git" / "branches" / "origin").write_text(f"{self.other}\n")
+                self.queue(fallback)
+                (fallback / ".git" / "remotes" / "origin").mkdir(parents=True)
+                self.assert_blocked()
+        # A readable remotes/origin is not blocked by an unused branches/origin directory.
+        shadowed = self.clone_with_rules("legacy-shadowed")
+        self.git(shadowed, "remote", "remove", "origin")
+        self.git(shadowed, "update-ref", config.RULES_REF, "HEAD")
+        (shadowed / ".git" / "remotes").mkdir(exist_ok=True)
+        (shadowed / ".git" / "remotes" / "origin").write_text(f"URL: {self.other}\n")
+        self.queue(shadowed)
+        (shadowed / ".git" / "branches" / "origin").mkdir(parents=True)
+        self.assertEqual(self.start_and_clear()["repo"], str(shadowed))
         entry = self.repo / ".git" / "remotes" / "origin"
         entry.mkdir(parents=True)
         before = len(os.listdir("/proc/self/fd"))
