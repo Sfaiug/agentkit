@@ -1844,18 +1844,18 @@ def asks_first(text):
                            "goes after it")
 
 
-def keep_back(name, text, question_id=None, ask_origin=None):
+def keep_back(name, text, question_id=None):
     """Keep the seat's question back for its turn's end, after any it kept already, in the
     seat's record, which `ask_kept` asks once that turn has ended.  The seat's newer word ends its `ak wait` here as `shaped`
     does.  No notice lock is taken, so the stop hook keeps one without waiting on it."""
     from . import watch
     asks_first(text)
-    watch.keep(name, text, question_id=question_id, ask_origin=ask_origin)
+    return watch.keep(name, text, question_id=question_id)
 
 
-def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, question_id=None,
-           wait_origin=None, ask_origin=None):
-    """Record the question, then evaluate the transition latch.
+def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, wait_origin=None,
+           ask_origin=None):
+    """Record a line or a batch of validated (question, id) pairs, then evaluate the latch.
 
     A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
     nothing is recorded here but the question, in the seat's record, which `ask_kept` turns
@@ -1875,11 +1875,15 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
     try:
         own = name == config.current_session()      # the seat's own word
         if kind == "needs" and own and event_id is None and watch.keeps_back(name):
-            keep_back(name, text, question_id=question_id, ask_origin=ask_origin)
-            return 0
+            kept = (watch.keep_questions(name, text, ask_origin) if isinstance(text, list)
+                    else keep_back(name, text))
+            return 0 if kept else 1
+        ids = None
+        if isinstance(text, list):
+            ids = {question_key(q): qid for q, qid in text}
+            text = [q for q, _ in text]
         with session_lock(name) as name:
-            _said(name, kind, text, event_id, question_ids={question_key(text): question_id},
-                  wait_origin=wait_origin)
+            _said(name, kind, text, event_id, question_ids=ids, wait_origin=wait_origin)
             if event_id is None:
                 # the seat's newer word ends its `ak wait`; a question it kept back waits for
                 # its own turn's end, and is asked beside this one then (`ask_kept`)

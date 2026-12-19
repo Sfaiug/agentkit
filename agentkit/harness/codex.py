@@ -1302,18 +1302,17 @@ def ask(event):
     if event["tool_name"] != QUESTION_TOOL:
         return None
     questions = (event.get("tool_input") or {}).get("questions")
-    texts = [(index, question_line(item)) for index, item in enumerate(questions)
-             if isinstance(item, dict)] if isinstance(questions, list) else []
+    call = event.get("tool_use_id")
+    cards = [(question_line(item).strip(), question_id(call, index))
+             for index, item in enumerate(questions if isinstance(questions, list) else [])
+             if isinstance(item, dict)]
     try:
-        for _, text in texts or [(None, "")]:
+        for text, _ in cards or [("", None)]:
             notify.asks_first(text)
-        # Codex can't draw any of this batch until the hook returns.
-        call = event.get("tool_use_id")
         origin = (watch.ask_origin("codex", config.native_turn(event))
                   if isinstance(call, str) and call.strip() else None)
         with contextlib.redirect_stdout(sys.stderr):
-            failed = any(notify.shaped("needs", text.strip(), question_id=question_id(call, index),
-                                       ask_origin=origin) for index, text in texts)
+            failed = notify.shaped("needs", cards, ask_origin=origin)
     except config.Error as exc:
         # Codex adds its own period after the reason
         return {"decision": "block",
