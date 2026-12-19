@@ -287,7 +287,8 @@ class LocalObjects(Sandbox):
         (self.source / "HEAD").touch(); git(self.source, "add", "HEAD")    # a file named as a revision
         slow, long = version("sleep 30"), version("true #" + "x" * 40 * os.sysconf("SC_PAGE_SIZE"))
         (fixture := self.root / "fixture").write_bytes(b"x" * (1 << 20))    # past any pipe's buffer
-        large = git(self.source, "hash-object", "-w", str(fixture))
+        # A reader stopping Git short (SIGPIPE) may have left tests unlisted: a named failure stands.
+        cut = f"git cat-file blob {git(self.source, 'hash-object', '-w', str(fixture))} | head -c 1 >/dev/null"
         cases = [(self.source, version(command), want) for command, want in (
             (boxed, "pass"), ('echo t >"$AK_FAILED"; exit 1', "fail"), ('echo t >"$AK_FAILED"', "unknown"),
             ('echo t >"$AK_FLAKY"', "unknown"), ('echo t >"$AK_NOT_THERE"', "unknown"),
@@ -295,8 +296,7 @@ class LocalObjects(Sandbox):
             (listed.format("HEAD~99"), "unknown"), ('printf { >>"$GIT_TRACE2_EVENT"', "unknown"),
             ('coproc git cat-file --batch-check; echo HEAD >&"${COPROC[1]}"; read -r <&"${COPROC[0]}"; kill -9 $!',
              "unknown"),    # a Git process killed after it answered, before its end
-            (f'git cat-file blob {large} | head -c 1 >/dev/null; echo t >"$AK_FAILED"; exit 1',
-             "fail"),    # a reader taking all it wants: Git ends by SIGPIPE
+            (f'{cut}; echo t >"$AK_FAILED"; exit 1', "fail"), (cut, "unknown"), (f"{cut}; exit 1", "unknown"),
             (listed.format("HEAD"), "fail"), ("exit 1", "fail"))]
         # The box hides a store under /tmp, so Git there lists no test. A failure naming none is no
         # verdict where Git in the box reads no whole history, as in a partial or shallow clone; a

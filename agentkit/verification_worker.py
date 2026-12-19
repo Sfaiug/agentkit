@@ -56,9 +56,9 @@ def check(repo, commit, target, env):
     (`gate.ran_to_end`); anything else is "unknown": a kill at the ceiling or for silence, a busy
     suite, a test named flaky or not there, exit 0 naming a failed one, an original entry of the
     checkout changed, Git in the box not reading the revision's root and rule (`SUITE`), a trace
-    missing, incomplete, past TRACE_BYTES or holding a Git error, or a failure naming no test
-    after which Git there no longer reads the whole history (`HISTORY`).  A background sample, it
-    never runs past the slowest delivery target.
+    that is no answer (`_cut`), a pass or a failure naming no test after a reader stopped a Git
+    process short, or a failure naming no test after which Git there no longer reads the whole
+    history (`HISTORY`).  A background sample, it never runs past the slowest delivery target.
     """
     pinned = verification_history.subject(repo, commit)
     if pinned is None:
@@ -81,9 +81,12 @@ def check(repo, commit, target, env):
                 code, _, killed = boxed(["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)],
                                         ceiling, failed=failed, flaky=flaky, absent=absent, used=used)
                 seconds = time.monotonic() - began
-                # The trace is read only once the checkout shows its original entries.
+                # The trace is read only once the checkout shows its original entries. What a
+                # Git process stopped short never delivered could have been tests, so then only a
+                # failure the suite names stands.
                 ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
-                         and guard() and _clean(wd / TRACE))
+                         and guard() and (cut := _cut(wd / TRACE)) is not None
+                         and (not cut or code and failed))
                 if ended and code and not failed:
                     left = began + ceiling - time.monotonic()
                     ended = left > 0 and not boxed(HISTORY, left)[0]
@@ -100,23 +103,24 @@ def check(repo, commit, target, env):
             "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
 
 
-def _clean(trace):
-    """Whether `trace` is a regular file of at most TRACE_BYTES holding complete events, at least
-    one, none an error, each Git process's last its end: `atexit`, or the SIGPIPE of a reader
-    that took all it wanted (`signal`).  One killed or still running reported less than it did.
+def _cut(trace):
+    """Whether a reader stopped a Git process short, as `trace` shows it: its last event the
+    SIGPIPE it took (`signal`) instead of its end (`atexit`).  None where the trace is no answer:
+    no regular file of at most TRACE_BYTES holding complete events, at least one, none an error,
+    each Git process's last one of those two, as one killed or still running reported less.
     Only each event's kind, process and signal are read, never a message."""
     try:
         with open(os.open(trace, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
             data = file.read(TRACE_BYTES + 1) if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else b""
         if not (0 < len(data) <= TRACE_BYTES and data.endswith(b"\n")):
-            return False
-        ended = {}
+            return None
+        last = {}
         for line in data.splitlines():
             event = json.loads(line)
             if type(event) is not dict or event.get("event") in (None, "error"):
-                return False
-            ended[event.get("sid")] = event["event"] == "atexit" or (
-                event["event"] == "signal" and event.get("signo") == signal.SIGPIPE)
-        return all(ended.values())
+                return None
+            last[event.get("sid")] = event["event"], event.get("signo")
+        ends, ended, cut = set(last.values()), ("atexit", None), ("signal", signal.SIGPIPE)
+        return cut in ends if ends <= {ended, cut} else None
     except (OSError, ValueError, TypeError, RecursionError):     # UnicodeDecodeError included
-        return False
+        return None
