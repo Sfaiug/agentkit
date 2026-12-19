@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
 from agentkit import config, handback, host, record, run, stop, watch
 
-DEAD, STAMP, GRACE, REAL_OWNER = 2 ** 30, 20000.0, handback.QUEUED_GRACE, record.process_owner
+DEAD, STAMP, GRACE, REAL_OWNER, READINGS = 2 ** 30, 20000.0, handback.QUEUED_GRACE, record.process_owner, host.host_readings
 PLACE = STAMP - 3600
 TASK = "---\nrepo: none\nrounds: 1\n---\n# Fix task\n\n## Done when\n```bash\ntrue\n```\n"
 
@@ -44,7 +44,7 @@ class LaunchGrace(Sandbox):
         record.save_state(directory, {
             "run_id": name, "title": f"Fix {name}", "state": "queued", "slot_waiting": True, "resume_from": "interrupted",
             "pid": DEAD, "process_identity": None, "started_at": PLACE - 60, "queued_at": PLACE,
-            "launched_session": None, "repo": None, "scratch": True, "no_merge": True, **fields})
+            "launched_session": None, "repo": None, "scratch": True, "no_merge": True, "run_depth": 0, **fields})
         return directory
 
     def handoff(self, directory, child=None, *, now=STAMP, fail=None, park_as=False, expected=None):
@@ -176,7 +176,7 @@ class LaunchGrace(Sandbox):
         self.assertNoRevive(fg_known, self.foreground(fg_known, {"pid": DEAD + 3, "process_identity": self.child}), STAMP + 2)
 
     def test_unidentified_foreground_keeps_its_grace_until_its_slot_clears_it(self):
-        # Alone in line: the count cap holds a waiter behind any earlier one, so its slot check would never end.
+        # Alone, as the count cap holds a waiter behind any earlier one; the real host reader, as Sandbox's ignores AK_HOST_READINGS.
         (worktree := config.WORK / "acme").mkdir()
         fg_unknown = self.receipt("20261218-1203-fg-unknown", worktree=str(worktree), rounds=1, round_summaries=[])
         self.handoff(fg_unknown)
@@ -189,7 +189,7 @@ class LaunchGrace(Sandbox):
         with patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": self.child}), \
                 patch.dict(os.environ, {"AK_MAX_RUNS": "4", "AK_HOST_READINGS": '{"cpus": 8, "free_mb": 20000, "load": 0}'}), \
                 patch.object(time, "time", return_value=STAMP + 2), patch.object(run.gc, "before_run"), patch.object(run, "history_start"), \
-                patch.object(run, "join_session_project", side_effect=Died):
+                patch.object(host, "host_readings", new=READINGS), patch.object(run, "join_session_project", side_effect=Died):
             with run.run_slot(fg_unknown, unknown), self.assertRaises(Died):
                 self.assertNoHandoff(record.read_state(fg_unknown))
                 run.loop(self.cfg, fg_unknown, fg_unknown / "task.md", {}, lambda _: None, unknown)
