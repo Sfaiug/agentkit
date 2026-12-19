@@ -70,6 +70,46 @@ class CostSource(Sandbox):
             self.assertIsNotNone(moved)
             self.assertNotEqual(moved, key)
 
+    def test_only_the_store_verified_for_this_checkout_can_supply_its_identity(self):
+        store, neighbor = self.root / "acme.git", self.root / "other.git"
+        repo, other = self.project("acme", store), self.project("other", neighbor)
+        git(other, "config", "core.worktree", str(other))
+        key = source(repo, TARGET, 4, 2)
+        self.assertIsNotNone(key)
+        pointer = repo / ".git"
+        original, foreign = pointer.read_bytes(), (other / ".git").read_bytes()
+
+        # Switch only for the lookup, then only for verification.
+        for name, initial, temporary in (("common_dir", original, foreign),
+                                         ("_checkout_env", foreign, original)):
+            pointer.write_bytes(initial)
+            read = getattr(gitcall, name)
+
+            def repointed(*args, **kwargs):
+                restored = repo / "restored"
+                restored.write_bytes(initial)
+                pointer.write_bytes(temporary)
+                try:
+                    return read(*args, **kwargs)
+                finally:
+                    restored.replace(pointer)
+
+            with self.subTest(name=name), patch.object(gitcall, name, side_effect=repointed):
+                self.assertIn(source(repo, TARGET, 4, 2), (key, None))
+
+        pointer.write_bytes(original)
+        common_dir = gitcall.common_dir
+
+        def replaced(*args, **kwargs):
+            path = common_dir(*args, **kwargs)
+            if neighbor.exists():
+                store.rename(self.root / "old.git")
+                neighbor.rename(store)
+            return path
+
+        with patch.object(gitcall, "common_dir", side_effect=replaced):
+            self.assertIn(source(repo, TARGET, 4, 2), (key, None))
+
     def test_invalid_inputs_and_unavailable_checkout(self):
         repo = self.project("acme")
         for bad in (True, False, None, "2", 0, -1, math.inf, -math.inf, math.nan):
