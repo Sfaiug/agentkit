@@ -48,31 +48,43 @@ def _scan(path):
     return record.run_paths(path), None, False
 
 
-def _listing(path):
-    # A Python signal handler can raise between os.open and storing its return value.
-    if threading.current_thread() is not threading.main_thread():
-        return _scan(path)
-    gate, future = threading.Lock(), None
+class _Listing:
+    cpu = 0.0    # only work outside the reader's own thread clock
 
-    def scan():
-        with gate:
-            if future is None:   # interrupted before the pool could track its worker
-                return
-        return _scan(path)
+    def __call__(self, path):
+        # A Python signal handler can raise before we store os.open's return value.
+        if threading.current_thread() is not threading.main_thread():
+            return _scan(path)
+        gate, future = threading.Lock(), None
 
-    with ThreadPoolExecutor(1) as pool:
-        with gate:
-            future = pool.submit(scan)
-        return future.result()
+        def scan():
+            with gate:
+                if future is None:   # interrupted before the pool could track its worker
+                    return
+            began = time.thread_time()
+            try:
+                return _scan(path)
+            finally:
+                self.cpu = time.thread_time() - began
+
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                with gate:
+                    future = pool.submit(scan)
+            except RuntimeError:   # no thread available
+                return record.run_paths(path), None, False
+            # Queue the worker's exit before a signal can interrupt the final join.
+            pool.shutdown(wait=False)
+            return future.result()
 
 
-def _listed(full):
+def _listed(full, listing=None):
     """Keep the listing between full reads while the runs directory is unchanged."""
     if full:
         # A link's target can be repaired without touching the runs directory.
         parsed.forget(config.RUNS, record.run_paths)
     try:
-        return parsed.read(config.RUNS, record.run_paths, from_open=_listing)
+        return parsed.read(config.RUNS, record.run_paths, from_open=listing or _Listing())
     except OSError:
         return []
 
@@ -106,7 +118,8 @@ class Reader:
         `save(looked, went)` is told of the runs looked at and the names of those gone, `went` None
         when every run was looked at."""
         began, full = time.thread_time(), time.monotonic() >= self.due
-        listed, went, moved = _listed(full), [], False
+        listing = _Listing()
+        listed, went, moved = _listed(full, listing), [], False
         if listed != list(self.listed):        # the same: a lock file came or went among them
             before, self.listed = self.listed, {}
             for name in listed:
@@ -144,7 +157,8 @@ class Reader:
         save([directory for directory in looked if directory in self.found],
              None if full else went)
         if full:
-            self.due = time.monotonic() + min(CEILING, (time.thread_time() - began) / SHARE)
+            cost = time.thread_time() - began + listing.cpu
+            self.due = time.monotonic() + min(CEILING, cost / SHARE)
         self.lend()
         return self.shown
 
