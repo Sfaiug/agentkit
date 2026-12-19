@@ -83,10 +83,62 @@ class LaunchGrace(Sandbox):
         record.save_state(directory, {**state, "process_identity": None})
         self.assertIsNotNone(watch.dead_loop(record.read_state(directory), directory, now))
 
-    def lone_handoff(self, name):
-        directory = self.receipt(name, slot_waiting=False)
-        record.save_state(directory, {**self.handoff(directory), "slot_waiting": False})
+    def lone_handoff(self, name, *, now=STAMP, **fields):
+        directory = self.receipt(name, slot_waiting=False, **fields)
+        record.save_state(directory, {**self.handoff(directory, now=now), "slot_waiting": False})
         return directory
+
+    def test_a_new_handoff_clock_can_precede_its_queue_position(self):
+        handoff, place = 10000.0, 10020.0
+        waiter = self.receipt("20261218-1205-acme-waiter", queued_at=place, started_at=handoff - 60)
+        written = self.handoff(waiter, now=handoff)
+        self.assertEqual((written["queued_at"], written["launch_started_at"], written["launch_pending"]),
+                         (place, handoff, True))
+        lone = self.lone_handoff("20261218-1205-acme-lone", now=handoff, queued_at=place, started_at=handoff - 60)
+        repaired = self.receipt("20261218-1205-acme-repaired", queued_at=handoff - 1000, started_at=handoff - 1060)
+        record.save_state(repaired, {**self.handoff(repaired, now=handoff), "queued_at": place + 20})
+        self.child_id = None
+        unverified = self.receipt("20261218-1205-acme-unverified", queued_at=place, started_at=handoff - 60)
+        unverified_state = self.handoff(unverified, child=DEAD + 1, now=handoff)
+        self.assertEqual((unverified_state["queued_at"], unverified_state["launch_started_at"],
+                          unverified_state["launch_pending"], unverified_state["process_identity"]),
+                         (place, handoff, False, None))
+        waiters = {waiter.name, repaired.name, unverified.name}
+        resumed = []
+        with patch.object(watch, "launch_resume", side_effect=lambda name, _log: resumed.append(name)):
+            for now in (handoff, handoff + GRACE - 1, handoff + GRACE):
+                ends = now >= handoff + GRACE
+                self.assertEqual(set(self.tick(now)), waiters if ends else set(), now)
+                for directory in (waiter, lone, repaired, unverified):
+                    self.assertEqual(watch.dead_loop(record.read_state(directory), directory, now) is not None,
+                                     ends, (directory.name, now))
+                self.assertEqual(self.reap(lone, now), "interrupted" if ends else "queued", now)
+                watch.resume_dead_loops(cfg=self.cfg, log=lambda _line: None, now=now)
+                self.assertEqual(set(resumed), waiters if ends else set(), now)
+        for directory, expected_place in ((waiter, place), (lone, place), (repaired, place + 20), (unverified, place)):
+            saved = record.read_state(directory)
+            self.assertEqual((saved["queued_at"], saved["launch_started_at"]), (expected_place, handoff), directory.name)
+        base = {"state": "queued", "launch_pending": True, "pid": DEAD, "process_identity": self.launcher,
+                "launch_owner": {"pid": DEAD, "process_identity": self.launcher}}
+        nonpos = (0, -1, -0.5)
+        for bad in (None, False, "soon", True, math.nan, math.inf, -math.inf, 10 ** 400, *nonpos):
+            is_nonpos = not isinstance(bad, bool) and bad in nonpos
+            self.assertFalse(handback.launch_grace({**base, "launch_started_at": bad, "queued_at": None, "started_at": "soon"}, 10), bad)
+            if not is_nonpos:
+                self.assertFalse(handback.launch_grace({**base, "launch_started_at": bad, "queued_at": bad, "started_at": bad}, 10), bad)
+            fallbacks = ({"queued_at": place, "started_at": handoff - 60},
+                         {"queued_at": None, "started_at": place},
+                         {"queued_at": "soon", "started_at": place},
+                         *(() if is_nonpos else ({"queued_at": bad, "started_at": place},)))
+            for fallback in fallbacks:
+                receipt = {**base, "launch_started_at": bad, **fallback}
+                self.assertTrue(handback.launch_grace(receipt, handoff + GRACE), (bad, fallback))
+                self.assertTrue(handback.launch_grace(receipt, place + GRACE - 1), (bad, fallback))
+                self.assertFalse(handback.launch_grace(receipt, place + GRACE), (bad, fallback))
+        for stamp in nonpos:
+            self.assertFalse(handback.launch_grace({**base, "queued_at": stamp, "started_at": place}, place + 1), stamp)
+            self.assertTrue(handback.launch_grace({**base, "queued_at": stamp}, 10), stamp)
+            self.assertTrue(handback.launch_grace({**base, "queued_at": None, "started_at": stamp}, 10), stamp)
 
     def test_a_long_queued_waiter_whose_new_launcher_died_is_not_launched_again_at_once(self):
         directory = self.receipt("20261218-1200-acme-waiter")
