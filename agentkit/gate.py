@@ -1327,15 +1327,19 @@ def fits_whole(command, cwd):
     Where neither resource answers it has, as the derived limit fails open."""
     cpus, mem_mb = suite_cost(command, cwd, None)[1:]
     readings, others = _run_readings(check=True), _heavy_held()
-    memory = _shared_memory(readings, True)
+    memory = _shared_memory(readings, True, others)
     room = _more(readings, len(others), cpus, mem_mb, True, others, memory=memory)
-    every = _at_rest(readings, *memory[1:], cpus, mem_mb) if names_shard(command) else 1
+    every = _at_rest(readings, memory, cpus, mem_mb) if names_shard(command) else 1
     return room is None or room >= max(1, every)
 
 
-def _at_rest(readings, whole_mb, ceilings, cpus, mem_mb):
+def _at_rest(readings, memory, cpus, mem_mb, *, rejoining=False):
     """Pieces fitting the host, slice and check limits at rest. Use remaining room where
     only that is known for a hard memory limit. Count zero without a measurement."""
+    free_mb, whole_mb, shared, ceilings = memory
+    # Rejoining estimates the host from free memory only without a total or shared limit.
+    if rejoining and whole_mb is None and not shared:
+        whole_mb = free_mb
     wholes = [(host._reading(readings, "cpus", "nproc"), cpus),
               (host._reading(readings, "slice_cpu_quota"), cpus),
               (_check_cpu_limit(readings), cpus),
@@ -1365,36 +1369,54 @@ def _unit_group(name, caller):
             return root.joinpath(*parts[:end])
 
 
-def _memory_ceilings(readings, check):
-    """(group, free, ceiling) for each applicable limit. Unread use leaves the ceiling
-    intact. An unknown group may be shared by every holder."""
+def _memory_ceilings(readings, check, others):
+    """Whether a shared slice or unit bounds the host estimate, and each limit as
+    (other turns sharing it, free, ceiling). An unnamed holder may share any group."""
+    def inside(group):
+        return [cost for cost in others if not group or not cost or len(cost) < 3
+                or not cost[2] or Path(cost[2]).is_relative_to(group)]
+
     if named := readings.get("memory_groups"):
-        yield from ((Path(group), free, ceiling) for group, free, ceiling in named)
-        return
+        return False, [(inside(group), free, cap) for group, free, cap in named]
     if not check:
         if group := host._slice_or_unit_memory(readings):
-            yield None, group[1] - group[0], group[1]
-        return
+            return True, [(others, group[1] - group[0], group[1])]
+        return False, []
 
-    def limit(used, high):
-        return (high - used if run_record.finite_number(used) else None, high)
+    def usable(value):
+        return run_record.finite_number(value) and value >= 0
+
+    def headroom(used, high):
+        return high - used if usable(used) else None
 
     high = readings.get("slice_memory_high_mb")
-    limited = run_record.finite_number(high) and high >= 0
-    unit = next((entry for entry in host._unit_memory_readings(readings)
-                 if run_record.finite_number(entry[1])), None)
-    relative = host.process_cgroup() if limited or unit else None
+    unit = host._unit_memory(readings, usable=usable)
+    relative = host.process_cgroup() if usable(high) or unit else None
     caller = (host.cgroup_path(relative) if relative and
               not {".", ".."}.intersection(relative.split("/")) else None)
-    if limited:
+    ceilings = []
+    slice_free = None
+    if usable(high):
         group = orch.slice_cgroup() if caller else None
         if not group or caller.is_relative_to(group):
-            yield group, *limit(readings.get("slice_memory_used_mb"), high)
+            slice_free = headroom(readings.get("slice_memory_used_mb"), high)
+            ceilings.append((inside(group), slice_free, high))
+    # A measured slice was the shared limit on older hosts. Further unnamed limits
+    # with measured room bounded only this check's turns. Without use, reserve for all.
     if unit:
         used, high, _, name, _ = unit
-        yield _unit_group(name, caller), *limit(used, high)
-    yield (None, host._reading(readings, "unit_memory_max_headroom_mb"),
-           host._reading(readings, "unit_memory_max_mb"))
+        group = _unit_group(name, caller)
+        free = headroom(used, high)
+        charges = () if slice_free is not None and not group and free is not None else inside(group)
+        ceilings.append((charges, free, high))
+    shared = bool(ceilings)
+    free = host._reading(readings, "unit_memory_max_headroom_mb")
+    cap = host._reading(readings, "unit_memory_max_mb")
+    if run_record.finite_number(free):
+        ceilings.append(((), free, cap))
+    elif usable(cap):
+        ceilings.append((others, None, cap))
+    return shared, ceilings
 
 
 def _check_cpu_limit(readings):
@@ -1408,7 +1430,7 @@ def _room_readings():
     return _run_readings(check=True, priority=True)
 
 
-def _shared_memory(readings, check):
+def _shared_memory(readings, check, others):
     """Room for new turns now and for all reservations at rest. The reserve belongs
     to the host alone. Without a total, only an explicit minimum reduces check room."""
     free, total = _free_mb(readings), _total_mb(readings)
@@ -1418,7 +1440,7 @@ def _shared_memory(readings, check):
         reserve = 0
     room = free - reserve if run_record.finite_number(free) else None
     whole = total - reserve if total else None
-    return room, whole, list(_memory_ceilings(readings, check))
+    return room, whole, *_memory_ceilings(readings, check, others)
 
 
 def _first_waiting_queued_at(now):
@@ -1540,18 +1562,16 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
         else:
             cpu_free = None
         cpu_whole = cpus
-    memory = memory or _shared_memory(readings, unit or check)
+    memory = memory or _shared_memory(readings, unit or check, others)
     more = functools.partial(_more_at, readings, running, unit, others, cpu_free, cpu_whole, memory)
     result = more(job_cpus, job_mem_mb)
     if seen is not None and result is not None:
-        free, whole, ceilings = memory
-        at_rest = functools.partial(_at_rest, readings, free if whole is None else whole, ceilings)
-        seen[:] = running, more, at_rest
+        seen[:] = readings, memory, running, more
     return result
 
 
 def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_cpus, job_mem_mb):
-    mem_free, mem_whole, ceilings = memory
+    mem_free, mem_whole, _, ceilings = memory
     candidates = []
     if cpu_free is not None:
         candidates.append(_fits(cpu_free, job_cpus))
@@ -1560,12 +1580,10 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_c
     mine = max(0, running - len(others))
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
-    for group, free, ceiling in ceilings:
+    for inside, free, ceiling in ceilings:
         if run_record.finite_number(free):
             candidates.append(_fits(free, job_mem_mb))
         if run_record.finite_number(ceiling):
-            inside = [cost for cost in others if not group or not cost or len(cost) < 3
-                      or not cost[2] or Path(cost[2]).is_relative_to(group)]
             candidates.append(_fits(ceiling - sum(cost[1] for cost in inside if cost), job_mem_mb)
                               - mine - sum(not cost for cost in inside))
     if not candidates:
@@ -2617,9 +2635,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
         joining = 0
         if away and not hold and (look := getattr(_GATE_HELD, "seen", None)):
-            running, more, at_rest = look
+            readings, memory, running, more = look
             most = max(1, running + more(cpu, mem))
-            joining = 2 * min(most, at_rest(cpu, mem))
+            joining = 2 * min(most, _at_rest(readings, memory, cpu, mem, rejoining=True))
 
         with ExitStack() as files, ThreadPoolExecutor(
                 max_workers=2 * (count + joining) + 1) as pool:

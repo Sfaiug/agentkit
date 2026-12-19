@@ -1,8 +1,10 @@
 """Old slice and unit readings bound checks beside real held turns in two cgroup trees."""
 
 from contextlib import contextmanager
+from io import BytesIO
 import json
 import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -97,6 +99,46 @@ class FallbackGroup(unittest.TestCase):
         self.assertEqual(gate._wait_reason(readings, 0, 0)[1], "unit memory")
         with self.holding("outside", 2):
             self.room(2, False, **readings)
+
+    def test_only_checks_skip_unusable_scalar_readings(self):
+        with self.holding("outside", 2):
+            for bad in (-1, float("nan")):
+                readings = dict(unit_memory_current_mb=1900, unit_memory_high_mb=bad,
+                                memory_high_mb=2000, unit_memory_name="own")
+                with self.subTest(bad=bad):
+                    self.assertEqual(gate._wait_reason(readings, 0, 0, peak=500), (None, None))
+                self.room(0, False, **readings)
+            for bad in (-1, float("nan"), float("inf"), 10**309):
+                self.room(0, False, unit_memory_current_mb=bad, memory_current_mb=1900,
+                          unit_memory_high_mb=2000, unit_memory_name="own")
+
+    def test_measured_unnamed_caps_bound_the_callers_own_turns(self):
+        with self.holding("outside"):
+            for free, places in ((2000, 4), (1000, 2), (0, 0)):
+                self.room(places, places == 4, cpus=16, mem_total_mb=10000, free_mb=7500,
+                          unit_memory_max_mb=2000, unit_memory_max_headroom_mb=free)
+                self.room(places, places == 4, slice_memory_high_mb=4500, slice_memory_used_mb=0,
+                          unit_limits=[[2000 - free, 2000]])
+            self.room(0, False, unit_memory_max_mb=2000)
+
+    def test_busy_home_can_rejoin_a_helper_at_its_known_ceiling(self):
+        log = self.root / "live.log"
+        with self.holding("own/other", 12), patch.object(gate, "_home_tests", return_value=True), \
+                patch.object(gate, "pinned", return_value=(SUITE, [])), \
+                patch.object(gate.helper, "start", return_value=(SimpleNamespace(most=1), None)), \
+                patch.object(gate.helper, "finish"), patch.object(gate, "_Pieces", side_effect=StopIteration) as deal:
+            for places, limit in (
+                    (12, {"slice_memory_high_mb": 6000, "slice_memory_used_mb": 6000}),
+                    (12, {"unit_limits": [[6000, 6000, 6000, "own"]]}),
+                    (2, {"memory_groups": [[str(self.main), 0, 6000]]}),
+                    (2, {"unit_memory_max_mb": 6000, "unit_memory_max_headroom_mb": 0})):
+                os.environ["AK_HOST_READINGS"] = json.dumps({"cpus": 16, "free_mb": 1000, **limit})
+                with self.subTest(limit=limit), gate.gate_turn(
+                        None, log, None, SUITE, self.root, context={"repo": str(self.root)}):
+                    with self.assertRaises(StopIteration):
+                        gate._run_suite(SUITE, 5, cwd=self.root, activity=log, output=BytesIO(),
+                                        project=None, times=None)
+                    self.assertEqual(len(deal.call_args.args[0]), 2 * (places + 1))
 
     def test_unresolved_groups_and_legacy_prices(self):
         with self.holding("outside", 2) as held:
