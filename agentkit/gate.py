@@ -258,7 +258,7 @@ def seat_full(seat, launches):
     for directory, other in transitions.runs_by_seat(run_record.unended()).get(seat, []):
         place = slot_place(other)
         if place == "holding":
-            holding.append((other.get("slot_started_at") or 0, directory.name))
+            holding.append((transitions.slot_started(other), directory.name))
         elif place == "waiting":
             waiting.append((transitions.first_queued(other), directory.name))
     room = max(len(holding), 1) - len(waiting)

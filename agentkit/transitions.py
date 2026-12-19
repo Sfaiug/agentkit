@@ -848,10 +848,19 @@ def run_for_pr(url):
 
 
 def first_queued(state):
-    """When this run entered the slot queue; older records kept only their start. A time that is
-    no finite positive number is no record of it: one such would stop every seat's sort."""
-    return next((at for at in (state.get("queued_at"), state.get("started_at"))
-                 if run_record.finite_number(at) and at > 0), 0)
+    """When this run entered the slot queue; older records kept only their start."""
+    return _first_time(state.get("queued_at"), state.get("started_at"))
+
+
+def slot_started(state):
+    """When this run took its slot."""
+    return _first_time(state.get("slot_started_at"))
+
+
+def _first_time(*times):
+    """The first of those times that is a finite positive number, else 0: any other is no record
+    of the moment, and one such would stop every seat's sort."""
+    return next((at for at in times if run_record.finite_number(at) and at > 0), 0)
 
 
 def seat_runs(name):
