@@ -288,35 +288,31 @@ def _unit_memory(readings):
     where the readings predate it; neither includes ``swap``. A list carries the nearest
     limit first, so the first valid entry wins.
     """
+    return next((unit for unit in _unit_memory_readings(readings) if unit[0] is not None), None)
+
+
+def _unit_memory_readings(readings):
+    """Nearest limit first, including ceilings whose use could not be read."""
     limits = readings.get("unit_limits")
     if isinstance(limits, (tuple, list)):
         for entry in limits:
-            if not isinstance(entry, (tuple, list)):
+            if not isinstance(entry, (tuple, list)) or len(entry) < 2:
                 continue
-            if len(entry) == 2:
-                used, high = entry
-                if (_number(used) is not None and _number(high) is not None
-                        and high >= 0):
-                    return (used, high, None, None, 0.0)
-            elif len(entry) >= 3:
-                used, high, raw = entry[0], entry[1], entry[2]
+            used, high = map(_number, entry[:2])
+            if high is not None and high >= 0:
+                raw = _number(entry[2]) if len(entry) > 2 else None
                 name = entry[3] if len(entry) > 3 else None
-                swap = _number(entry[4] if len(entry) > 4 else None) or 0.0
-                if (_number(used) is None or _number(high) is None
-                        or high < 0):
-                    continue
-                raw = _number(raw)
-                name = name if isinstance(name, str) and name else None
-                return (used, high, raw, name, swap)
+                swap = _number(entry[4]) if len(entry) > 4 else None
+                yield used, high, raw, name if isinstance(name, str) and name else None, swap or 0.0
     current = _reading(readings, "unit_memory_current_mb", "memory_current_mb")
-    high = _reading(readings, "unit_memory_high_mb", "memory_high_mb")
-    if current is not None and high is not None and high >= 0:
-        raw = _reading(readings, "unit_memory_raw_mb", "unit_memory_with_cache_mb",
-                       "memory_raw_mb")
-        name = readings.get("unit_memory_name", readings.get("unit_name"))
-        name = name if isinstance(name, str) and name else None
-        return (current, high, raw, name, _reading(readings, "unit_memory_swap_mb") or 0.0)
-    return None
+    for key in ("unit_memory_high_mb", "memory_high_mb"):
+        high = _reading(readings, key)
+        if high is not None and high >= 0:
+            raw = _reading(readings, "unit_memory_raw_mb", "unit_memory_with_cache_mb",
+                           "memory_raw_mb")
+            name = readings.get("unit_memory_name", readings.get("unit_name"))
+            name = name if isinstance(name, str) and name else None
+            yield current, high, raw, name, _reading(readings, "unit_memory_swap_mb") or 0.0
 
 
 def _slice_or_unit_memory(readings):
@@ -1133,9 +1129,7 @@ def _slice_memory(cgroup):
             high = _read_number(base / "memory.max", bytes_to_mb=True)
         if high is None:
             return None
-        used = held_mb(base)
-        swap = _swap_mb(base)
-        return None if used is None else (used, high, swap)
+        return held_mb(base), high, _swap_mb(base)
     except OSError:
         return None
 
