@@ -51,8 +51,10 @@ class CodexQueueSkip(Sandbox):
         os.mkfifo(latch)
         self.assertIsNone(self.observe(CLIP_SPLIT))
         config.write_latch(latch, prompt)
+        config.rename_session(SEAT, "beta")
+        config.stop_path("beta").write_text('{"turn":')
         self.assertIsNotNone(self.observe(CLIP_SPLIT))
-        self.assertEqual(codex_skip.skipped(config.session_record(SEAT), UNASKED), [Q_SHAPE])
+        self.assertEqual(codex_skip.skipped(config.session_record("beta"), UNASKED), [Q_SHAPE])
 
     def test_full_scrolled_clipped_and_sibling_after_lost_group(self):
         self.seat(unasked=UNASKED, queued_questions=[Q_SHAPE, Q_COLOR])

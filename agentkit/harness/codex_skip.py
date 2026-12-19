@@ -59,14 +59,16 @@ def _matches_title(text, title):
 def _active_origins(name):
     # Follow plan.prompt_latch across renames, but never wait on a FIFO before forwarding Ctrl+].
     from .. import plan
-    found = []
     try:
-        for each in plan.names(name):
+        names = plan.names(name)
+    except config.Error:
+        return []
+    found = []
+    for each in names:
+        with contextlib.suppress(config.Error):
             latch = config._read_json(config.stop_path(each))
             if isinstance(latch, dict) and type(latch.get("turn")) in (int, float):
                 found.append((latch["turn"], each, latch))
-    except config.Error:
-        return []
     native = config.native_turn(max(found)[2].get("native_turn")) if found else None
     return watch.AskOrigins(name, native).active() if native else []
 
