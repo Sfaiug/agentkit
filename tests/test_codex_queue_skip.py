@@ -146,7 +146,8 @@ class CodexQueueSkip(Sandbox):
                 (["Small box", "Large"], ["Smaller box", "Tall"], ("1. Small",)), (["Small", "Large"], ["Smaller", "Tall"], ("1. Small",)),
                 (["Small box", "Large"], ["Small bag", "Tall"], ("1. Small box",)), (["Café", "Large"], ["Mini", "Tall"], ("1. Mini",)),
                 (["Small café table", "Large"], ["Mini table", "Tall"], ("1. Mini table", "1. Small café table")),
-                (["Small", "Large"], "Which size?", ("1. Small",)))):
+                (["Small · Walnut", "Large"], ["Mini", "Tall"], ("1. Mini", "1. Small · Walnut")),
+                (["Small ·", "Large"], ["Mini", "Tall"], ("1. Mini",)), (["Small", "Large"], "Which size?", ("1. Small",)))):
             pair, ids = ask(f"call-no-{i}", a, b)
             self.seat(unasked=pair, clipped_questions=ids)
             for row in rows:

@@ -15,7 +15,7 @@ BLUE = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*38;5;75m([^\x1
 HIGHLIGHT = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*(?:1;7|7;1|7)m› (\d+)\. ([^\x1b\s][^\x1b]*?)(?:{RESET}[ ]*)*$")
 OPTION = re.compile(r"^    \d+\. \S")
 WORD = re.compile(r"([A-Za-z0-9]+)(?: |\Z)")
-SEP = re.compile(r"(?<= )·(?= |\Z)")
+SEP = re.compile(r"(?<= )· +[0-9]+\.(?= |\Z)")
 
 
 def _blue(line):
