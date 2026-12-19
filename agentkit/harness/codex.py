@@ -554,11 +554,11 @@ def picked(entry, calls):
                 # A choice's label may itself begin like a note: the pick, which comes first,
                 # keeps every word of it, and each note after it still loses that beginning.
                 labels = {choice["label"] for choice in choices}
-                yield {"at": at, "question": question["question"],
-                       "answer": "\n".join(text if n == 0 and text in labels
-                                           else text.removeprefix(NOTE)
-                                           for n, text in enumerate(words)),
-                       "choices": choices}
+                answer = "\n".join(text if n == 0 and text in labels else text.removeprefix(NOTE)
+                                   for n, text in enumerate(words))
+                if answer.strip():
+                    yield {"at": at, "question": question["question"], "answer": answer,
+                           "choices": choices}
         except (AttributeError, KeyError, TypeError):
             continue
 
