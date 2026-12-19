@@ -137,6 +137,16 @@ class ReturningResume(ResumeSandbox):
                     job_before is not None and self.assertEqual(jobs.receipt_path(job).read_bytes(), job_before)
             moved.exists() and moved.rename(self.target)
 
+    def test_a_transfer_at_admission_leaves_the_replacement_queued(self):
+        admission, transferred = gate.admission, []
+        def transfer():     # after its own queue entry is saved, before it asks for the slot
+            record.save_state(self.target, {**record.read_state(self.target), **self.other_owner})
+            transferred.append(self.path.read_bytes())
+            return admission()
+        with patch.object(gate, "admission", side_effect=transfer):
+            self.assertEqual(run.cmd_resume(self.argv), 1)
+        self.untouched(transferred[0])
+
     def test_host_box_failure_preserves_own_queue_and_never_speaks_in_replacement(self):
         original, moved = self.path.read_bytes(), self.target.with_name("collected")
         for mode, marker in (("waiter", self.counted), ("head", self.head_marker)):
