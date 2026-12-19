@@ -99,7 +99,7 @@ class BranchLookup(OverlappingReads):
 
         point(second)
         parsed.forget(self.path, record._named)
-        with self.on_stat(self.path, lambda n: point(first)), patch.object(record, "_parsed", side_effect=AssertionError):
+        with patch.object(Path, "open", first.open), patch.object(record, "_parsed", side_effect=AssertionError):
             self.assertIs(self.named(), whole)
         self.assertIsNone(parsed.kept(self.path, record._named))
 
