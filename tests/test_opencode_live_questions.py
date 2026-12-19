@@ -262,9 +262,17 @@ class OpencodeLiveQuestions(Sandbox):
         put({k: v for k, v in tool_part().items() if k != "id"})
         self.assertEqual((self.look(QUESTION)["word"], "current_question" in state(True)), ("needs you", False))
         self.write_db(OPEN)
-        forms.write_text(json.dumps({SESSION: [{"id": "frm_1", "text": "Which color?", "at": 10_005.0}]}))
+        color = {"id": "frm_1", "text": "Which color?", "at": 10_005.0}
+        other = dict(color, id="frm_2")
         for pane in (QUESTION, finished):
-            self.assertEqual((self.look(pane, looked=pane == finished)["word"], "current_question" in state(True)), ("needs you", False))
+            forms.write_text(json.dumps({SESSION: [color]}))
+            got = self.look(pane, looked=pane == finished)
+            self.assertEqual((got["word"], "question_ids" in got, "current_question" in state(True)), ("needs you", False, False))
+            forms.write_text(json.dumps({SESSION: [color, other]}))
+            self.assertEqual(state(True)["question_ids"], ["frm_1"])
+            # Even identical words and first sight cannot identify a form this look never saw.
+            forms.write_text(json.dumps({SESSION: [other]}))
+            self.assertNotIn("question_ids", state(True))
         forms.unlink()
         put(tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]}))
         self.write_hook("PermissionRequest", at=10_006.0)
@@ -272,13 +280,32 @@ class OpencodeLiveQuestions(Sandbox):
         with patch.object(watch, "seat_fact", wraps=watch.seat_fact) as reads:
             self.assertEqual(("current_question" in state(True), reads.call_count), (False, 0))
 
+    def test_form_wait(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
+        self.status = "delivered"
+        self.write_hook("UserPromptSubmit")
+        for key, advance in (("size", 1), ("shape", notify.CARD_WAIT - 1)):
+            text = f"Which {key}?"
+            forms.write_text(json.dumps({SESSION: [{"id": "frm_" + key, "text": text, "at": self.now + advance}]}))
+            self.assertEqual(self.look(CLIPPED, advance=advance)["reason"], text)
+            self.assertEqual(self.card_pass(advance=0), [])
+        # Size's minute is up. Switching tabs leaves shape on its own clock.
+        self.assertEqual(self.look(finished, looked=True)["reason"], "Which shape?")
+        self.assertEqual(self.card_pass(advance=0), [])
+        self.assertEqual(self.card_pass(advance=notify.CARD_WAIT - 2), [])
+        self.assertEqual(self.card_pass(advance=1), [CARD])
+        self.assertEqual(self.card_pass(), [CARD])
+
     def test_answerable_across_tabs(self):
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         finished = (FIX / "opencode-cursor-prompt-pane.txt").read_text(encoding="utf-8")
         set_forms = lambda *xs: forms.write_text(json.dumps({SESSION: [{"id": i, "text": t, "at": a} for i, t, a in xs]}))
         seat = {"name": SEAT, "attached": False}
-        state = lambda: watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg, auth_out={}, gh_out={}, token_out={})
+        state = lambda card=False: watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg,
+                                                       auth_out={}, gh_out={}, token_out={}, card=card)
         self.write_hook("UserPromptSubmit", at=10_000.0)
         self.write_db(OPEN)
         set_forms(("frm_1", "Which color?", 10_000.5))
@@ -307,8 +334,11 @@ class OpencodeLiveQuestions(Sandbox):
         # One of two observed forms closing keeps the alert on the remaining observed form.
         edge = ("frm_4", "Which edge?", self.now + 0.5)
         set_forms(("frm_3", "Which shape?", self.now + 0.2), edge)
-        self.assertEqual((self.look(CLIPPED)["reason"], self.look(finished, looked=True)["reason"]), ("Which shape?", "Which shape?"))
+        self.assertEqual(self.look(CLIPPED)["reason"], "Which shape?")
+        self.assertEqual(state(True)["question_ids"], ["frm_3", "frm_4"])
+        self.assertEqual(self.look(finished, looked=True)["reason"], "Which shape?")
         set_forms(("frm_new", "Which shade?", self.now + 0.7), edge)
+        self.assertEqual(state(True)["question_ids"], ["frm_4"])
         self.assertEqual((watch.unseen(SEAT, "opencode", finished), state()["reason"], self.card_pass()),
                          (True, "Which edge?", [CARD, CARD]))
         self.assertEqual(notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))["text"], "Which edge?")
