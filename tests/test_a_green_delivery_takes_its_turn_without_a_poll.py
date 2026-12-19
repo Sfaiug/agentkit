@@ -161,20 +161,11 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         other, other_turn = self.same_tree_clone()
         git_out = gitcall.git_out
 
-        def refuse_after(lp, command, *, conflict=False):
+        def refuse(lp):
             verdict = self.wait(lp.run_dir)
             self.wake.reset_mock()
-
-            def change_origin(wt, *args, **kw):
-                result = git_out(wt, *args, **kw)
-                if args[0] == command and "--abort" not in args:
-                    self.assertEqual(bool(result[0]), conflict)
-                    run.git(wt, "remote", "set-url", "origin", str(other))
-                return result
-
-            with patch.object(gitcall, "git_out", side_effect=change_origin):
-                self.assertFalse(delivery.land_from_line(
-                    lp, "origin/main", lambda: self.fail("delivered on a different line")))
+            self.assertFalse(delivery.land_from_line(
+                lp, "origin/main", lambda: self.fail("delivered on a different line")))
             saved = record.read_state(lp.run_dir)
             self.assertTrue(saved["merge_failed"])
             self.assertIn(self.turn.name, saved["merge_note"])
@@ -185,6 +176,17 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
             run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
             lp.state.update(merge_failed=False, merge_note=None)
             lp.write()
+
+        def refuse_after(lp, command, *, conflict=False):
+            def change_origin(wt, *args, **kw):
+                result = git_out(wt, *args, **kw)
+                if args[0] == command and "--abort" not in args:
+                    self.assertEqual(bool(result[0]), conflict)
+                    run.git(wt, "remote", "set-url", "origin", str(other))
+                return result
+
+            with patch.object(gitcall, "git_out", side_effect=change_origin):
+                refuse(lp)
 
         lp = self.delivering(first, [])
         head = lp.state["review"]["head_sha"]
@@ -205,6 +207,18 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         refuse_after(lp, "diff")
         self.assertFalse(delivery.land_from_line(lp, "origin/main", lambda: self.fail("covered")))
         self.assertTrue(lp.state["on_target"])
+
+        # The last member reads its tested tree from the saved check receipt.
+        passed = land.passed
+
+        def read_pass(turn, tree):
+            evidence = passed(turn, tree)
+            self.assertIsNotNone(evidence)
+            run.git(self.repo, "remote", "set-url", "origin", str(other))
+            return evidence
+
+        with patch.object(land, "passed", side_effect=read_pass):
+            refuse(self.delivering(last, []))
 
         run.git(self.repo, "checkout", "main")
         run.git(self.repo, "merge", "--ff-only", "origin/main")

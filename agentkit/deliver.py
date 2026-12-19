@@ -1203,23 +1203,24 @@ def land_from_line(lp, upstream, deliver):
                               f"not the {wait['land'][:12]} the lander checked: a change stacked "
                               f"ahead of it has not landed yet, or {upstream} moved")
                     return rejoin_line(lp, upstream, reason, checked_turn=turn)
-                on_target = gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0
-                suite = None if on_target else gitcall.declared_suite(lp.wt, lp.target, ref=tip)
-                if not on_checked_line(lp, upstream, turn):
-                    return False
-                if on_target:
+                if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
+                    if not on_checked_line(lp, upstream, turn):
+                        return False
                     lp.state.update(on_target=True)
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
-                lp.state["final_check"] = {"outcome": "passed", "where": "landing",
-                                           "sha": identity["head_sha"],
-                                           "tree_sha": identity["tree_sha"],
-                                           "tested": wait.get("tested") or (
-                                               landing.passed(turn, wait["land"]) or {}).get(
-                                                   "tested", identity["tree_sha"]),
-                                           "suite": suite,
-                                           **({"over": wait["over"]} if "over" in wait else {})}
+                final_check = {
+                    "outcome": "passed", "where": "landing",
+                    "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],
+                    "tested": wait.get("tested") or (landing.passed(turn, wait["land"]) or {}).get(
+                        "tested", identity["tree_sha"]),
+                    "suite": gitcall.declared_suite(lp.wt, lp.target, ref=tip),
+                    **({"over": wait["over"]} if "over" in wait else {}),
+                }
+                if not on_checked_line(lp, upstream, turn):
+                    return False
+                lp.state["final_check"] = final_check
                 lp.write()
                 result = deliver()
                 if "fix" in lp.state.get("waiting_on", {}):
