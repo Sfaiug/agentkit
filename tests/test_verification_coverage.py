@@ -1,6 +1,7 @@
 """Verification coverage retains unpaid obligations across coalesced commit windows."""
 
 import copy
+import json
 from pathlib import Path
 import sys
 from types import MappingProxyType
@@ -8,7 +9,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit.verification_coverage import outstanding
+from agentkit.verification_coverage import carry, outstanding
 
 A, B, C, D = "0" * 39 + "a", "b" * 39 + "2", "c" * 39 + "3", "d" * 39 + "4"
 A64, B64, C64 = "0" * 63 + "a", "b" * 63 + "2", "c" * 63 + "3"
@@ -187,6 +188,85 @@ class VerificationCoverage(unittest.TestCase):
         self.assertEqual(got[48], (commits[48], ("a", "b")))
         self.assertEqual(got[49], (commits[49], ("b",)))
         self.assertEqual(got[-1], (commits[-2], ("b",)))
+
+
+def report(commit, tree, outcome, *unanswered):
+    return {"commit": commit, "tree": tree, "outcome": outcome, "unanswered": list(unanswered)}
+
+
+class Carry(unittest.TestCase):
+    def test_repair_after_missed_poll_preserves_first_failure(self):
+        def step(previous, observation):
+            return json.loads(json.dumps(carry(previous, observation, 3)))
+
+        for a, b, c, tree in ((A, B, C, D), (A64, B64, C64, X)):
+            with self.subTest(width=len(a)):
+                failure = step(None, report(b, tree, "fail", [a, tree], [b, tree]))
+                self.assertEqual(failure, {"unanswered": [[a, tree], [b, tree]],
+                                           "failed": [b, tree], "incomplete": False})
+                gap = step(failure, None)
+                self.assertEqual(gap, dict(failure, incomplete=True))
+                self.assertEqual(step(gap, report(c, tree, "pass")), gap)
+                paid = step(gap, report(b, tree, "pass"))
+                self.assertEqual(paid, dict(gap, unanswered=[[a, tree]]))
+                later = step(paid, report(c, tree, "fail", [c, tree]))
+                self.assertEqual(later, dict(gap, unanswered=[[a, tree], [c, tree]]))
+
+    def test_repeats_keep_their_place_and_payment_precedes_overflow(self):
+        first = carry(None, report(B, D, "unknown", [A, D], [B, D]), 2)
+        self.assertEqual(first, {"unanswered": [[A, D], [B, D]], "failed": None, "incomplete": False})
+        repeated = report(A, D, "unknown", [B, D], [A, D])
+        self.assertEqual(carry(first, repeated, 2), first)
+        repaired = dict(report(A, D, "pass", [C, D], [B, D]), extra=True)
+        self.assertEqual(carry(first, repaired, 2), dict(first, unanswered=[[B, D], [C, D]]))
+        overflow = carry(first, report(C, D, "unknown", [C, D]), 2)
+        self.assertEqual(overflow, dict(first, incomplete=True))
+
+    def test_oversized_batch_keeps_failure_outside_limit(self):
+        batch = report(C, D, "fail", [A, D], [B, D], [C, D])
+        state = carry(None, batch, 1)
+        self.assertEqual(state, {"unanswered": [[A, D]], "failed": [C, D], "incomplete": True})
+        self.assertEqual(carry(state, report(A, D, "pass"), 1), dict(state, unanswered=[]))
+        self.assertIsNone(carry(state, report(C, B, "pass"), 1))
+
+    def test_returned_pairs_are_independent(self):
+        batch = report(A, D, "fail", [A, D])
+        state = carry(None, batch, 1)
+        gap = carry(state, None, 1)
+        gap["unanswered"][0].clear()
+        gap["failed"].clear()
+        self.assertEqual(state, {"unanswered": [[A, D]], "failed": [A, D], "incomplete": False})
+        state["unanswered"][0].clear()
+        self.assertEqual(state["failed"], [A, D])
+        self.assertEqual(batch, report(A, D, "fail", [A, D]))
+
+    def test_invalid_accounts_and_limits(self):
+        state = {"unanswered": [[A, D]], "failed": None, "incomplete": False}
+        for limit in (None, True, 0, -1, 1.0, "1"):
+            self.assertIsNone(carry(None, None, limit))
+        for bad in (
+            [], {}, {"unanswered": [], "incomplete": False}, dict(state, incomplete=0),
+            dict(state, failed=[]), dict(state, failed=[A, C]), dict(state, failed=[A64, X]),
+            dict(state, unanswered=None), dict(state, unanswered=[[A, D], [A, D]]),
+        ):
+            with self.subTest(previous=bad):
+                self.assertIsNone(carry(bad, None, 2))
+        self.assertIsNone(carry(dict(state, unanswered=[[A, D], [B, D]]), None, 1))
+
+    def test_invalid_batches_including_conflicts_beyond_limit(self):
+        state = {"unanswered": [[A, D]], "failed": [B, D], "incomplete": False}
+        for bad in (
+            [], {}, {"commit": C, "tree": D, "outcome": "pass"},
+            report(C, D, []), report(C, D, "skip"), report(C, D, "fail"),
+            report(C, D, "unknown", [C, D], [A, D]), report(C, D, "pass", [C, D]),
+            report(C, D, "pass", [A, D], [A, D]), report(C, D, "pass", [A, D], [A, B]),
+            report(A, C, "pass"), report(C, D, "pass", [A, D], [B, C]),
+            report(C64, X, "pass"), report(C, X, "pass"), report(C, D, "pass", [A64, X]),
+            report([], D, "pass"), report(C, "0" * 40, "pass"), report(C, D, "pass", [A]),
+            report(C, D, "pass", [A, D], [B.upper(), D]),
+        ):
+            with self.subTest(observation=bad):
+                self.assertIsNone(carry(state, bad, 1))
 
 
 if __name__ == "__main__":
