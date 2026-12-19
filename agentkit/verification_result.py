@@ -1,8 +1,8 @@
 """Observe one whole split suite run.
 
-`complete` sees only the rows its caller supplies. `clean_split(decision_id)` supplies every
-matching landing check in the sealed decision's window from one snapshot or abstains.
-Neither authorizes release.
+`complete` sees only the rows its caller supplies. `clean_split` supplies the sealed decision's
+matching landing checks. `reference` also sees retries within a piece in the same snapshot.
+These observations neither confirm defects nor authorize release.
 """
 
 from contextlib import closing
@@ -15,7 +15,7 @@ import sqlite3
 from . import history, landing_history
 
 PIECES = 1024       # a larger set is refused unread, so its caller abstains
-TEXT = 1 << 16      # a longer command is refused unread
+TEXT = 1 << 16      # maximum command or alert length
 # One command, so no newline: a stored list holds one command a line.
 _PIECE = re.compile(r"AK_SHARD=([0-9]+)/([0-9]+) ([^\n\0]+)")
 
@@ -60,6 +60,39 @@ def _moment(value):
 
 def clean_split(decision_id):
     """(repository_id, split_id, N) for a sealed ordinary PASS with exactly one clean split."""
+    return _read(decision_id, with_alert=False)
+
+
+def reference(decision_id):
+    """The sealed check's alert and whether every piece passed on its first attempt."""
+    return _read(decision_id, with_alert=True)
+
+
+def _alert(raw, outcome):
+    if type(raw) is not str or len(raw) > TEXT:
+        return None
+    try:
+        data = json.loads(raw, object_pairs_hook=landing_history._unique)
+    except (ValueError, RecursionError):
+        return None
+    if type(data) is not dict:
+        return None
+    version = data.pop("v", None)
+    if (type(version) is not int or version != 1 or data.keys() != {"labels", "flaky", "attempts"}
+            or not all(type(items) is list and len(items) <= landing_history._ALERT_ITEMS
+                       for items in data.values())
+            or outcome == "pass" and data["labels"]
+            or not data["attempts"]
+            or not all(type(n) is int and 1 <= n <= 16 for n in data["attempts"])):
+        return None
+    for hashes in (data["labels"], data["flaky"]):
+        if (not all(type(h) is str and re.fullmatch("[0-9a-f]{64}", h) for h in hashes)
+                or hashes != sorted(set(hashes))):
+            return None
+    return data
+
+
+def _read(decision_id, *, with_alert):
     if type(decision_id) is not int or decision_id <= 0:
         return None
     try:
@@ -69,16 +102,29 @@ def clean_split(decision_id):
             db.set_progress_handler(True.__bool__, 50_000)
             db.execute("PRAGMA busy_timeout=0")
             db.execute("BEGIN")
+            # The lander adds this column only when it first records an alert.
+            alert = "verification_alert" if with_alert else "NULL"
             decision = db.execute(
                 "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
-                "after_check, through_check, verification_shadow FROM landing_decisions "
-                "WHERE rowid=? AND decision='check' AND outcome='pass'", (decision_id,)).fetchone()
+                f"after_check, through_check, verification_shadow, outcome, {alert} FROM landing_decisions "
+                "WHERE rowid=? AND decision='check'", (decision_id,)).fetchone()
             if not decision:
                 return None
-            line, run, tree, head, began, ended, after, through, seal = decision
+            line, run, tree, head, began, ended, after, through, seal, outcome, raw = decision
             digest = landing_history.shadow_digest(seal, line, tree, head)
-            if not (digest and type(run) is str and run.strip() and "\0" not in run
+            if not (digest and outcome in ("pass", "fail")
+                    and type(run) is str and run.strip() and "\0" not in run
+                    and _moment(began) and _moment(ended) and began <= ended
                     and type(after) is int and type(through) is int and 0 <= after < through):
+                return None
+            if with_alert:
+                observation = _alert(raw, outcome)
+                if observation is None:
+                    return None
+                observation.update(seal=seal, head_sha=head, outcome=outcome, clean=False)
+                if outcome == "fail" or observation["flaky"] or max(observation["attempts"]) > 1:
+                    return observation
+            elif outcome != "pass":
                 return None
             # The index's implicit rowid bounds the search even on a run with many later retries.
             checks = db.execute(
@@ -93,6 +139,10 @@ def clean_split(decision_id):
                 if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
                     return None
                 rows.append(row)
-        return complete(rows, digest, began, ended)
+        split = complete(rows, digest, began, ended)
+        if not with_alert:
+            return split
+        observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
+        return observation
     except (OSError, sqlite3.Error, OverflowError, MemoryError):
         return None
