@@ -1482,7 +1482,7 @@ def _shared_cpu_free(readings, effective, landing_since):
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
           landing_since=None, seen=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
-    neither resource answers.  Only a measured capacity leaves the readings and their
+    neither resource answers.  Only a measured limit leaves the readings and their
     `_shared_memory` in `seen`."""
     if _memory_pressure_reason(readings)[0]:
         return 0
