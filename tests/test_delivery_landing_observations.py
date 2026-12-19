@@ -1,7 +1,8 @@
 """The lander's decisions, their actual checks and later attribution in a sandbox history.db."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import history, landing_history, suite_times, verification_patterns
+from agentkit import history, landing_history, suite_times, verification_delta, verification_patterns
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -211,6 +212,31 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         (outcome, raw), = self.rows("SELECT outcome, verification_shadow FROM landing_decisions")
         self.assertIsNone(outcome)
         self.assertEqual(json.loads(raw)["base"], target_tree)
+
+    def test_forecast_bounds_the_read_even_when_the_prefix_is_valid_json(self):
+        prefix = b'{"base.txt":1}'.ljust(1024)
+        source = io.BytesIO(prefix + b" " * 1024)
+        tree = run.git(self.repo, "write-tree")
+        with (patch.object(verification_delta, "LIMIT", len(prefix)),
+              patch.object(suite_times, "_path") as path):
+            path.return_value.open.return_value = nullcontext(source)
+            self.assertIsNone(landing_history._forecast(self.repo, tree, tree))
+        self.assertEqual(source.tell(), len(prefix) + 1)
+
+    def test_only_regular_files_in_the_sealed_tree_can_seed_unpriced_tests(self):
+        (self.repo / "catalog.zz").mkdir()
+        (self.repo / "link.zz").symlink_to("base.txt")
+        self.advance(**{"catalog.zz/README": "directory"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "feature.zz").write_text("new")
+        self.commit("add feature")
+        tree = run.git(self.repo, "write-tree")
+        # A regular file in the checkout cannot rescue a stale price in the tree.
+        (self.repo / "missing.zz").write_text("untracked")
+        for stale in ("catalog.zz", "link.zz", "missing.zz"):
+            prices = json.dumps({stale: 1, "base.txt": 2})
+            with self.subTest(stale=stale), patch.object(suite_times, "handed", return_value=prices):
+                self.assertIsNone(landing_history._forecast(self.repo, base, tree))
 
     def test_related_budgets_restart_in_rank_order_and_skip_what_does_not_fit(self):
         self.member("first")

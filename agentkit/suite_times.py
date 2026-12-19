@@ -33,19 +33,24 @@ def _path(project):
     return config.STATE / f"test-times-{project}.json"
 
 
-def snapshot(cwd):
+def snapshot(cwd, *, limit=None):
     """The repository ID and its test times, shared by every piece of a split."""
     _, project = gitcall.repository_ids(cwd)
     try:
-        return project, _path(project).read_text()
+        path = _path(project)
+        if limit is None:
+            return project, path.read_text()
+        with path.open("rb") as source:
+            raw = source.read(limit + 1)
+        return project, raw.decode() if len(raw) <= limit else ""
     except (OSError, UnicodeError):
         return project, ""
 
 
-def handed(cwd):
+def handed(cwd, *, limit=None):
     """The record of the repository `cwd` checks out, as the file AK_TIMES names holds it: ""
-    before any."""
-    return snapshot(cwd)[1]
+    before any or beyond `limit` bytes."""
+    return snapshot(cwd, limit=limit)[1]
 
 
 def unreported(repo):

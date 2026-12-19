@@ -421,8 +421,8 @@ def _related(ranked, prices, budget):
 def _forecast(scratch, base, tree):
     """Price independent comparisons before any command can change the timing record."""
     started = time.monotonic()
-    raw = suite_times.handed(scratch)
-    if not raw or len(raw) > verification_delta.LIMIT or len(raw.encode()) > verification_delta.LIMIT:
+    raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
+    if not raw:
         return
     prices = suite_times.read(raw)
     # read discards invalid entries. A partial record could turn a priced addition into an unpriced one.
@@ -434,7 +434,7 @@ def _forecast(scratch, base, tree):
     delta = verification_delta.direct(scratch, base, tree, prices)
     if not delta or delta["removed"] or not all(map(suite_maintenance._file, delta["unpriced"])):
         return
-    impact = verification_patterns.impact(scratch, base, tree, prices, delta["paths"])
+    impact = verification_patterns.impact(scratch, base, tree, prices, delta["paths"], require_files=True)
     if not impact:
         return
     groups = {"direct": delta["names"], "patterns": impact["patterns"]}
