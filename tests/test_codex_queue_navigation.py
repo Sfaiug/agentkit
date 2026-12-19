@@ -254,6 +254,55 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 last and notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[qid])
                 self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
 
+    def test_skip_clipped(self):
+        receipt = codex.prepare(SEAT, self.root, None)
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "blocks": 0})
+        clipped = COMPOSER[:4]
+        frame = (0, "<height 4>\n" + "\n".join(clipped) + "\n<height 4>")
+        tmux = lambda *a, **_kw: frame if a[:2] == ("display-message", "-p") and "#{pane_height}" in a[4] else (0, "")
+
+        def skip(title, full=False):
+            rows = ["", f"  \x1b[38;5;75m{title}\x1b[39m", "  \x1b[1;7m› 1. Yes\x1b[0m", ""]
+            if full:
+                rows = [BODY[0], "  1 of 3", *rows, "    2. No", PANES["open"][-1]]
+            save = codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", receipt)()
+            self.assertIsNotNone(save)
+            save()
+
+        def state():
+            return watch.session_state(SEAT, now=self.now, session={"name": SEAT, "attached": False},
+                                       cfg=self.cfg, auth_out={}, gh_out={}, token_out={}, card=True)
+
+        def check_clip(titles, ids):
+            unasked = watch.seat_read(SEAT)["unasked"]
+            self.assertEqual(self.looked("clipped", clipped, attached=True), ("needs you", notify.ALSO.join(titles)))
+            for n, title in enumerate(titles):
+                card = state()
+                self.assertEqual((card["word"], card["reason"], card["question_ids"]),
+                                 ("needs you", notify.ALSO.join(titles[n:]), ids[n:]))
+                skip(title)
+            self.assertEqual(state()["word"], "working")
+            self.assertEqual(watch.seat_read(SEAT)["unasked"], unasked)
+
+        with patch.object(orch, "launch_pane", return_value="%7"), patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(watch, "hook_facts", return_value=self.fact):
+            ids = [codex.question_id("call_1", n) for n in range(3)]
+            for title, qid in zip(("A?", "B?", "C?"), ids):
+                watch.keep(SEAT, title, question_id=qid)
+            three = [WORKING, BODY[0], "  ? 3 questions", "    shift+← to answer", *COMPOSER]
+            self.looked("three", three, attached=True)
+            self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids)
+            skip("A?", full=True)
+            self.looked("queued", attached=True)
+            self.assertEqual(watch.seat_read(SEAT)["queued_group"], {"question_ids": ids, "drawn": 2})
+            check_clip(["B?", "C?"], ids[1:])
+
+            watch.seat_write(SEAT, unasked=None)
+            single = codex.question_id("call_2", 0)
+            watch.keep(SEAT, "D?", question_id=single)
+            self.looked("counting", attached=True)
+            check_clip(["D?"], [single])
+
     def test_delayed_reply(self):
         clipped, frame, ids = COMPOSER[:4], [None], []
         queue = lambda n: [WORKING, "• Queued follow-up inputs", f"  ? {n} questions", "    shift+← to answer", *COMPOSER]

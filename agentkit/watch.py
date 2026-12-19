@@ -2702,12 +2702,16 @@ def _prompt_turn(name):
 
 def _turn_questions(name, data=None):
     """Kept native questions owned by the current turn (native id when available, else
-    `prompted_at`), not yet replied to."""
+    `prompted_at`), not yet replied to or explicitly skipped."""
+    from .harness import codex_skip
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
-    kept = [q for q in questions_kept((seat_read(name) if data is None else data).get("unasked"))
+    unasked = (seat_read(name) if data is None else data).get("unasked")
+    kept = [q for q in questions_kept(unasked)
             if isinstance(q.get("id"), str) and q["id"]
             and q.get("native_turn", q.get("prompted_at")) == current]
+    if kept and (skipped := set(codex_skip.skipped(config.session_record(name), unasked))):
+        kept = [q for q in kept if q["id"] not in skipped]
     if not kept:
         return []
     try:
@@ -2735,9 +2739,8 @@ def _clipped_queue(name, harness, session, pane, found, previous):
     server = orch.seat_socket(session)
     frame = _pane_frame(launch, server) if (launch := orch.launch_pane(name, server)) else None
     if not prev:
-        # Only clipped, drawing no queue controls the ordinary look would read, and only once the
-        # replies recorded since that read leave just its ids, as many as it drew: a count alone
-        # never says which question went.
+        # Only while clipped with no visible queue controls, once replies or explicit skips
+        # leave as many of the confirmed ids as were drawn. A count alone never says which went.
         live = {q["id"] for q in _turn_questions(name)}
         try:
             hidden = frame and frame[0] < limit and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE)
@@ -2988,8 +2991,8 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # replies and turns since are for whoever reads it to check against what is pending.
     question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
     found["queued_questions"], pending, drawn = notify._launch_queue(name, question)
-    # Fewer drawn than pending, a reply not yet recorded: kept with that count for `_clipped_queue`
-    # to restore once replies leave that many, only while the very ids the last look confirmed or
+    # Fewer drawn than pending: keep that count for `_clipped_queue` to restore once replies
+    # or explicit skips leave that many, only while the very ids the last look confirmed or
     # kept stand, drawn no more.  An id more or less, or one more drawn, leaves which were drawn
     # unknown.
     confirmed = _question_ids(previous.get("queued_questions"))
