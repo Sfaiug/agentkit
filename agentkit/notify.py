@@ -1142,6 +1142,8 @@ def _unsendable(event, session):
 
 def _dropped(event, session, log=print):
     """Whether a queued event about to go out late is dropped unsent instead (`_unsendable`)."""
+    if event["status"] in ("delivered", "disabled"):
+        return False
     why = _unsendable(event, session)
     if why:
         event.update(status="disabled", error=why, next_attempt=None)
@@ -1150,16 +1152,24 @@ def _dropped(event, session, log=print):
     return bool(why)
 
 
+def _retryable(event):
+    """Whether an outbox event is still due for `retry_pending`.
+
+    A hold is released by a run ending, never by a retry; a page of what stands is retried by
+    asking for it again (`page`).
+    """
+    return bool(event and event["status"] not in ("delivered", "disabled", "held")
+                and (event["session"] or event.get("happened")))
+
+
 def retry_pending(dry_run=False, log=print):
     """The existing watcher drains the outbox even when GitHub or the original seat is gone."""
     from . import watch
     for path in sorted(outbox().glob("*.json")):
         try:
             event = _read_event(path.stem)
-            if not event or event["status"] in ("delivered", "disabled", "held"):
-                continue    # a hold is released by a run ending, never by a retry
-            if not (event["session"] or event.get("happened")):
-                continue    # a page of what stands is retried by asking for it again (`page`)
+            if not _retryable(event):
+                continue
             if dry_run:
                 log(f"would retry notification {event['id']} ({event['status']})")
                 continue
@@ -1167,7 +1177,7 @@ def retry_pending(dry_run=False, log=print):
             with (session_lock(session) if session else nullcontext(session) as session,
                   ExitStack() as after, outbox_lock()):
                 event = _read_event(path.stem)
-                if _dropped(event, session, log):
+                if not _retryable(event) or _dropped(event, session, log):
                     continue
                 asked = _queue_asked(session, event)
                 if asked is False or asked is None and (
