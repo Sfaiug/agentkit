@@ -5,6 +5,8 @@ Offline: real Git and checks, sandbox records, fake process ownership and wakes.
 
 from concurrent.futures import Future
 import json
+import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -560,6 +562,15 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             return waits(after={name: tree, **after})
 
         self.assertEqual(hint(), ((1, 3, 1_000_000), [names[-1]]))
+        # A fresh interpreter, lazy imports and all, opens no file but through `read`.
+        probe = ("import json, sys\nfrom agentkit.release_batch import prefix\n"
+                 "kept, tail, args = json.load(sys.stdin)\nopened = []\n"
+                 "sys.addaudithook(lambda event, args: event == 'open' and opened.append(args))\n"
+                 "print(json.dumps([prefix(*args, kept, lambda name: tail), opened]))")
+        fresh = subprocess.run([sys.executable, "-c", probe], cwd=config.REPO, check=True,
+                               capture_output=True, text=True, input=json.dumps(
+                                   [kept, tail, [trees[0], self.turn.name, 1_000_001]]))
+        self.assertEqual(json.loads(fresh.stdout), [[1, 3, 1_000_000], []])
         older = {"older-1": "c" * 40, "older-2": "c" * 40, **after}
         for case in ({"tree": trees[1]}, {"now": 1_000_000}, edit(code="d" * 64),
                      {"state": waits(tested=trees[-1], after=older)}):
@@ -577,7 +588,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 {"kept": {tree: entry for tree, entry in kept.items() if tree != trees[1]}},
                 edit(trees[1], delivery=delivery), edit(trees[0], at=999_999),
                 edit(trees[1], leader=names[1]), edit(trees[1], tested=trees[1]), edit(code=None),
-                {**edit(at=True), "now": 2}, {**edit(at=0), "now": 1}, edit(at=float("nan")),
+                {"kept": {**edit(at=1)["kept"], trees[0]: {**kept[trees[0]], "at": True}},
+                 "now": 2}, {**edit(at=0), "now": 1}, edit(at=float("nan")),
                 {**edit(at=0.5), "now": True}, {"now": 999_999}, {"now": 1_000_000 + land.KEEP},
                 {"now": float("inf")}, edit(leader="a/b"),
                 edit(checks=[]), edit(checks=[" "]), edit(checks=["true\0"]), edit(checks="true"),

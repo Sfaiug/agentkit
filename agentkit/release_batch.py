@@ -48,12 +48,13 @@ def prefix(tree, line, now, trees, read):
         return None
     entries = [trees.get(each) for each in batch]
     at, leader, checks, code = (final.get(key) for key in _FIELDS[:4])
-    # A conflicted leader checked the batch from outside it, so it need not be a member.
+    # A conflicted leader checked the batch from outside it, so it need not be a member.  JSON
+    # true equals 1, so each entry's own time must be a number.
     if not (all(isinstance(each, dict) and each.keys() >= set(_FIELDS)
                 and [each[key] for key in _FIELDS] == [final[key] for key in _FIELDS]
-                for each in entries)
+                and _time(each["at"]) for each in entries)
             and not any("delivery" in each for each in entries[:-1])
-            and _time(at) and _time(now) and 0 <= now - at < land.KEEP and _run(leader)
+            and _time(now) and 0 <= now - at < land.KEEP and _run(leader)
             and type(checks) is list and checks and all(
                 type(command) is str and command.strip() and "\0" not in command
                 for command in checks)
