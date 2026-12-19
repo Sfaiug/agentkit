@@ -166,10 +166,9 @@ def _requests(wanted):
         _, rows = _previous(path, wanted)
     except _STORAGE_ERRORS:
         return
-    return {key: row for key, row in rows.items()
-            if isinstance(row, dict) and _revision(row.get("target"), row.get("tip"))
-            and _positive(row.get("noticed")) and type(row.get("incomplete")) is bool
-            and _pending(row.get("pending"), row["tip"])}
+    return {key: row if (isinstance(row, dict) and _revision(row.get("target"), row.get("tip"))
+                         and _positive(row.get("noticed")) and type(row.get("incomplete")) is bool
+                         and _pending(row.get("pending"), row["tip"])) else None for key, row in rows.items()}
 
 
 def _report(value):
@@ -227,7 +226,7 @@ def _save(path, state):
 
 def _offer(state, eligible, rows):
     attempts, old = state["attempts"], state["waiting"]
-    requests = {k: row for k, row in rows.items() if not _same(attempts.get(k), row["target"], row["tip"])}
+    requests = {k: row for k, row in rows.items() if row and not _same(attempts.get(k), row["target"], row["tip"])}
     waiting, _ = verification_queue.offer(requests, old)
     # Notice times order arrivals within a poll. Across polls the wall clock can go backwards.
     tail = max((item[3] for item in old.values()), default=0)
@@ -235,7 +234,7 @@ def _offer(state, eligible, rows):
         if key not in old or old[key][0] != waiting[key][0]:
             tail += 1
             waiting[key][3] = tail
-    state["waiting"] = waiting
+    state["waiting"] = waiting | {k: old[k] for k, row in rows.items() if row is None and k in old}
     ready = {k: row for k, row in requests.items() if Path(k) in eligible}
     return verification_queue.offer(ready, waiting)[1]
 

@@ -195,10 +195,10 @@ class ProjectFetch(Sandbox):
 
     @patch.object(verification, "STATE_BYTES", 1024)
     def test_changed_or_ambiguous_request_inside_turn_defers_even_the_same_ticket(self):
-        repo = self.root / "acme"
-        large = dict(self.request("b", 2), pending=[["b" * 40, "c" * 40]] * 256)
+        repo, other = self.root / "acme", self.root / "demo"
         row = self.request("a", 1)
-        original = json.dumps({str(repo): row, str(self.root / "demo"): large})
+        rows = {str(repo): row, str(other): dict(self.request("b", 2), pending=[["b" * 40, "c" * 40]] * 256)}
+        original = json.dumps(rows)
 
         @contextmanager
         def acquire(path, row):
@@ -209,11 +209,12 @@ class ProjectFetch(Sandbox):
         duplicate = json.dumps({str(repo): self.request("b", 2)})
         row["pending"] = [["a" * 40, "b" * 40]]
         conflict = original.replace('"noticed":', '"noticed": 2, "noticed":', 1)
-        for changed in (duplicate[:-1] + ", " + original[1:], conflict, json.dumps({str(repo): row})):
+        for changed in (duplicate[:-1] + ", " + original[1:], conflict, json.dumps(rows)):
             self.shadow.write_text(original)
-            verification.consume({repo}, {repo}, acquire, visit)
+            verification.consume({repo, other}, {repo, other}, acquire, visit)
+            verification.consume({repo, other}, set(), acquire, visit)
         visit.assert_not_called()
-        verification.consume({repo}, {repo}, acquire, visit)
+        verification.consume({repo, other}, {repo, other}, acquire, visit)
         verification.consume({repo}, {repo}, acquire, visit)
         visit.assert_called_once_with(repo, row, None, 1)
 
