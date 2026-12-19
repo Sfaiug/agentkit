@@ -215,6 +215,15 @@ class CodexQueueNavigation(CodexLiveQuestions):
 
             pending = notify._pending_question_ids
 
+            def reuse(name):
+                before = pending(name)
+                return replace_turn("reused", before) if watch._prompt_turn(name)[1] == ["acme", "last"] else before
+
+            with patch.object(watch, "pane_text", return_value=queued), \
+                    patch.object(notify, "_pending_question_ids", side_effect=reuse):
+                self.assertEqual(look(queued), ids[1:])
+                self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids[1:])
+
             def read(name):
                 if len(pending(name)) == 1:
                     ask("final", ids[2:])

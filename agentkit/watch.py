@@ -2742,7 +2742,7 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
         live = {q["id"] for q in _turn_questions(name)}
         candidates = [qid for qid in prev or group if qid in live]
     check = candidates and pane.strip()
-    origins, active = AskOrigins.reading(name) if retire else (None, ())
+    origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
         frame = _launch_frame(name, orch.seat_socket(session))
         if active and frame and frame[0] >= limit:
@@ -3001,9 +3001,9 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
 
     origins, active = None, ()
 
-    def snapshot():
+    def snapshot(record):
         nonlocal origins, active
-        origins, active = AskOrigins.reading(name)
+        origins, active = AskOrigins.reading(name, record)
 
     # The group its launch pane confirms now, kept beside the evidence as what this look saw:
     # replies and turns since are for whoever reads it to check against what is pending.
@@ -3230,9 +3230,8 @@ class AskOrigins:
         return self._field(ids)
 
     @classmethod
-    def reading(cls, name):
+    def reading(cls, name, data):
         """Only ids already active before this tmux request can retire on its result."""
-        data = seat_read(name)
         origin = data.get("ask_origin")
         if isinstance(origin, dict) and (native := config.native_turn(origin.get("native_turn"))):
             origins = cls(name, native)

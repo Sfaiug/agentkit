@@ -1281,12 +1281,21 @@ def notice_question_ids(notice):
     )) if isinstance(ids, dict) else []
 
 
+class _PendingIds(list):
+    """Keep the record that supplied the ids. A later turn can reuse the same ids."""
+
+    def __init__(self, ids, record):
+        super().__init__(ids)
+        self.record = record
+
+
 def _pending_question_ids(session):
     """Native ids of the questions the seat's record keeps, in the order asked."""
     from . import watch
-    return list(dict.fromkeys(
-        qid for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
-        if isinstance(qid := q.get("id"), str) and qid))
+    record = watch.seat_read(session)
+    return _PendingIds(dict.fromkeys(
+        qid for q in watch.questions_kept(record.get("unasked"))
+        if isinstance(qid := q.get("id"), str) and qid), record)
 
 
 def _queue_asked(session, event, *, retry=True):
@@ -1430,7 +1439,7 @@ def _launch_queue(session, answer, *, before_capture=None):
     from . import orch, watch
     before = _pending_question_ids(session)
     if before and before_capture:
-        before_capture()
+        before_capture(before.record)
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not (captured or "").strip():
@@ -1445,6 +1454,7 @@ def _launch_queue(session, answer, *, before_capture=None):
     if not visible or visible > len(before):
         return [], [], 0
     # A smaller queue could be any subset, so only prior delivery of all ids covers it.
+    before = list(before)
     return (before if visible == len(before) else []), before, visible
 
 
