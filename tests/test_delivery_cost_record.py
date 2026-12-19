@@ -2,18 +2,149 @@
 
 import hashlib
 import json
+import math
+import os
 import time
 import unittest
 from unittest.mock import patch
 
 from test_delivery_landing_observations import LandingHistoryFixture, NAMING, ONCE, PIECES
+from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
+from fixtures.sandbox import Sandbox
 from agentkit import gate, gitcall, land, record, run, suite_maintenance, suite_times, worker
+from agentkit.verification_admission import source
 
 PROJECT = "abcd1234abcd"
 TARGET = """if [ "$AK_SHARD" = 1/2 ]; then echo 'PASS  base.txt (180.0s)'; fi"""
 NEW = TARGET.replace("180.0", "22.0")
+
+
+class CostSource(Sandbox):
+    def project(self, name, store=None):
+        repo = self.root / name
+        apart = ("--separate-git-dir", str(store)) if store else ()
+        git(self.root, "init", "-q", *apart, str(repo))
+        git(repo, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
+        return repo
+
+    def test_exact_command_and_decimal_measurements_on_a_non_utf8_path(self):
+        repo = self.project(os.fsdecode(b"acme-\xff"))
+        store = (repo / ".git").resolve()
+        found = store.stat()
+        bound = [os.fsencode(store).hex(), found.st_dev, found.st_ino, TARGET, "11/10", "2"]
+        key = hashlib.sha256(json.dumps(bound).encode()).hexdigest()
+        self.assertEqual(source(repo, TARGET, 1.1, 2), key)
+        self.assertEqual(source(repo, TARGET, 1.1, 2.0), key)
+        for command, seconds, cpus in ((TARGET + " ", 1.1, 2), (TARGET, 1.2, 2), (TARGET, 1.1, 3)):
+            other = source(repo, command, seconds, cpus)
+            self.assertRegex(other, "^[0-9a-f]{64}$")
+            self.assertNotEqual(other, key)
+        self.assertNotEqual(source(repo, TARGET, 2**53, 2), source(repo, TARGET, 2**53 + 1, 2))
+
+    def during(self, repo, change=lambda: None, restore=lambda: None, name="_checkout_env", plain=False):
+        read = getattr(gitcall, name)
+
+        def changed(*args, **kwargs):
+            env = kwargs.get("env") or {}
+            if plain and (env.get("GIT_COMMON_DIR") or env.get("GIT_DIR") != str(repo / ".git")):
+                return read(*args, **kwargs)
+            change()
+            try:
+                return read(*args, **kwargs)
+            finally:
+                restore()
+
+        with patch.object(gitcall, name, side_effect=changed):
+            return source(repo, TARGET, 4, 2)
+
+    def test_linked_worktrees_share_a_source_only_with_their_own_store(self):
+        repo, other, linked = self.project("acme"), self.project("other"), self.root / "linked"
+        key = source(repo, TARGET, 4, 2)
+        self.assertIsNotNone(key)
+        advance = lambda: git(repo, "commit", "--allow-empty", "-qm", "next", env=gitcall.STAMP)
+        self.assertEqual(self.during(repo, advance, name="_git_stdout"), key)
+        add = lambda: git(repo, "worktree", "add", "-q", "--detach", str(linked))
+        self.assertEqual(self.during(repo, add), key)
+        self.assertEqual(self.during(linked, lambda: git(repo, "config", "ak.unrelated", "new")), key)
+        self.assertEqual(source(linked, TARGET, 4, 2), key)
+        directory = str(other / ".git")
+        with patch.dict(os.environ, GIT_DIR=directory, GIT_COMMON_DIR=directory,
+                        GIT_WORK_TREE=str(other)):
+            self.assertEqual(source(linked, TARGET, 4, 2), key)
+            self.assertIsNone(source(self.root, TARGET, 4, 2))
+
+        link, target = gitcall.git_dir(linked) / "commondir", self.root / "location"
+        link.unlink()
+        link.symlink_to(target)
+        point = lambda checkout: target.write_bytes(os.fsencode(checkout / ".git") + b"\n")
+        point(other)
+        self.assertIsNone(source(linked, TARGET, 4, 2))
+        self.assertIn(self.during(linked, lambda: point(repo), lambda: point(other)), (key, None))
+
+    def test_stores_sharing_a_cost_path_keep_distinct_sources_even_after_a_move(self):
+        alpha, beta = (self.project(name, self.root / f"{name}.git") for name in ("alpha", "beta"))
+        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[0], gate.suite_cost(TARGET, beta, None)[0])
+        key = source(beta, TARGET, 4, 2)
+        self.assertIsNotNone(key)
+        self.assertNotEqual(source(alpha, TARGET, 4, 2), key)
+        git(beta, "init", "-q", "--separate-git-dir", str(self.root / "gamma.git"))
+        git(alpha, "init", "-q", "--separate-git-dir", str(self.root / "beta.git"))
+        for repo in (alpha, beta):
+            moved = source(repo, TARGET, 4, 2)
+            self.assertIsNotNone(moved)
+            self.assertNotEqual(moved, key)
+
+    def test_only_the_store_verified_for_this_checkout_can_supply_its_identity(self):
+        active, spare, pending = (self.root / name for name in ("active", "spare", "pending"))
+        active.mkdir()
+        spare.mkdir()
+        store, neighbor = active / "repo.git", spare / "repo.git"
+        repo, other = self.project("acme", store), self.project("other", neighbor)
+        git(other, "config", "core.worktree", str(other))
+        key = source(repo, TARGET, 4, 2)
+        self.assertIsNotNone(key)
+        pointer = repo / ".git"
+        original, foreign = pointer.read_bytes(), (other / ".git").read_bytes()
+        for name, initial, temporary in (("common_dir", original, foreign),
+                                         ("_checkout_env", foreign, original)):
+            pointer.write_bytes(initial)
+            observed = self.during(repo, lambda: pointer.write_bytes(temporary),
+                                   lambda: pointer.write_bytes(initial), name)
+            self.assertIn(observed, (key, None))
+
+        def swap(left=active, right=spare):
+            left.rename(pending)
+            right.rename(left)
+            pending.rename(right)
+
+        pointer.write_bytes(original)
+        swap()
+        for name, plain in (("_checkout_env", False), ("_git_stdout", False), ("_git_stdout", True)):
+            self.assertIn(self.during(repo, swap, swap, name, plain), (key, None))
+        swap()
+        observed = self.during(repo, restore=lambda: swap(store, neighbor), name="common_dir")
+        self.assertIn(observed, (key, None))
+        swap(store, neighbor)
+        git(other, "config", "--unset", "core.worktree")
+        git(other, "tag", "-a", "candidate", "-m", "annotated", env=gitcall.STAMP)
+        git(other, "symbolic-ref", "HEAD", "refs/tags/candidate")
+        self.assertIn(self.during(repo, restore=swap, name="common_dir"), (key, None))
+
+    def test_invalid_inputs_and_unavailable_checkout(self):
+        repo = self.project("acme")
+        for bad in (True, False, None, "2", 0, -1, math.inf, -math.inf, math.nan):
+            with self.subTest(bad=bad):
+                self.assertIsNone(source(repo, TARGET, bad, 2))
+                self.assertIsNone(source(repo, TARGET, 4, bad))
+        for command in ("", None, 1):
+            self.assertIsNone(source(repo, command, 4, 2))
+        self.assertIsNone(source("", TARGET, 4, 2))    # git -C "" would use the caller's checkout
+        with patch.object(gitcall, "common_dir", side_effect=gitcall.Stopped), self.assertRaises(gitcall.Stopped):
+            source(repo, TARGET, 4, 2)
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        self.assertIsNone(source(repo, TARGET, 4, 2))
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
