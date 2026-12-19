@@ -20,7 +20,7 @@ class SubscriptionActionRefresh(Sandbox):
         config.save(self.cfg)
         self.effects = []
         self.stack.enter_context(patch.multiple(
-            menu, sign_in=lambda cfg, kb, picked: self.effects.append(("login", *picked[:2])),
+            menu, sign_in=lambda cfg, kb, picked, **_kw: self.effects.append(("login", *picked[:2])),
             config_remove_provider=lambda cfg, picked: self.effects.append(("remove", *picked[:2])),
             config_spend_reset=lambda cfg, picked, kind, spent: self.effects.append(
                 ("spend", *picked[:2], kind)),

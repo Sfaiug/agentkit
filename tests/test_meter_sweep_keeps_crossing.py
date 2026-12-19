@@ -38,7 +38,7 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
         clock.opened = float("-inf")
         row = ("acme", "Login I", prov or {}, None)
 
-        def acts(cfg, keyboard, sub, ends, on_spent):
+        def acts(cfg, keyboard, sub, ends, on_spent, **_kw):
             def spend():
                 state["left"], state["now"] = spend_left, back
                 on_spent()
@@ -54,6 +54,7 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             for module, values in (
                 (menu, dict(
                     usage_rows=lambda _: [row],
+                    run_records=lambda **_kw: [],
                     usage_cells=lambda *args: [(row[0], row[1], state["left"],
                                                 f"{state['left']}% left")],
                     login_notes=lambda *args: [(None, None, None)],

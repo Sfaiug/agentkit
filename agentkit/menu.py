@@ -3268,6 +3268,18 @@ def subscription(row):
     return row[0], row[3] or config.DEFAULT_ACCOUNT
 
 
+def key_harness(whose):
+    """The harness waiting for this subscription's security key, until recovery releases it."""
+    for _, state in run_records(rest_may_lag=True):
+        if state.get("state") != "waiting_login" or "login_back_at" in state:
+            continue
+        wait = state.get("login_wait")
+        harness = record.text(state, "waiting_for")
+        if (isinstance(wait, dict) and (wait.get("provider"), wait.get("account")) == whose
+                and type(wait.get("after")) is int and harness and config.HARNESS.fullmatch(harness)):
+            return harness
+
+
 def followed(meter, was, rows):
     """`meter`, ("usage", number) of usage rows `was` (usage_rows), on `rows`: its
     subscription's, wherever it went; None where it went, or where `was` has no such row."""
@@ -5580,7 +5592,7 @@ def _tty_fd(stream):    # its descriptor where it is a terminal: a stand-in's Tr
         return fd if type(fd := stream.fileno()) is int and os.isatty(fd) else None
 
 
-def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False):
+def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False, hint=""):
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
@@ -5620,6 +5632,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                          for ch in email) else "")
                         who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
                         opening = f"Opening {config.harness_name(harness)} to log in{who}…"
+                        if hint:
+                            opening += "\n" + hint
                     print(opening, flush=True)
                     # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
                     # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
@@ -5680,14 +5694,12 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     return failed
 
 
-def sign_in(cfg, keyboard, picked):
-    """`picked`'s login, its subscription as (provider, account, label), made afresh on the
-    terminal, its `→ log in again` (`subscription_acts`): its harness's `login again`
-    (`logins.harness`), and the menu back as soon as that ends, one that failed once what it
-    said has been read.  One that finished is asked its end at once (_renewed), so the menu
-    comes back with its meter grey.  What to say under the screen, or ""."""
+def sign_in(cfg, keyboard, picked, harness, hint=""):
+    """Run `login again` for `picked` (provider, account, label) on the harness the row
+    offered. Ask a finished login its end at once (_renewed)."""
     provider, account, label = picked
-    if failed := _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account, provider):
+    if failed := _adapter_verbs(keyboard, harness, ("login again",), label, account, provider,
+                                hint=hint):
         return "" if failed is _CANCELLED else f"{label}'s sign-in did not finish"
     _renewed(cfg, provider, account or config.DEFAULT_ACCOUNT, label)
     return ""
@@ -5925,22 +5937,25 @@ def config_spend_reset(cfg, picked, kind, on_spent):
                                     in_hand(prov))))
 
 
-def subscription_acts(cfg, keyboard, row, ends, on_spent):
-    """What subscription `row`, one of usage_rows', offers, keyed by (action, reset kind).
+def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
+    """What subscription `row`, one of usage_rows', offers, keyed by (action, harness or reset kind).
     Each returns what to say under the screen or "". Offer `log in again` while its own login
-    ends soon or has ended (`ends`, login_notes' as drawn), where it can sign in afresh (sign_in,
-    config.signs_in_again), `spend a reset` while it holds one (config_spend_reset, telling
-    `on_spent`) -- where its reading names kinds, `spend a Fable reset` for each it can spend
+    needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
+    as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
+    holds one (config_spend_reset, telling `on_spent`) -- where its reading names kinds,
+    `spend a Fable reset` for each it can spend
     now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
     name, label, prov, account = row
     # its label as usage_cells has it, which config_spend_reset reads its week back by
     picked = (name, account, label)
-    harness = logins.harness(cfg, name)
+    harness = key or (ends and logins.harness(cfg, name))
     acts = {}
-    if ends and harness and config.signs_in_again(harness, account):
-        acts["login", None] = lambda: sign_in(cfg, keyboard, picked)
+    if harness and config.signs_in_again(harness, account):
+        hint = "Open the link in a private window on the device with your physical security key."
+        acts["login", key] = lambda: sign_in(cfg, keyboard, picked, harness=harness,
+                                            hint=hint if key else "")
     if in_hand(prov):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
@@ -6008,8 +6023,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        if whose != opened:
-            opened, on = whose, ("login", None)
+        key = key_harness(whose) if whose else None
+        if whose != opened or (key and on is None) or (on and on[0] == "login"):
+            opened, on = whose, ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -6064,12 +6080,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 clock.touch(("spent", login))
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
-            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent)
+            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key)
             choices = list(acts)
             on = on if on in acts else None
             plan = plan_name(cfg, name, plan)
             kind = "amber" if ends else "dim"
-            told = [(ending_note(email, ends) if ends else email, kind), (plan, kind),
+            told = [(key and "physical security key required", "amber"),
+                    (ending_note(email, ends) if ends else email, kind), (plan, kind),
                     (not beside and held, "info")]
             for shown, spans in opened_line(told, choices, on, width - 4):
                 targets = [(first, last, index, here, (whose, choices[index]))

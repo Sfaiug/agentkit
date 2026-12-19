@@ -98,6 +98,6 @@ class EscCancels(unittest.TestCase):
     def test_menu_s_log_in_again_esc_says_nothing(self):
         master, slave = pty.openpty(); self.addCleanup(lambda: [os.close(fd) for fd in (master, slave)])
         self.assertEqual([menu._tty_fd(s) for s in (Mock(fileno=lambda: True), io.StringIO(), Mock(fileno=lambda: slave))], [None, None, slave])
-        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED), patch.object(menu.logins, "harness"), patch.object(menu, "_renewed") as renewed:
-            self.assertEqual((menu.sign_in({}, Mock(), ("acme", None, "Acme")), renewed.called), ("", False))
+        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED), patch.object(menu, "_renewed") as renewed:
+            self.assertEqual((menu.sign_in({}, Mock(), ("acme", None, "Acme"), "relay"), renewed.called), ("", False))
 if __name__ == "__main__": unittest.main(verbosity=2)
