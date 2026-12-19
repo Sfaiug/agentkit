@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, land, record, run, gate
 from fixtures.clock import Clock
-from agentkit import config, deliver as delivery, roundloop
+from agentkit import config, deliver as delivery, gitcall, roundloop
 
 
 class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
@@ -141,6 +141,153 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
 
     def test_a_delivery_that_raises_wakes_the_next_too(self):
         self.assert_hands_on("raised")
+
+    def same_tree_clone(self):
+        """A second bare local clone with the identical main tree as `self.remote`."""
+        other = self.root / "other.git"
+        run.git(self.root, "clone", "--bare", str(self.remote), str(other))
+        self.assertEqual(run.git(other, "rev-parse", "main^{tree}"),
+                         run.git(self.remote, "rev-parse", "main^{tree}"))
+        other_turn = delivery.merge_lock_path(str(other), "origin/main")
+        self.assertNotEqual(other_turn, self.turn)
+        return other, other_turn
+
+    def test_verdict_belongs_to_checked_destination(self):
+        first, second = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
+                         for n in (1, 2)]
+        self.advance()
+        land.check_line(self.turn)
+        other, other_turn = self.same_tree_clone()
+        other_before = run.git(other, "rev-parse", "main")
+        said, locked, delivered = [], [], []
+        lp = self.delivering(first, said)
+        verdict = dict(lp.state["waiting_on"])
+        self.wake.reset_mock()
+        run.git(self.repo, "remote", "set-url", "origin", str(other))
+        flock = fcntl.flock
+
+        def record_lock(file, operation):
+            if operation & fcntl.LOCK_EX:
+                locked.append(getattr(file, "name", None))
+            return flock(file, operation)
+
+        with patch.object(delivery.fcntl, "flock", side_effect=record_lock), \
+                patch.object(gitcall, "fetch", side_effect=AssertionError("fetch on wrong line")):
+            self.assertFalse(delivery.land_from_line(
+                lp, "origin/main", lambda: delivered.append(True) or True))
+        self.assertEqual(delivered, [])
+        self.assertIn(str(self.turn), locked)
+        self.assertNotIn(str(other_turn), locked)
+        self.assertFalse(other_turn.exists())
+        self.assertEqual(run.git(self.repo, "remote").splitlines(), ["origin"])
+        self.assertEqual(run.git(self.repo, "remote", "get-url", "origin"), str(other))
+        saved = record.read_state(first)
+        self.assertTrue(saved["merge_failed"])
+        self.assertIn(self.turn.name, saved["merge_note"])
+        self.assertIn(other_turn.name, saved["merge_note"])
+        self.assertNotIn("final_check", saved)
+        self.assertFalse(saved.get("merged"))
+        self.assertEqual(saved["waiting_on"], verdict)
+        self.assertEqual([call.args[0] for call in self.wake.call_args_list], [second.name])
+        self.assertEqual(said[-1], f"{second.name} delivers next in {self.turn.name}, "
+                                   "0 waiting behind it")
+        # Restoring origin lets the kept verdict deliver normally on the original line.
+        run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
+        lp.state.update(merge_failed=False, merge_note=None)
+        lp.write()
+
+        def finish():
+            run.git(self.repo, "push", "origin", "HEAD:main")
+            lp.state.update(state="pass", merged=True)
+            return True
+
+        self.assertTrue(delivery.land_from_line(lp, "origin/main", finish))
+        self.assertTrue(record.read_state(first)["merged"])
+        self.assertNotIn("waiting_on", record.read_state(first))
+        self.assertEqual(run.git(other, "rev-parse", "main"), other_before)
+
+    def test_origin_change_while_waiting_for_lock_refuses_admission(self):
+        first, second, third = [self.member(f"member-{n}", joined=n, **{f"member-{n}.txt": f"{n}\n"})
+                                for n in (1, 2, 3)]
+        self.advance()
+        land.check_line(self.turn)
+        other, other_turn = self.same_tree_clone()
+        said, fetches, locked, delivered = [], [], [], []
+        lp1 = self.delivering(first, [])
+        lp2 = self.delivering(second, said)
+        verdict = dict(lp2.state["waiting_on"])
+        self.wake.reset_mock()
+        real_fetch, flock = gitcall.fetch, fcntl.flock
+
+        def tracked_fetch(wt, *args, **kw):
+            url = run.git(wt, "remote", "get-url", "origin")
+            fetches.append(url)
+            self.assertEqual(url, str(self.remote))
+            return real_fetch(wt, *args, **kw)
+
+        def record_lock(file, operation):
+            if operation & fcntl.LOCK_EX:
+                locked.append(getattr(file, "name", None))
+            return flock(file, operation)
+
+        def sleep(_seconds):
+            run.git(self.repo, "checkout", lp1.state["branch"])
+
+            def deliver_first():
+                run.git(self.repo, "push", "origin", "HEAD:main")
+                lp1.state.update(state="pass", merged=True)
+                return True
+
+            self.assertTrue(delivery.land_from_line(lp1, "origin/main", deliver_first))
+            run.git(self.repo, "remote", "set-url", "origin", str(other))
+            run.git(self.repo, "checkout", lp2.state["branch"])
+
+        with patch.object(delivery, "time", Clock(sleep)), \
+                patch.object(delivery.fcntl, "flock", side_effect=record_lock), \
+                patch.object(gitcall, "fetch", side_effect=tracked_fetch):
+            self.assertFalse(delivery.land_from_line(
+                lp2, "origin/main", lambda: delivered.append(True) or True))
+        self.assertEqual(delivered, [])
+        self.assertEqual(fetches, [str(self.remote)])
+        self.assertNotIn(str(other_turn), locked)
+        self.assertFalse(other_turn.exists())
+        saved = record.read_state(second)
+        self.assertTrue(saved["merge_failed"])
+        self.assertNotIn("final_check", saved)
+        self.assertEqual(saved["waiting_on"], verdict)
+        self.assertEqual([call.args[0] for call in self.wake.call_args_list], [third.name])
+        self.assertEqual(said[-1], f"{third.name} delivers next in {self.turn.name}, "
+                                   "0 waiting behind it")
+
+    def test_non_genuine_saved_line_is_refused_without_touching_runs(self):
+        first = self.member("member-1", joined=1, **{"member-1.txt": "1\n"})
+        self.advance()
+        land.check_line(self.turn)
+        lp = self.delivering(first, [])
+        verdict = dict(lp.state["waiting_on"])
+        for bad in ("../escape.lock", f"sub/{self.turn.name}", "fixture",
+                    ".merge-acme.lock", f"{self.turn.name}\n", "", None):
+            with self.subTest(bad=bad):
+                lp.state.update(merge_failed=False, merge_note=None,
+                                waiting_on={**verdict, "line": bad})
+                lp.state.pop("final_check", None)
+                lp.write()
+                before = set(config.RUNS.iterdir())
+                with patch.object(delivery, "merge_lock", side_effect=AssertionError("merge_lock")), \
+                        patch.object(gitcall, "fetch", side_effect=AssertionError("fetch")), \
+                        patch.object(land, "deliver_next", side_effect=AssertionError("deliver_next")), \
+                        patch.object(land, "start_line", side_effect=AssertionError("start_line")):
+                    self.assertFalse(delivery.land_from_line(
+                        lp, "origin/main", lambda: self.fail("callback ran")))
+                with self.assertRaises(config.Error):
+                    with delivery.merge_lock(lp, "origin/main"):
+                        self.fail("merge_lock entered")
+                saved = record.read_state(first)
+                self.assertTrue(saved["merge_failed"])
+                self.assertNotIn("final_check", saved)
+                self.assertEqual(set(config.RUNS.iterdir()), before)
+                self.assertFalse((config.RUNS.parent / "escape.lock").exists())
+                self.assertFalse((config.RUNS / "sub").exists())
 
 
 if __name__ == "__main__":

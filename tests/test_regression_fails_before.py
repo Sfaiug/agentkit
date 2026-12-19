@@ -889,7 +889,8 @@ class RegressionFailsBefore(unittest.TestCase):
                 git("checkout", "-q", "ak/fix-api")
                 if mode == "queued re-review":
                     tree = git("merge-tree", "--write-tree", "main", "HEAD")
-                    lp.state["waiting_on"] = {"line": "fixture", "joined": 1, "land": tree, "tested": tree}
+                    lp.state["waiting_on"] = {"line": deliver.turn_path(lp, "origin/main").name,
+                                              "joined": 1, "land": tree, "tested": tree}
                     with patch.object(deliver, "landing_weight", side_effect=lambda *_: nullcontext()), \
                             patch.object(deliver, "merge_lock", side_effect=lambda *_: nullcontext()), \
                             patch.object(deliver.landing, "start_line"), \
