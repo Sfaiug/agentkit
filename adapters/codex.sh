@@ -429,6 +429,9 @@ login-end)
   # Codex writes down no day its login ends, so `usage` records in $LASTED how many seconds
   # the last non-revoked login lasted from its id token's `auth_time`.  `ends` is this login's
   # `auth_time` plus that length while both are present and valid; null otherwise.
+  # Until a login has run out once, `ends` stays null and nothing warns: no end guessed from a
+  # login's age.  The owner, asked on 19 Dec 2026 whether to remind at a fixed age meanwhile:
+  # "Keep as built"; a guess asks for a sign-in while the login is still good.
   command -v jq >/dev/null || { echo "codex.sh login-end: jq is required" >&2; exit 2; }
   ends=null
   if at=$(auth_time) && [ -n "$at" ] && len=$(lasted); then
