@@ -1,0 +1,111 @@
+"""One admitted whole check of a pinned default-branch revision, in a private checkout of it.
+
+A mutable checkout would judge whatever it holds by then, so the command runs once, offline, in
+a box over a private checkout of exactly `commit` (`verification_checkout`), as the rule and
+command that commit itself stores (`verification_history.subject`) declare it.  Its answer counts
+only while the checkout keeps its original entries (`verification_inputs`) and no Git process
+reporting to the box's trace records an error; anything else is unknown, never a pass or a fail,
+and nothing is retried.
+"""
+
+from functools import partial
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import time
+
+from . import (config, delivery_latency, gate, gitcall, record, verification_checkout,
+               verification_history, verification_inputs, worker)
+
+# Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
+# of whatever suite share the caller runs in (`gate.suite_env`).
+DROPPED = ("ENV", "BASH_ENV", "CDPATH", "AK_ONLY", "AK_TIMES", "AK_FAILED", "AK_RAN", "AK_FLAKY",
+           "AK_NOT_THERE")
+# The whole suite as one share, Git reading no account or host setting, and local file transport
+# for a suite whose tests make Git remotes of their own: the box has no network anyway.
+OWN = dict(AK_SHARD="1/1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+           GIT_ATTR_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1",
+           GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+# In the suite's own box, Git reports its events to the file named (`GIT_TRACE2_EVENT`), then
+# reads the revision's root and rule: the box hides a store the checkout borrows from (one under
+# /tmp) and a source can move away meanwhile, so a suite listing its tests with Git could find
+# none and pass. Failing, that exits 127, the shell's own, never a suite's ending
+# (`gate.ran_to_end`); then the suite runs as `bash -c suite` does.
+SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file -e "HEAD^{tree}" && git cat-file -e HEAD:AGENTS.md'
+         ' || exit 127; exec bash -c "$1"')
+# That file, one the checkout's .git gains and loses with it. Named only in the box, so the Git
+# building the box never reports there in the box's place; more than TRACE_BYTES is no answer.
+TRACE, TRACE_BYTES = ".git/ak-trace2", 1 << 26
+# After a failure naming no test: whether Git in the box reads every object of the revision's
+# history. A shallow or partial source lacks some, and a suite reading them fails for the
+# checkout's sake, not its own; a test the suite names failed is its own.
+HISTORY = ["git", "rev-list", "--objects", "--quiet", "HEAD", "--"]
+
+
+def check(repo, commit, target, env):
+    """{kind, rules, commit, tree, command_sha256, seconds, box_cpu_seconds, peak_mb, outcome} of
+    one whole run of the `tests:` command `commit` stores, on that commit as `target`, or None
+    where it cannot run there.  `env` is `gate.suite_env()` of a caller holding a heavy turn.
+
+    "pass" is exit 0 naming no failed test, "fail" another exit that is the suite's own ending
+    (`gate.ran_to_end`); anything else is "unknown": a kill at the ceiling or for silence, a busy
+    suite, a test named flaky or not there, exit 0 naming a failed one, an original entry of the
+    checkout changed, Git in the box not reading the revision's root and rule (`SUITE`), a trace
+    missing, incomplete, past TRACE_BYTES or holding a Git error, or a failure naming no test
+    after which Git there no longer reads the whole history (`HISTORY`).  A background sample, it
+    never runs past the slowest delivery target.
+    """
+    pinned = verification_history.subject(repo, commit)
+    if pinned is None:
+        return None
+    tree, rules, suite = pinned
+    env = {key: value for key, value in env.items()
+           if not key.startswith("GIT_") and key not in DROPPED} | OWN
+    failed, flaky, absent, used = [], [], [], {}
+    with verification_checkout.opened(repo, commit, target) as wd:
+        guard = wd and verification_inputs.freeze(wd)
+        if not guard:
+            return None
+        with record.scratch(config.TMP) as folder, open(log := Path(folder, "log"), "wb") as output:
+            boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
+                            activity=log, output=output, stdin=subprocess.DEVNULL,
+                            stderr=subprocess.STDOUT, offline=True)
+            ceiling = min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
+            try:
+                began = time.monotonic()
+                code, _, killed = boxed(["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)],
+                                        ceiling, failed=failed, flaky=flaky, absent=absent, used=used)
+                seconds = time.monotonic() - began
+                # The trace is read only once the checkout shows its original entries.
+                ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
+                         and guard() and _clean(wd / TRACE))
+                if ended and code and not failed:
+                    left = began + ceiling - time.monotonic()
+                    ended = left > 0 and not boxed(HISTORY, left)[0]
+            except gitcall.Stopped:
+                raise
+            # No box: no bwrap, a command past one argument's size, a folder the box cannot see
+            # into to hide what it must, the box's own Git failing.
+            except (OSError, subprocess.SubprocessError, config.Error):
+                return None
+    return {"kind": "whole", "rules": rules, "commit": commit, "tree": tree,
+            "command_sha256": hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode())
+            .hexdigest(), "seconds": seconds, "box_cpu_seconds": used.get("box_cpu_seconds"),
+            "peak_mb": used.get("peak_mb"),
+            "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
+
+
+def _clean(trace):
+    """Whether `trace` is a regular file of at most TRACE_BYTES holding complete events, at least
+    one, none an error.  Only each event's kind is read, never a message."""
+    try:
+        with open(os.open(trace, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+            data = file.read(TRACE_BYTES + 1) if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else b""
+        return 0 < len(data) <= TRACE_BYTES and data.endswith(b"\n") and all(
+            type(event := json.loads(line)) is dict and event.get("event") not in (None, "error")
+            for line in data.splitlines())
+    except (OSError, ValueError, RecursionError):     # UnicodeDecodeError included
+        return False
