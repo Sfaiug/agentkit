@@ -1,0 +1,223 @@
+"""A new background handoff of a queued run gets its own launch grace and keeps its place in line.
+
+Offline: real receipts in a throwaway HOME, the clock patched, and dead pids so nothing starts.
+"""
+
+from contextlib import redirect_stdout
+import io
+import math
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from fixtures.sandbox import Sandbox
+from agentkit import config, gate, handback, host, record, run, stop, watch
+
+DEAD, STAMP, GRACE = 2 ** 30, 20000.0, handback.QUEUED_GRACE
+PLACE = STAMP - 3600
+TASK = "---\nrepo: none\nrounds: 1\n---\n# Fix task\n\n## Done when\n```bash\ntrue\n```\n"
+
+
+class Died(BaseException):
+    """The launcher dying inside its handoff, before its child is on the receipt."""
+
+
+class LaunchGrace(Sandbox):
+    def setUp(self):
+        super().setUp()
+        boot = host.boot_id()
+        self.launcher = {"boot": boot, "ticks": 1, "started_at": STAMP - 60}
+        self.child = self.child_id = {"boot": boot, "ticks": 2, "started_at": STAMP - 0.5}
+        for target, name, kw in (
+                (record, "process_owner", {"side_effect": lambda pid=None: (
+                    {"pid": DEAD, "process_identity": self.launcher} if pid is None
+                    else {"pid": pid, "process_identity": self.child_id})}),
+                (run, "run_placement", {"return_value": ("acme", None, {})}),
+                (run, "update_scope_line", {}), (run.box, "check", {})):
+            self.enterContext(patch.object(target, name, **kw))
+        self.launched = []
+
+    def receipt(self, name, **fields):
+        directory = config.RUNS / name
+        directory.mkdir()
+        (directory / "log.txt").touch()
+        (directory / "task.md").write_text(TASK)
+        record.save_state(directory, {
+            "run_id": name, "title": f"Fix {name}", "state": "queued", "slot_waiting": True,
+            "resume_from": "interrupted", "pid": DEAD, "process_identity": None,
+            "started_at": PLACE - 60, "queued_at": PLACE, "launched_session": None,
+            "repo": None, "scratch": True, "no_merge": True, **fields})
+        return directory
+
+    def handoff(self, directory, child=None, *, now=STAMP, fail=None, park_as=False, expected=None):
+        start = {"side_effect": fail} if fail else {"return_value": child} if child else {"side_effect": Died}
+        with patch.object(run.orch, "start_in_slice", **start), \
+                patch.object(time, "time", return_value=now), redirect_stdout(io.StringIO()):
+            try:
+                run.spawn_bg(directory, ["resume", directory.name], expected=expected, park_as=park_as)
+            except Died:
+                pass
+        return record.read_state(directory)
+
+    def foreground(self, directory, owner, *, now=STAMP + 1):
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: ""}), \
+                patch.object(record, "process_owner", return_value=owner), \
+                patch.object(time, "time", return_value=now), patch.object(run, "drive", return_value=0), \
+                patch.object(run, "foreground_cli", return_value=False), redirect_stdout(io.StringIO()):
+            self.assertEqual(run.resume_run([directory.name]), 0)
+        return record.read_state(directory)
+
+    def tick(self, now):
+        self.launched.clear()
+        with patch.object(run, "spawn_bg", side_effect=lambda d, *_a, **_kw: self.launched.append(d.name)):
+            watch.recover_runs(cfg=self.cfg, log=lambda _line: None, now=now)
+        return self.launched
+
+    def reap(self, directory, now):
+        with patch.object(time, "time", return_value=now):
+            return run.reap(directory, {})["state"]
+
+    def assertNoHandoff(self, state, *keys):
+        self.assertEqual(set(keys or ("launch_owner", "launch_started_at", "launch_pending")) & set(state), set())
+
+    def assertNoRevive(self, directory, state, now):
+        self.assertEqual((state["queued_at"], state.get("launch_pending")), (PLACE, False))
+        self.assertNoHandoff(state, "launch_owner", "launch_started_at")
+        record.save_state(directory, {**state, "process_identity": None})
+        self.assertIsNotNone(watch.dead_loop(record.read_state(directory), directory, now))
+
+    def lone_handoff(self, name):
+        directory = self.receipt(name, slot_waiting=False)
+        record.save_state(directory, {**self.handoff(directory), "slot_waiting": False})
+        return directory
+
+    def test_a_long_queued_waiter_whose_new_launcher_died_is_not_launched_again_at_once(self):
+        directory = self.receipt("20261218-1200-acme-waiter")
+        state = self.handoff(directory)
+        self.assertEqual(self.tick(STAMP + 1), [], "a second launcher a second after the first died")
+        self.assertIsNone(watch.dead_loop(state, directory, STAMP + 1))
+        self.assertEqual(self.tick(STAMP + GRACE), [directory.name])
+        self.assertEqual(watch.dead_loop(state, directory, STAMP + GRACE)[0], "resume")
+        self.assertEqual((state["pid"], state["launch_pending"], state["queued_at"], state["launch_started_at"]),
+                         (DEAD, True, PLACE, STAMP))
+        self.assertEqual(state["launch_owner"], {"pid": DEAD, "process_identity": self.launcher})
+
+    def test_both_recovery_passes_and_reap_wait_out_one_grace(self):
+        waiter = self.receipt("20261218-1201-acme-waiter")
+        self.handoff(waiter)
+        lone = self.lone_handoff("20261218-1201-acme-lone")
+        for after in (1, GRACE - 1, GRACE):
+            now, ends = STAMP + after, after >= GRACE
+            self.assertEqual(self.tick(now), [waiter.name] if ends else [], after)
+            for directory in (waiter, lone):
+                self.assertEqual(watch.dead_loop(record.read_state(directory), directory, now) is not None,
+                                 ends, (directory.name, after))
+            self.assertEqual(self.reap(lone, now), "interrupted" if ends else "queued", after)
+        reaped = record.read_state(lone)
+        self.assertEqual((reaped["launch_owner"], reaped["launch_started_at"], record.read_state(waiter)["queued_at"]),
+                         ({"pid": DEAD, "process_identity": self.launcher}, STAMP, PLACE))
+        for name, extra in (("ordered", {"stall_resume_at": STAMP}),
+                            ("live", {"pid": os.getpid(), "process_identity": host.process_identity(os.getpid())})):
+            other = self.receipt(f"20261218-1201-acme-{name}", **extra)
+            self.assertIsNone(watch.dead_loop(record.read_state(other), other, STAMP + GRACE), name)
+        self.assertEqual(self.tick(STAMP + GRACE), [waiter.name])
+        with self.assertRaisesRegex(config.Error, "changed while choosing recovery"):
+            self.handoff(waiter, child=DEAD + 1, expected={"run_id": waiter.name})
+
+    def test_damaged_legacy_verified_and_taken_over_receipts(self):
+        launcher = {"pid": DEAD, "process_identity": self.launcher}
+        pending = {"launch_pending": True, "launch_started_at": STAMP, "launch_owner": launcher, **launcher}
+        taker = {**pending, "pid": DEAD + 1, "process_identity": self.child}
+        rows = [
+            ("pending", pending, True),
+            ("pending-rounded-start", {**pending, "process_identity": {**self.launcher, "started_at": STAMP - 59}}, True),
+            *((f"damaged-{i}", {**pending, "launch_started_at": bad}, False)
+              for i, bad in enumerate(("soon", True, math.nan, math.inf, 10 ** 400))),
+            ("damaged-fresh-place", {**pending, "launch_started_at": "soon", "queued_at": STAMP}, True),
+            ("damaged-place", {**pending, "queued_at": "soon"}, True),
+            ("taken-over", taker, False),
+            ("taken-over-fresh-place", {**taker, "queued_at": STAMP}, False),
+            ("taken-over-same-pid-after-reboot", {**pending, "process_identity": {**self.launcher, "boot": "acme"}}, False),
+            ("taken-over-same-pid-recycled-ticks", {**pending, "process_identity": {**self.launcher, "ticks": 99}}, False),
+            ("taken-over-from-unknown-owner", {**taker, "launch_owner": {"pid": DEAD, "process_identity": None}}, False),
+            ("damaged-owner", {**pending, "launch_owner": {}}, True),
+            ("taken-over-unverified", {**taker, "process_identity": None}, True),
+            ("legacy", {"queued_at": STAMP}, True),
+            ("legacy-pending", {"launch_pending": True, "process_identity": self.launcher, "queued_at": STAMP}, True),
+            ("legacy-start", {"queued_at": None, "started_at": STAMP}, True),
+            ("legacy-damaged-place", {"queued_at": "soon", "started_at": STAMP}, True),
+            ("legacy-no-pid", {"pid": None, "queued_at": STAMP}, True),
+            ("legacy-old", {}, False),
+            ("failed", {"pid": None, "launch_pending": False, "queued_at": STAMP}, False),
+            ("verified", {**taker, "launch_pending": False, "queued_at": STAMP}, False),
+            ("unverified", {**taker, "launch_pending": False, "process_identity": None}, True),
+        ]
+        for name, fields, grace in rows:
+            directory = self.receipt(f"20261218-1202-{name}", slot_waiting=False, **fields)
+            self.assertEqual(watch.dead_loop(record.read_state(directory), directory, STAMP + 1) is None, grace, name)
+            self.assertEqual(self.reap(directory, STAMP + 1), "queued" if grace else "interrupted", name)
+        for status in ("running", "pass"):
+            self.assertFalse(handback.launch_grace({**pending, "state": status}, STAMP + 1), status)
+
+    def test_known_takeover_retires_clock_and_unverified_child_keeps_it(self):
+        verified = self.receipt("20261218-1203-bg-verified")
+        self.assertNoRevive(verified, self.handoff(verified, child=DEAD + 1), STAMP + 1)
+        self.assertEqual(self.tick(STAMP + 1), [verified.name])
+
+        self.child_id = None
+        unverified = self.receipt("20261218-1203-bg-unverified")
+        state = self.handoff(unverified, child=DEAD + 2)
+        self.assertEqual((state["queued_at"], state["launch_pending"], state["launch_started_at"]), (PLACE, False, STAMP))
+        self.assertNotIn("launch_owner", state)
+        self.assertEqual(self.tick(STAMP + GRACE - 1), [verified.name])
+        self.assertEqual(set(self.tick(STAMP + GRACE)), {verified.name, unverified.name})
+        self.assertNoRevive(unverified, self.foreground(unverified, {"pid": DEAD + 2, "process_identity": self.child}, now=STAMP + 2), STAMP + 2)
+
+        fg_known = self.receipt("20261218-1203-fg-known")
+        self.handoff(fg_known)
+        self.assertNoRevive(fg_known, self.foreground(fg_known, {"pid": DEAD + 3, "process_identity": self.child}, now=STAMP + 1), STAMP + 2)
+
+        fg_unknown = self.receipt("20261218-1203-fg-unknown")
+        self.handoff(fg_unknown)
+        unknown = self.foreground(fg_unknown, {"pid": DEAD + 4, "process_identity": None}, now=STAMP + 5)
+        self.assertEqual((unknown["queued_at"], unknown.get("launch_pending"), unknown.get("launch_started_at")), (PLACE, False, STAMP))
+        self.assertNotIn("launch_owner", unknown)
+        self.assertIsNone(watch.dead_loop(unknown, fg_unknown, STAMP + GRACE - 1))
+        self.assertIsNotNone(watch.dead_loop(unknown, fg_unknown, STAMP + GRACE))
+        with patch.dict(os.environ, {"AK_MAX_RUNS": "0"}):
+            self.assertTrue(gate.claim_slot(unknown, 1))
+        self.assertNoHandoff(unknown)
+
+    def test_refusal_abandonment_stop_and_existing_queue_place_rule(self):
+        waiter = self.receipt("20261218-1204-refused-waiter")
+        self.handoff(waiter)
+        lone = self.lone_handoff("20261218-1204-refused-lone")
+        parked = self.receipt("20261218-1204-park-as", state="running", slot_waiting=False, resume_after=STAMP + 60)
+        before = record.read_state(parked)
+        for directory, park_as in ((waiter, False), (lone, False), (parked, True)):
+            with self.assertRaises(config.Error):
+                self.handoff(directory, fail=OSError("no bus"), park_as=park_as, now=STAMP + 2)
+        refused = record.read_state(waiter)
+        self.assertEqual((refused["pid"], refused["process_identity"], refused["launch_pending"]), (None, None, False))
+        self.assertNoHandoff(refused, "launch_owner", "launch_started_at")
+        self.assertFalse(handback.launch_grace(refused, STAMP + 2))
+        self.assertNoHandoff(record.read_state(lone))
+        self.assertEqual(record.read_state(parked), before)
+        for name, end in (("stopped", lambda d: stop.end(d, keep=True, why="cancelled")),
+                          ("errored", lambda d: run.mark_state(d, "error", "abandoned"))):
+            directory = self.receipt(f"20261218-1204-{name}")
+            self.handoff(directory)
+            end(directory)
+            self.assertNoHandoff(record.read_state(directory))
+        reaped = self.lone_handoff("20261218-1204-reaped")
+        self.assertEqual(self.reap(reaped, STAMP + GRACE), "interrupted")
+        self.assertEqual(self.handoff(reaped, child=DEAD + 5, now=STAMP + 100)["queued_at"], STAMP + 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

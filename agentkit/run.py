@@ -34,9 +34,9 @@ from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
 from .roundloop import execute, final_check, integrate, review, rounds
 from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
     restore_review_checkout, round_continuation, rules_check, verify_work)
-from .handback import (announce, announce_safely, clear_delivery, join_session_project,
-    launch_line, printed_at_launch, reap, record_result, redress_seat, settle_delivered_line, stamp_origin,
-    start_followups, task_project, write_result)
+from .handback import (adopt_launch, announce, announce_safely, clear_delivery, clear_launch,
+    join_session_project, launch_line, printed_at_launch, reap, record_result, redress_seat,
+    settle_delivered_line, stamp_origin, start_followups, task_project, write_result)
 from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
     head_writers, note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
@@ -647,6 +647,7 @@ def mark_state(run_dir, name, error=None, log=None, *, narrow_scope=False):
     state.pop("resume_from", None)
     if state.get("slot_waiting"):
         state["slot_waiting"] = False
+    clear_launch(state)
     if narrow_scope and name == "error" and scope_is_real(state.get("scope")):
         state["scope"] = own_unit(state)
     if name != "waiting_login":
@@ -1177,10 +1178,13 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
         claimed = (argv[:1] != ["resume"] and previous.get("state") == "running"
                    and previous.get("pid") == os.getpid()
                    and previous.get("slot_waiting") is False)
+        # Stamp this handoff's own grace clock and launcher evidence without altering queue place.
+        now, owner = time.time(), run_record.process_owner()
         state = {**previous, "run_id": run_dir.name, "state": "running" if claimed else "queued",
                  "queued_at": (previous.get("queued_at") if claimed or previous.get("state") == "queued"
-                               else None) or time.time(),
-                 "slot_waiting": not claimed, "launch_pending": True, **run_record.process_owner()}
+                               else None) or now,
+                 "slot_waiting": not claimed, "launch_pending": True, "launch_started_at": now,
+                 "launch_owner": owner, **owner}
         # a new loop, held by no backoff of the last one's: a child that dies before adopting
         # this record dies a death of its own (`watch.dead_loop`)
         state.pop("resume_after", None)
@@ -1216,6 +1220,7 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
             remember_memory_cap(state, placement, cap)
             state["launch_pending"] = False
             state.pop("reservation_pending", None)
+            adopt_launch(state)
             run_record.save_state(run_dir, state)
             update_scope_line(run_dir, state)
         except (OSError, config.Error) as exc:
@@ -1225,11 +1230,13 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
             elif previous.get("slot_waiting"):
                 state = {**previous, "pid": None, "process_identity": None,
                          "launch_pending": False, "launch_error": reason}
+                clear_launch(state, keep_pending=True)
             else:
                 # interrupted, an errored run would pin again the version that erred
                 if not versions.pinned(previous):
                     previous.pop("ak_checkout", None)
                 state = interrupt(previous, reason)
+                clear_launch(state)
             run_record.save_state(run_dir, state)
             update_scope_line(run_dir, state)
             raise config.Error(reason) from exc
@@ -2285,6 +2292,7 @@ def resume_run(argv):
                     raise config.Error("the run changed while choosing recovery; select it again")
                 park_exhausted(state, exc)
                 state["slot_waiting"] = False
+                clear_launch(state)
                 run_record.save_state(run_dir, state)
             log(f"exhausted: {exc}")
             return 1
@@ -2381,6 +2389,7 @@ def resume_run(argv):
                                 else None) or time.time(),
                      **run_record.process_owner(), recovery_pending=not legacy_pass,
                      recovery_acknowledged_at=None, error=None, finished_at=None)
+        adopt_launch(state, keep_clock=expected.get("state") == "queued")
         if not versions.pinned(state):
             state.pop("ak_checkout", None)
         clear_delivery(state)

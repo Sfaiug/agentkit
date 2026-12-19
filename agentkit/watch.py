@@ -8285,18 +8285,6 @@ def _resume_ordered(state, now):
     return run_record.finite_number(at) and 0 <= now - at < handback.STALL_RESUME_GRACE
 
 
-def _launch_grace(state, now):
-    """A queued launch still inside the window where its pid may not be recorded yet."""
-    if state.get("state") != "queued":
-        return False
-    if not (state.get("launch_pending") or not state.get("process_identity")):
-        return False
-    started = state.get("queued_at") or state.get("started_at") or 0
-    if not run_record.finite_number(started):
-        return False
-    return now - started < handback.QUEUED_GRACE
-
-
 def _backoff_until(deaths):
     for death in reversed(deaths):
         if not isinstance(death, dict) or death.get("restart"):
@@ -8346,7 +8334,7 @@ def _dead_plan(state, run_dir, now):
     holding = state.get("resume_after")
     if run_record.finite_number(holding) and now < holding:
         return "wait-quiet", [], ""     # the hold is the record's, as reap reads it
-    if (transitions.dead_parked(state) or _launch_grace(state, now)
+    if (transitions.dead_parked(state) or handback.launch_grace(state, now)
             or run_record.process_active(state) or _run_working(run_dir)):
         return "skip", [], ""
     pid = state.get("pid")
@@ -8642,7 +8630,8 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
             if not state:
                 continue
             if state.get("state") == "queued" and state.get("slot_waiting"):
-                if run_record.process_active(state) or _resume_ordered(state, now):
+                if (run_record.process_active(state) or _resume_ordered(state, now)
+                        or handback.launch_grace(state, now)):
                     continue
                 if dry_run:
                     log(f"would restart the slot waiter for {run_dir.name}")

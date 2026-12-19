@@ -574,6 +574,7 @@ def claim_slot(state, limit, readings=None, launch=False):
         state.update(state="running", slot_waiting=False, slot_started_at=time.time(),
                      **run_record.process_owner())
         state.pop("resume_from", None)
+        handback.clear_launch(state)
         return True
     is_first = not slot_order(state)[0]
     # A green delivery only merges a tree its line already checked: it spends no headroom a
@@ -595,6 +596,7 @@ def claim_slot(state, limit, readings=None, launch=False):
     for key in ("resume_from", "reservation_pending",
                 "slot_wait_reason", "slot_wait_kind"):
         state.pop(key, None)
+    handback.clear_launch(state)
     return True
 
 
@@ -660,6 +662,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 # A new queue episode starts with no memory of the last one's wait.
                 for key in ("slot_waited", "slot_wait_reason", "slot_wait_kind"):
                     state.pop(key, None)
+                handback.clear_launch(state)
                 run_record.save_state(run_dir, state)
             if state.get("state") != "queued" or state.get("pid") != os.getpid():
                 raise config.Error(f"{run_dir.name}: another process owns this launch")
