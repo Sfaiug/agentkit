@@ -360,7 +360,7 @@ def _shows_nothing_yet(run):
         at = (config.RUNS / str(run.get("run_id")) / worker.LAUNCHED).stat().st_mtime
     except OSError:
         return True
-    return at < transitions.slot_started(run) or time.time() - at < STARTING
+    return at < (run.get("slot_started_at") or 0) or time.time() - at < STARTING
 
 
 def _starting(state, peak):
