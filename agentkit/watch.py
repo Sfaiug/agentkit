@@ -3200,14 +3200,15 @@ class AskOrigins:
     def _field(self, ids):
         return {"ask_origin": {"native_turn": self.native, "ids": ids}}
 
-    def observe(self, data, kept, question_id, clipped):
-        """The field for the same write that keeps this question."""
+    def observe(self, data, kept, questions, clipped):
+        """The field for the same write that keeps these questions."""
         ids = self._ids(data).copy()
         # A keep predating tracking already had its first appearance.
         for q in kept:
             if isinstance(q["id"], str) and q["id"]:
                 ids.setdefault(q["id"], False)
-        ids.setdefault(question_id, clipped)
+        for _, question_id in questions:
+            ids.setdefault(question_id, clipped)
         return self._field(ids)
 
     def active(self):
@@ -3225,21 +3226,26 @@ class AskOrigins:
                 _seat_put(self.name, data, self._field(ids | retired))
 
 
-def keep(name, text, question_id=None, ask_origin=None):
-    """Keep the question for its turn's end after any already kept. Return whether the
-    write succeeded. The seat's newer word ends its `ak wait` here."""
+def keep(name, text, question_id=None):
+    return keep_questions(name, [(text, question_id)])
+
+
+def keep_questions(name, questions, ask_origin=None):
+    """Keep all (text, id) pairs in one write. A hook that blocks the call must leave
+    none of its questions for the turn's end. A successful write ends `ak wait`."""
     try:
         with seat_lock(name):
             data = seat_read(name)
             turn, native = _prompt_turn(name)
             kept = questions_kept(data.get("unasked"))
             fields = {"wait": None}
-            if ask_origin and native == ask_origin[0] and question_id:
+            if ask_origin and native == ask_origin[0]:
                 origins = AskOrigins(name, native)
-                fields.update(origins.observe(data, kept, question_id, ask_origin[1]))
-            kept.append({"text": text, "at": time.time(), "id": question_id,
+                fields.update(origins.observe(data, kept, questions, ask_origin[1]))
+            kept.extend({"text": text, "at": time.time(), "id": question_id,
                          "asked_again": data.get("asked_again"), "prompted_at": turn,
-                         **({"native_turn": native} if native is not None else {})})
+                         **({"native_turn": native} if native is not None else {})}
+                        for text, question_id in questions)
             _seat_put(name, data, {**fields, "unasked": _kept(kept)})
     except (OSError, config.Error) as exc:
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)

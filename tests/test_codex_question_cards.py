@@ -77,17 +77,25 @@ class CodexQuestionCards(Sandbox):
         self.assertFalse(notify.answer_written(SEAT))
         self.assertEqual(questions.pending(SEAT), TEXTS)
 
-    def test_a_failed_write_blocks_the_card_until_retry(self):
-        first = dict(CALL, tool_input={'questions': ASKS[:1]})
-        second = dict(CALL, tool_use_id='call-next', tool_input={'questions': ASKS[1:]})
-        self.assertIsNone(codex.ask(first))
-        with patch.object(watch, '_seat_put', side_effect=OSError(ENOSPC, 'No space left on device')):
-            result = codex.ask(second)
+    def test_a_failed_write_blocks_the_whole_batch_until_retry(self):
+        earlier = 'Which port?'
+        self.assertIsNone(codex.ask(dict(CALL, tool_use_id='call-first',
+                                        tool_input={'questions': [{'title': earlier}]})))
+        put = watch._seat_put
+
+        def disk_full(name, data, fields):
+            if TEXTS[-1] in fields['unasked']['text']:
+                raise OSError(ENOSPC, 'No space left on device')
+            return put(name, data, fields)
+
+        with patch.object(watch, '_seat_put', disk_full):
+            result = codex.ask(CALL)
         self.assertEqual(result['decision'], 'block')
         self.assertIn('Ask again', result['reason'])
-        self.assertEqual(questions.pending(SEAT), TEXTS[:1])
-        self.assertIsNone(codex.ask(second))
-        self.assertEqual(questions.pending(SEAT), TEXTS)
+        self.stopped()
+        self.assertEqual(notify.questions(notify.last(SEAT)), [earlier])
+        self.assertIsNone(codex.ask(CALL))
+        self.assertEqual(questions.pending(SEAT), [earlier, *TEXTS])
 
     # Independent work remains `working`; an actual answer resolves its question,
     # never an automatic update. [21 Oct 2026]
