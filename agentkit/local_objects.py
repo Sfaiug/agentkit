@@ -39,7 +39,9 @@ def _valid_head(head):
 @contextmanager
 def reader(checkout, algorithm, shallow=()):
     checkout = retention.resolved_directory(checkout)
-    own, common = retention.git_directory(checkout), retention.common_directory(checkout)
+    # Reading objects can follow a directory link that retention cannot claim as owned.
+    own = retention.git_directory(checkout, follow_links=True)
+    common = retention.shared_directory(own)
     # HEAD belongs to the individual worktree, even when refs and objects are shared.
     if not _valid_head(own / "HEAD") or not (common / "refs").is_dir():
         raise ValueError("incomplete Git checkout")

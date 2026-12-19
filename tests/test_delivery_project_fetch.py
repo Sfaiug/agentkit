@@ -137,12 +137,16 @@ class ProjectFetch(Sandbox):
 
     def test_shadow_keeps_every_new_default_revision(self):
         up, repo = self.make_repo("acme", config.CODE / 'a"\\b\n c')
+        linked = config.CODE / "linked"
+        self.git(self.root, "clone", "-q", str(up), str(linked))
+        store = (linked / ".git").rename(self.root / "store")
+        (linked / ".git").symlink_to(store)
 
         def check(now, noticed, pending):
             self.run_fetch(1, patch.object(time, "time", return_value=now))
-            self.assertEqual(json.loads(self.shadow.read_bytes()), {
-                str(repo): {"target": "origin/main", "tip": self.revision(up)[0], "noticed": noticed,
-                            "pending": pending, "incomplete": True}})
+            row = {"target": "origin/main", "tip": self.revision(up)[0], "noticed": noticed,
+                   "pending": pending, "incomplete": True}
+            self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): row, str(linked): row})
 
         check(10, 10, [])
         (up / "AGENTS.md").write_text("Broken.\n")
