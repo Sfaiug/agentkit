@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, host, orch, record
+from agentkit import config, gitcall, host, orch, record, verification, verification_history
 
 
 class ProjectFetch(Sandbox):
@@ -107,7 +107,8 @@ class ProjectFetch(Sandbox):
         self.assertEqual([next((n for n in names if n in m), "") for m in str(raised.exception).split("; ")], list(names))
         self.assertEqual(([st["seen"][r] for r in (child, gone, wt_y)], fetched), ([1, 1, 1], {other, bad_remote, wt_y, ok_1, ok_2}))
         self.assertEqual(json.loads(self.shadow.read_bytes()), {
-            str(r): {"target": "origin/main", "tip": self.git(r, "rev-parse", "origin/main"), "noticed": 10000}
+            str(r): {"target": "origin/main", "tip": self.git(r, "rev-parse", "origin/main"), "noticed": 10000,
+                     "pending": [], "incomplete": True}
             for r in (wt_y, ok_1, ok_2)})
         self.assertLess(st["order"].index(wt_y), st["order"].index(ok_1))
         for name, text in (("s_y", "Ok one."), ("s_z", "Ok two.")):
@@ -129,15 +130,89 @@ class ProjectFetch(Sandbox):
             self.assertEqual(self.git(alias, "rev-parse", config.RULES_REF), tip)
             self.assertEqual(self.git(links / "acme", "symbolic-ref", config.RULES_REF), "refs/remotes/origin/main")
         self.assertEqual(json.loads(self.shadow.read_bytes()), {
-            str(alias): {"target": "origin/trunk", "tip": tip, "noticed": 10000}})
+            str(alias): {"target": "origin/trunk", "tip": tip, "noticed": 10000, "pending": [], "incomplete": True}})
+
+    def revision(self, repo):
+        return self.git(repo, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+
+    def test_shadow_keeps_every_new_default_revision(self):
+        up, repo = self.make_repo("acme", config.CODE / 'a"\\b\n c')
+        linked = config.CODE / "linked"
+        self.git(self.root, "clone", "-q", str(up), str(linked))
+        store = (linked / ".git").rename(self.root / "store")
+        (linked / ".git").symlink_to(store)
+
+        def check(now, noticed, pending):
+            self.run_fetch(1, patch.object(time, "time", return_value=now))
+            row = {"target": "origin/main", "tip": self.revision(up)[0], "noticed": noticed,
+                   "pending": pending, "incomplete": True}
+            self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): row, str(linked): row})
+
+        check(10, 10, [])
+        (up / "AGENTS.md").write_text("Broken.\n")
+        self.git(up, "commit", "-qam", "break")
+        broken = self.revision(up)
+        self.git(up, "revert", "--no-edit", "HEAD")
+        fixed = self.revision(up)
+        check(20, 20, [broken, fixed])
+        with patch.object(orch, "replace_file", wraps=orch.replace_file) as write:
+            check(30, 20, [broken, fixed])
+            write.assert_not_called()
+
+        self.git(up, "config", "receive.denyCurrentBranch", "updateInstead")
+        self.git(repo, "merge", "--ff-only", "origin/main")
+        self.git(repo, "commit", "--allow-empty", "-qm", "external")
+        self.git(repo, "push", "origin", "main")
+        check(40, 40, [broken, fixed, self.revision(repo)])
+
+    def test_shadow_only_carries_a_complete_baseline_across_proven_history(self):
+        up, repo = self.make_repo("acme")
+
+        def poll(*patches):
+            self.run_fetch(1, *patches)
+            row = json.loads(self.shadow.read_bytes())[str(repo)]
+            self.assertEqual(row["tip"], self.revision(up)[0])
+            return row["pending"], row["incomplete"]
+
+        def baseline():
+            row = json.loads(self.shadow.read_bytes())[str(repo)]
+            row.update(pending=[], incomplete=False)
+            self.shadow.write_text(json.dumps({str(repo): row}))
+
+        poll()
+        baseline()
+        with patch.object(verification, "MAX_PENDING", 2):
+            revisions = []
+            for i in range(3):
+                self.git(up, "commit", "--allow-empty", "-qm", str(i))
+                revisions.append(self.revision(up))
+                self.assertEqual(poll(), (revisions[-2:], i == 2))
+                if i == 1:
+                    self.assertEqual(poll(), (revisions, False))
+        baseline()
+        self.git(up, "checkout", "-qb", "release")
+        self.assertEqual(poll(), ([], True))
+        baseline()
+        self.git(up, "reset", "--hard", "HEAD^")
+        self.assertEqual(poll(), ([], True))
+        baseline()
+        self.git(up, "commit", "--allow-empty", "-qm", "timeout")
+        self.assertEqual(poll(patch.object(verification_history, "window", side_effect=gitcall.Stopped())), ([], True))
+        self.assertEqual(poll(), ([], True))
+        baseline()
+        self.git(up, "commit", "--allow-empty", "-qm", "missing parent")
+        self.git(up, "commit", "--allow-empty", "-qm", "new tip")
+        self.git(repo, "fetch", "--depth=1", "origin")
+        self.assertEqual(poll(), ([], True))
 
     def test_shadow_coalesces_only_consecutive_observations_of_the_same_default_and_tip(self):
         up, repo = self.make_repo("acme", update="Changed.\n", branch="trunk")
 
-        def check(now, target, noticed):
+        def check(now, target, noticed, pending=()):
             self.run_fetch(1, patch.object(time, "time", return_value=now))
             self.assertEqual(json.loads(self.shadow.read_bytes()), {
-                str(repo): {"target": target, "tip": self.git(up, "rev-parse", "HEAD"), "noticed": noticed}})
+                str(repo): {"target": target, "tip": self.git(up, "rev-parse", "HEAD"), "noticed": noticed,
+                            "pending": list(pending), "incomplete": True}})
 
         self.shadow.write_bytes(b"{")
         check(10, "origin/trunk", 10)
@@ -148,7 +223,7 @@ class ProjectFetch(Sandbox):
         self.git(up, "checkout", "-qb", "release/next")
         check(30, "origin/release/next", 30)
         self.git(up, "commit", "--allow-empty", "-qm", "external")
-        check(40, "origin/release/next", 40)
+        check(40, "origin/release/next", 40, [self.revision(up)])
         parked = repo.rename(self.root / "parked")
         orch.fetch_projects()
         self.assertEqual(json.loads(self.shadow.read_bytes()), {})
@@ -162,7 +237,8 @@ class ProjectFetch(Sandbox):
             for bad in (True, "1", 0, -1, float("nan"), float("inf"), 10**400):
                 self.shadow.write_text(json.dumps({str(repo): dict(row, noticed=bad)}))
                 orch.fetch_projects()
-                self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): dict(row, noticed=10000)})
+                self.assertEqual(json.loads(self.shadow.read_bytes()), {
+                    str(repo): dict(row, noticed=10000, pending=[], incomplete=True)})
 
     def test_only_a_symbolic_origin_head_naming_a_commit_can_request_verification(self):
         _, repo = self.make_repo("acme")
@@ -201,6 +277,7 @@ class ProjectFetch(Sandbox):
         self.shadow.write_bytes(json.dumps({**archived, str(repo): row}, sort_keys=True).encode())
         with self.assertRaisesRegex(config.Error, bad.name):
             self.run_fetch(1)
+        row.update(pending=[], incomplete=True)
         self.assertEqual(json.loads(self.shadow.read_bytes()), {str(repo): row})
 
         # A corrupt tail invalidates the matching entry without reading the whole file.

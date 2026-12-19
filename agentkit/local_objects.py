@@ -39,21 +39,22 @@ def _valid_head(head):
 @contextmanager
 def reader(checkout, algorithm, shallow=()):
     checkout = retention.resolved_directory(checkout)
-    own, common = retention.git_directory(checkout), retention.common_directory(checkout)
+    # Reading objects can follow a directory link that retention cannot claim as owned.
+    own = retention.git_directory(checkout, follow_links=True)
+    common = retention.shared_directory(own)
     # HEAD belongs to the individual worktree, even when refs and objects are shared.
     if not _valid_head(own / "HEAD") or not (common / "refs").is_dir():
         raise ValueError("incomplete Git checkout")
-    # Each line names one alternate. Never turn a checkout name into a second store.
+    # Git accepts C-quoted alternates. A newline in a path must stay in that one store's name.
     path = os.fsencode(retention.resolved_directory(common / "objects"))
-    if b"\n" in path or b"\r" in path:
-        raise ValueError("invalid Git object directory")
+    quoted = path.replace(b'\\', b'\\\\').replace(b'"', b'\\"').replace(b'\n', b'\\n').replace(b'\r', b'\\r')
 
     with tempfile.TemporaryDirectory() as scratch:
         repo = Path(scratch)
         (repo / "HEAD").write_bytes(b"ref: refs/heads/main\n")
         (repo / "refs").mkdir()
         (repo / "objects/info").mkdir(parents=True)
-        (repo / "objects/info/alternates").write_bytes(path + b"\n")
+        (repo / "objects/info/alternates").write_bytes(b'"' + quoted + b'"\n')
         # Git reads none of a shallow commit's parents, so a walk ends there even where they
         # are absent. Even an empty file would make Git treat every read as shallow.
         if shallow:
