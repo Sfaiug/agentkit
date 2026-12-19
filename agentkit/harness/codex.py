@@ -480,12 +480,18 @@ def owner(record, cwd, conversation):
             return [], [], None
         messages, answered, exchange = [], [], []
         try:
-            for entry, calls, kept, replies in lines(objects(path, check_lines=True)):
+            rows = lines(objects(path, check_lines=True))
+            for number, (entry, calls, kept, replies) in enumerate(rows, 1):
                 if kept:
                     messages.append(kept)
                 if one := turn(entry, prompt, answer):
+                    if one["who"] == "user" and not kept:
+                        raise ValueError(f"{path}:{number}: invalid user message timestamp")
                     exchange.append(one)
-                answered.extend(card_answers(entry, calls, kept, replies))
+                for card in card_answers(entry, calls, kept, replies):
+                    if card["at"] is None:
+                        raise ValueError(f"{path}:{number}: invalid card answer timestamp")
+                    answered.append(card)
         except FileNotFoundError:
             return [], [], None
         return messages, answered, exchange
@@ -529,12 +535,12 @@ def picked(entry, calls):
     """Each answer a Plan-mode card's call holds as its output, if that rollout line is one: the
     owner answers that card in the seat's own screen, and Codex 0.167 keeps no message of theirs,
     only their pick, then any note they added, under each question's id."""
-    from . import moment
+    from . import checking_lines, moment
     payload, at = entry.get("payload"), moment(entry.get("timestamp"))
     try:
         asked = calls[PLAN_TOOL, payload["call_id"]]
         if (entry["type"] != "response_item" or payload["type"] != "function_call_output"
-                or at is None):
+                or at is None and not checking_lines()):
             return
         given = json.loads(payload["output"])["answers"]
     except (KeyError, TypeError, ValueError):
@@ -548,11 +554,11 @@ def picked(entry, calls):
                 # A choice's label may itself begin like a note: the pick, which comes first,
                 # keeps every word of it, and each note after it still loses that beginning.
                 labels = {choice["label"] for choice in choices}
-                yield {"at": at, "question": question["question"],
-                       "answer": "\n".join(text if n == 0 and text in labels
-                                           else text.removeprefix(NOTE)
-                                           for n, text in enumerate(words)),
-                       "choices": choices}
+                answer = "\n".join(text if n == 0 and text in labels else text.removeprefix(NOTE)
+                                   for n, text in enumerate(words))
+                if answer.strip():
+                    yield {"at": at, "question": question["question"], "answer": answer,
+                           "choices": choices}
         except (AttributeError, KeyError, TypeError):
             continue
 

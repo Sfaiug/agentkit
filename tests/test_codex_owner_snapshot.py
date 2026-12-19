@@ -66,14 +66,31 @@ class CodexOwnerSnapshot(Seats):
             done_check.owner_words(SEAT, [(plugin, *seat)])
 
     def test_broken_approval_holds_the_plan_and_stops_the_check(self):
-        header, question, approval = self.rollout.read_text().splitlines()[:3]
+        def bad_time(line):
+            return json.dumps(dict(json.loads(line), timestamp="2026-13-19T20:00:00Z"))
+
+        header, question, approval, card, pick = self.rollout.read_text().splitlines()
         broken = approval.replace('"text": "Yes."', '"text"; "Yes."')
-        self.rollout.write_text("\n".join([header, broken, question, ""]))
-        self.assertEqual(notify.owner_messages(SEAT), [])
-        self.assertIs(done_check.owed(SEAT, ["- [x] Ship the banner"]), True)
-        with patch.object(worker, "turn", side_effect=AssertionError), \
-                self.assertRaisesRegex(config.Error, r"rollout\.jsonl:2:"):
-            done_check.main([SEAT])
+        plugin, *seat = notify.conversation_of(SEAT)
+        for damaged in (broken, bad_time(approval), bad_time(pick)):
+            with self.subTest(damaged=damaged):
+                self.rollout.write_text("\n".join([header, card, damaged, question, ""]))
+                self.assertEqual(notify.owner_messages(SEAT), [])
+                self.assertEqual(plugin.answers(*seat), [])
+                self.assertIs(done_check.owed(SEAT, ["- [x] Ship the banner"]), True)
+                with patch.object(worker, "turn", side_effect=AssertionError), \
+                        self.assertRaisesRegex(config.Error, r"rollout\.jsonl:3:"):
+                    done_check.main([SEAT])
+
+    def test_a_skipped_card_needs_no_timestamp(self):
+        header, _, _, card, pick = self.rollout.read_text().splitlines()
+        skipped = dict(json.loads(pick), timestamp="2026-13-19T20:00:00Z")
+        for words in ([], [" "], ["user_note: "]):
+            with self.subTest(words=words), patch.object(worker, "turn", side_effect=AssertionError):
+                skipped["payload"]["output"] = json.dumps({"answers": {"colour": {"answers": words}}})
+                self.rollout.write_text("\n".join([header, card, json.dumps(skipped), ""]))
+                self.assertFalse(done_check.owed(SEAT, ["- [x] Ship the banner"]))
+                self.assertEqual(done_check.main([SEAT]), 0)
 
     def test_bad_path_in_an_earlier_conversation_holds_the_plan(self):
         config.update_session(SEAT, left=[{"harness": "codex", "conversation": "earlier",
