@@ -58,6 +58,8 @@ class MergeObservation(Sandbox):
         for changes in (dict(merge_note="PR #8 merged by the maintainer", merge_sha=H2),
                         dict(foreign=True), dict(delivery_conflict=True), dict(delivery_sha=H2),
                         dict(review=["PASS"]), dict(review=dict(verdict="FAIL", head_sha=H1)),
+                        dict(review=dict(verdict="PASS", head_sha=H1, no_review=True)),
+                        dict(checks_only=True), dict(reviewers=[]), dict(policy={"review_rounds": 0}),
                         dict(merged=1), dict(run_id="other")):
             with self.subTest(changes=changes):
                 record.save_state(self.directory, dict(self.state, merged=False))

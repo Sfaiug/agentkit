@@ -15,6 +15,8 @@ import json
 import math
 import re
 
+from . import record
+
 _MAX_EPOCH = 1e10  # year 2286 in Unix seconds; rejects millisecond epochs and huge floats
 _REAL_HEAD = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _ENCODINGS = {"utf-8": "utf-8", "utf-16le": "utf-16-le", "utf-16be": "utf-16-be"}
@@ -51,6 +53,7 @@ def reviewed_merge(run_id, previous, state, at):
             and state.get("delivery_conflict", False) is False
             and state.get("foreign", False) is False and state.get("merge_note") in (None, "")
             and isinstance(review, dict) and review.get("verdict") == "PASS"
+            and review.get("no_review", False) is False and not record.no_review(state)
             and _real_head(head) and review.get("head_sha") == head)
 
 
