@@ -2,11 +2,14 @@
 
 from contextlib import contextmanager
 import hashlib, json, os, shlex, shutil, subprocess, sys, unittest, zlib
+from types import MappingProxyType
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_delivery_local_objects import git
-from agentkit import gitcall, local_objects, verification_history
+from agentkit import (
+    gitcall, local_objects, verification_coverage, verification_history, verification_service,
+)
 
 
 def write_loose(repo, kind, body, force=None):
@@ -208,6 +211,110 @@ class ObjectProof(Sandbox):
             self.assertEqual([w("base", "tip", at=moved), w("base", "tip")], [line, None])
         (moved / ".git/objects" / fx["main1"][:2] / fx["main1"][2:]).unlink()
         self.assertIsNone(w("base", "tip", at=moved))
+
+    def test_inspect_batches_history_preserves_intervening_revisions_and_validates_replies(self):
+        fx, repo = self.fx, self.fx["repo"]
+        tree = lambda commit: git(repo, "rev-parse", f"{commit}^{{tree}}")
+        line = [[fx[k], tree(fx[k])] for k in ("main1", "merged", "tip")]
+        digest = "a" * 64
+        good = lambda commit, outcome="pass", seconds=0.25, **extra: {
+            "commit": commit, "tree": tree(commit), "outcome": outcome,
+            "command_sha256": digest, "seconds": seconds, **extra,
+        }
+
+        # Divergent, reversed, empty, over-limit and invalid windows return None with no callback.
+        calls = []
+        for since, to, limit in (("side", "tip", 9), ("other", "tip", 9), ("tip", "merged", 9),
+                                 ("tip", "tip", 1), ("base", "tip", 2), ("base", "tip", 0)):
+            with self.subTest(since=since, to=to, limit=limit):
+                self.assertIsNone(verification_service.inspect(
+                    repo, fx[since], fx[to], limit, lambda r, c: calls.append((r, c))))
+        self.assertEqual(calls, [])
+
+        # Merged history resolves the window once, probes only tip, drops extra fields and pays only tip.
+        with patch.object(verification_history, "window", wraps=verification_history.window) as win, \
+             patch.object(verification_coverage, "outstanding", wraps=verification_coverage.outstanding) as cov:
+            got = verification_service.inspect(
+                repo, fx["base"], fx["tip"], 3,
+                lambda r, c: (calls.append((r, c)), good(c, authorized=True, extra=object()))[1])
+        self.assertEqual((win.call_count, cov.call_count, calls), (1, 1, [(repo, fx["tip"])]))
+        want_pass = {"commit": fx["tip"], "tree": tree(fx["tip"]), "outcome": "pass",
+                     "command_sha256": digest, "seconds": 0.25, "unanswered": line[:-1]}
+        self.assertEqual((got, json.loads(json.dumps(got, allow_nan=False))), (want_pass, want_pass))
+
+        # A failure keeps its digest and timing and leaves every revision unanswered.
+        self.assertEqual(verification_service.inspect(
+            repo, fx["base"], fx["tip"], 3, lambda _r, c: {**good(c, "fail", 0), "command_sha256": "0" * 64}),
+            {"commit": fx["tip"], "tree": tree(fx["tip"]), "outcome": "fail",
+             "command_sha256": "0" * 64, "seconds": 0, "unanswered": line})
+
+        # Single-commit linear window: pass clears it; fail leaves it unanswered.
+        self.assertEqual([verification_service.inspect(repo, fx["merged"], fx["tip"], 1,
+                                                       lambda _r, c, o=o: good(c, o))["unanswered"]
+                          for o in ("pass", "fail")], [[], line[-1:]])
+
+        # Mismatched, malformed, subclassed or missing replies yield unknown with no digest or timing.
+        class SubDict(dict): pass
+        class SubStr(str): pass
+        base_reply = good(fx["tip"])
+        unknown = {"commit": fx["tip"], "tree": tree(fx["tip"]), "outcome": "unknown",
+                   "command_sha256": None, "seconds": None, "unanswered": line}
+        for reply in (
+            None, [], SubDict(base_reply), MappingProxyType(base_reply),
+            {**base_reply, "commit": fx["main1"]}, {**base_reply, "tree": tree(fx["main1"])},
+            {**base_reply, "commit": SubStr(fx["tip"])}, {**base_reply, "outcome": SubStr("pass")},
+            {**base_reply, "outcome": "unknown"}, {**base_reply, "outcome": "PASS"},
+            {**base_reply, "command_sha256": "a" * 63}, {**base_reply, "command_sha256": "A" * 64},
+            {**base_reply, "command_sha256": "a" * 64 + "\n"}, {**base_reply, "command_sha256": "g" * 64},
+            {**base_reply, "seconds": -1}, {**base_reply, "seconds": True},
+            {**base_reply, "seconds": float("inf")}, {**base_reply, "seconds": float("nan")},
+            {k: v for k, v in base_reply.items() if k != "seconds"},
+        ):
+            with self.subTest(reply=repr(reply)):
+                self.assertEqual(verification_service.inspect(
+                    repo, fx["base"], fx["tip"], 3, lambda _r, _c, r=reply: r), unknown)
+
+        # Exceptions including stops propagate from both the window read and the probe.
+        for exc in (RuntimeError("boom"), gitcall.Stopped("stopped")):
+            with self.subTest(exc=type(exc).__name__), self.assertRaises(type(exc)):
+                verification_service.inspect(repo, fx["base"], fx["tip"], 3,
+                                             lambda _r, _c, e=exc: (_ for _ in ()).throw(e))
+        with patch.object(verification_history, "window", side_effect=gitcall.Stopped("timeout")), \
+             self.assertRaises(gitcall.Stopped):
+            verification_service.inspect(repo, fx["base"], fx["tip"], 3,
+                                         lambda _r, _c: self.fail("probe must not run"))
+
+        # Linear history with an intermediate failure repaired back to tip's exact tree:
+        # passing on the newest commit retains both the broken commit and the matching-tree ancestor.
+        run = lambda *args: git(repo, *args, env=gitcall.STAMP)
+        def commit_text(text, msg):
+            (repo / "dir/tip.py").write_text(text)
+            return (run("add", "dir/tip.py"), run("commit", "-qm", msg), run("rev-parse", "HEAD"))[2]
+        run("checkout", "-q", fx["tip"])
+        broken, repaired = commit_text("broken\n", "break"), commit_text("dir/tip.py\n", "repair")
+        self.assertEqual(tree(repaired), tree(fx["tip"]))
+        calls.clear()
+        rep = verification_service.inspect(
+            repo, fx["merged"], repaired, 4, lambda r, c: (calls.append((r, c)), good(c))[1])
+        self.assertEqual((calls, rep["unanswered"]),
+                         ([(repo, repaired)], [[fx["tip"], tree(fx["tip"])], [broken, tree(broken)]]))
+
+        # Moving the checkout during probe keeps the observation bound to the original window's tip and tree.
+        tip_tree = tree(repaired)
+        def move_probe(reply_for_moved):
+            def _probe(_r, _c):
+                moved = commit_text(f"moved-{reply_for_moved}\n", f"move-{reply_for_moved}")
+                return good(moved) if reply_for_moved else good(repaired)
+            return verification_service.inspect(repo, fx["merged"], repaired, 4, _probe)
+        with patch.object(verification_history, "window", wraps=verification_history.window) as win:
+            kept, mismatched = move_probe(False), move_probe(True)
+        self.assertEqual((win.call_count, kept["commit"], kept["tree"], kept["outcome"]),
+                         (2, repaired, tip_tree, "pass"))
+        self.assertEqual(mismatched, {
+            "commit": repaired, "tree": tip_tree, "outcome": "unknown",
+            "command_sha256": None, "seconds": None,
+            "unanswered": [[fx["tip"], tree(fx["tip"])], [broken, tree(broken)], [repaired, tip_tree]],
+        })
 
 
 if __name__ == "__main__":
