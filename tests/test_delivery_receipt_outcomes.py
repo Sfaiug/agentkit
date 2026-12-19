@@ -288,7 +288,7 @@ class DeliveryReceipts(Sandbox):
             self.assertIsNone(verification_result.clean_split(decision))
 
     def test_an_oversized_piece_stops_the_read_before_the_rest_are_decoded(self):
-        self.sealed_split()
+        self.sealed_split(evidence=([], [], [[0], [0]]))
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("UPDATE checks SET command=?", ("x" * (verification_result.TEXT + 1),))
         large = 0
@@ -304,10 +304,12 @@ class DeliveryReceipts(Sandbox):
         with patch.object(history, "_connect", return_value=reader):
             self.assertIsNone(verification_result.clean_split(1))
         self.assertLessEqual(large, 1)
+        self.assertIs(verification_result.reference(1)["clean"], False)
 
     def test_the_work_limit_abstains_but_an_interruption_reaches_the_caller(self):
-        self.sealed_split(tips=20000)
+        self.sealed_split(tips=20000, evidence=([], [], [[0], [0]]))
         self.assertIsNone(verification_result.clean_split(1))
+        self.assertIs(verification_result.reference(1)["clean"], False)
 
         # Interrupt at the first Python line once SQLite is searching for checks.
         reader = history._connect(readonly=True)

@@ -95,6 +95,8 @@ def _alert(raw, outcome):
 def _read(decision_id, *, with_alert):
     if type(decision_id) is not int or decision_id <= 0:
         return None
+    # Once validated, the alert survives even if the split proof exhausts its read budget.
+    observation = None
     try:
         with closing(history._connect(readonly=True)) as db:
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
@@ -118,10 +120,10 @@ def _read(decision_id, *, with_alert):
                     and type(after) is int and type(through) is int and 0 <= after < through):
                 return None
             if with_alert:
-                observation = _alert(raw, outcome)
-                if observation is None:
+                evidence = _alert(raw, outcome)
+                if evidence is None:
                     return None
-                observation.update(seal=seal, head_sha=head, outcome=outcome, clean=False)
+                observation = dict(evidence, seal=seal, head_sha=head, outcome=outcome, clean=False)
                 if outcome == "fail" or observation["flaky"] or max(observation["attempts"]) > 1:
                     return observation
             elif outcome != "pass":
@@ -137,12 +139,12 @@ def _read(decision_id, *, with_alert):
                 # The byte limit allows four bytes per character. Reject oversized text before
                 # retaining a whole split of it.
                 if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
-                    return None
+                    return observation
                 rows.append(row)
         split = complete(rows, digest, began, ended)
-        if not with_alert:
+        if observation is None:
             return split
         observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
         return observation
     except (OSError, sqlite3.Error, OverflowError, MemoryError):
-        return None
+        return observation
