@@ -184,7 +184,7 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assert_restored(head)
         ok, text = run.verify_work(self.maintenance())
         self.assertTrue(ok, text)
-        self.assertIn("flaky", (self.directory / "regression-base.log").read_text())
+        self.assertIn("flaky", (self.directory / "round-1/regression-base.log").read_text())
         self.assert_restored(head)
 
     def test_other_runs_and_failing_done_when_do_not_probe(self):
@@ -254,7 +254,7 @@ class RegressionFailsBefore(unittest.TestCase):
                                "test ! -f noise/result\n")
         lp = self.maintenance()
         self.assertFalse(run.verify_work(lp)[0])
-        self.assertIn("[exit 0]", (self.directory / "regression-base.log").read_text())
+        self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
         self.assertNotIn("regression_checked", lp.state)
         self.assertFalse((noise / "result").exists())
         self.assertEqual((noise / "unrelated").read_bytes(), b"keep")
@@ -295,7 +295,7 @@ class RegressionFailsBefore(unittest.TestCase):
 
         with patch.object(worker, "boxed", side_effect=replace):
             self.assertFalse(run.verify_work(lp)[0])
-        self.assertIn("original", (self.directory / "regression-base.log").read_text())
+        self.assertIn("original", (self.directory / "round-1/regression-base.log").read_text())
         self.assertNotIn("regression_checked", record.read_state(self.directory))
 
     def test_maintenance_lays_changed_tests_over_base_code_only(self):
@@ -316,10 +316,10 @@ class RegressionFailsBefore(unittest.TestCase):
         self.wt = self.root / "shallow"
         self.script.write_text("test -e tests/added.py -a ! -e tests/removed.py || exit 2\n"
                                "PYTHONPATH=. python3 tests/check.py\n")
-        for lp in (self.loop(), self.maintenance()):     # the ordinary run's overlay, then ours
+        for lp, logs in ((self.loop(), self.directory), (self.maintenance(), self.directory / "round-1")):
             ok, text = run.verify_work(lp)
             self.assertTrue(ok, text)
-            self.assertIn("IndexError", (self.directory / "regression-base.log").read_text())
+            self.assertIn("IndexError", (logs / "regression-base.log").read_text())
 
     def test_maintenance_trials_inherit_no_other_repository_nor_bash_startup(self):
         (self.wt / ".gitignore").write_text("tests/removed.py\n")
@@ -337,6 +337,17 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertTrue(ok, text)
         self.assertEqual((self.wt / "tests/removed.py").read_text(), "local notes\n")
         self.assert_restored(head)
+
+    def test_inherited_git_settings_neither_change_nor_omit_a_test_laid_over_base(self):
+        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
+        (self.wt / "tests/same.sh").write_text('test "$(cat keep.txt)" = base\n')
+        self.commit("Handle empty input, testing what base already does")
+        self.script.write_text("test -s tests/same.sh && bash tests/same.sh\n")
+        (settings := self.root / "gitconfig").write_text("[core]\n\tautocrlf = true\n")
+        for env in ({"GIT_CONFIG_GLOBAL": str(settings)}, {"GIT_LITERAL_PATHSPECS": "1"}):
+            with patch.dict(os.environ, env):
+                self.assertFalse(run.verify_work(self.maintenance())[0], env)
+            self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
 
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
@@ -356,7 +367,11 @@ class RegressionFailsBefore(unittest.TestCase):
         ok, text = run.verify_work(lp)
         self.assertFalse(ok)
         self.assertEqual(prompts.done_when_counts(text, lp.every), (0, 1))
-        self.assertIn("widget-count-3", (self.directory / "regression-head.log").read_text())
+        lp.rnd = 2      # a later round keeps that log
+        lp.round_dir.mkdir()
+        self.script.write_text("grep -qx new keep.txt\n")
+        self.assertTrue(run.verify_work(lp)[0])
+        self.assertIn("widget-count-3", (self.directory / "round-1/regression-head.log").read_text())
 
     def test_maintenance_refuses_missing_or_invalid_inputs_without_running_any_command(self):
         self.change_keep()

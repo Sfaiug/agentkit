@@ -76,27 +76,26 @@ def compare(lp, cmds, head):
     # The tree is already prepared. proof_on must never record checkout recovery for it.
     private.scratch = True
     # Read where the history is (a shallow clone's boundary stays there). With code, base takes
-    # the changed tests as head has them, only those the two hold differently: git refuses the
-    # whole restore for a test both lack, as one removed on a base the branch did not start from.
+    # the changed tests as head has them, only those the two hold differently, listed by no
+    # pathspec an inherited setting could read otherwise: git refuses the whole restore for a
+    # test both lack, as one removed on a base the branch did not start from.
     tests = prompts.changed_test_paths(lp, head)
-    if tests and tests != prompts.changed_paths(lp, head):
-        differ = gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", base, head,
-                                   "--", *(f":(literal){path}" for path in tests))
-        tests = [path for path in differ.split("\0") if path]
+    if tests != prompts.changed_paths(lp, head):
+        differ = set(gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", base,
+                                       head).split("\0"))
+        tests = [path for path in tests if path in differ]
     else:
         tests = []
     for side, commit, expected in (("head", head, 0), ("base", base, 1)):
-        with verification_checkout.opened(lp.wt, commit, lp.upstream) as checkout:
+        with verification_checkout.opened(lp.wt, commit, lp.upstream, head,
+                                          tests if side == "base" else ()) as checkout:
             proof = None
             if checkout is not None:
-                pinned = gitcall.project_env(checkout)
-                if side == "base" and tests:
-                    gitcall.git(checkout, "restore", f"--source={head}", "--staged", "--worktree",
-                                "--", *(f":(literal){path}" for path in tests), env=pinned)
                 private.wt = checkout
                 # Nothing inherited sends its git to another repository or runs before the bytes.
-                proof = prompts.proof_on(private, command, lp.run_dir / f"regression-{side}.log",
-                                         commit, env=dict.fromkeys([*pinned, *STARTUP]))
+                fresh = dict.fromkeys([*gitcall.project_env(checkout), *STARTUP])
+                proof = prompts.proof_on(private, command, lp.round_dir / f"regression-{side}.log",
+                                         commit, env=fresh)
         shown = hand_in.proof_text(proof) if proof else f"[not run: no checkout of {commit}]\n"
         if not proof or proof["killed"] is not False or proof["returncode"] != expected:
             return None, text + (shown if side == "head" else f"{fails}On {base}:\n{shown}")

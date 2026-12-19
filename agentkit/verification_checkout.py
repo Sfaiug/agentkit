@@ -68,7 +68,7 @@ def _repository_ids(checkout, common, algorithm, env, wd, wd_env):
     return key, hashlib.sha256(b"gitdir\0" + os.fsencode(sep)).hexdigest()[:12] if sep else key
 
 
-def _prepare(stack, repo, commit, target):
+def _prepare(stack, repo, commit, target, source, paths):
     if not (isinstance(repo, (str, os.PathLike)) and local_objects._oid(commit)
             and isinstance(target, str) and target.startswith("origin/")
             and (branch := target.removeprefix("origin/")) and branch != "HEAD"
@@ -107,15 +107,21 @@ def _prepare(stack, repo, commit, target):
                  (["status", "--porcelain"], b""), (["update-ref", ref, commit], None),
                  (["symbolic-ref", "refs/remotes/origin/HEAD", ref], None), (["config", "--local", "ak.repository", key], None),
                  *(((["config", "--local", "ak.suiteRepository", suite], None),) if suite != key else ()))
+        if paths:
+            # Laid over in this checkout's own environment, so each file is made as `commit`'s are.
+            (listed := tmp / "paths").write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
+            steps += ((["restore", f"--source={source}", "--staged", "--worktree",
+                        f"--pathspec-from-file={listed}", "--pathspec-file-nul"], None),)
         return wd if all(_ok(cmd, wd, wd_env, want) for cmd, want in steps) else None
     except (OSError, ValueError):
         return None
 
 
 @contextmanager
-def opened(repo, commit, target):
-    """Yield a private detached checkout at `commit` under config.TMP, or None if unavailable."""
+def opened(repo, commit, target, source=None, paths=()):
+    """Yield a private detached checkout at `commit` under config.TMP, `paths` laid over as
+    `source` holds them (removed where it has none), or None if unavailable."""
     with ExitStack() as stack:
-        if (wd := _prepare(stack, repo, commit, target)) is None:
+        if (wd := _prepare(stack, repo, commit, target, source, paths)) is None:
             stack.close()
         yield wd
