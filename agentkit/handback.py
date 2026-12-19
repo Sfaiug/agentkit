@@ -2168,8 +2168,8 @@ def launch_grace(state, now):
         return False
     handoff = state.get("launch_started_at")
     started = (handoff if run_record.finite_number(handoff) and handoff > 0
-               else transitions.first_queued(state))
-    return bool(started) and now - started < QUEUED_GRACE
+               else next(filter(run_record.finite_number, (state.get("queued_at"), state.get("started_at"))), None))
+    return started is not None and now - started < QUEUED_GRACE
 
 
 def reap(run_dir, state, memory_probe=None):
