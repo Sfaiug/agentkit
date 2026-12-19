@@ -75,6 +75,18 @@ class Slots(unittest.TestCase):
         with patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
             self.assertTrue(gate.claim_slot(state, 1))
 
+    def test_a_missed_identity_lookup_keeps_the_birth_its_receipt_holds_for_this_pid(self):
+        birth = {"boot": "acme-boot", "ticks": 1}
+        for depth in (0, 1):
+            for pid, kept in ((1, birth), (2, None)):
+                state = {"run_id": "r", "run_depth": depth, "pid": pid, "process_identity": birth}
+                with self.subTest(depth=depth, pid=pid), \
+                        patch.object(record, "process_owner",
+                                     return_value={"pid": 1, "process_identity": None}), \
+                        patch.object(gate, "_host_admits", return_value=True):
+                    self.assertTrue(gate.claim_slot(state, 1))
+                self.assertEqual((state["pid"], state["process_identity"]), (1, kept))
+
     def test_fifo_waiter_cannot_overtake(self):
         state = {"run_id": "behind", "run_depth": 0}
         with patch.object(gate, "slot_counts", return_value=(0, 1, [])), \
