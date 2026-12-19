@@ -125,9 +125,9 @@ class CodexLiveQuestions(Sandbox):
         self.stack.enter_context(patch.object(
             watch, "seat_model", side_effect=lambda *_a, **_k: ("codex", "acme")))
 
-    def looked(self, name, pane=None, attached=False, **how):
+    def looked(self, name, pane=None, attached=False, advance=notify.CARD_WAIT, **how):
         """The seat's word and reason after a fresh look at that pane, then the card pass."""
-        self.now += notify.CARD_WAIT
+        self.now += advance
         drawn = "\n".join(pane or PANES[name]) + "\n"
         with patch.object(watch.time, "time", return_value=self.now), \
                 patch.object(watch, "hook_facts", return_value=self.fact), \
@@ -203,6 +203,37 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.looked("worked-on")[0], "working")
         self.assertEqual(delivery()["question_ids"], [second])
         self.assertEqual(len(self.posts), 2)
+
+    def test_unsent_replacement(self):
+        self.status = "delivered"
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        a, b, c, d = (codex.question_id(f"call_{n}", 0) for n in range(4))
+
+        def show(*ids, advance=1):
+            watch.seat_write(SEAT, unasked=None)    # history left no answered_at
+            for qid in ids:
+                watch.keep(SEAT, "Which shape?", question_id=qid)
+            self.assertEqual(self.looked("counting" if len(ids) == 1 else "queued", advance=advance)[0],
+                             "needs you")
+
+        show(a)
+        self.now += 59
+        show(b)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.looked("queued", advance=58)[0], "needs you")  # count no longer confirms
+        self.assertEqual(self.looked("counting", advance=1)[0], "needs you")
+        self.assertEqual(self.posts, [])
+        self.looked("counting", advance=1)
+        self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (1, [b]))
+        self.looked("counting")
+        self.assertEqual(len(self.posts), 1)
+
+        self.looked("worked-on")
+        show(c)
+        show(c, d, advance=59)
+        show(d)     # both changes overlap the immediately preceding group
+        self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (2, [d]))
 
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]
