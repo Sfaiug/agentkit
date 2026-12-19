@@ -178,8 +178,7 @@ auth() {
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
   # The key itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
-  tok=$(jq -r "$ACCESS_TOKEN"' | select(test("[^[:space:]]"))' "$AUTH" 2>/dev/null)
-  [ -n "$tok" ] || {
+  tok=$(jq -r "$ACCESS_TOKEN"' | select(test("[^[:space:]]"))' "$AUTH" 2>/dev/null) && [ -n "$tok" ] || {
     echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; return 1; }
   # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
   # in auth.json is judged below as today.

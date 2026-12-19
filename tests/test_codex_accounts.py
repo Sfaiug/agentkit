@@ -190,6 +190,14 @@ class CodexAccounts(unittest.TestCase):
             self.login(own, token)
         self.each(auth)
 
+    def test_auth_refuses_a_truncated_login_with_errexit(self):
+        self.env["SHELLOPTS"] = "errexit"
+        (self.usual / "auth.json").write_text('{"tokens":')
+        for seat in ([], ["seat"]):
+            proc, _ = self.adapter("default", "auth", *seat)
+            self.assertEqual((proc.returncode, len(proc.stderr.splitlines())), (1, 1))
+            self.assertIn("codex login", proc.stderr)
+
     def test_login_signs_the_account_in_to_its_own_home(self):
         def login(account, own, token):
             proc, calls = self.adapter(account, "login")
