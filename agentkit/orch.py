@@ -5384,8 +5384,7 @@ def _switch_plan(cfg, name, model, providers, effort=None, in_place=None, told=N
     running harness asks none; another provider, or a login it lists no more, takes
     `listed_login`'s, judged by what it said. No answer withholds nothing, the way a turn goes
     ahead on an `auth` verb that said nothing; a no reads `<model>: <subscription> is signed
-    out`, as every screen names the model and `c` the subscription, and offers no key: `c`
-    offers `log in again` only on a login that ends soon or has ended (subscription_acts).
+    out`, as every screen names the model and `c` the subscription, and offers no key.
     The adapter's own line goes to `told`, given: a plan asked before any move writes nothing.
     """
     def provider_of(current):
