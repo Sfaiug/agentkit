@@ -58,6 +58,7 @@ from .gitcall import (Stopped, TOOL_CAP, _RUN_CONTEXT, commit_identity,
 
 _PICKUP_START = None    # the version this queued launch was judged on
 _CHECKOUT_CHECKED_ENV = "AK_CHECKOUT_CHECKED"   # run_dir whose pre-slot checkout check already ran
+_RESUME_CHECKED_ENV = "AK_RESUME_CHECKED"   # run_dir whose launcher made `resume_run`'s check of its task
 
 
 def ignore_time_keys(run_dir, meta, log):
@@ -1117,8 +1118,10 @@ def launch_for_seat(directory, state, origin, cfg=None, opts=None, task_file=Non
              else [str(directory / "task.md")])
 
 
-def spawn_bg(run_dir, argv, expected=None, park_as=False):
+def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
     """Start `ak run <argv>` detached, from the record it reads under the recovery lock.
+
+    `checked` tells an unstarted run's child that its launcher made `resume_run`'s task check.
 
     `park_as` is for a pass that parked the run itself and stamped its own retry: a launch
     that never starts puts that record back as read, inside the same hold that wrote the
@@ -1129,7 +1132,8 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False):
     # on, and a launch from there would wait, pick up and be admitted by that version's rules;
     # `resume` and `merge` go back to the run's own version where `versions.pinned` keeps it
     # (`versions.dispatch`)
-    env = dict(versions.unpinned(os.environ), **{config.RUN_DIR_ENV: str(run_dir)})
+    env = dict(versions.unpinned(os.environ), **{
+        config.RUN_DIR_ENV: str(run_dir), _RESUME_CHECKED_ENV: str(run_dir) if checked else ""})
     child = ([sys.executable, str(versions.live() / "bin" / "ak"), "run"]
              + [a for a in argv if a != "--bg"])
     with gate.slot_lock(), run_record.recovery_lock(run_dir):
@@ -2241,7 +2245,11 @@ def resume_run(argv):
     wt = Path(state["worktree"]) if not unstarted else None
     if wt is not None and not wt.is_dir():
         raise config.Error(f"{run_id}: its worktree {wt} is gone; there is nothing to resume")
-    if not state.get("review_pr"):
+    # An unstarted run's child whose launcher made this check leaves the task to its work
+    # (`loop`), so one away only while it waits ends nothing. Every other child makes it here, as
+    # one the tick starts for a dead waiter: a task gone for good must not hold up its followers.
+    checked = child and os.environ.get(_RESUME_CHECKED_ENV) == str(run_dir)
+    if not state.get("review_pr") and not checked:
         _, body, _ = taskfile.parse_task(run_dir / "task.md")
         taskfile.done_when(body, run_dir / "task.md")
     if state.get("state") == "exhausted" and state.get("quota_dry"):
@@ -2336,7 +2344,7 @@ def resume_run(argv):
         if n_rounds is not None:
             opts["--rounds"] = str(n_rounds)
     if background:
-        return spawn_bg(run_dir, ["resume", *requested], expected=expected)
+        return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=unstarted)
     if (not child and not state.get("no_merge") and not state.get("scratch")
             and foreground_cli(run_dir)):
         offset = (run_dir / "log.txt").stat().st_size
