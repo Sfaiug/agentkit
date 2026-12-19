@@ -385,8 +385,8 @@ class Offer(unittest.TestCase):
         live = {"/acme": _row(a, 1), "/beta": _row(b, 5)}
         state, ticket = self.poll(live, {})
         self.assertEqual(ticket[0], "/acme")
-        self.assertEqual(self.poll(dict(live, **{"/acme": _row(a, 8, "origin/trunk")}), state)[1][0],
-                         "/beta")
+        moved = dict(live, **{"/acme": _row(a, 8, "origin/trunk")})
+        self.assertEqual(self.poll(moved, state)[1][0], "/beta")
         state, ticket = self.poll(live, state, ticket)
         self.assertEqual(ticket[0], "/beta")
         gone = self.poll({"/beta": live["/beta"]}, state)[0]
@@ -398,8 +398,8 @@ class Offer(unittest.TestCase):
         valid = {"/acme": ["origin/main", a, 5, 1], "/beta": ["origin/main", b, 3, 3]}
         acme = ["/acme", "origin/main", a, 5]
         self.assertEqual(self.offer(good, valid), (valid, acme))
-        for row in (None, [], {"tip": a, "noticed": 5}, _row(a, 5, ""), _row(a, 5, 3), _row(None, 5),
-                    _row("A" * 40, 5), _row("0" * 64, 5), _row("a" * 41, 5), _row(a + "\n", 5),
+        for row in (None, [], {"tip": a, "noticed": 5}, _row(a, 5, ""), _row(a, 5, 3),
+                    _row(None, 5), _row("A" * 40, 5), _row("0" * 64, 5), _row("a" * 41, 5), _row(a + "\n", 5),
                     _row(a, 0), _row(a, -1), _row(a, True), _row(a, "5"), _row(a, float("inf")),
                     _row(a, float("nan"))):
             with self.subTest(row=row):
