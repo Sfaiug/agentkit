@@ -1189,16 +1189,19 @@ def exclude_junk(wt, log):
 
     `git rev-parse --git-path info/exclude` names the *shared* exclude file even inside a
     linked worktree: git keeps `info/` in the common dir, so `.git/worktrees/<id>/info/exclude`
-    can be written but is never read (checked on git 2.39.5).  The file therefore belongs to
-    the repo rather than to this run, and is treated the way `--no-worktree` demands either
-    way: only the patterns it is missing are appended, and nothing is ever rewritten.
+    can be written but is never read (checked on git 2.39.5).  The lookup runs under
+    `project_env(wt)`, so a lost checkout fails here and inherited Git variables cannot
+    redirect the write to another repository.  The file therefore belongs to the repo rather
+    than to this run, and is treated the way `--no-worktree` demands either way: only the
+    patterns it is missing are appended, and nothing is ever rewritten.
 
     Failing to write it ends the run.  The guarantee is that junk never reaches a commit, and
     a run that carried on with git still seeing `__pycache__` would break it the first time
     the sweep looked -- before any model call, so nothing is wasted by stopping here.
     """
     try:
-        named = git(wt, "rev-parse", "--git-path", "info/exclude", decode=os.fsdecode)
+        named = git(wt, "rev-parse", "--git-path", "info/exclude", env=project_env(wt),
+                    decode=os.fsdecode)
         path = Path(wt) / named.removesuffix("\n")
         raw = path.read_bytes() if path.exists() else b""
         # Git splits exclude rules on LF only and trims one CR per line; text mode's universal
