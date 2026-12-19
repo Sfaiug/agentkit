@@ -35,8 +35,8 @@ from .roundloop import execute, final_check, integrate, review, rounds
 from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
     restore_review_checkout, round_continuation, rules_check, verify_work)
 from .handback import (adopt_launch, announce, announce_safely, clear_delivery, clear_launch,
-    join_session_project, launch_line, printed_at_launch, reap, record_result, redress_seat,
-    settle_delivered_line, stamp_origin, start_followups, task_project, write_result)
+    join_session_project, launch_line, pending_handoff, printed_at_launch, reap, record_result,
+    redress_seat, settle_delivered_line, stamp_origin, start_followups, task_project, write_result)
 from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
     head_writers, note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
@@ -1135,6 +1135,11 @@ def launch_for_seat(directory, state, origin, cfg=None, opts=None, task_file=Non
              else [str(directory / "task.md")])
 
 
+def inherited_place(previous, transfer):
+    """The place of a continuing wait or transferred launch, zero for a fresh start."""
+    return transitions.first_queued(previous) if transfer or previous.get("state") == "queued" else 0
+
+
 def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
     """Start `ak run <argv>` detached, from the record it reads under the recovery lock.
 
@@ -1181,9 +1186,9 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
                    and previous.get("slot_waiting") is False)
         # Stamp this handoff's own grace clock and launcher evidence without altering queue place.
         now, owner = time.time(), run_record.process_owner()
+        handoff = pending_handoff(previous)
         state = {**previous, "run_id": run_dir.name, "state": "running" if claimed else "queued",
-                 "queued_at": (previous.get("queued_at") if claimed or previous.get("state") == "queued"
-                               else None) or now,
+                 "queued_at": inherited_place(previous, claimed or handoff) or now,
                  "slot_waiting": not claimed, "launch_pending": True, "launch_started_at": now,
                  "launch_owner": owner, **owner}
         # a new loop, held by no backoff of the last one's: a child that dies before adopting
@@ -1226,7 +1231,7 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
             update_scope_line(run_dir, state)
         except (OSError, config.Error) as exc:
             reason = f"Could not launch the run: {exc}"
-            if park_as:
+            if park_as or (handoff and previous.get("slot_waiting")):
                 state = previous
             elif previous.get("slot_waiting"):
                 state = {**previous, "pid": None, "process_identity": None,
@@ -1236,8 +1241,9 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
                 # interrupted, an errored run would pin again the version that erred
                 if not versions.pinned(previous):
                     previous.pop("ak_checkout", None)
+                if not handoff:
+                    clear_launch(previous)
                 state = interrupt(previous, reason)
-                clear_launch(state)
             run_record.save_state(run_dir, state)
             update_scope_line(run_dir, state)
             raise config.Error(reason) from exc
@@ -2388,12 +2394,18 @@ def resume_run(argv):
         owner = run_record.process_owner()
         if child and owner["process_identity"] is None and expected.get("process_identity"):
             owner["process_identity"] = expected["process_identity"]
+        now, handoff = time.time(), pending_handoff(expected)
+        place = inherited_place(expected, handoff)
         state.update(resume_from=state["state"], state="queued", slot_waiting=True,
-                     queued_at=(expected.get("queued_at") if expected.get("state") == "queued"
-                                else None) or time.time(),
-                     **owner, recovery_pending=not legacy_pass,
+                     queued_at=place or now, **owner, recovery_pending=not legacy_pass,
                      recovery_acknowledged_at=None, error=None, finished_at=None)
-        adopt_launch(state, keep_clock=expected.get("state") == "queued")
+        # A legacy start restores order without dating this launch. A recorded zero
+        # deliberately leaves grace to the restored queue time.
+        queued_at, clock = expected.get("queued_at"), expected.get("launch_started_at")
+        if handoff or (place and not (run_record.finite_number(queued_at) and queued_at > 0)
+                       and not (run_record.finite_number(clock) and clock >= 0)):
+            state["launch_started_at"] = now
+        adopt_launch(state, keep_clock=handoff or expected.get("state") == "queued")
         if not versions.pinned(state):
             state.pop("ak_checkout", None)
         clear_delivery(state)
@@ -2495,6 +2507,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         # with the signal for a reason -- on the worktree, the round and the session.
         log(f"killed: {exc}")
         parked = run_record.read_state(run_dir) or {}
+        clear_launch(parked)
         interrupt(parked, str(exc))
         run_record.save_state(run_dir, parked)
         state = parked

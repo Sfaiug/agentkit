@@ -17,6 +17,7 @@ from agentkit import config, handback, host, record, run, stop, watch
 
 DEAD, STAMP, GRACE, REAL_OWNER, READINGS = 2 ** 30, 20000.0, handback.QUEUED_GRACE, record.process_owner, host.host_readings
 PLACE = STAMP - 3600
+STARTED = PLACE - 60
 TASK = "---\nrepo: none\nrounds: 1\n---\n# Fix task\n\n## Done when\n```bash\ntrue\n```\n"
 
 
@@ -24,13 +25,14 @@ class Died(BaseException):
     """The launcher dying inside its handoff, before its child is on the receipt."""
 
 
-class LaunchGrace(Sandbox):
+class LaunchSandbox(Sandbox):
     def setUp(self):
         super().setUp()
         boot = host.boot_id()
         self.launcher = {"boot": boot, "ticks": 1, "started_at": STAMP - 60}
         self.child = self.child_id = {"boot": boot, "ticks": 2, "started_at": STAMP - 0.5}
-        owner = lambda pid=None: {"pid": DEAD if pid is None else pid, "process_identity": self.launcher if pid is None else self.child_id}
+        self.owner = {"pid": DEAD, "process_identity": self.launcher}
+        owner = lambda pid=None: dict(self.owner) if pid is None else {"pid": pid, "process_identity": self.child_id}
         for target, name, kw in ((record, "process_owner", {"side_effect": owner}), (run, "run_placement", {"return_value": ("acme", None, {})}),
                                  (run, "update_scope_line", {}), (run.box, "check", {})):
             self.enterContext(patch.object(target, name, **kw))
@@ -41,10 +43,11 @@ class LaunchGrace(Sandbox):
         directory.mkdir()
         (directory / "log.txt").touch()
         (directory / "task.md").write_text(TASK)
-        record.save_state(directory, {
+        state = {
             "run_id": name, "title": f"Fix {name}", "state": "queued", "slot_waiting": True, "resume_from": "interrupted",
-            "pid": DEAD, "process_identity": None, "started_at": PLACE - 60, "queued_at": PLACE,
-            "launched_session": None, "repo": None, "scratch": True, "no_merge": True, "run_depth": 0, **fields})
+            "pid": DEAD, "process_identity": None, "started_at": STARTED, "queued_at": PLACE,
+            "launched_session": None, "repo": None, "scratch": True, "no_merge": True, "run_depth": 0, **fields}
+        record.save_state(directory, {k: v for k, v in state.items() if v is not ...})
         return directory
 
     def handoff(self, directory, child=None, *, now=STAMP, fail=None, park_as=False, expected=None):
@@ -88,6 +91,8 @@ class LaunchGrace(Sandbox):
         record.save_state(directory, {**self.handoff(directory, now=now), "slot_waiting": False})
         return directory
 
+
+class LaunchGrace(LaunchSandbox):
     def test_a_new_handoff_clock_can_precede_its_queue_position(self):
         handoff, place = 10000.0, 10020.0
         waiter = self.receipt("20261218-1205-acme-waiter", queued_at=place, started_at=handoff - 60)
@@ -269,7 +274,7 @@ class LaunchGrace(Sandbox):
             self.assertNoHandoff(record.read_state(directory))
         reaped = self.lone_handoff("20261218-1204-reaped")
         self.assertEqual((self.reap(reaped, STAMP + GRACE), self.handoff(reaped, child=DEAD + 5, now=STAMP + 100)["queued_at"]),
-                         ("interrupted", STAMP + 100))
+                         ("interrupted", PLACE))
 
 
 if __name__ == "__main__":
