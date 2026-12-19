@@ -2728,20 +2728,27 @@ def _turn_questions(name, data=None):
     return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
 
 
-def _clipped_queue(name, harness, session, pane, found, previous, *, frame=...):
+def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False):
     """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped."""
+    limit = screen(harness)["queue_rows"]
+    if limit is None:
+        return []
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
     group = _question_ids(previous.get("queued_group"))
-    if (not (prev or group) or found.get("state") == "asking" or found.get("hooked") != "working"
-            or found.get("interrupted") or (limit := screen(harness)["queue_rows"]) is None):
-        return []
-    live = {q["id"] for q in _turn_questions(name)}
-    candidates = [qid for qid in prev or group if qid in live]
-    if not candidates or not pane.strip():
-        return candidates if held else []
-    if frame is ...:
+    candidates = []
+    if ((prev or group) and found.get("state") != "asking"
+            and found.get("hooked") == "working" and not found.get("interrupted")):
+        live = {q["id"] for q in _turn_questions(name)}
+        candidates = [qid for qid in prev or group if qid in live]
+    check = candidates and pane.strip()
+    origins, active = AskOrigins.reading(name) if retire else (None, ())
+    if check or active:
         frame = _launch_frame(name, orch.seat_socket(session))
+        if active and frame and frame[0] >= limit:
+            origins.retire(active)
+    if not check:
+        return candidates if held else []
     if not prev:
         # Only while clipped with no visible queue controls, once replies or explicit skips
         # leave as many of the confirmed ids as were drawn. A count alone never says which went.
@@ -2991,13 +2998,17 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
                 "rule_key": None, "evidence": str(exc)[:160], "answerable": False}
+
+    origins, active = None, ()
+
+    def snapshot():
+        nonlocal origins, active
+        origins, active = AskOrigins.reading(name)
+
     # The group its launch pane confirms now, kept beside the evidence as what this look saw:
     # replies and turns since are for whoever reads it to check against what is pending.
     question = screen_question(harness, session, found) if found["authority"] == "screen" else {}
-    limit = screen(harness)["queue_rows"]
-    checking = limit is not None and question.get("question_rule") == notify.QUEUED_RULE
-    origins, active = AskOrigins.reading(name) if checking else (None, ())
-    found["queued_questions"], pending, drawn = notify._launch_queue(name, question)
+    found["queued_questions"], pending, drawn = notify._launch_queue(name, question, before_capture=snapshot)
     if active and (retired := set(active).intersection(found["queued_questions"])):
         origins.retire(retired)
     # Fewer drawn than pending: keep that count for `_clipped_queue` to restore once replies
@@ -3008,14 +3019,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
-    frame = ...
-    if limit is not None:
-        origins, active = AskOrigins.reading(name)
-        if active:
-            frame = _launch_frame(name, orch.seat_socket(session))
-            if frame and frame[0] >= limit:
-                origins.retire(active)
-    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, frame=frame)
+    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, retire=True)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.

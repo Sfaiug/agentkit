@@ -198,21 +198,33 @@ class CodexQueueNavigation(CodexLiveQuestions):
             frame.return_value = short
             self.assertEqual(look(), ids[2:])
 
-            # A new turn reusing an id during the capture owns its own first look.
-            watch.seat_write(SEAT, unasked=None)
-            frame.side_effect = lambda *_: ask("next", ids[1:]) or whole
-            self.assertEqual(look(), ids[1:])
-            frame.side_effect = None
-
-            def replace_turn(_seat):
+            def replace_turn(turn, result):
                 watch.seat_write(SEAT, unasked=None)
-                ask("last", ids[1:])
-                return queued
+                ask(turn, ids[1:])
+                return result
 
-            with patch.object(watch, "pane_text", side_effect=replace_turn):
+            # Only the old turn's first id was a candidate when the capture started.
+            watch.seat_write(SEAT, unasked=None, queued_questions=ids[:2])
+            ask("first", ids[:1])
+            frame.side_effect = lambda *_: replace_turn("next", (9, partial))
+            self.assertEqual(look(), ids[1:])
+            self.assertEqual(watch.seat_read(SEAT)["clipped_questions"], ids[:1])
+            frame.side_effect = None
+            with patch.object(watch, "pane_text", side_effect=lambda _: replace_turn("last", queued)):
                 self.assertEqual(look(queued), ids[1:])
+
+            pending = notify._pending_question_ids
+
+            def read(name):
+                if len(pending(name)) == 1:
+                    ask("final", ids[2:])
+                return pending(name)
+
+            watch.seat_write(SEAT, unasked=None)
+            ask("final", ids[1:2])
             frame.reset_mock()
-            with patch.object(watch, "pane_text", return_value=queued):
+            with patch.object(watch, "pane_text", return_value=queued), \
+                    patch.object(notify, "_pending_question_ids", side_effect=read):
                 self.assertEqual(look(queued), [])
             frame.assert_not_called()
             self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids[1:])

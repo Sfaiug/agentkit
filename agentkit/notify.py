@@ -1417,7 +1417,7 @@ def _confirmed_question_ids(session, answer):
     return _launch_queue(session, answer)[:2]
 
 
-def _launch_queue(session, answer):
+def _launch_queue(session, answer, *, before_capture=None):
     """(ids to record, pending ids, questions drawn) of the queue on the decided seat's launch pane.
 
     Confirm live queued controls there without holding a seat lock over tmux, requiring
@@ -1429,6 +1429,8 @@ def _launch_queue(session, answer):
         return [], [], 0
     from . import orch, watch
     before = _pending_question_ids(session)
+    if before and before_capture:
+        before_capture()
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not (captured or "").strip():
