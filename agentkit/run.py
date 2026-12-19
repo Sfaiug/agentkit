@@ -2204,15 +2204,15 @@ def resume_run(argv, seen=None):
     # The lander's verdict authorizes the member to take back its own record.
     if landing_line(state) and not any(key in state["waiting_on"] for key in ("land", "fix")):
         raise config.Error(f"{run_id} is in line to land; only the lander moves it")
-    # This pid is alive whatever receipt names it, so only its birth says whether the receipt is this
-    # process's: one this run's directory hands it is acted on only as proved by that birth, and left
-    # for recovery as it is otherwise.
+    # This pid is alive whatever receipt names it, so only its birth, read as soon as one names it,
+    # says whether the receipt is this process's: one this run's directory hands it is acted on only
+    # as proved by that birth, and left for recovery as it is otherwise.
     own = state.get("state") in run_record.ACTIVE and type(state.get("pid")) is int and state["pid"] == os.getpid()
-    handed = os.environ.get(config.RUN_DIR_ENV) == str(run_dir)
-    if own and handed and not _born_as(run_dir, state, seen):
+    mine, handed = own and _born_as(run_dir, state, seen), os.environ.get(config.RUN_DIR_ENV) == str(run_dir)
+    if own and handed and not mine:
         raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
-    child = own and handed and state["state"] == "queued" and state.get("resume_from")
-    admitted = (own and handed and not background and state["state"] == "running"
+    child = mine and handed and state["state"] == "queued" and state.get("resume_from")
+    admitted = (mine and handed and not background and state["state"] == "running"
                 and not state.get("launch_pending") and state.get("ak_checkout") == str(config.REPO))
     if admitted:
         # Admission execs the launch into its immutable checkout, keeping its pid and slot.
@@ -2239,21 +2239,19 @@ def resume_run(argv, seen=None):
                 run_record.save_state(run_dir, state)
         return drive(cfg, run_dir, opts, log, prior=state if wt else None)
     active = not child and state.get("state") in run_record.ACTIVE
-    # a receipt naming this pid with another birth is dead, whatever a later read of /proc says
-    if active and not (own and _reused(state, _own_birth(seen))) and run_record.process_active(state):
+    # A receipt naming this pid lives as this process's birth, read again here where the first reading
+    # missed: unread it lives, and another birth seen proves it dead whatever /proc says later.
+    if active and (not _reused(state, _own_birth(seen)) if own else run_record.process_active(state)):
         raise config.Error(f"{run_id} is still running as pid {state['pid']}")
-    # this run's child, or this pid, reaps and takes a launch its launcher died handing over only
-    # with its own birth read
-    if state.get("launch_pending") and (own or handed) and not _own_birth(seen):
+    # this run's child takes a launch its launcher died handing over, reaped first, only with its birth read
+    if state.get("launch_pending") and handed and not _own_birth(seen):
         raise _UnreadableResume(f"{run_id}: could not verify this process's identity")
     if active:
         with run_record.recovery_lock(run_dir):
-            # reaped only as it was judged: a launch that took the receipt since is not this one's,
-            # and a run that ended for rescoping since says so
-            if (current := run_record.read_state(run_dir)) != state:
-                raise config.Error(current and rescoped(current)
-                                   or "the run changed while choosing recovery; select it again")
-            state = reap(run_dir, state, dead=state if own and _reused(state, _own_birth(seen)) else None)
+            # a launch that took the receipt since it was judged is not this one's to reap or take
+            if (current := run_record.read_state(run_dir)) and any(current.get(k) != state.get(k) for k in ("pid", "process_identity")):
+                raise config.Error("the run changed while choosing recovery; select it again")
+            state = reap(run_dir, state, dead=state if own else None)
     # what a loop that ended since the first look left, read again by `reap` once it is gone
     if why := rescoped(state):
         raise config.Error(why)

@@ -93,11 +93,16 @@ class DetachedHandoff(ResumeSandbox):
                 self.driven.clear(), stops.clear(), notices.clear()
 
     def test_reap_trusts_a_receipt_proven_dead_only_as_its_locked_reread(self):
-        s = record.read_state(d := self.receipt("acme-stale", state="running", process_identity={**self.own_id, "boot": "earlier-boot"}))
-        for locked in (None, {**s, "process_identity": self.own_id}):     # gone, or this process's since
-            with patch.object(record, "read_state", side_effect=[s, locked]), self.reads(then=None):
-                kept = handback.reap(d, s, dead=s)
-            self.assertEqual((kept, record.read_state(d)), (locked or s, s))
+        stops = []
+        self.enterContext(patch.object(turns, "stop_run_tree", side_effect=lambda s, *_a, **_kw: stops.append(s["run_id"])))
+        s = record.read_state(d := self.receipt("acme-stale", state="running", scope="none", process_identity={**self.own_id, "boot": "earlier-boot"}))
+        # gone, or another dead receipt since: left as it is, though /proc would prove either dead
+        for locked in (None, {**s, "pid": self.other_pid + 1}):
+            with patch.object(record, "read_state", side_effect=[s, locked]), self.reads(then=dict(self.own_id)):
+                self.assertEqual(handback.reap(d, s, dead=s), locked or s)
+            self.assertEqual((record.read_state(d), stops), (s, []))
+        with self.reads(then=None):     # exactly it: dead, though /proc now answers nothing
+            self.assertEqual((handback.reap(d, s, dead=s)["state"], stops), ("interrupted", [d.name]))
 
     def test_receipt_naming_this_pid_with_another_birth_is_left_alone(self):
         own_id = self.own_id
@@ -124,13 +129,22 @@ class DetachedHandoff(ResumeSandbox):
                 self.assertEqual(self.driven, [])
 
     def test_receipt_taken_after_its_launcher_was_judged_dead_is_left_alone(self):
-        d, judged, taken = self.receipt("taken", launch_pending=True, pid=self.other_pid + 1, process_identity=None), record.process_active, []
-        def take(state):    # a live launch takes the receipt right after its dead launcher was judged
-            dead = judged(state)
-            taken or (record.save_state(d, {**record.read_state(d), **self.other_owner, "launch_pending": False}), taken.append((d / "run.json").read_bytes()))
-            return dead
-        self._invoke([d.name], d, config.Error, "changed while choosing recovery", [patch.object(record, "process_active", side_effect=take)])
+        judged, taken = record.process_active, []
+        def race(d, write):     # another process writes the receipt right after its owner was judged dead
+            def judge(state):
+                if not taken:
+                    taken.append(None), write(d), taken.__setitem__(0, (d / "run.json").read_bytes())
+                return judged(state)
+            return patch.object(record, "process_active", side_effect=judge)
+        d = self.receipt("taken", launch_pending=True, pid=self.other_pid + 1, process_identity=None)
+        self._invoke([d.name], d, config.Error, "changed while choosing recovery", [race(d, lambda d: record.save_state(d, {**record.read_state(d), **self.other_owner, "launch_pending": False}))])
         self.assertEqual((self.stops, self.driven, (d / "result.md").exists(), (d / "run.json").read_bytes()), ([], [], False, taken[0]))
+        # a reaper recording the death meanwhile is no other owner: ordinary recovery queues the work again
+        taken.clear()
+        d = self.receipt("reaped", state="running", scope="none", pid=self.other_pid + 1, process_identity=None)
+        with patch.dict(os.environ, {config.RUN_DIR_ENV: str(config.RUNS / "caller")}), race(d, lambda d: handback.reap(d, record.read_state(d))), patch.object(turns, "stop_run_tree"):
+            self.assertEqual(run.cmd_resume([d.name]), 0)
+        self.assertEqual((record.read_state(d)["state"], self.driven[-1]["state"]), ("queued", "queued"))
 
     def test_other_receipts_naming_this_pid_keep_their_ordinary_paths(self):
         caller, stale, stops = self.receipt("caller", state="interrupted"), {**self.own_id, "boot": "earlier-boot"}, []
@@ -142,16 +156,16 @@ class DetachedHandoff(ResumeSandbox):
         self.check_untouched([live_job.name], caller, live_job, f"still running as pid {os.getpid()}")
         self.assertEqual((self.driven, stops), ([], []))
         # Explicit recovery: interrupted with matching dir, dead queued/running with another dir (ordinary reap and fallback reap),
-        # and a dead receipt, pending or not, of another boot or start whose birth only the liveness check and the next read see, reap missing it.
+        # and a dead receipt, pending or not, of another boot or start whose birth only the liveness check sees, reap missing it.
         own = dict(self.own_id)
         for name, extra, env, first, then in (
             ("dead-interrupted", dict(state="interrupted", process_identity=stale), None, (None, own), None),
             ("dead-queued", dict(process_identity=stale), caller, (None, own), None),
             ("dead-running", dict(state="running", ak_checkout=str(config.REPO), process_identity=stale), caller, (None, own), own),
             ("dead-running-sole", dict(state="running", process_identity=stale), caller, (own,), None),
-            ("dead-running-late", dict(state="running", process_identity=stale), caller, (None, None, own, own), None),
-            ("dead-pending-boot", dict(state="running", process_identity=stale), caller, (None, None, own, own), None),
-            ("dead-pending-ticks", dict(state="running", process_identity={**own, "ticks": own["ticks"] + 1}), caller, (None, None, own, own), None),
+            ("dead-running-late", dict(state="running", process_identity=stale), caller, (None, None, own), None),
+            ("dead-pending-boot", dict(state="running", process_identity=stale), caller, (None, None, own), None),
+            ("dead-pending-ticks", dict(state="running", process_identity={**own, "ticks": own["ticks"] + 1}), caller, (None, None, own), None),
         ):
             d = (self.pending if "pending" in name else self.receipt)(name, scope="none", **extra)
             with self.subTest(receipt=name), patch.dict(os.environ, {config.RUN_DIR_ENV: str(env or d)}), self.reads(*first, then=then):
