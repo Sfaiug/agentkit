@@ -1291,7 +1291,7 @@ def _wsl_host_drive():
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
                   cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
-                  check=False, priority=False):
+                  check=False, priority=False, memory_only=False):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -1305,6 +1305,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     `check` includes this process's affinity and own unified cgroup CPU ceiling, and each
     memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
     would charge a check what runs outside them and read the same use twice;
+    `memory_only` skips CPU sampling when the caller has already looked for CPU room;
     `priority` counts lower-weighted siblings' CPU use as this process's own (`_yielding`) in
     the same sample window, so neither CPU nor memory headroom goes stale across a second sleep.
     """
@@ -1313,7 +1314,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         return dict(readings or {})
     injected = _injected()
     if injected is not None:
-        if priority:
+        if priority and not memory_only:
             target = cpu_dir() if callable(cpu_dir) else cpu_dir
             if target is None:
                 target = slice_dir() if callable(slice_dir) else slice_dir
@@ -1327,6 +1328,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         cpu_dir = cpu_dir()
     if cpu_dir is None:
         cpu_dir = slice_dir
+    if memory_only:
+        return _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check)
     cpus = cpu_count()
     try:
         cpu_quota = _runs_cpu_quota(slice_dir, cpu_dir, cgroup_root, cpus)
@@ -1384,6 +1387,31 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     elif pressure_window is not None:
         cpu_pressure = _cpu_pressure(pressure_paths, pressure_window)
     # Read memory headroom after CPU sampling so use rising in that wait leaves no room.
+    readings = _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check)
+    try:
+        load = float((PROC / "loadavg").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        load = None
+    readings["load"], readings["cpus"] = load, cpus
+    readings["slice_cpu_pressure"] = _slice_pressure(cpu_dir, "cpu")
+    readings["slice_cpu_stat"] = _slice_cpu_stat(cpu_dir, priority)
+    readings["slice_cpu_quota"] = cpu_quota
+    readings["slice_cpu_used"] = cpu_used
+    readings["outside_cpu_used"] = outside
+    if priority:
+        readings["kept_cpu"], readings["seats_cpu_used"] = shared
+    # What the runs building ran on a CPU, and stood still waiting for one, in cores.
+    readings["building_cpu_used"], readings["building_cpu_waited"] = building
+    if pressure_window is not None:
+        readings["cpu_pressure"] = cpu_pressure
+    if caller_cpu_limit:
+        readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
+    if check:
+        readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
+    return readings
+
+
+def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check):
     meminfo = {}
     try:
         for line in (PROC / "meminfo").read_text().splitlines():
@@ -1393,20 +1421,14 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                 meminfo[key] = float(fields[0]) / 1024
     except (OSError, ValueError, IndexError):
         pass
-    try:
-        load = float((PROC / "loadavg").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        load = None
     limits = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, all_limits=all_limits)
     caps = [] if check else _unit_memory_limits(cgroup_file, cgroup_root, hard=True)
     readings = {"free_mb": meminfo.get("MemAvailable"), "mem_total_mb": meminfo.get("MemTotal"),
-                "load": load, "cpus": cpus, "unit_limits": limits,
+                "unit_limits": limits,
                 "unit_memory_max_headroom_mb": min((cap - used for used, cap, *_ in caps),
                                                    default=None),
                 "unit_memory_max_mb": min((cap for _, cap, *_ in caps), default=None),
-                "slice_cpu_pressure": _slice_pressure(cpu_dir, "cpu"),
-                "slice_memory_pressure": _slice_pressure(slice_dir, "memory"),
-                "slice_cpu_stat": _slice_cpu_stat(cpu_dir, priority)}
+                "slice_memory_pressure": _slice_pressure(slice_dir, "memory")}
     if limits:
         used, high, raw, name, swap = limits[0]
         readings["unit_memory_swap_mb"] = swap
@@ -1420,24 +1442,12 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     except Exception:
         groups = mem = None
     readings["runs_memory_swap_mb"] = _swap_mb(cpu_dir) if cpu_dir not in (None, slice_dir) else None
-    readings["slice_cpu_quota"] = cpu_quota
-    readings["slice_cpu_used"] = cpu_used
-    readings["outside_cpu_used"] = outside
-    if priority:
-        readings["kept_cpu"], readings["seats_cpu_used"] = shared
-    # What the runs building ran on a CPU, and stood still waiting for one, in cores.
-    readings["building_cpu_used"], readings["building_cpu_waited"] = building
     if mem is not None:
         (readings["slice_memory_used_mb"], readings["slice_memory_high_mb"],
          readings["slice_memory_swap_mb"]) = mem
     else:
         readings["slice_memory_used_mb"] = readings["slice_memory_high_mb"] = None
-    if pressure_window is not None:
-        readings["cpu_pressure"] = cpu_pressure
-    if caller_cpu_limit:
-        readings["caller_cpu_limit"] = _caller_cpu_limit(cgroup_file, cgroup_root)
     if check:
-        readings["check_cpu_limit"] = _check_cpu_limit(cgroup_file, cgroup_root, readings["cpus"])
         readings["memory_groups"] = groups
     return readings
 

@@ -226,14 +226,15 @@ class HomeRejoins(unittest.TestCase):
             with self.subTest(name), self.host({"cpus": 7, **ROOMY}, rival=rival), \
                     patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings),
                                             "AK_MIN_FREE_MB": str(before)}), \
-                    patch.object(gate, "_place_costs", changing), \
-                    patch.object(config, "min_free_mb", reserve):
+                    patch.object(gate, "_place_costs", changing), ExitStack() as stack:
                 reads.clear()
-                with self.turn():
-                    self.assertEqual(reads, read)
-                    hold = gate._GATE_HELD.hold
-                    self.assertEqual(len(hold.slots) if hold else 0, claimed)
-                    self.assertEqual(self.split(), pieces)
+                # Only admission needs the lock. Siblings recheck memory on turns already held.
+                with patch.object(config, "min_free_mb", reserve):
+                    stack.enter_context(self.turn())
+                self.assertEqual(reads, read)
+                hold = gate._GATE_HELD.hold
+                self.assertEqual(len(hold.slots) if hold else 0, claimed)
+                self.assertEqual(self.split(), pieces)
 
 
 if __name__ == "__main__":
