@@ -2159,15 +2159,17 @@ def adopt_launch(state, *, keep_clock=True, drop_owner=True):
 
 
 def launch_grace(state, now):
-    """Whether a queued launch is still inside QUEUED_GRACE from its latest valid handoff or
-    queue start; False once taken over by a known process or ended naming no process."""
+    """Whether a queued launch is still inside QUEUED_GRACE from its handoff clock, or from its
+    queue or legacy start when no usable handoff clock is recorded; False once taken over by a
+    known process or ended naming no process."""
     pending, identity = state.get("launch_pending"), state.get("process_identity")
     if (state.get("state") != "queued" or not (pending or not identity) or taken_over(state)
             or (pending is False and state.get("pid") is None)):
         return False
-    place = next(filter(run_record.finite_number, (state.get("queued_at"), state.get("started_at"))), None)
-    starts = [at for at in (state.get("launch_started_at"), place) if run_record.finite_number(at)]
-    return bool(starts) and now - max(starts) < QUEUED_GRACE
+    handoff = state.get("launch_started_at")
+    started = (handoff if run_record.finite_number(handoff) and handoff > 0
+               else transitions.first_queued(state))
+    return bool(started) and now - started < QUEUED_GRACE
 
 
 def reap(run_dir, state, memory_probe=None):
