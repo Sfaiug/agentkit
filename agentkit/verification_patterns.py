@@ -194,17 +194,18 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
     return result["patterns"] if result is not None else None
 
 
-def impact(checkout, base_tree, tree, times, changed_paths):
+def impact(checkout, base_tree, tree, times, changed_paths, *, require_files=False):
     """Pattern matches and ranked tests for all regular-file edits between two known trees.
 
     Binary blobs (containing NUL) contribute no words. Return None if unavailable or over bounds.
+    With require_files, every unchanged timing name must be a regular file in tree.
     """
     if not isinstance(base_tree, str) or not local_objects._oid(base_tree := base_tree.lower()):
         return None
-    return _scan(checkout, tree, times, changed_paths, (), base_tree)
+    return _scan(checkout, tree, times, changed_paths, (), base_tree, require_files)
 
 
-def _scan(checkout, tree, times, changed_paths, excluded, base_tree):
+def _scan(checkout, tree, times, changed_paths, excluded, base_tree, require_files=False):
     if (not isinstance(tree, str) or not local_objects._oid(tree := tree.lower())
             or not isinstance(times, Mapping)
             or isinstance(changed_paths, (str, bytes, bytearray))
@@ -223,7 +224,7 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree):
     else:
         raw_changed = filter(_relative, raw_changed)
     result = {"patterns": [], "related": []}
-    if not (changed := list(dict.fromkeys(raw_changed))):
+    if not (changed := list(dict.fromkeys(raw_changed))) and not require_files:
         return result
     raw_skip = [p for p in (excluded or ()) if isinstance(p, str)]
     skip = set(changed) | set(raw_skip) | {_DOT.sub("", p) for p in raw_skip if len(p) <= 4096}
@@ -252,6 +253,8 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree):
             if base_tree is not None:
                 query, cached = _query(git, empty, base_tree, tree, changed)
             files = _lookup(git, empty, tree, by_path)
+            if require_files and times.keys() - skip != files.keys():
+                return None
             return _evaluate(git, files, by_path, changed, query, cached)
     except (gitcall.Stopped, record.StopRequested):
         raise

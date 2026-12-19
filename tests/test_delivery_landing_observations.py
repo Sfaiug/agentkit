@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import history, landing_history
+from agentkit import (config, gitcall, history, landing_history, suite_times, verification_delta,
+                      verification_patterns)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -178,15 +179,15 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM landing_decisions"), [(None,), (None,)])
 
     def test_an_interruption_keeps_the_start_and_no_outcome(self):
-        self.member("first")
-        self.advance()
+        self.member("first", **{"old.zz": "x", "café.zz": "hello"})
+        self.advance(**{"ref.zz": "print('*.zz')"})
         target_tree = run.git(self.remote, "rev-parse", "main^{tree}")
         member_base = run.git(self.repo, "rev-parse", f"{self.base}^{{tree}}")
         digest = hashlib.sha256(json.dumps([ONCE, SUITE], separators=(",", ":")).encode()).hexdigest()
 
         def interrupt(*_args, **_kw):
-            (decision, outcome, finished, tree, raw), = self.rows(
-                "SELECT decision, outcome, finished_at, tree_sha, verification_shadow "
+            (decision, outcome, finished, tree, raw, forecast), = self.rows(
+                "SELECT decision, outcome, finished_at, tree_sha, verification_shadow, verification_forecast "
                 "FROM landing_decisions")
             self.assertEqual((decision, outcome, finished), ("check", None, None))
             self.assertEqual(raw, json.dumps(
@@ -194,13 +195,86 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             self.assertNotEqual(target_tree, member_base)
             self.assertNotIn(ONCE, raw)
             self.assertNotIn(SUITE, raw)
+            data = json.loads(forecast)
+            self.assertIsInstance(data.pop("elapsed"), float)
+            self.assertEqual(data, {
+                "v": 1, "direct": [hashlib.sha256(b"old.zz").hexdigest()],
+                "unpriced": [hashlib.sha256("café.zz".encode()).hexdigest()],
+                "patterns": [hashlib.sha256(b"ref.zz").hexdigest()],
+                "related10": [], "related30": [], "related60": [],
+                "seconds": {"direct": 2, "patterns": 3, "related10": 0, "related30": 0, "related60": 0}})
             raise RuntimeError("interrupted")
 
-        with patch.object(gate, "run_done_when", side_effect=interrupt), self.assertRaises(RuntimeError):
+        with (patch.object(suite_times, "handed", return_value='{"old.zz":2,"ref.zz":3}'),
+              patch.object(gate, "run_done_when", side_effect=interrupt),
+              self.assertRaisesRegex(RuntimeError, "interrupted")):
             land.check_line(self.turn)
         (outcome, raw), = self.rows("SELECT outcome, verification_shadow FROM landing_decisions")
         self.assertIsNone(outcome)
         self.assertEqual(json.loads(raw)["base"], target_tree)
+
+    def test_forecast_reads_only_a_bounded_regular_timing_file(self):
+        prefix = b'{"base.txt":1}'.ljust(1024)
+        path = suite_times._path(gitcall.repository_ids(self.repo)[1])
+        tree = run.git(self.repo, "write-tree")
+        with patch.object(verification_delta, "LIMIT", len(prefix)):
+            path.write_bytes(prefix)
+            self.assertIsNotNone(landing_history._forecast(self.repo, tree, tree))
+            path.write_bytes(prefix + b" " * 1024)
+            with patch.object(config, "read_regular", wraps=config.read_regular) as read:
+                self.assertIsNone(landing_history._forecast(self.repo, tree, tree))
+            read.assert_called_once_with(path, len(prefix) + 1)
+            path.unlink()
+            os.mkfifo(path)
+            self.assertIsNone(landing_history._forecast(self.repo, tree, tree))
+
+    def test_only_regular_files_in_the_sealed_tree_can_seed_unpriced_tests(self):
+        (self.repo / "catalog.zz").mkdir()
+        (self.repo / "link.zz").symlink_to("base.txt")
+        self.advance(**{"catalog.zz/README": "directory"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "feature.zz").write_text("new")
+        self.commit("add feature")
+        tree = run.git(self.repo, "write-tree")
+        # A regular file in the checkout cannot rescue a stale price in the tree.
+        (self.repo / "missing.zz").write_text("untracked")
+        for stale in ("catalog.zz", "link.zz", "missing.zz"):
+            prices = json.dumps({stale: 1, "base.txt": 2})
+            with self.subTest(stale=stale), patch.object(suite_times, "handed", return_value=prices):
+                self.assertIsNone(landing_history._forecast(self.repo, base, tree))
+
+    def test_related_budgets_restart_in_rank_order_and_skip_what_does_not_fit(self):
+        self.member("first")
+        self.advance()
+        free = [f"free{i}" for i in range(65)]
+        prices = {"large": 38, "medium": 21, "small": 9.9, "tiny": 0.1, **dict.fromkeys(free, 0)}
+        impact = {"patterns": ["small"], "related": list(prices)}
+        with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+              patch.object(verification_patterns, "impact", return_value=impact) as analyze):
+            land.check_line(self.turn)
+        analyze.assert_called_once()
+        (raw,), = self.rows("SELECT verification_forecast FROM landing_decisions")
+        data = json.loads(raw)
+        for key, names, seconds in (("related10", ["small", "tiny"], 10),
+                                    ("related30", ["medium", "tiny"], 21.1),
+                                    ("related60", ["large", "medium", "tiny"], 59.1)):
+            expected = (names + free)[:64]
+            self.assertEqual(data[key], sorted(hashlib.sha256(n.encode()).hexdigest() for n in expected))
+            self.assertEqual(data["seconds"][key], seconds)
+
+    def test_a_failed_forecast_leaves_the_whole_check_and_its_evidence_intact(self):
+        first = self.member("first")
+        self.advance()
+        with (patch.object(suite_times, "handed", return_value='{"work.txt":1}'),
+              patch.object(verification_patterns, "impact", side_effect=RuntimeError) as analyze):
+            land.check_line(self.turn)
+        analyze.assert_called_once()
+        self.assertIn("land", self.wait(first))
+        self.assertEqual([cmds for cmds, *_ in self.checks], [[ONCE, SUITE]])
+        self.assertEqual(self.rows("SELECT outcome, verification_shadow IS NOT NULL, "
+                                   "verification_alert IS NOT NULL FROM landing_decisions"), [("pass", 1, 1)])
+        columns = self.rows("PRAGMA table_info(landing_decisions)")
+        self.assertNotIn("verification_forecast", {col[1] for col in columns})
 
     def test_grouped_stack_with_changed_suite_and_excused_suppression(self):
         changed = "test -f a.txt && test -f b.txt"
