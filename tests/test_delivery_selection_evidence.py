@@ -212,7 +212,7 @@ class SelectionEvidence(LiveRuns):
 
     def test_pattern_matches_proposal_ordering_exclusions_and_unrelated_paths(self):
         self._commit({
-            "limit.py": "/* don't skip */ inventory('example_*.js'); dup(\"example_*.js\")\n",
+            "limit.py": '/* don\'t skip */ inventory("dir",/* match. */"example_*.js"); dup("example_*.js")\n',
             "rules/dots.py": 'check(".*")\n', "rules/plus.py": "exec(\"find . -name 'log+*.txt'\")\n",
             "rules/space.py": "exec(`find . -name 'fixture data_*.json'`)\n",
             "rules/spec_check.py": "check('specs/*.rs'); alt(`specs/*.rs`); bad('../specs/*.rs')\n",
