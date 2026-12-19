@@ -5281,11 +5281,11 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
                       if (one[0].name, one[3]) == resumes), 0)
         return seats, start
 
-    # Their every word ends a file read in part, as the done check reads them (`strictly`):
-    # none where any one cannot be read.  Read before `calls`, which uses the last word's time.
+    # Keep readable lines around a bad one. A file read error still leaves out the owner section.
+    # Read before `calls`, which uses the last word's time.
     seats, start = None, 0
     try:
-        with harness.strictly():
+        with harness.strictly(check_lines=False):
             seats, start = conversations()
             words = done_check.owner_words(name, seats[start:])
         owner = "".join(dated(shown, at) for at, _, shown, _ in words)

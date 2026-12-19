@@ -234,10 +234,10 @@ def proven(sid, transcript, cwd, followed=False):
 
 
 def saved_transcript(record):
-    from . import unread
+    from . import checking_lines
     path = record.get("transcript")
-    if path is not None and not isinstance(path, str):
-        unread(ValueError("invalid Codex transcript path"))
+    if path is not None and not isinstance(path, str) and checking_lines():
+        raise ValueError("invalid Codex transcript path")
     return path
 
 
@@ -440,8 +440,8 @@ def completed(entry, kind):
 
 
 def said(record, cwd, conversation):
-    from . import strict, turns
-    if strict():
+    from . import checking_lines, turns
+    if checking_lines():
         return owner(record, cwd, conversation)[2]
     return turns(transcript(record, cwd, conversation), prompt, answer)
 
@@ -495,8 +495,8 @@ def owner(record, cwd, conversation):
 
 
 def user_messages(record, cwd, conversation):
-    from . import entries, strict
-    if strict():
+    from . import checking_lines, entries
+    if checking_lines():
         yield from owner(record, cwd, conversation)[0]
     else:
         for _, _, kept, _ in lines(entries(read_by(record, cwd, conversation))):
@@ -508,8 +508,8 @@ def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
     reply to a call that Codex 0.163 names, and whose options it lists, and a Plan-mode card's
     (`picked`)."""
-    from . import entries, strict
-    if strict():
+    from . import checking_lines, entries
+    if checking_lines():
         yield from owner(record, cwd, conversation)[1]
     else:
         for row in lines(entries(read_by(record, cwd, conversation))):

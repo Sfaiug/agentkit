@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import config, done_check, hand_in, harness, notify, worker
+from agentkit import config, done_check, hand_in, harness, notify, orch, worker
 from agentkit.harness import codex
 
 
@@ -80,6 +80,17 @@ class CodexOwnerSnapshot(Seats):
                                           "transcript": []}])
         self.assertEqual(notify.owner_messages(SEAT), [{"at": 2, "text": "Yes."}])
         self.assertIs(done_check.owed(SEAT, ["- [x] Ship the banner"]), True)
+
+    def test_handover_keeps_a_card_pick_after_an_unreadable_event(self):
+        plugin, *seat = notify.conversation_of(SEAT)
+        *before, pick = self.rollout.read_text().splitlines()
+        deep = "[" * 10000 + "0" + "]" * 10000
+        tool = '{"type":"event_msg","payload":{"type":"tool_result","data":' + deep + '}}'
+        self.rollout.write_text("\n".join([*before, tool, pick, ""]))
+        with harness.strictly(), self.assertRaises(ValueError):
+            plugin.answers(*seat)
+        given = orch.handover(SEAT, self.record, "astra", plugin, "thread", plugin.said(*seat), False)
+        self.assertIn("The owner answered:\nBlue", given)
 
     def test_check_shows_the_exchange_and_card_after_close(self):
         read = notify.owner_messages

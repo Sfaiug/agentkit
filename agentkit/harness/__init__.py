@@ -215,33 +215,34 @@ def token_counts(usage, keys=TOKEN_TYPES):
 # `strictly`: there, a record that is there and cannot be read is an error (`unread`).  The done
 # check reads so, since an owner it could not read is no owner who said nothing.  It is one read
 # of them, too: what any of its readers parsed, the next one asking takes (`once`).
-_STRICT = contextvars.ContextVar("strict", default=None)     # inside it, {key: what was parsed}
+_STRICT = contextvars.ContextVar("strict", default=(None, False))
 
 
 @contextlib.contextmanager
-def strictly():
-    held = _STRICT.set({})
+def strictly(*, check_lines=True):
+    """Share one read and report file errors, even when skipping unreadable lines."""
+    held = _STRICT.set(({}, check_lines))
     try:
         yield
     finally:
         _STRICT.reset(held)
 
 
-def strict():
-    return _STRICT.get() is not None
+def checking_lines():
+    return _STRICT.get()[1]
 
 
 def unread(exc):
     """Raise `exc`, a record failing to read, inside `strictly`, unless it says the record is
     not there: a record that is gone holds nothing either way."""
-    if strict() and not isinstance(exc, FileNotFoundError):
+    if _STRICT.get()[0] is not None and not isinstance(exc, FileNotFoundError):
         raise exc
 
 
 def once(key, parse):
     """`parse()`; inside `strictly`, what it gave the first reader there asking for `key`, so only
     read."""
-    found = _STRICT.get()
+    found, _ = _STRICT.get()
     if found is None:
         return parse()
     if key not in found:
