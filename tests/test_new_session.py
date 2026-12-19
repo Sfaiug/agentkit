@@ -19,8 +19,9 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akseat import plan_line
 from fixtures.sandbox import Sandbox, menu_input
-from agentkit import config, gc, gitcall, menu, notify, orch, run, staffing, terminal, usage
+from agentkit import config, gc, gitcall, menu, notify, orch, plan, run, staffing, terminal, usage
 from agentkit import record as run_record
 
 COLLECT, SESSIONS = usage.collect, orch.sessions    # the real ones, for the dry run
@@ -201,6 +202,7 @@ class NewSession(Sandbox):
         own = self.checkout("agentkit", Path.home())
         tasks = config.HOME / "tasks"
         config.save_session(self.cfg, "seat", "fable", ["opus"], {"cwd": str(config.CODE), "repo": None})
+        plan.write("seat", [plan_line("true", "Notes checked"), plan_line("true", "Scratch checked")])
         # A folder no checkout is named for gives a scratch run no vote.
         self.run_repo(None, None, "notes", tasks / "notes" / "check.md")
         self.run_repo(None, str(own), "scratch", tasks / "agentkit" / "check.md")

@@ -211,6 +211,8 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         return end_on_dependency(cfg, run_dir, stamp_origin(
             {**(prior or receipt), "run_id": run_dir.name, "title": title,
              "task": str(task_path)}), log, on_dependency)
+    if not prior and (why := reserved_check_refusal(receipt, cmds, task_path)):
+        raise config.Error(why)
     gc.before_run(log)     # before this run adds a worktree of its own
     if prior:
         state = stamp_origin(prior)
@@ -792,6 +794,18 @@ def missing_plan_line(task_path):
             "--check '<focused-check>' and put that same check in ## Done when")
 
 
+def reserved_check_refusal(state, cmds, task_path):
+    """Why `cmds` cannot begin fresh work under `state`'s captured plan reservation, or None."""
+    if "plan_check" not in state:
+        return None
+    check = state["plan_check"]
+    if not check:
+        return missing_plan_line(state.get("task_file") or task_path)
+    if check not in taskfile.bare_commands(cmds):
+        return f"Restore `{check}` in ## Done when for this run."
+    return None
+
+
 def users_refusal(checkout, ref, then):
     """Why a launch into `checkout` waits for its owner, or None: its AGENTS.md at `ref` has no
     `users:` answer, which decides whether a reviewer holds a new feature to the project's
@@ -1357,8 +1371,9 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
                 else task_repo(meta, path, task_file))
     with gate.admission():
         if match:
-            plan_line = claim_plan_line(session_at_launch, Path(task_file), cmds,
-                                        claimed_plan_lines(session_at_launch), repo=repo)
+            plan_line, plan_check = claim_plan_match(
+                session_at_launch, Path(task_file), cmds,
+                claimed_plan_lines(session_at_launch), repo=repo)
             if run_dir is None and not plan_line and len(taskfile.group_commands(cmds)[0]) <= taskfile.MAX_CHECKS:
                 raise config.Error(missing_plan_line(task_file))
         if run_dir is None:
@@ -1390,6 +1405,10 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         if match:
             state["repo"] = str(repo) if repo else None
             state["scratch"] = repo is None
+            # Keep an explicit miss on single launches so a later plan edit cannot rescue it,
+            # while leaving unmatched legacy job steps unrestricted.
+            if plan_check is not None or job_id is None:
+                state["plan_check"] = plan_check
         if job_id is not None:
             state["job_id"] = job_id
         if task_file is not None:
@@ -1660,8 +1679,11 @@ def preflight(run_dir, opts, log):
         refusal = (taskfile.checks_refusal(every)
                    or from_refusal(run_dir / "task.md", (meta.get("from") or "").strip(), repo,
                                    opts["--no-worktree"]))
-        if not refusal and not state.get("job_id") and from_seat() and run_kind(state) == "task":
-            refusal = served_line_refusal(state.get("task_file") or run_dir / "task.md", cmds, repo=repo)
+        if not refusal:
+            if "plan_check" in state:
+                refusal = reserved_check_refusal(state, cmds, run_dir / "task.md")
+            elif not state.get("job_id") and from_seat() and run_kind(state) == "task":
+                refusal = served_line_refusal(state.get("task_file") or run_dir / "task.md", cmds, repo=repo)
         if refusal:
             raise Refused(refusal)
         commands = " ; ".join(every)
