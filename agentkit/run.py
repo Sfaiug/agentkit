@@ -695,6 +695,9 @@ def started_on():
     return _PICKUP_START
 
 
+_RESUME_PICKUP = "pickup"      # single-token AK_SLOT_WAIT marker for a head resume picking up new code
+
+
 def pickup_while_queued(run_dir, behind=None, execv=None, current=None):
     """A launch waiting for its slot holds nothing: where the installed agentkit moved since it
     started, it replaces itself with the same launch on the new code, which takes up the same
@@ -712,7 +715,7 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None):
     # ak's own entry, not `sys.argv[0]`: a link that started the launch may since point elsewhere
     launch = [sys.executable, str(config.REPO / "bin" / "ak"), *sys.argv[1:]]
     if behind:
-        os.environ[waiter.SLOT_WAIT_ENV] = " ".join(map(str, behind))
+        marker = " ".join(map(str, behind))
         launch = [sys.executable, "-I", "-S", waiter.__file__, str(config.RUNS / ".slots.queue"),
                   str(history.path()), run_dir.name, str(gate.SLOT_POLL), str(config.REPO),
                   _PICKUP_START or "", *launch]
@@ -721,11 +724,15 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None):
         if not now or not _PICKUP_START or now == _PICKUP_START:
             return False
         logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
+        marker = _RESUME_PICKUP if sys.argv[1:3] == ["run", "resume"] else None
     sys.stdout.flush()
+    if marker is not None:
+        os.environ[waiter.SLOT_WAIT_ENV] = marker
     try:
         (execv or os.execv)(sys.executable, launch)
     except OSError:
-        os.environ.pop(waiter.SLOT_WAIT_ENV, None)
+        if marker is not None:
+            os.environ.pop(waiter.SLOT_WAIT_ENV, None)
         return False
     return True
 
@@ -2043,11 +2050,13 @@ def _valid_resume_receipt(state):
                     for e in summaries))
 
 
-def _owns_queued_resume(run_dir, state, seen):
-    """Whether `state` still names this process's own queued resume launch for `run_dir`, by `seen`."""
+def _owns_queued_resume(run_dir, state, seen, *, for_error=True):
+    """Whether `state` still names this process's own queued resume (`for_error` checks reporting fields too)."""
+    valid = _valid_resume_receipt(state) if for_error else (
+        _readable_resume_state(state) and ((lp := state.get("launch_pending")) is None or lp is False))
     if (not isinstance(state, dict) or state.get("run_id") != run_dir.name or state.get("state") != "queued" or state.get("slot_waiting") is not True
             or not isinstance(state.get("resume_from"), str) or state["resume_from"] not in _RESUME_ORIGINS
-            or type(state.get("pid")) is not int or state["pid"] != os.getpid() or not _valid_resume_receipt(state)
+            or type(state.get("pid")) is not int or state["pid"] != os.getpid() or not valid
             or not ((queued_at := state.get("queued_at")) is None or run_record.finite_number(queued_at)) or not host.alive(os.getpid())):
         return False
     scope = state.get("scope")
@@ -2153,8 +2162,10 @@ def resume_args(argv):
 
 def resume_run(argv, seen=None):
     seen = {} if seen is None else seen     # this process as this resume reads it (`_observed`)
+    # back from a lightweight waiter or a head pickup (`pickup_while_queued`)
+    returning = bool(os.environ.get(waiter.SLOT_WAIT_ENV, "").strip())
     ids = [arg for arg in argv if not arg.startswith("-") and arg != "--bg"]
-    if ids and jobs.receipt_path(config.JOBS / ids[0]).exists():
+    if not returning and ids and jobs.receipt_path(config.JOBS / ids[0]).exists():
         result = jobs.cmd_job_resume(argv)
         if result is not None:
             return result
@@ -2166,7 +2177,12 @@ def resume_run(argv, seen=None):
     run_id, n_rounds = parsed
     config.ensure_dirs()
     run_dir, gone = config.RUNS / run_id, f"no resumable run: {run_id} (looked in {config.RUNS})"
+    owns = lambda cur: _resume_child_dir(argv) == run_dir and _owns_queued_resume(run_dir, cur, seen, for_error=False)
+    if returning and _resume_child_dir(argv) != run_dir:
+        return 1
     state = run_record.read_state(run_dir) if (run_dir / "run.json").exists() else None
+    if returning and not owns(state):
+        return 1
     # whatever its --rounds and before anything the host may lack, its worktree cleaned or not:
     # the task is what changes; asked again below of what a loop ending meanwhile left
     if state and (why := rescoped(state)):
@@ -2179,17 +2195,36 @@ def resume_run(argv, seen=None):
     rounds_ok = _readable_last_round(state)
     try:
         box.check()
-    except config.Error as exc:
-        # With a little room left bwrap starts but cannot build its box, and exits 1 as where it
-        # never can; this run's box was built at its launch, so here it is taken for no room.
-        end_starved(exc, logger(run_dir))
+    except Exception as exc:
+        if returning:
+            # Never speak in a run this continuation no longer owns; never hold the lock across the probe.
+            try:
+                with run_record.recovery_lock(run_dir):
+                    if _resume_child_dir(argv) != run_dir or not owns(run_record.read_state(run_dir)):
+                        return 1
+                    if isinstance(exc, config.Error):
+                        end_starved(exc, logger(run_dir))
+                    elif starved(exc):
+                        end_starved(exc, say)
+            except FileNotFoundError:
+                return 1
+        elif isinstance(exc, config.Error):
+            # With a little room left bwrap starts but cannot build its box, and exits 1 as where it
+            # never can; this run's box was built at its launch, so here it is taken for no room.
+            end_starved(exc, logger(run_dir))
         raise
     # spawn_bg has already handed this queued receipt to this particular child. Ordinary
     # invocations must never adopt another process's launch, even with an inherited variable.
     try:
         with run_record.recovery_lock(run_dir):
+            if returning and _resume_child_dir(argv) != run_dir:
+                return 1
             state = run_record.read_state(run_dir)
+            if returning and not owns(state):
+                return 1
     except FileNotFoundError:
+        if returning:
+            return 1
         state = None    # collected since the first look
     # Collected, gone, or damaged in the fields read next; a non-fail receipt whose round row was
     # already bad before keeps its existing error path.
@@ -2337,14 +2372,29 @@ def resume_run(argv, seen=None):
     if not state.get("review_pr") and not checked:
         _, body, _ = taskfile.parse_task(run_dir / "task.md")
         taskfile.done_when(body, run_dir / "task.md")
+    def lock_unchanged(held):
+        try:
+            held.enter_context(gate.slot_lock())
+            held.enter_context(run_record.recovery_lock(run_dir))
+        except FileNotFoundError:
+            if returning:
+                return False
+            raise
+        if returning and _resume_child_dir(argv) != run_dir:
+            return False
+        if (current := run_record.read_state(run_dir)) != expected:
+            if returning and not owns(current):
+                return False
+            raise config.Error("the run changed while choosing recovery; select it again")
+        return True
     if state.get("state") == "exhausted" and state.get("quota_dry"):
         try:
             resume_models(cfg, collect_usage(cfg), state)
         except QuotaDry as exc:
             log = logger(run_dir)
-            with gate.slot_lock(), run_record.recovery_lock(run_dir):
-                if run_record.read_state(run_dir) != expected:
-                    raise config.Error("the run changed while choosing recovery; select it again")
+            with ExitStack() as held:
+                if not lock_unchanged(held):
+                    return 1
                 park_exhausted(state, exc)
                 state["slot_waiting"] = False
                 clear_launch(state)
@@ -2436,9 +2486,9 @@ def resume_run(argv, seen=None):
         offset = (run_dir / "log.txt").stat().st_size
         spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
-    with gate.slot_lock(), run_record.recovery_lock(run_dir):
-        if run_record.read_state(run_dir) != expected:
-            raise config.Error("the run changed while choosing recovery; select it again")
+    with ExitStack() as held:
+        if not lock_unchanged(held):
+            return 1
         # the birth this resume read of itself, which its error path proves the receipt by again
         owner = ({"pid": os.getpid(), "process_identity": _own_birth(seen)} if own or handed
                  else run_record.process_owner())
