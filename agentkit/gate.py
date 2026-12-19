@@ -1296,7 +1296,6 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     (`_held_cost`), and the rest -- the caller's own and those saying nothing -- the caller's:
     two lines whose pieces cost 2.0 and 0.7 counted each other's at their own and put 25.9
     cores' worth on 18 (11 Nov 2026).  With no `running` given, every held turn is another's.
-    `seen`, a list, gets what `_more` weighed.
     """
     if running is None:
         others = _heavy_held()
@@ -1332,10 +1331,8 @@ def fits_whole(command, cwd):
 
 
 def _at_rest(readings, whole_mb, cpus, mem_mb):
-    """How many pieces of that cost fit with nothing using the host: in its cores, the slice's
-    and this check's, its memory and the slice's (`whole_mb` from `_shared_memory`), and
-    the check's soft and hard memory limits (the room left under the hard ones where only that
-    is read). 0 where none of them is read."""
+    """Pieces fitting the host, slice and check limits at rest. Use remaining room where
+    only that is known for a hard memory limit. Count zero without a measurement."""
     wholes = [(host._reading(readings, "cpus", "nproc"), cpus),
               (host._reading(readings, "slice_cpu_quota"), cpus),
               (_check_cpu_limit(readings), cpus),
@@ -1482,8 +1479,7 @@ def _shared_cpu_free(readings, effective, landing_since):
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
           landing_since=None, seen=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
-    neither resource answers.  Only a measured limit leaves the readings and their
-    `_shared_memory` in `seen`."""
+    neither resource answers. Save only measured room for repricing in `seen`."""
     if _memory_pressure_reason(readings)[0]:
         return 0
     cpu_quota = host._reading(readings, "slice_cpu_quota")
@@ -1509,6 +1505,16 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
             cpu_free = None
         cpu_whole = cpus
     mem_free, mem_whole = memory or _shared_memory(readings)
+    more = functools.partial(_more_at, readings, running, unit, others, check,
+                             cpu_free, cpu_whole, mem_free, mem_whole)
+    result = more(job_cpus, job_mem_mb)
+    if seen is not None and result is not None:
+        seen[:] = readings, mem_free if mem_whole is None else mem_whole, running, more
+    return result
+
+
+def _more_at(readings, running, unit, others, check, cpu_free, cpu_whole, mem_free, mem_whole,
+             job_cpus, job_mem_mb):
     candidates = []
     if cpu_free is not None:
         candidates.append(_fits(cpu_free, job_cpus))
@@ -1529,8 +1535,6 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
                               - mine - sum(not cost for cost in inside))
     if not candidates:
         return None
-    if seen is not None:
-        seen[:] = readings, (mem_free, mem_whole)
     said = [cost for cost in others if cost]
     candidates += [_fits(total - sum(cost[part] for cost in said), job) - (running - len(said))
                    for part, (total, job) in enumerate(((cpu_whole, job_cpus),
@@ -1568,7 +1572,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     answers, it stops waiting and holds none, as it does once `until(seconds)` answers: that
     waits out each poll in place of a sleep, and is asked again once this ranks first for a turn.
     Without `wait` it holds only a turn free at its first look, and none where it would wait.
-    `seen`, a list, gets what that look weighed (`_more`) and the limit it came to.
+    `seen`, a list, gets what that look weighed (`_more`).
     """
     record = context if context is not None else (run_record.read_state(run_dir) or {}
                                                 if run_dir else {})
@@ -1636,8 +1640,6 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         readings, held - idle, *cost, unit=pieces, others=others, check=True,
                         seen=seen,
                         **({"landing_since": landing_since} if line and landing_since is not None else {}))
-                    if seen:
-                        seen.append(new_limit)
                     while len(slots) < new_limit:
                         slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
                     candidates = []
@@ -2577,12 +2579,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             "command is not sent to the suite helper (suite already holds a local turn)")
         home_reasons = {}
         prepared = getattr(_GATE_HELD, "prepared", None)
-        # Home can join once turns free. Reprice the first look for this command since a
-        # rival's pieces may be cheaper. Sampling again would spend the helper's deadline.
+        # Reprice the first look for this command. Sampling again spends the helper's deadline.
         joining = 0
         if away and not hold and (look := getattr(_GATE_HELD, "seen", None)):
-            readings, (room, whole), most = look
-            joining = 2 * min(most, _at_rest(readings, room if whole is None else whole, cpu, mem))
+            readings, whole, running, more = look
+            most = max(1, running + more(cpu, mem))
+            joining = 2 * min(most, _at_rest(readings, whole, cpu, mem))
 
         with ExitStack() as files, ThreadPoolExecutor(
                 max_workers=2 * (count + joining) + 1) as pool:
@@ -2933,7 +2935,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     cancel.set()
                     raise
 
-            # One reading of the role, as the pieces are dealt out, sizes the split and the waits.
             home = _home_tests()
             count += joining if home else 0
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(

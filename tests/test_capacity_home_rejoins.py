@@ -1,7 +1,6 @@
-"""A helper-started suite sizes its queue for both hosts. Each piece here still needs a turn
-at its own command's cost. Use test_suite_helper's fakes and the gate's real turns."""
+"""A helper-started suite sizes its queue for both hosts. Each home piece still needs a turn."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import io
 import json
@@ -25,14 +24,13 @@ ROOMY = {"mem_total_mb": 64000, "free_mb": 64000}
 class HomeRejoins(unittest.TestCase):
     def setUp(self):
         fixture.SuiteHelper.setUp(self)
-        self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_RUNS": ""}))
+        os.environ["AK_MAX_RUNS"] = ""
         os.environ.pop("AK_MIN_FREE_MB", None)
         self.stack.enter_context(patch.object(gate, "_acquire_gate_turn", ACQUIRE))
         self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.01))
-        self.stack.enter_context(patch.object(worker, "limited", side_effect=lambda *_a, env, **_kw:
-                                              self.go("there", env)))
-        self.stack.enter_context(patch.object(worker, "boxed", side_effect=lambda *_a, env, **_kw:
-                                              self.go("here", env)))
+        for method, place in (("limited", "there"), ("boxed", "here")):
+            self.stack.enter_context(patch.object(worker, method, lambda *_a, env, place=place, **_kw:
+                                                  self.go(place, env)))
         self.room = self.stack.enter_context(patch.object(helper, "room", side_effect=self.fits))
         self.ran, self.lock, self.piece = [], threading.Lock(), lambda place: 0
 
@@ -51,20 +49,15 @@ class HomeRejoins(unittest.TestCase):
 
     @contextmanager
     def host(self, readings, rival=None, cpus=1):
-        """This host at `readings`, a suite of `cpus` a piece; another, of `rival` a piece, holds
-        every turn it got here, until released."""
         self.cost(SUITE, cpus)
-        with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings)}):
+        with patch.dict(os.environ, AK_HOST_READINGS=json.dumps(readings)), ExitStack() as stack:
             held = None
             if rival:
                 self.cost(RIVAL, rival)
                 held = ACQUIRE(None, None, None, RIVAL, self.repo,
                                context={"repo": str(self.repo)}, wait=False)
-            try:
-                yield held
-            finally:
-                if held:
-                    held.release()
+                stack.callback(held.release)
+            yield held
 
     def turn(self):
         for thread in threading.enumerate():    # a question the last suite left unanswered
@@ -75,8 +68,6 @@ class HomeRejoins(unittest.TestCase):
                               context={"repo": str(self.repo)})
 
     def split(self, command=SUITE):
-        """How many pieces `command` ran as, inside a list's own turn as checks run it: each once,
-        but what a machine gave back."""
         self.ran.clear()
         code, text, killed = gate.run_suite(command, 30, cwd=self.repo, output=io.BytesIO(),
                                             activity=self.root / "live.log")
@@ -89,6 +80,7 @@ class HomeRejoins(unittest.TestCase):
     def here(self):
         return [heavy for place, _, heavy in self.ran if place == "here"]
 
+    @patch.dict(os.environ, AK_MIN_FREE_MB="0")
     def test_a_home_whose_rival_ends_keeps_both_busy_each_piece_on_a_turn(self):
         # Each VM holds its piece until home fills. A later command needs larger grants.
         room = {"cpus": 7, "free_mb": 6000, "mem_total_mb": 6000}
@@ -99,8 +91,7 @@ class HomeRejoins(unittest.TestCase):
             full = threading.Barrier(places, action=joined.set, timeout=10)
             at_once, most, back = 0, 0, [returned] * bool(returned)
             prices = set()
-            with self.subTest(command=command, returned=returned), \
-                    patch.dict(os.environ, {"AK_MIN_FREE_MB": "0"}), self.host(room, rival=1) as rival:
+            with self.subTest(command, returned=returned), self.host(room, rival=1) as rival:
                 def piece(place):
                     nonlocal at_once, most
                     if place == "there":
@@ -188,9 +179,23 @@ class HomeRejoins(unittest.TestCase):
                 self.assertEqual((readings.call_count, reserve.call_count), (1, 1))
             self.assertIsNone(gate._GATE_HELD.seen)
             with self.assertRaises(KeyError), self.turn():
-                self.assertEqual(gate._GATE_HELD.seen[2], 7)
+                self.assertEqual(self.split(), 2 * (7 + VMS))
                 raise KeyError
             self.assertIsNone(gate._GATE_HELD.seen)
+
+    @patch.dict(os.environ, AK_MIN_FREE_MB="0")
+    def test_later_commands_reprice_the_room_beside_one_rival(self):
+        for room, rival, first, second, places in (
+                ({"cpus": 8, "load": 5}, 5, (6, MEM), (1, MEM), (1, 4)),
+                ({"cpus": 16, "free_mb": 3000}, 9, (1, 4000), (1, MEM), (1, 7)),
+                ({"cpus": 8, "load": 4}, 4.5, (1, MEM), (2, MEM), (4, 2))):
+            with self.subTest(room), self.host({**ROOMY, "cpus": room["cpus"]}, rival), \
+                    patch.dict(os.environ, AK_HOST_READINGS=json.dumps({**ROOMY, **room})):
+                self.cost(SUITE, *first)
+                self.cost(NEXT, *second)
+                with gate.landing_wait(True, gate.time.time(), "acme", True, False), self.turn():
+                    for command, n in zip((SUITE, NEXT), places):
+                        self.assertEqual(self.split(command), 2 * (VMS + n))
 
     def test_the_first_look_reads_the_reserve_once_with_the_turns_locked(self):
         # The owner changes the reserve as the lock is taken: the claim and the split follow it.
@@ -200,11 +205,9 @@ class HomeRejoins(unittest.TestCase):
 
         def reserve(*args, **kw):
             with (config.RUNS / ".heavy-costs").open("a") as costs:
-                try:
+                with self.assertRaises(BlockingIOError):
                     fcntl.flock(costs, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    reads.append("unlocked")
-                except BlockingIOError:
-                    reads.append("locked")
+                reads.append("locked")
             return min_free_mb(*args, **kw)
 
         for name, readings, rival, before, after, claimed, pieces, read in (
