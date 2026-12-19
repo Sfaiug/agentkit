@@ -283,10 +283,19 @@ class ProjectFetch(Sandbox):
         listing = b"100644 AGENTS.md\0" + bytes.fromhex(write("mktag", data=signed % padded.encode()))
         retagged = self.git(repo, "commit-tree", write("hash-object", "-t", "tree", "-w", "--stdin", data=listing),
                             "-m", "tag")
+        outputs, run = [], subprocess.run
+
+        def spy(*args, **kwargs):
+            outputs.append(result := run(*args, **kwargs))
+            return result
+
+        with patch.object(subprocess, "run", spy):
+            refused = [verification_history.subject(repo, rerooted)]
+        # The root it names is another commit, whose own tree never stands in.
+        self.assertFalse([out for out in outputs if b"\tAGENTS.md" in out.stdout])
         with patch.object(verification_history, "RULE_BYTES", len(rule) - 1):
-            refused = [verification_history.subject(repo, new)]
-        refused += [verification_history.subject(repo, oid)
-                    for oid in (first, new[:12], "v1", tag, tree, rerooted, retagged)]
+            refused.append(verification_history.subject(repo, new))
+        refused += [verification_history.subject(repo, oid) for oid in (first, new[:12], "v1", tag, tree, retagged)]
         rule = b"---\ntests: sh check.sh\n---\n"
         for data, link in ((b"---\ntests: none\n---\n", False), (b"# acme\n", False), (None, False),
                            (b"---\ntests: sh check.sh\ntests: none\n---\n", False),

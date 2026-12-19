@@ -77,7 +77,8 @@ def subject(checkout, commit):
             if (head.returncode or head.stderr or line != f"{commit} {tree}\n"
                     or not local_objects._oid(tree, width)):
                 return None
-            listed = git("ls-tree", "-z", tree, "--", "AGENTS.md")
+            # Listed by commit, Git reads its root as a tree and refuses another type there unpeeled.
+            listed = git("ls-tree", "-z", commit, "--", "AGENTS.md")
             meta, _, name = listed.stdout.decode("ascii", "replace").partition("\t")
             fields = meta.split()
             # A name listed twice leaves more after the first.
@@ -86,10 +87,9 @@ def subject(checkout, commit):
                     or not local_objects._oid(fields[2], width)):
                 return None
             blob = fields[2]
-            # ls-tree and cat-file peel a commit or tag stored where a tree or blob belongs.
-            stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)",
-                         input=f"{tree}\n{blob}\n".encode())
-            size = re.fullmatch(rb"tree [0-9]+\nblob ([0-9]+)\n", stored.stdout)
+            # cat-file blob would peel a tag stored where the blob belongs.
+            stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{blob}\n".encode())
+            size = re.fullmatch(rb"blob ([0-9]+)\n", stored.stdout)
             if stored.returncode or stored.stderr or not size or int(size[1]) > RULE_BYTES:
                 return None
             read = git("cat-file", "blob", blob)
