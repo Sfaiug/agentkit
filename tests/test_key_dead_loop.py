@@ -112,8 +112,9 @@ class LoopKilledMidTurn(unittest.TestCase):
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
 class DeathsCounted(unittest.TestCase):
-    """One tick over two runs whose loops are gone: one resumed two minutes ago, one resumed
-    twice within the last twenty minutes."""
+    """A preview and two ticks over three runs whose loops are gone: one resumed two minutes
+    ago, a slot waiter resumed one minute ago, one resumed twice within the last twenty
+    minutes."""
 
     @classmethod
     def setUpClass(cls):
@@ -122,11 +123,13 @@ class DeathsCounted(unittest.TestCase):
         akconfig.write(home, ["opus", "astra"])
         now = time.time()
         cls.held = cls.write("20261001-0300-fix-api", [now - 120])
+        cls.waiter = cls.write("20261001-0305-acme", [now - 60], state="queued", slot_waiting=True)
         cls.parked = cls.write("20261001-0310-beta", [now - 1200, now - 900])
+        cls.preview = home.ak("watch", "--dry-run").out.splitlines()
         cls.ticks = [home.tick(), home.tick()]
 
     @classmethod
-    def write(cls, run_id, resumed):
+    def write(cls, run_id, resumed, **fields):
         worktree = cls.home.path / ".agentkit/wt" / run_id
         worktree.mkdir(parents=True)
         deaths = [{"at": at, "pid": gone_pid(), "reason": "loop process gone", "resumed_at": at}
@@ -135,7 +138,7 @@ class DeathsCounted(unittest.TestCase):
         cls.home.write(f".agentkit/runs/{run_id}/run.json", {
             "run_id": run_id, "title": run_id[14:], "state": "running", "pid": pid,
             "process_identity": NO_LOOP, "started_at": resumed[0] - 60, "step": "executor",
-            "rounds": 3, "worktree": str(worktree), "deaths": deaths})
+            "rounds": 3, "worktree": str(worktree), "deaths": deaths, **fields})
         return {"dir": cls.home.path / ".agentkit/runs" / run_id, "pid": pid, "deaths": deaths}
 
     def said(self, run):
@@ -163,6 +166,19 @@ class DeathsCounted(unittest.TestCase):
         self.assertIn("waiting to resume 20261001-0300-fix-api: loop died (loop process "
                       f"{self.held['pid']} gone", said[0])
         self.assertTrue(said[0].endswith("; next try after 10 min"), said[0])
+
+    def test_a_slot_waiter_dying_within_ten_minutes_of_its_resume_waits_them_out_too(self):
+        state = record(self.waiter["dir"])
+        self.assertEqual((state["state"], state["pid"]), ("queued", self.waiter["pid"]),
+                         "nothing restarted it")
+        self.assertAlmostEqual(state["resume_after"], self.waiter["deaths"][0]["at"] + 600,
+                               delta=1)
+        self.assertEqual(len(self.said(self.waiter)), 1, "the second tick holds it without a word")
+        name = self.waiter["dir"].name
+        foretold = [line for line in self.preview if f" {name}" in line]
+        self.assertEqual(len(foretold), 1, self.preview)
+        self.assertTrue(foretold[0].startswith(f"would wait to resume {name}: loop died"),
+                        foretold)
 
     def test_a_third_death_within_an_hour_parks_the_run_and_it_stays_parked(self):
         state = record(self.parked["dir"])
