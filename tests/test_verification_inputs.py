@@ -1,5 +1,5 @@
 """A frozen verification checkout guards its original raw entries and modes; additions pass."""
-import os, resource, subprocess, sys, tempfile, time, unittest
+import os, resource, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,12 +26,17 @@ class VerificationInputs(unittest.TestCase):
 
     def test_additions_pass_and_raw_changes_fail(self):
         p, script, link = self.p, self.p / "script", self.p / "link"
-        originals = [p, *(Path(d) / n for d, dirs, files in os.walk(p) for n in dirs + files)]
-        ctimes = lambda: [x.lstat().st_ctime_ns for x in originals]
-        before = ctimes()
-        time.sleep(0.02)  # past a coarse clock tick, so any write would change a ctime
+        attempts, watching = [], [True]  # an audit hook lasts as long as the process
+
+        def writes(event, args):  # reading opens read-only and lists; utime, chmod or more write
+            writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC
+            if watching and not (event == "os.scandir" or event == "open" and not args[2] & writing):
+                attempts.append(event)
+        sys.addaudithook(writes)
         guard = inputs.freeze(str(p))
-        self.assertEqual((guard(), ctimes()), (True, before))  # neither writes nor restores
+        frozen = guard()
+        watching.clear()
+        self.assertEqual((frozen, attempts), (True, []))
         (p / "empty/out.log").write_text("ok")
         (p / "artifacts").mkdir()
         self.assertTrue(guard())
@@ -100,8 +105,9 @@ class VerificationInputs(unittest.TestCase):
         guard, fds = inputs.freeze(self.p), len(os.listdir("/proc/self/fd"))
         with patch.object(os, "stat", side_effect=MemoryError):
             self.assertEqual((inputs.freeze(self.p), guard()), (None, False))
-        with patch.object(os, "read", side_effect=PermissionError):  # with a listing and a file open
-            self.assertEqual((inputs.freeze(self.p), guard()), (None, False))
+        for failing in ("read", "readlink"):  # a file's bytes or a link's target, mid-listing
+            with patch.object(os, failing, side_effect=PermissionError):
+                self.assertEqual((inputs.freeze(self.p), guard()), (None, False))
         with patch.object(os, "stat", side_effect=record.StopRequested("stop")):
             self.assertRaises(record.StopRequested, inputs.freeze, self.p)
             self.assertRaises(record.StopRequested, guard)
