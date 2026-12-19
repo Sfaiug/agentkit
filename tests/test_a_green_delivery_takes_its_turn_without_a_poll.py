@@ -82,7 +82,7 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         state = record.read_state(directory)
         state.update(state="running")
         lp = SimpleNamespace(state=state, wt=self.repo, run_dir=directory, base_sha=self.base,
-                             target="main", log=said.append)
+                             target=state["target"], log=said.append)
         lp.write = lambda: record.save_state(lp.run_dir, lp.state)
         lp.write()
         run.git(self.repo, "checkout", state["branch"])
@@ -761,6 +761,48 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         finally:
             run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
 
+    def advance_release(self):
+        tip = gitcall.git(self.remote, "commit-tree", "release^{tree}", "-p", "release",
+                          "-m", "advance release", env=gitcall.STAMP)
+        run.git(self.remote, "update-ref", "refs/heads/release", tip)
+        return tip
+
+    def test_narrow_clone_follows_advanced_target(self):
+        mapping = "+refs/heads/main:refs/remotes/origin/main"
+        run.git(self.repo, "config", "remote.origin.fetch", mapping)
+        run.git(self.remote, "update-ref", "refs/heads/release", self.base)
+        self.assertEqual(run.fetch_branches(self.repo)[0], 0)
+        turn = delivery.merge_lock_path(str(self.remote), "origin/release")
+        member = self.member(once="true")
+        state = record.read_state(member)
+        state.update(base="origin/release", target="release")
+        state["waiting_on"]["line"] = turn.name
+        record.save_state(member, state)
+        land.check_line(turn)
+        checked = self.wait(member)["land"]
+
+        tip = self.advance_release()
+        self.advance()
+        main = run.git(self.remote, "rev-parse", "main")
+        lp = self.delivering(member, [])
+        run.git(self.repo, "config", f"branch.{state['branch']}.remote", "origin")
+        run.git(self.repo, "config", f"branch.{state['branch']}.merge", "refs/heads/main")
+
+        def deliver():
+            self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^"), tip)
+            self.assertEqual(lp.state["final_check"]["tree_sha"], checked)
+            lp.state.update(state="pass", merged=True)
+            return True
+
+        with patch.object(gitcall, "fetch", wraps=gitcall.fetch) as fetch:
+            self.assertTrue(delivery.land_from_line(lp, "origin/release", deliver))
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(record.read_state(member)["target_sha"], tip)
+        self.assertEqual(run.git(self.repo, "rev-parse", "origin/release"), self.base)
+        self.assertEqual(run.git(self.repo, "rev-parse", "origin/main"), main)
+        self.assertEqual(run.git(self.repo, "rev-parse", "FETCH_HEAD"), main)
+        self.assertEqual(run.git(self.repo, "config", "--get-all", "remote.origin.fetch"), mapping)
+
     def test_sibling_fetch_cannot_change_delivery_tip(self):
         first = self.member("first", joined=1, **{"first.txt": "1\n"})
         second = self.member("second", joined=2, **{"second.txt": "2\n"})
@@ -987,19 +1029,24 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
             lp_a.state.update(state="pass", merged=True)
             return True
 
-        self.assertTrue(delivery.land_from_line(lp_a, "origin/release", deliver_rel))
+        with patch.object(gitcall, "fetch", wraps=gitcall.fetch) as fetch:
+            self.assertTrue(delivery.land_from_line(lp_a, "origin/release", deliver_rel))
+        fetch.assert_called_once_with(single, "origin", "--prune", check=True)
         self.assertEqual(rel_parent, [release_tip])
         self.assertEqual(record.read_state(rel_a)["target_sha"], release_tip)
 
-        # Advance release on origin outside single's refspec; stale ref and lazy fetch are refused.
-        run.git(self.repo, "fetch", "origin", "release")
-        run.git(self.repo, "checkout", "-b", "release-move", "FETCH_HEAD")
-        (self.repo / "unfetched.txt").write_text("new\n")
-        self.commit("advance release")
-        advanced_tip = run.git(self.repo, "rev-parse", "HEAD")
-        run.git(self.repo, "push", "origin", "HEAD:refs/heads/release")
+        # Release moves back after advertising a new commit. A successful fetch of the old
+        # tip cannot substitute for that commit, nor may a local probe lazily fetch it.
+        advanced_tip = self.advance_release()
         run.git(single, "update-ref", "refs/remotes/origin/release", release_tip)
-        saved = assert_stopped(release_lp(rel_b), rel_c.name)
+
+        def rewind_after_lookup(cwd, source, ref):
+            res = real_tip(cwd, source, ref)
+            run.git(self.remote, "update-ref", ref, release_tip, advanced_tip)
+            return res
+
+        saved = assert_stopped(release_lp(rel_b), rel_c.name,
+                               patch.object(delivery, "remote_tip", side_effect=rewind_after_lookup))
         self.assertIn("not locally available", saved["merge_note"])
         self.assertEqual(gitcall.git(single, "rev-parse", "--verify", "--quiet",
                                      f"{advanced_tip}^{{commit}}", check=False,
