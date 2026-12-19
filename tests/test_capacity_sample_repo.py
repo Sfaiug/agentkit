@@ -25,7 +25,7 @@ class CapacitySampleRepo(Sandbox):
         return self.ended(name, state=state, repo=repo, branch=f"ak/{name}") / "run.json"
 
     def sample(self, expected, *opened):
-        with parses() as names, patch.object(record, "run_dirs", side_effect=AssertionError):
+        with parses() as names, patch.object(record, "run_paths", side_effect=AssertionError):
             self.assertEqual(history.recent_peak_rss_mb(), expected)
         self.assertCountEqual(names, opened)
 

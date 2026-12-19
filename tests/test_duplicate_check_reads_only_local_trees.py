@@ -27,7 +27,7 @@ class LocalTreesOnly(unittest.TestCase):
             held.mkdir()
             state = {"state": "running", "repo": str(rig.path)}
             (held / "run.json").write_text(json.dumps(state))
-            with patch.object(run.run_record, "run_dirs", return_value=[held]), \
+            with patch.object(run.run_record, "run_paths", return_value=[str(held)]), \
                     patch.object(run.run_record, "process_active", return_value=True):
                 for guard in ("tests/test_guard.py", "./tests/test_guard.py",
                               str(rig.path / "tests/test_guard.py")):
@@ -73,9 +73,9 @@ class LocalTreesOnly(unittest.TestCase):
                         + "\n".join(commands) + "\n```\n")
                     state = {"state": "running", "repo": str(clone)}
                     (held / "run.json").write_text(json.dumps(state))
-                    with patch.object(run.run_record, "run_dirs", return_value=[]) as dirs, \
+                    with patch.object(run.run_record, "run_paths", return_value=[]) as dirs, \
                             patch.object(run.run_record, "process_active", return_value=True):
-                        for active in ([], [held]):
+                        for active in ([], [str(held)]):
                             dirs.return_value = active
                             matches = run.already_under_way(
                                 clone / "task.md", clone,

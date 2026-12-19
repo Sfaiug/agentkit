@@ -25,7 +25,7 @@ class LineTurns(unittest.TestCase):
 
     def before(self, *args, listed):
         """`_gate_waiter_before` for `args`, having listed the runs or not as `listed` says."""
-        with patch.object(run_record, "run_dirs", wraps=run_record.run_dirs) as runs:
+        with patch.object(run_record, "run_paths", wraps=run_record.run_paths) as runs:
             answer = gate._gate_waiter_before(None, *args)
         self.assertEqual(runs.called, listed, args)
         return answer

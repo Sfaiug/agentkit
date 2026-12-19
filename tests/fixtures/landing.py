@@ -29,7 +29,7 @@ def landing(lp, deliver=None, *, checked=lambda: None, consume=None):
         turn = config.RUNS / lp.state["waiting_on"]["line"]
         # Limit checker fakes to the pass: delivery may wait while a job builds its dependant.
         active = record.process_active
-        with patch.object(record, "run_dirs", return_value=[lp.run_dir]), \
+        with patch.object(record, "run_paths", return_value=[str(lp.run_dir)]), \
                 patch.object(record, "process_active", side_effect=lambda state:
                              False if state.get("run_id") == lp.state.get("run_id") else active(state)):
             land.check_line(turn, lp.log)

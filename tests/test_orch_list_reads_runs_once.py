@@ -49,14 +49,9 @@ class OrchListReadsRunsOnce(Sandbox):
 
     def listing(self, *argv):
         """What `ak orch list` prints, and how many passes over the run records it made."""
-        passes = []
-        run_dirs = record.run_dirs
-        def counted():
-            passes.append(1)
-            return run_dirs()
-        with patch.object(record, "run_dirs", counted), redirect_stdout(io.StringIO()) as out:
+        with patch.object(record, "run_paths", wraps=record.run_paths) as scans, redirect_stdout(io.StringIO()) as out:
             self.assertEqual(orch.cmd_list(list(argv)), 0)
-        return out.getvalue(), len(passes)
+        return out.getvalue(), scans.call_count
 
     def test_one_pass_and_the_words_and_blocks_each_seat_reads_for_itself(self):
         announce = watch.announce_state

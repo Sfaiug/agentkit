@@ -289,7 +289,7 @@ class Projects(Sandbox):
         self.assertIn("repo", config.load_session(self.cfg, "unassigned"))
         self.assertIsNone(found["unassigned"])
         before = config.session_path("renamed").read_bytes()
-        with patch.object(run_record, "run_dirs", side_effect=AssertionError("inference repeated")):
+        with patch.object(run_record, "run_paths", side_effect=AssertionError("inference repeated")):
             orch.session_projects(config.session_records())
         self.assertEqual(config.session_path("renamed").read_bytes(), before)
 
