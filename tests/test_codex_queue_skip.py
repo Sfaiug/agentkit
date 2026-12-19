@@ -36,6 +36,17 @@ class CodexQueueSkip(Sandbox):
             action = codex.skip_observer(seat, lambda: None if rows is None else "\n".join(rows) + "\n")()
         return (action(), action)[1] if run and action else action
 
+    def test_origin(self):
+        native = ["acme", "first"]
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "native_turn": native})
+        questions = [(q["text"], q["id"]) for q in UNASKED["questions"]]
+        for clipped in (False, True):
+            self.seat()
+            self.assertTrue(watch.keep_questions(SEAT, questions, ask_origin=(native, clipped)))
+            self.assertEqual(bool(self.observe(CLIP_SPLIT)), clipped)
+            self.assertEqual(codex_skip.skipped(config.session_records()[SEAT], UNASKED), [Q_SHAPE] if clipped else [])
+            self.assertIsNone(self.observe(FULL))
+
     def test_full_scrolled_clipped_and_sibling_after_lost_group(self):
         self.seat(unasked=UNASKED, queued_questions=[Q_SHAPE, Q_COLOR])
         with codex._locked_receipt(self.receipt) as data:
@@ -48,7 +59,7 @@ class CodexQueueSkip(Sandbox):
                                ("queued_group", {"question_ids": [Q_SHAPE], "drawn": 1}, CLIP_INLINE)):
             self.seat(unasked=UNASKED, **{key: val})
             self.assertIsNotNone(self.observe(rows))
-        self.seat(unasked=UNASKED)    # group lost: 4 rows allows only a same-[tool, call] sibling
+        self.seat(unasked=UNASKED)    # group lost, no origin: 4 rows allows only a same-[tool, call] sibling
         for bad in ([*FULL[:2], "  \x1b[38;5;75mWhich color?\x1b[39m   ", *FULL[3:]],
                     [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small ", "\x1b[0m "],
                     [FULL[2], FULL[4], FULL[8], " "]):    # unsupported 4-row expanded layout
