@@ -63,6 +63,24 @@ class SamplerTree(unittest.TestCase):
     def test_kernel_without_children_lists_still_measures_the_tree(self):
         self.assertIn(50, self.sample())
 
+    def test_exiting_thread_moves_child_to_an_already_read_list(self):
+        self.children()
+        tasks = self.proc / "20/task"
+        worker = tasks / "21/children"
+        listdir, read = os.listdir, Path.read_bytes
+
+        def reparent(path):
+            if path == worker:
+                worker.replace(tasks / "20/children")
+                worker.parent.rmdir()
+                return b""  # The worker's already open list returns EOF.
+            return read(path)
+
+        with patch.object(os, "listdir", lambda path: sorted(listdir(path))), \
+                patch.object(Path, "read_bytes", reparent):
+            self.assertIn(50, self.sample())
+        self.assertEqual(history.get("run")["peak_rss_mb"], 3.5)
+
     def test_one_bad_thread_list_discards_the_partial_tree_for_this_sample(self):
         self.children()
         path = self.proc / "20/task/21/children"

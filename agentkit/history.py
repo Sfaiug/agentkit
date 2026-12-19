@@ -1807,16 +1807,20 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
 
 def _rss_pids(pid):
     """The loop and all its descendants. A missing or stale list invalidates the whole walk."""
-    def task_children(parent):
-        # Each thread lists its own children, but their stat names the process leader.
+    def child_lists(parent):
         tasks = host.PROC / str(parent) / "task"
         tids = os.listdir(tasks)
-        if str(parent) not in tids:
+        if str(parent) not in tids or not all(tid.isdigit() for tid in tids):
             raise ValueError
-        for tid in tids:
-            if not tid.isdigit():
-                raise ValueError
-            for word in (tasks / tid / "children").read_bytes().split():
+        return {tid: (tasks / tid / "children").read_bytes() for tid in tids}
+
+    def task_children(parent):
+        # An exiting thread can move a live child to a list we already read, then return EOF.
+        lists = child_lists(parent)
+        if lists != child_lists(parent):
+            raise ValueError
+        for data in lists.values():
+            for word in data.split():
                 if not word.isdigit() or not (child := int(word)):
                     raise ValueError
                 yield child
@@ -1830,6 +1834,7 @@ def _rss_pids(pid):
                 if child in pids:
                     continue
                 if table is None:
+                    # A child names the process leader even when another thread launched it.
                     stat = host.proc_stat(child, host.PROC)
                     if stat is None or stat.ppid != parent:
                         raise ValueError
