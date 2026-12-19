@@ -1,0 +1,92 @@
+"""A Codex seat can close between reading the owner's words and showing their context."""
+
+import json
+import unittest
+from unittest.mock import patch
+
+from fixtures.seats import SEAT, Seats
+from agentkit import config, done_check, hand_in, harness, notify, worker
+from agentkit.harness import codex
+
+
+class CodexOwnerSnapshot(Seats):
+    def setUp(self):
+        super().setUp()
+        store = self.root / "private"
+        store.mkdir()
+        self.link = self.root / "sessions"
+        self.link.symlink_to(store)
+        self.rollout = store / "rollout.jsonl"
+        cwd = str(self.root)
+        launch = "a" * 32
+        self.record = config.save_session(self.cfg, SEAT, "astra", ["opus"], {
+            "cwd": cwd, "conversation": "thread", "codex_launch": launch,
+            "id_source": codex.SOURCE, "transcript": str(self.link / self.rollout.name)})
+        codex.path_for(self.record).write_text(json.dumps({"launch": launch, "cwd": cwd}))
+        rows = [
+            ("session_meta", {"id": "thread", "cwd": cwd}),
+            ("event_msg", {"type": "item_completed", "item": {"type": "AgentMessage",
+                           "content": [{"type": "Text", "text": "Ship the banner?"}]}}),
+            ("event_msg", {"type": "item_completed", "item": {"type": "UserMessage",
+                           "content": [{"type": "text", "text": "Yes."}]}}),
+            ("response_item", {"type": "function_call", "name": "request_user_input",
+                               "call_id": "card", "arguments": json.dumps({"questions": [
+                                   {"id": "colour", "question": "Which colour?"}]})}),
+            ("response_item", {"type": "function_call_output", "call_id": "card",
+                               "output": json.dumps({"answers": {"colour": {"answers": ["Blue"]}}})}),
+        ]
+        self.rollout.write_text("".join(
+            json.dumps({"timestamp": at, "type": kind, "payload": payload}) + "\n"
+            for at, (kind, payload) in enumerate(rows)))
+
+    def test_closed_seat_keeps_context(self):
+        plugin, *seat = notify.conversation_of(SEAT)
+        with harness.strictly():
+            messages = plugin.user_messages(*seat)
+            self.assertEqual(messages, [{"at": 2, "text": "Yes."}])
+            self.link.unlink()
+            self.rollout.write_text("")     # even a reader keeping the resolved path would lose it
+            self.assertEqual(plugin.said(*seat), [{"who": "model", "text": "Ship the banner?"},
+                                                  {"who": "user", "text": "Yes."}])
+            self.assertEqual(plugin.user_messages(*seat), messages)
+            self.assertEqual([row["answer"] for row in plugin.answers(*seat)], ["Blue"])
+            other = self.root / "other.jsonl"
+            other.touch()
+            self.assertEqual(plugin.said(dict(self.record, transcript=str(other)), *seat[1:]), [])
+        self.assertIsNone(plugin.said(*seat))
+        with harness.strictly():
+            self.assertEqual(plugin.user_messages(*seat), [])
+
+    def test_damaged_rollout_cannot_pass_as_silence(self):
+        plugin, *seat = notify.conversation_of(SEAT)
+        self.rollout.unlink()
+        self.rollout.mkdir()
+        self.assertIsNone(plugin.said(*seat))
+        with harness.strictly(), self.assertRaises(IsADirectoryError):
+            done_check.owner_words(SEAT, [(plugin, *seat)])
+
+    def test_check_shows_the_exchange_and_card_after_close(self):
+        read = notify.owner_messages
+
+        def closing(*args, **kwargs):
+            messages = read(*args, **kwargs)
+            self.link.unlink()
+            return messages
+
+        def check(_cfg, _model, _ask, workspace, out, **_kw):
+            self.assertEqual((workspace / "owner/1.md").read_text(), "Yes.")
+            self.assertIn("Blue", (workspace / "owner/2.md").read_text())
+            self.assertEqual((workspace / "conversation.md").read_text(),
+                             "**model:** Ship the banner?\n\n**user:** Yes.\n\n")
+            out.mkdir()
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
+                                               {"kind": "done"}])
+
+        self.cfg["done_check"] = {"model": "opus"}
+        with patch.object(notify, "owner_messages", closing), patch.object(worker, "turn", check):
+            _, checker, _ = done_check.gaps(self.cfg, SEAT, self.record)
+        self.assertIsNotNone(checker)
+
+
+if __name__ == "__main__":
+    unittest.main()

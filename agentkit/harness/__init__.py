@@ -227,10 +227,14 @@ def strictly():
         _STRICT.reset(held)
 
 
+def strict():
+    return _STRICT.get() is not None
+
+
 def unread(exc):
     """Raise `exc`, a record failing to read, inside `strictly`, unless it says the record is
     not there: a record that is gone holds nothing either way."""
-    if _STRICT.get() is not None and not isinstance(exc, FileNotFoundError):
+    if strict() and not isinstance(exc, FileNotFoundError):
         raise exc
 
 

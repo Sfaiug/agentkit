@@ -432,7 +432,9 @@ def completed(entry, kind):
 
 
 def said(record, cwd, conversation):
-    from . import turns
+    from . import strict, turns
+    if strict():
+        return owner(record, cwd, conversation)[2]
     return turns(transcript(record, cwd, conversation), prompt, answer)
 
 
@@ -460,25 +462,59 @@ def compacted(record, cwd, conversation):
     return (*last, since) if last else None
 
 
+def owner(record, cwd, conversation):
+    """The messages, card answers and exchange from one read of the rollout."""
+    from . import objects, once, turn
+
+    def parse():
+        path = read_by(record, cwd, conversation)
+        if not path:
+            return [], [], None
+        messages, answered, exchange = [], [], []
+        try:
+            for entry, calls, kept, replies in lines(objects(path)):
+                if kept:
+                    messages.append(kept)
+                if one := turn(entry, prompt, answer):
+                    exchange.append(one)
+                answered.extend(card_answers(entry, calls, kept, replies))
+        except FileNotFoundError:
+            return [], [], None
+        return messages, answered, exchange
+
+    # Closing the seat can remove both its sessions link and its launch receipt.
+    return once((owner, conversation, record.get("transcript"), path_for(record)), parse)
+
+
 def user_messages(record, cwd, conversation):
-    for _, _, kept, replies in lines(record, cwd, conversation):
-        if replies is not None:
-            kept["replies"] = [question_id(call, index) for call, index, _, _ in replies]
-        if kept:
-            yield kept
+    from . import entries, strict
+    if strict():
+        yield from owner(record, cwd, conversation)[0]
+    else:
+        for _, _, kept, _ in lines(entries(read_by(record, cwd, conversation))):
+            if kept:
+                yield kept
 
 
 def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
     reply to a call that Codex 0.163 names, and whose options it lists, and a Plan-mode card's
     (`picked`)."""
-    for entry, calls, kept, replies in lines(record, cwd, conversation):
-        for call, _, asked, answer in replies or ():
-            if isinstance(call, str) and isinstance(asked.get("options"), list):
-                yield {"at": kept["at"], "question": asked.get("title"), "answer": answer,
-                       "choices": [{"label": option, "description": ""}
-                                   for option in asked["options"]]}
-        yield from picked(entry, calls)
+    from . import entries, strict
+    if strict():
+        yield from owner(record, cwd, conversation)[1]
+    else:
+        for row in lines(entries(read_by(record, cwd, conversation))):
+            yield from card_answers(*row)
+
+
+def card_answers(entry, calls, kept, replies):
+    for call, _, asked, answer in replies or ():
+        if isinstance(call, str) and isinstance(asked.get("options"), list):
+            yield {"at": kept["at"], "question": asked.get("title"), "answer": answer,
+                   "choices": [{"label": option, "description": ""}
+                               for option in asked["options"]]}
+    yield from picked(entry, calls)
 
 
 def picked(entry, calls):
@@ -544,13 +580,13 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
-def lines(record, cwd, conversation):
+def lines(rollout):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
     question that message answers, or None where it is no card reply."""
-    from . import entries, user_message
+    from . import user_message
     calls = {}
-    for entry in entries(read_by(record, cwd, conversation)):
+    for entry in rollout:
         payload = entry.get("payload")
         name = str(payload.get("name", "")).split(".")[-1] if isinstance(payload, dict) else ""
         if (re.fullmatch(QUESTIONS, name) and entry.get("type") == "response_item"
@@ -582,6 +618,7 @@ def lines(record, cwd, conversation):
                     answered.append((call, index, calls[tool, call][index], reply["answer"]))
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
+        kept["replies"] = [question_id(call, index) for call, index, _, _ in answered]
         yield entry, calls, kept, answered
 
 
