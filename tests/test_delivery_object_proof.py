@@ -216,7 +216,8 @@ class ObjectProof(Sandbox):
         for fx in (self.fx, self.build_repo("repo-sha256", "sha256")):
             repo, side, tip = fx["repo"], fx["side"], fx["tip"]
             tree, width = git(repo, "rev-parse", f"{tip}^{{tree}}"), len(tip)
-            targets = ["origin/main", "origin/release/v1", "origin/main"]
+            targets = ["origin/main", "origin/release/v1", "origin/main",
+                       "origin/-release", gitcall.probe_decode(b"origin/caf\xe9")]
             read = lambda *ids: verification_history.recorded(repo, width, targets, list(ids))
             self.assertEqual(read(), {})
             self.assertEqual(read(side, tip, side), {side: fx["tree"], tip: tree})
@@ -224,7 +225,7 @@ class ObjectProof(Sandbox):
             self.assertIsNone(verification_history.recorded(repo, wrong, targets, ["a" * wrong]))
             for bad in (None, "HEAD", tip[:-1], tip.upper(), "0" * width, "a" * wrong, fx["tag"], tree, fx["blob"]):
                 self.assertIsNone(read(side, bad), bad)
-            for bad in (None, "main", "origin/", "origin/-bad", "origin/HEAD", "origin/HEAD/sub",
+            for bad in (None, "main", "origin/", "origin/HEAD", "origin/HEAD/sub",
                         "origin/@{bad", "origin/a..b", "origin/a\0b"):
                 self.assertIsNone(verification_history.recorded(repo, width, [*targets, bad], [tip]), bad)
             objects = repo / ".git/objects"
@@ -242,7 +243,7 @@ class ObjectProof(Sandbox):
         repo, side, tree = self.fx["repo"], self.fx["side"], self.fx["tree"]
         read = lambda: verification_history.recorded(repo, 40, ["origin/main"], [side])
         commit, root = f"{side} commit\n".encode(), f"{tree} tree\n".encode()
-        for good, bad in ((commit, f"{tree} missing\n".encode()), (root, b"0" * 40 + b" tree\n")):
+        for good, bad in ((b"sha1\n", b"sha256\n"), (commit, f"{tree} missing\n".encode()), (root, b"0" * 40 + b" tree\n")):
             for out, err, rc in ((good, b"warning", 0), (good, b"", 1), (bad, b"", 0), (b"", b"", 0),
                                  (good + good, b"", 0), (good[:-1], b"", 0), (b"\xff\n", b"", 0)):
                 def run(argv, real=subprocess.run, **kw):
@@ -259,6 +260,10 @@ class ObjectProof(Sandbox):
         repo, tree = self.fx["repo"], self.fx["tree"]
         body = git(repo, "cat-file", "commit", self.fx["side"]).encode() + b"\n" + b"detail\n" * 130_000
         commits = [write_loose(repo, "commit", body + f"{i}\n".encode()) for i in range(256)]
+        # A pack larger than the reader's budget exercises mapping as well as message retention.
+        subprocess.run(["git", "-C", repo, "pack-objects", "-q", "--compression=0", "--window=0", ".git/objects/pack/pack"],
+                       input="".join(f"{oid}\n" for oid in [*commits, tree]).encode(), check=True, stdout=subprocess.DEVNULL)
+        git(repo, "prune-packed")
         calls = self.root / "calls"
         with self.shim(f"#!/bin/bash\nulimit -v 131072 || exit 1\necho git >> {shlex.quote(str(calls))}\n"
                        f'exec {shlex.quote(shutil.which("git"))} "$@"\n'):

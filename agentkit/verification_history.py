@@ -9,7 +9,7 @@ reports; it never certifies object contents, tests or safety.
 import re
 import subprocess
 
-from . import gitcall, local_objects
+from . import config, gitcall, local_objects, retention
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
@@ -53,15 +53,22 @@ def window(checkout, checkpoint, tip, limit):
     return rows[:commits.index(checkpoint)][::-1]
 
 
+def _checked(git, *args, input=b""):
+    out = git(*args, input=input)
+    # A corrupt object can look missing on stdout even when Git exits successfully.
+    if out.returncode or out.stderr:
+        raise ValueError("unreadable Git objects")
+    return out.stdout
+
+
 def _batch(git, commits, suffix=""):
     for start in range(0, len(commits), _BATCH_SIZE):
         chunk = commits[start:start + _BATCH_SIZE]
-        out = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
-                  input="".join(f"{commit}{suffix}\n" for commit in chunk).encode())
-        # A corrupt object can look missing on stdout even when Git exits successfully.
-        if out.returncode or out.stderr:
-            raise ValueError("unreadable Git objects")
-        yield from zip(chunk, out.stdout.decode("ascii").splitlines(keepends=True), strict=True)
+        # Even one small commit can otherwise map a whole pack of unrelated objects.
+        out = _checked(git, "-c", "core.packedGitWindowSize=4m", "-c", "core.packedGitLimit=16m",
+                       "-c", "core.deltaBaseCacheLimit=16m", "cat-file", "--batch-check=%(objectname) %(objecttype)",
+                       input="".join(f"{commit}{suffix}\n" for commit in chunk).encode())
+        yield from zip(chunk, out.decode("ascii").splitlines(keepends=True), strict=True)
 
 
 def recorded(checkout, width, targets, commits):
@@ -69,19 +76,22 @@ def recorded(checkout, width, targets, commits):
     None on invalid names, a different object format or Git trouble. Timeouts raise Stopped.
     """
     if not (type(width) is int and width in (40, 64) and type(targets) is list and type(commits) is list
-            # The default branch ref origin/HEAD cannot also hold branches beneath it.
-            and all(type(name) is str and name.startswith("origin/") and not name.startswith("origin/HEAD/")
-                    for name in targets)
+            and all(type(name) is str and name.startswith("origin/") for name in targets)
             and all(local_objects._oid(commit, width) for commit in commits)):
         return None
     try:
-        with local_objects.reader(checkout, "sha1" if width == 40 else "sha256") as (git, matches_format):
-            if not matches_format():
+        algorithm = "sha1" if width == 40 else "sha256"
+        with local_objects.reader(checkout, algorithm) as (git, _):
+            # matches_format discards diagnostics accompanying a successful reply.
+            own = retention.git_directory(retention.resolved_directory(checkout), follow_links=True)
+            storage = _checked(git, "--git-dir", str(own), "rev-parse", "--show-object-format")
+            if storage != f"{algorithm}\n".encode():
                 return None
             for name in dict.fromkeys(targets):
-                branch = name.removeprefix("origin/")
-                ref = git("check-ref-format", "--branch", branch)
-                if ref.returncode or ref.stderr or ref.stdout != f"{branch}\n".encode():
+                ref = f"refs/remotes/{name}"
+                # The default branch ref itself cannot also hold branches beneath it.
+                if (ref == config.RULES_REF or ref.startswith(config.RULES_REF + "/")
+                        or _checked(git, "check-ref-format", ref)):
                     return None
             # Check the object itself first: ^{tree} also accepts tags and trees.
             present = []
