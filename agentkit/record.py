@@ -207,16 +207,22 @@ def round_shown(state):
     return max(done, begun) if state.get("rounds") and begun > state["rounds"] else done
 
 
-def run_paths(path):
+def run_paths(path, fd=None):
     # Sorted as strings: comparing thousands of Paths was most of a tick's reads of the runs.
     paths = []
-    with os.scandir(path) as entries:
+    with os.scandir(path if fd is None else fd) as entries:
         for entry in entries:
             try:
                 if entry.is_dir():
                     paths.append(entry.path)
             except OSError:
                 continue
+    if fd is not None:
+        # Descriptor scans give bare names, always as text.
+        prefix = os.path.join(os.fsdecode(path), "")
+        paths = [prefix + name for name in paths]
+        if isinstance(os.fspath(path), bytes):
+            paths = list(map(os.fsencode, paths))
     paths.sort()
     return paths
 
