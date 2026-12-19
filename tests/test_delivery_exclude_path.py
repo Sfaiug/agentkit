@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import gitcall
+from agentkit import config, gitcall
 
 
 class ExcludePath(unittest.TestCase):
@@ -94,6 +94,76 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 gitcall.exclude_junk(root, logs.append)
                 self.assertEqual(exclude.read_bytes(), after)
                 self.assertEqual(len(logs), 1)
+
+    def test_only_the_requested_checkout_gets_excludes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+
+        def git(cwd, *args):
+            subprocess.run(["git", "-C", cwd, *args], check=True)
+
+        parent = root / "parent"
+        child = parent / "child"
+        linked = parent / "linked"
+        git(root, "init", "-q", parent)
+        git(parent, "init", "-q", child)
+        git(child, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+            "commit", "-qm", "initial", "--allow-empty")
+        git(child, "worktree", "add", "-q", "--detach", linked)
+
+        parent_exclude = parent / ".git/info/exclude"
+        child_exclude = child / ".git/info/exclude"
+        parent_before = b"parent.txt\n"
+        parent_exclude.write_bytes(parent_before)
+        inherited = {
+            "GIT_DIR": str(parent / ".git"),
+            "GIT_WORK_TREE": str(parent),
+            "GIT_COMMON_DIR": str(parent / ".git"),
+        }
+
+        for label, target in (("checkout", child), ("linked", linked)):
+            with self.subTest(valid=label), patch.dict(os.environ, inherited):
+                child_exclude.write_bytes(b"local.txt\n*.pyc")
+                logs = []
+                gitcall.exclude_junk(target, logs.append)
+                after = child_exclude.read_bytes()
+                self.assertEqual(parent_exclude.read_bytes(), parent_before)
+                self.assertTrue(after.startswith(b"local.txt\n*.pyc\n#"), after)
+                self.assertEqual(after.splitlines().count(b"*.pyc"), 1)
+                for pat in gitcall.JUNK:
+                    self.assertIn(pat.encode(), after.splitlines())
+                self.assertEqual(len(logs), 1)
+                self.assertIn(str(child_exclude), logs[0])
+                gitcall.exclude_junk(target, logs.append)
+                self.assertEqual(child_exclude.read_bytes(), after)
+                self.assertEqual(len(logs), 1)
+
+        for label, target in (("checkout", child), ("linked", linked)):
+            with self.subTest(dubious=label), patch.dict(
+                os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            ):
+                child_exclude.write_bytes(b"local.txt\n")
+                logs = []
+                with self.assertRaisesRegex(config.Error, "cannot exclude build junk"):
+                    gitcall.exclude_junk(target, logs.append)
+                self.assertEqual(child_exclude.read_bytes(), b"local.txt\n")
+                self.assertEqual(parent_exclude.read_bytes(), parent_before)
+                self.assertEqual(logs, [])
+
+        (child / ".git").rename(root / "moved.git")
+        for label, target, extra in (
+            ("lost-clean", child, {}),
+            ("lost-inherited", child, inherited),
+            ("lost-linked", linked, {}),
+        ):
+            with self.subTest(case=label), patch.dict(os.environ, extra):
+                logs = []
+                with self.assertRaisesRegex(config.Error, "cannot exclude build junk"):
+                    gitcall.exclude_junk(target, logs.append)
+                self.assertEqual(parent_exclude.read_bytes(), parent_before)
+                self.assertEqual(logs, [])
 
 
 if __name__ == "__main__":
