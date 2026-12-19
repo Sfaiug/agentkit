@@ -131,6 +131,35 @@ class JobRepository(JobDestinationFixture):
                 with patch.dict(os.environ, after):
                     self.assertEqual(listed, subprocess.run(cmd, check=True, capture_output=True).stdout)
                     self.assert_blocked()
+        # A partial pushInsteadOf match drops unmatched fetch URLs, and a single multiline
+        # push rewrite cannot masquerade as two push destinations.
+        partial = self.clone_with_rules("rw-partial-push")
+        self.git(partial, "remote", "remove", "origin")
+        self.git(partial, "update-ref", config.RULES_REF, "HEAD")
+        for url in (self.other, self.repo):
+            self.git(partial, "config", "--add", "remote.origin.url", str(url))
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0=f"url.{self.repo}.pushInsteadOf",
+                        GIT_CONFIG_VALUE_0=str(self.other)):
+            self.queue(partial)
+            self.assertEqual(self.start_and_clear()["repo"], str(partial))
+        multi = self.clone_with_rules("rw-partial-multiline")
+        self.git(multi, "remote", "remove", "origin")
+        self.git(multi, "update-ref", config.RULES_REF, "HEAD")
+        self.git(multi, "config", "--add", "remote.origin.url", "shortcut-one:")
+        self.git(multi, "config", "--add", "remote.origin.url", "shortcut-two:\n" + second)
+        before = {"GIT_CONFIG_COUNT": "2",
+                  "GIT_CONFIG_KEY_0": f"url.{first}.pushInsteadOf", "GIT_CONFIG_VALUE_0": "shortcut-one:",
+                  "GIT_CONFIG_KEY_1": f"url.{second}.pushInsteadOf",
+                  "GIT_CONFIG_VALUE_1": "shortcut-two:\n" + second}
+        after = {**before, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": "shortcut-two:"}
+        cmd = ["git", "-C", str(multi), "remote", "get-url", "--push", "--all", "origin"]
+        with patch.dict(os.environ, before):
+            self.queue(multi)
+            listed = subprocess.run(cmd, check=True, capture_output=True).stdout
+        with patch.dict(os.environ, after):
+            self.assertEqual(listed, subprocess.run(cmd, check=True, capture_output=True).stdout)
+            self.assert_blocked()
 
     def test_unchanged_origin_ignores_inactive_shadowed_reordered_or_reset_rewrites(self):
         # Explicit pushurl disables pushInsteadOf.
@@ -256,7 +285,8 @@ class JobRepository(JobDestinationFixture):
                 self.queue(fallback)
                 (fallback / ".git" / "remotes" / "origin").mkdir(parents=True)
                 self.assert_blocked()
-        # A readable remotes/origin is not blocked by an unused branches/origin directory.
+        # A readable remotes/origin is not blocked by an unused branches/origin directory,
+        # while a NUL-truncated empty URL line still consults branches/origin.
         shadowed = self.clone_with_rules("legacy-shadowed")
         self.git(shadowed, "remote", "remove", "origin")
         self.git(shadowed, "update-ref", config.RULES_REF, "HEAD")
@@ -265,6 +295,14 @@ class JobRepository(JobDestinationFixture):
         self.queue(shadowed)
         (shadowed / ".git" / "branches" / "origin").mkdir(parents=True)
         self.assertEqual(self.start_and_clear()["repo"], str(shadowed))
+        nul_repo = self.clone_with_rules("legacy-nul")
+        self.git(nul_repo, "remote", "remove", "origin")
+        self.git(nul_repo, "update-ref", config.RULES_REF, "HEAD")
+        (nul_repo / ".git" / "remotes").mkdir(exist_ok=True)
+        (nul_repo / ".git" / "remotes" / "origin").write_bytes(b"URL: \0unfinished\n")
+        self.queue(nul_repo)
+        (nul_repo / ".git" / "branches" / "origin").mkdir(parents=True)
+        self.assert_blocked()
         entry = self.repo / ".git" / "remotes" / "origin"
         entry.mkdir(parents=True)
         before = len(os.listdir("/proc/self/fd"))

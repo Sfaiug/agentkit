@@ -89,6 +89,14 @@ def _read_legacy_file(parent, path, repo):
         os.close(fd)
 
 
+def _has_legacy_url(data):
+    for line in data.split(b"\n"):
+        before_nul = line.partition(b"\0")[0]
+        if before_nul.startswith(b"URL:") and before_nul[4:].strip():
+            return True
+    return False
+
+
 def _check_legacy_origin(repo, env):
     # Without an active remote.origin.url, Git reads remotes/origin and consults
     # branches/origin only when remotes/origin is absent or provides no URL: line.
@@ -99,8 +107,7 @@ def _check_legacy_origin(repo, env):
     except (config.Error, OSError):
         raise config.Error(f"Cannot read origin settings at {repo}") from None
     remotes = _read_legacy_file(common / "remotes", common / "remotes" / "origin", repo)
-    if remotes is not None and any(line.startswith(b"URL:") and line[4:].strip()
-                                   for line in remotes.split(b"\n")):
+    if remotes is not None and _has_legacy_url(remotes):
         return
     _read_legacy_file(common / "branches", common / "branches" / "origin", repo)
 
@@ -145,16 +152,17 @@ def _rewrite_one(url, table):
 def _effective_list(repo, raw_list, listed, tables, *, push_instead_of):
     if not raw_list:
         return None
-    if listed is not None and (len(raw_list) == 1 or listed.count(b"\n") == len(raw_list)):
+    if listed is not None and (len(raw_list) == 1
+                               or (not push_instead_of and listed.count(b"\n") == len(raw_list))):
         body = listed.removesuffix(b"\n")
         return [body] if len(raw_list) == 1 else body.split(b"\n")
     instead_of, push_table = tables()
-    rewritten = []
-    for url in raw_list:
-        out = _rewrite_one(url, push_table) if push_instead_of else None
-        if out is None:
-            out = _rewrite_one(url, instead_of)
-        rewritten.append(url if out is None else out)
+    # With no explicit pushurl, Git uses only non-empty pushInsteadOf matches when any exist.
+    rewritten = ([out for url in raw_list if (out := _rewrite_one(url, push_table))]
+                 if push_instead_of else [])
+    if not rewritten:
+        rewritten = [url if (out := _rewrite_one(url, instead_of)) is None else out
+                     for url in raw_list]
     if listed is not None and b"".join(url + b"\n" for url in rewritten) != listed:
         raise config.Error(f"Cannot read origin settings at {repo}")
     return rewritten
