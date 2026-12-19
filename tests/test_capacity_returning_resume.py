@@ -1,14 +1,14 @@
 """Back from a lightweight waiter or head pickup, a resume carries on only its own queued launch (offline)."""
 
 from contextlib import redirect_stdout
-import errno, io, json, os, sys, unittest
+import errno, io, json, os, subprocess, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
-from agentkit import box, config, gate, history, host, job as jobs, record, run, versions, waiter, worker
+from agentkit import box, config, gate, gitcall, history, host, job as jobs, record, run, versions, waiter, worker
 
 BOX_REFUSED = config.Error("worker box cannot start: no room")
 TASK_FULL = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
@@ -162,6 +162,26 @@ class ReturningResume(ResumeSandbox):
             self.assertEqual(run.cmd_resume(self.argv), 1)
         execv.assert_not_called()
         self.untouched(*taken[0])
+
+    def test_a_checkout_lost_before_admission_ends_only_its_own_queue_entry(self):
+        prior, lock, left = record.read_state(self.target), gitcall.repository_lock, []
+        old, retired = Path(prior["worktree"]), Path(prior["worktree"]).with_name("retired")
+        subprocess.run(["git", "init", "-q", str(old)], check=True)
+        record.save_state(self.target, {**prior, "repo": str(old)})
+        original = self.path.read_bytes()
+        for taken in (True, False):     # by a successor during the probe, or still its own
+            def lose(path, **kw):
+                if path == old:
+                    taken and self.replace(self.target); left.append(self.path.read_bytes()); old.rename(retired)
+                return lock(path, **kw)
+            retired.exists() and retired.rename(old); self.path.write_bytes(original); left.clear(); self.stops.clear()
+            with self.subTest(taken=taken), patch.object(gitcall, "repository_lock", side_effect=lose), \
+                    patch.object(run, "loop", side_effect=AssertionError("work")), patch.object(run.worktrees, "settle_run"):
+                self.assertEqual(run.cmd_resume(self.argv), 1)
+                if taken:
+                    self.untouched(left[0])
+                else:
+                    self.assertEqual((record.read_state(self.target)["state"], [s["pid"] for s in self.stops]), ("exhausted", [os.getpid()]))
 
     def test_host_box_failure_preserves_own_queue_and_never_speaks_in_replacement(self):
         original, moved = self.path.read_bytes(), self.target.with_name("collected")

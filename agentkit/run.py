@@ -2589,7 +2589,15 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     sampler.start()
     try:
         if prior and not job and not already_checked:
-            require_checkout(prior, blocking=False)
+            try:
+                require_checkout(prior, blocking=False)
+            except (Exhausted, Stopped):
+                # Before admission the receipt may be a successor's, its checkout another: held
+                # until the ending is written, the lock lets this one end only its own queue entry.
+                if validate is not None:
+                    held.enter_context(run_record.recovery_lock(run_dir))
+                    validate(run_record.read_state(run_dir))
+                raise
             os.environ[_CHECKOUT_CHECKED_ENV] = str(run_dir)
         with run_slot(run_dir, prior, validate):
             os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
