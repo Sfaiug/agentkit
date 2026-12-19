@@ -205,8 +205,10 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 # Once metadata is restored, a missing info/ inside it is still created.
                 moved.rename(metadata)
                 info = metadata / "info"
-                if info.exists():
+                if info.is_dir() and not info.is_symlink():
                     shutil.rmtree(info)
+                elif os.path.lexists(info):
+                    info.unlink()
                 gitcall.exclude_junk(target, logs.append)
                 self.assertTrue((metadata / "info/exclude").is_file())
                 self.assertEqual(len(logs), 1)
