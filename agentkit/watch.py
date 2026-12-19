@@ -2728,8 +2728,9 @@ def _turn_questions(name, data=None):
     return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
 
 
-def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False):
-    """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped."""
+def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
+    """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
+    `frame` where the caller already has the launch's."""
     limit = screen(harness)["queue_rows"]
     if limit is None:
         return []
@@ -2744,7 +2745,7 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
     check = candidates and pane.strip()
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
-        frame = _launch_frame(name, orch.seat_socket(session))
+        frame = frame or _launch_frame(name, orch.seat_socket(session))
         if active and frame and frame[0] >= limit:
             origins.retire(active)
     if not check:
@@ -2767,9 +2768,11 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
         return candidates if held else []
 
 
-def _clipped_question(name, harness, found, record=None):
-    """(ids, reason) for a clipped confirmed queue still live on this same working turn."""
-    held = _question_ids(found.get("clipped_questions"))
+def _clipped_question(name, harness, found, record):
+    """(ids, reason) for a clipped confirmed queue, or questions first asked on a launch too short
+    to draw them (`AskOrigins`), still live on this same working turn."""
+    held = list(dict.fromkeys([*_question_ids(found.get("clipped_questions")),
+                               *AskOrigins.reading(name, record)[1]]))
     if (not held or found.get("state") == "asking"
             or found.get("hooked") != "working" or found.get("interrupted")):
         return None
@@ -3095,17 +3098,26 @@ def holding(cfg, name, fact, harness=None, record=None):
     return work if now is None else now
 
 
-def word_from(found):
+def word_from(found, asks=None):
     """What of an observation a seat's word is decided from and kept beside it: its state and
     rule, and the words its reason stands on, a question's, a draft's or the error a retry is
-    typed past, its login words among them -- never a spinner's own line, which a harness
-    redraws with its timer."""
+    typed past, its login words among them, and the questions a short launch still hides
+    (`_first_asks`) -- never a spinner's own line, which a harness redraws with its timer."""
     said = (found.get("evidence") if found.get("state") in ("asking", "draft")
             else found.get("stall") or found.get("login")) or ""
     hidden = _question_ids(found.get("hidden_questions"))
     clipped = _question_ids(found.get("clipped_questions"))
-    return [found.get("state"), found.get("rule"), said,
-            *([hidden] if hidden else ()), *([{"clipped": clipped}] if clipped else ())]
+    return [found.get("state"), found.get("rule"), said, *([hidden] if hidden else ()),
+            *([{"clipped": clipped}] if clipped else ()), *([{"first": asks}] if asks else ())]
+
+
+def _first_asks(name, record):
+    """[native turn, ids] still asked of those first kept while the launch was too short to draw
+    them (`AskOrigins`): asked behind a screen that does not change, only this reading tells
+    `unseen` of them."""
+    origins, active = AskOrigins.reading(name, record)
+    live = {q["id"] for q in _turn_questions(name, record)} if active else ()
+    return [origins.native, ids] if (ids := [qid for qid in active if qid in live]) else None
 
 
 def _turn_in_flight(harness, found):
@@ -3620,10 +3632,11 @@ def announce_state(session, cfg=None, look=False, **facts):
         previous = seat_read(name)
         if facts.get("live") is None:
             facts["live"] = previous
+        # what it was decided from goes beside it, read before deciding: a classifier-only write
+        # since (a typing preflight's), or an answer or skip, is a reading nobody has published yet
+        # (`unseen`)
+        decided = word_from(facts["live"], _first_asks(name, previous))
         answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
-        # what it was decided from goes beside it: a classifier-only write since (a typing
-        # preflight's) is a reading nobody has published yet (`unseen`)
-        decided = word_from(facts["live"])
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -4859,11 +4872,18 @@ def unseen(launched, harness, pane):
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
+        limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
+        frame = asks and limit is not None and _launch_frame(name, orch.seat_socket({"name": name}))
+        if frame and frame[0] >= limit:
+            # hiding none, unlike any reading published: it wakes the look that retires them
+            # (`_clipped_queue`), published before them or since
+            asks = [asks[0], []]
         if _question_ids(previous.get("clipped_questions")):
-            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous)
+            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
+                                                        frame=frame)
     except (config.Error, OSError):
         return False
-    reading = word_from(found)
+    reading = word_from(found, asks)
     return reading != previous.get("word_from") or reading != previous.get("looked_from")
 
 
