@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, run
+from agentkit import config, record, run
 
 
 class PickupOwnEntry(unittest.TestCase):
@@ -23,6 +23,7 @@ class PickupOwnEntry(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix=".ak-test-pickup-entry-", dir=REPO) as tmp:
             run_dir = Path(tmp) / "20990101-0000-acme-fix"
             run_dir.mkdir()
+            record.save_state(run_dir, {"run_id": run_dir.name, "state": "queued", **record.process_owner()})
             execs = []
             argv = [str(Path(tmp) / "bin" / "ak"), "run", str(run_dir / "task.md")]
             with patch.dict(os.environ, {config.RUN_DIR_ENV: str(run_dir)}), \

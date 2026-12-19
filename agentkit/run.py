@@ -698,7 +698,7 @@ def started_on():
 _RESUME_PICKUP = "pickup"      # single-token AK_SLOT_WAIT marker for a head resume picking up new code
 
 
-def pickup_while_queued(run_dir, behind=None, execv=None, current=None):
+def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, validate=None):
     """A launch waiting for its slot holds nothing: where the installed agentkit moved since it
     started, it replaces itself with the same launch on the new code, which takes up the same
     receipt -- the pid and `queued_at`, so its place in line, stay -- and a change to admission
@@ -706,6 +706,9 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None):
     `behind`, it replaces itself
     with a waiter holding next to no memory, which execs the same launch back (`waiter`).
     Only a detached launch's own process moves (`spawn_bg`); a job's threads share one.
+    It moves only while the launch is still its own, judged under the run's lock as the admission
+    read judges it (`validate`, `gate.own_launch`) and held to the exec: a launch a stop or a
+    successor took while the install was read stops this process, which says nothing in it.
     `execv` and `current` are the injected exec and installed version the tests use."""
     if (versions.pinned(run_record.read_state(run_dir))
             or os.environ.get(config.RUN_DIR_ENV) != str(run_dir)
@@ -723,17 +726,23 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None):
         now = installed_head() if current is None else current
         if not now or not _PICKUP_START or now == _PICKUP_START:
             return False
-        logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
         marker = _RESUME_PICKUP if sys.argv[1:3] == ["run", "resume"] else None
-    sys.stdout.flush()
-    if marker is not None:
-        os.environ[waiter.SLOT_WAIT_ENV] = marker
-    try:
-        (execv or os.execv)(sys.executable, launch)
-    except OSError:
+    with run_record.recovery_lock(run_dir):
+        state = run_record.read_state(run_dir) or {}
+        if validate is not None:
+            validate(state)
+        gate.own_launch(run_dir, state)
+        if not behind:
+            logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
+        sys.stdout.flush()
         if marker is not None:
-            os.environ.pop(waiter.SLOT_WAIT_ENV, None)
-        return False
+            os.environ[waiter.SLOT_WAIT_ENV] = marker
+        try:
+            (execv or os.execv)(sys.executable, launch)
+        except OSError:
+            if marker is not None:
+                os.environ.pop(waiter.SLOT_WAIT_ENV, None)
+            return False
     return True
 
 
@@ -868,7 +877,8 @@ def depth_refused():
 
 @contextmanager
 def run_slot(run_dir, prior=None, validate=None):
-    state = gate.wait_for_slot(run_dir, between=functools.partial(pickup_while_queued, run_dir), validate=validate)
+    between = functools.partial(pickup_while_queued, run_dir, validate=validate)
+    state = gate.wait_for_slot(run_dir, between=between, validate=validate)
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
         with run_record.record(run_dir) as current, versions.checkout(versions.pinned(state)) as path:
             current["ak_checkout"] = state["ak_checkout"] = str(path)

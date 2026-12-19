@@ -620,6 +620,13 @@ def count_wait(run_id, wait, counted, *, kind=""):
     return began, now
 
 
+def own_launch(run_dir, state):
+    """Unless `state` is this process's queued launch, a stop or a replacement took it: an ending
+    this attempt wrote would be theirs, so it stops (`StopRequested`)."""
+    if state.get("state") != "queued" or state.get("pid") != os.getpid():
+        raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
+
+
 def wait_for_slot(run_dir, between=None, *, validate=None):
     """Reserve a slot in run.json before work starts; no process-local semaphore can do this.
 
@@ -668,9 +675,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                     state.pop(key, None)
                 handback.clear_launch(state)
                 run_record.save_state(run_dir, state)
-            if state.get("state") != "queued" or state.get("pid") != os.getpid():
-                # a stop or a replacement took the launch: an ending this attempt wrote would be theirs
-                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
+            own_launch(run_dir, state)
             if first_poll:
                 # what held the launch before this process took it up: its launcher, a pickup
                 wait_kind = state.get("slot_wait_kind")
