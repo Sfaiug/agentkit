@@ -181,11 +181,12 @@ class ReturningResume(ResumeSandbox):
                     patch.object(gitcall, "common_dir", side_effect=lose), \
                     patch.object(run, "loop", side_effect=AssertionError("work")), patch.object(run.worktrees, "settle_run"):
                 receipt is direct and [os.environ.pop(key) for key in (config.RUN_DIR_ENV, waiter.SLOT_WAIT_ENV)]
-                self.assertEqual(run.cmd_resume(self.argv), 1)
+                code = run.cmd_resume(self.argv)
                 if taken:
-                    self.untouched(left[0])
-                else:
-                    self.assertEqual((record.read_state(self.target)["state"], [s["pid"] for s in self.stops]), ("exhausted", [os.getpid()]))
+                    self.assertEqual(code, 1); self.untouched(left[0])
+                else:   # once git named it, a directory gone is no checkout git refused: an error, retried
+                    self.assertEqual((code, record.read_state(self.target)["state"], [s["pid"] for s in self.stops]),
+                                     ((2, "error") if named else (1, "exhausted")) + ([os.getpid()],))
 
     def test_host_box_failure_preserves_own_queue_and_never_speaks_in_replacement(self):
         original, moved = self.path.read_bytes(), self.target.with_name("collected")

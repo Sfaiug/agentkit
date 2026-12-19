@@ -189,7 +189,7 @@ def require_checkout(state, *, blocking=True):
         return
     except Stopped:
         raise
-    except (config.Error, FileNotFoundError) as exc:   # its git directory gone once git named it
+    except config.Error as exc:
         msg = str(exc)
         raise Exhausted(msg if str(wt) in msg else f"{wt}: {msg}") from None
 
@@ -2591,7 +2591,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
         if prior and not job and not already_checked:
             try:
                 require_checkout(prior, blocking=False)
-            except (Exhausted, Stopped):
+            except Exception:
                 # Before admission the receipt may be a successor's, its checkout another: held
                 # until the ending is written, the lock lets this one end only its own launch.
                 held.enter_context(run_record.recovery_lock(run_dir))
