@@ -60,7 +60,8 @@ def clean_split(decision_id):
     try:
         with closing(history._connect(readonly=True)) as db:
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
-            db.set_progress_handler(lambda: 1, 50_000)
+            # Return true in C. SQLite swallows even KeyboardInterrupt in a Python callback.
+            db.set_progress_handler(True.__bool__, 50_000)
             db.execute("PRAGMA busy_timeout=0")
             db.execute("BEGIN")
             decision = db.execute(
@@ -75,11 +76,18 @@ def clean_split(decision_id):
                     and type(after) is int and type(through) is int and 0 <= after < through):
                 return None
             # The index's implicit rowid bounds the search even on a run with many later retries.
-            rows = db.execute(
+            checks = db.execute(
                 "SELECT repository_id, split_id, command, exit, rerun, narrow, "
                 "requested_at, started_at, finished_at FROM checks INDEXED BY checks_run_id "
                 "WHERE run_id=? AND rowid>? AND rowid<=? AND kind='landing' AND tree=? LIMIT ?",
-                (run, after, through, head, PIECES + 1)).fetchall()
-    except (OSError, sqlite3.Error, OverflowError):
+                (run, after, through, head, PIECES + 1))
+            rows = []
+            for row in checks:
+                # The byte limit allows four bytes per character. Reject oversized text before
+                # retaining a whole split of it.
+                if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
+                    return None
+                rows.append(row)
+        return complete(rows, digest, began, ended)
+    except (OSError, sqlite3.Error, OverflowError, MemoryError):
         return None
-    return complete(rows, digest, began, ended)

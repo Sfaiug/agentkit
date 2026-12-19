@@ -6,6 +6,7 @@ from contextlib import closing
 import hashlib
 import json
 import sqlite3
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -158,16 +159,21 @@ class DeliveryReceipts(Sandbox):
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute(f"SELECT {PIECE} FROM checks").fetchall()
 
-    def test_only_the_original_whole_check_in_the_sealed_window_counts(self):
+    def sealed_split(self, tips=0):
         self.pieces("1/3")  # same run and head before the decision
         state = {"waiting_on": {"line": "main"}}
         identity = {"tree_sha": "b" * 40, "head_sha": "c" * 40}
         shadow = ("a" * 40, identity["tree_sha"], (SUITE,))
         with landing_history.check(self.root / "land", state, identity, "check", None,
                                    shadow=shadow) as result:
+            if tips:
+                with closing(sqlite3.connect(history.path())) as db, db:
+                    db.executemany("INSERT INTO checks(run_id, kind) VALUES ('land', 'tip')", [()] * tips)
             self.record_pieces(("2/2", "1/2"))
             result.outcome, result.marks = "pass", [0, 0]
 
+    def test_only_the_original_whole_check_in_the_sealed_window_counts(self):
+        self.sealed_split()
         with closing(sqlite3.connect(history.path())) as db:
             decision, seal = db.execute("SELECT rowid, verification_shadow FROM landing_decisions").fetchone()
             clean = "a" * 12, "b" * 24, 2
@@ -198,6 +204,47 @@ class DeliveryReceipts(Sandbox):
             with db:
                 db.execute("UPDATE checks SET exit=1 WHERE rowid=3")
             self.assertIsNone(verification_result.clean_split(decision))
+
+    def test_an_oversized_piece_stops_the_read_before_the_rest_are_decoded(self):
+        self.sealed_split()
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET command=?", ("x" * (verification_result.TEXT + 1),))
+        large = 0
+
+        def decode(raw):
+            nonlocal large
+            if len(raw) > verification_result.TEXT:
+                large += 1
+            return raw.decode()
+
+        reader = history._connect(readonly=True)
+        reader.text_factory = decode
+        with patch.object(history, "_connect", return_value=reader):
+            self.assertIsNone(verification_result.clean_split(1))
+        self.assertLessEqual(large, 1)
+
+    def test_the_work_limit_abstains_but_an_interruption_reaches_the_caller(self):
+        self.sealed_split(tips=20000)
+        self.assertIsNone(verification_result.clean_split(1))
+
+        # Interrupt at the first Python line once SQLite is searching for checks.
+        reader = history._connect(readonly=True)
+        statements = []
+        reader.set_trace_callback(statements.append)
+
+        def interrupt(frame, event, arg):
+            if (event == "line" and frame.f_code.co_filename == verification_result.__file__
+                    and statements and "FROM checks" in statements[-1]):
+                raise KeyboardInterrupt
+            return interrupt
+
+        with patch.object(history, "_connect", return_value=reader), self.assertRaises(KeyboardInterrupt):
+            previous = sys.gettrace()
+            sys.settrace(interrupt)
+            try:
+                verification_result.clean_split(1)
+            finally:
+                sys.settrace(previous)
 
     def test_the_recorded_pieces_of_one_split_in_any_order_are_one_whole_check(self):
         rows = self.pieces("2/3", "3/3", "1/3")
