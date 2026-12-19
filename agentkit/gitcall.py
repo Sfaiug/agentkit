@@ -1006,7 +1006,8 @@ def add_paths(wt, paths, env=None):
 def leftover_tree(wt, artifacts=(), directory=None):
     """Borrow the predicted commit tree and the index the loop will leave for its reads."""
     real, sandbox = committable_paths(wt, artifacts)
-    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z", "HEAD")
+    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
+                  "HEAD", "--")
     gone = sorted(set(sandbox) & set(deleted.split("\0")))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
@@ -1062,7 +1063,7 @@ def commit_leftovers(wt, log, artifacts, state):
     try:
         own_git_dir(wt, env)
         real, sandbox = committable_paths(wt, artifacts, env)
-        status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD",
+        status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", "--",
                      check=False, env=env).split("\0")
         staged = dict(zip(status[1::2], status[::2]))
         junk = {p for p in sandbox if p in staged}

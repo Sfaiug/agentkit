@@ -92,7 +92,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
 
     def committed(self, repo):
         return run.git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r",
-                       "HEAD").splitlines()
+                       "HEAD", "--").splitlines()
 
     def done_when(self, repo):
         round_dir = Path(tempfile.mkdtemp(dir=self.root))
@@ -158,6 +158,23 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                          ["app.py", "new.txt"])
         self.assertEqual(run.git(repo, "show", "HEAD:new.txt"), "work")
         self.assertEqual(run.git(repo, "status", "--porcelain"), "")
+
+    def test_staged_junk_is_swept_beside_a_file_named_head(self):
+        repo = self.repo()
+        (repo / "HEAD").write_text("fixture\n")
+        (repo / "venv").symlink_to(self.root)
+        run.git(repo, "add", ".")
+        run.git(repo, "commit", "-m", "existing environment link")
+        run.git(repo, "rm", "--cached", "venv")
+        (repo / "delivery.lock").touch()
+        run.git(repo, "add", "delivery.lock")
+        (repo / "app.py").write_text("value = 2\n")
+        with gitcall.leftover_tree(repo) as (tree, _index):
+            self.assertEqual(run.git(repo, "ls-tree", "--name-only", tree).splitlines(),
+                             ["HEAD", "app.py"])
+        gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+        self.assertEqual(self.committed(repo), ["app.py", "venv"])
+        self.assertEqual(run.git(repo, "diff", "--cached", "--name-only", "HEAD", "--"), "")
 
     def test_every_checkout_sandbox_is_a_named_top_level_one(self):
         sites = checkout_sandboxes()
