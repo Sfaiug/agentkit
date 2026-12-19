@@ -171,6 +171,16 @@ def _requests(wanted):
                          and _pending(row.get("pending"), row["tip"])) else None for key, row in rows.items()}
 
 
+def _history(row):
+    """One bounded digest of a request's window, so an attempt never stores another window."""
+    return hashlib.sha256(json.dumps([row["incomplete"], row["pending"]]).encode()).hexdigest()
+
+
+def _reserved(attempt, row):
+    # An attempt written before the digest proves no window, so it covers nothing.
+    return _same(attempt, row["target"], row["tip"]) and attempt.get("history") == _history(row)
+
+
 def _report(value):
     """Bound even a shared subtree repeated many times, and refuse lossy JSON conversions."""
     if type(value) is not dict:
@@ -206,16 +216,18 @@ def _ledger(path):
             raise ValueError
     for key, entry in state["attempts"].items():
         if not (Path(key).is_absolute() and isinstance(entry, dict)
-                and set(entry) == {"target", "tip", "completed", "report"}
+                and set(entry) - {"history"} == {"target", "tip", "completed", "report"}
                 and _revision(entry["target"], entry["tip"]) and type(entry["completed"]) is bool
-                and (_report(entry["report"]) or not entry["completed"] and entry["report"] is None)):
+                and (_report(entry["report"]) or not entry["completed"] and entry["report"] is None)
+                and ("history" not in entry or local_objects._oid(entry["history"], 64))):
             raise ValueError
     return state
 
 
 def _save(path, state):
+    # Compact, so a full ledger written before the digest frees room for one.
     try:
-        data = json.dumps(state, allow_nan=False).encode()
+        data = json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
         if len(data) <= STATE_BYTES:
             orch.replace_file(path, data)
             return True
@@ -226,7 +238,7 @@ def _save(path, state):
 
 def _offer(state, eligible, rows):
     attempts, old = state["attempts"], state["waiting"]
-    requests = {k: row for k, row in rows.items() if row and not _same(attempts.get(k), row["target"], row["tip"])}
+    requests = {k: row for k, row in rows.items() if row and not _reserved(attempts.get(k), row)}
     waiting, _ = verification_queue.offer(requests, old)
     # Notice times order arrivals within a poll. Across polls the wall clock can go backwards.
     tail = max((item[3] for item in old.values()), default=0)
@@ -255,7 +267,12 @@ def consume(registered, eligible, turn, visit):
         rows = _requests(registered)
         ticket = _offer(state, eligible, rows) if rows is not None else None
         if state != previous and not _save(path, state):
-            return
+            # Only new waits overflow: each saved wait whose target agrees stays as saved, a subset of what fit.
+            saved = previous["waiting"]
+            state["waiting"] = {k: saved[k] for k, wait in state["waiting"].items()
+                                if k in saved and saved[k][0] == wait[0]}
+            if not _save(path, state):
+                return
         if ticket is None:
             return
 
@@ -267,12 +284,13 @@ def consume(registered, eligible, turn, visit):
                 if slot is None or _requests({key}) != {key: row}:
                     return
                 prior = state["attempts"].get(key)
-                del state["waiting"][key]
-                entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"])
+                state["waiting"].pop(key, None)  # A new wait may not have fit.
+                entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"],
+                             history=_history(row))
                 state["attempts"][key] = entry
                 if not _save(path, state):
                     return
-                result = visit(repo, row, prior, slot)
+                result = visit(repo, row, prior and {k: v for k, v in prior.items() if k != "history"}, slot)
             except BaseException as exc:
                 failure = exc
                 raise

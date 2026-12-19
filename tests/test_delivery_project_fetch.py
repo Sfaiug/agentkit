@@ -255,13 +255,118 @@ class ProjectFetch(Sandbox):
         self.assertEqual([call.args[2] for call in visit.call_args_list[2:]], [
             dict(target="origin/main", tip=tip * 40, completed=False, report={"first": 1}) for tip in "bcd"])
 
+    def test_a_default_back_at_a_visited_tip_offers_the_history_between_once(self):
+        up, repo = self.make_repo("acme")
+        base, visits, later = self.git(up, "rev-parse", "HEAD"), [], []
+        ledger = config.STATE / "verification-ledger.json"
+
+        def detour(message):
+            self.git(up, "commit", "--allow-empty", "-qm", message)
+            self.run_fetch(1)
+            revision = self.revision(up)
+            self.git(up, "reset", "-q", "--hard", base)
+            self.run_fetch(1)
+            return revision
+
+        def visit(path, row, prior, slot):
+            visits.append((row["pending"], prior))
+            if len(visits) == 2:  # The window grows while its reservation runs.
+                later.append(detour("c"))
+            return {"visit": len(visits)}
+
+        def consume(slot=1):
+            verification.consume({repo}, {repo}, lambda path, row: nullcontext(slot), visit)
+
+        self.run_fetch(1)
+        consume()
+        b = detour("b")
+        consume(None)
+        consume()
+        consume()
+        state = json.loads(ledger.read_bytes())
+        del state["attempts"][str(repo)]["history"]  # A ledger from before the digest
+        ledger.write_text(json.dumps(state))
+        consume()
+        self.run_fetch(1)
+        consume()
+        done = [dict(target="origin/main", tip=base, completed=True, report={"visit": n}) for n in (1, 2, 3)]
+        self.assertEqual(visits, [([], None), ([b], done[0]), ([b, *later], done[1]), ([b, *later], done[2])])
+
+    def test_a_full_ledger_admits_in_stored_order_and_defers_only_new_arrivals(self):
+        a, b, busy = self.root / "acme", self.root / "demo", {self.root / f"busy-{i}" for i in range(16)}
+        ledger, visit = config.STATE / "verification-ledger.json", Mock(return_value={})
+
+        def poll(rows, slot):
+            self.shadow.write_text(json.dumps({str(k): row for k, row in rows.items()}))
+            verification.consume({a, b, *busy}, {a, b}, lambda path, row: nullcontext(slot), visit)
+
+        # Never room for every busy wait. 128 bytes hold one reservation, once retargeting spends acme's wait.
+        for target, room, order in (("origin/main", 1024, (a, b)), ("origin/release", 128, (b,))):
+            ledger.unlink(missing_ok=True)
+            visit.reset_mock()
+            poll({a: self.request("b", 1)}, None)
+            rows = {a: dict(self.request("d", 3), target=target), b: self.request("c", 2)}
+            rows |= {k: self.request("e", 4) for k in busy}
+            with patch.object(verification, "STATE_BYTES", ledger.stat().st_size + room):
+                poll(rows, None)
+                poll(rows, 1)
+                poll(rows, 1)
+            self.assertEqual([call.args[:2] for call in visit.call_args_list], [(k, rows[k]) for k in order])
+
+    def test_a_full_ledger_drops_no_wait_saved_earlier_in_the_poll_for_a_reservation_or_report(self):
+        first, oldest, newer = (self.root / name for name in ("acme", "demo", "other"))
+        ledger, visits = config.STATE / "verification-ledger.json", []
+
+        def visit(repo, row, prior, slot):
+            visits.append(repo)
+            return {"x": "x" * (verification.STATE_BYTES - ledger.stat().st_size)}  # Never fits beside the waits
+
+        def poll(*rows, slot=1):
+            self.shadow.write_text(json.dumps({str(repo): self.request(tip, at) for repo, tip, at in rows}))
+            verification.consume({first, oldest, newer}, {first, oldest, newer}, lambda path, row: nullcontext(slot),
+                                 visit)
+
+        arrivals = (first, "b", 1), (oldest, "c", 2), (newer, "d", 3)
+        poll(*arrivals, slot=None)
+        size = ledger.stat().st_size
+        for room, admitted in ((64, []), (1024, [first])):  # 64 bytes never hold a reservation beside the waits
+            ledger.unlink()
+            visits.clear()
+            with patch.object(verification, "STATE_BYTES", size + room):
+                poll(*arrivals)
+                poll((oldest, "e", 4), (newer, "d", 3))
+            self.assertEqual(visits, [*admitted, oldest])
+
+    def test_a_full_ledger_from_before_the_digest_defers_new_waits_to_admit_one(self):
+        a, b, ledger = self.root / "acme", self.root / "demo", config.STATE / "verification-ledger.json"
+        legacy, visit = dict(target="origin/main", tip="a" * 40, completed=True, report={}), Mock(return_value={})
+        ledger.write_text(json.dumps({"waiting": {}, "attempts": {str(a): legacy, str(b): legacy}}))
+        self.shadow.write_text(json.dumps({str(a): self.request("b", 2), str(b): self.request("a", 1)}))
+        with patch.object(verification, "STATE_BYTES", ledger.stat().st_size + 128):  # a digest, never a wait too
+            for _ in range(2):
+                verification.consume({a, b}, {a}, lambda path, row: nullcontext(1), visit)
+        visit.assert_called_once_with(a, self.request("b", 2), legacy, 1)
+
+    def test_a_ledger_at_its_limit_from_before_the_digest_compacts_to_admit(self):
+        repo, ledger = self.root / "acme", config.STATE / "verification-ledger.json"
+        legacy = dict(target="origin/main", tip="a" * 40, completed=True, report={"pairs": [["b" * 40, "c" * 40]] * 64})
+        ledger.write_text(json.dumps({"waiting": {}, "attempts": {str(repo): legacy}}))
+        self.shadow.write_text(json.dumps({str(repo): self.request("b", 1)}))
+        visit = Mock(return_value={})
+        with patch.object(verification, "STATE_BYTES", ledger.stat().st_size):
+            verification.consume({repo}, {repo}, lambda path, row: nullcontext(1), visit)
+        visit.assert_called_once_with(repo, self.request("b", 1), legacy, 1)
+
     def test_unreadable_state_never_starts_work(self):
         repo = self.root / "acme"
         self.shadow.write_text(json.dumps({str(repo): self.request("a", 1)}))
         forbidden = Mock(side_effect=AssertionError)
         ledger = config.STATE / "verification-ledger.json"
+        attempt = dict(target="origin/main", tip="a" * 40, completed=False, report=None, history="x" * 64)
+        malformed = json.dumps({"waiting": {}, "attempts": {str(repo): attempt}}).encode()
         with patch.object(orch, "replace_file") as write, patch.object(verification, "STATE_BYTES", 1024):
-            for bad in (b"{", b"{}", b'{"waiting": {}, "attempts": []}', b" " * 1024 + b'{"waiting": {}, "attempts": {}}'):
+            for bad in (b"{", b"{}", b'{"waiting": {}, "attempts": []}', b" " * 1024 + b'{"waiting": {}, "attempts": {}}',
+                        malformed):
                 ledger.write_bytes(bad)
                 verification.consume({repo}, {repo}, forbidden, forbidden)
             write.assert_not_called()
