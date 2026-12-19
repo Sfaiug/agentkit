@@ -191,6 +191,10 @@ class LeftoverJunk(unittest.TestCase):
                 self.assertEqual([run.git(outer, *args) for args in reads], untouched)
                 if how != "gone":
                     self.assertEqual(run.git(child, "show", "HEAD:app.py"), "value = 3")
+                    # nothing of another work tree in its own index either; named, as its
+                    # core.worktree names the outer one
+                    self.assertEqual(run.git(child, f"--work-tree={child}", "status",
+                                             "--porcelain"), "")
 
     def test_git_refusals_and_the_callers_config_still_hold(self):
         # only git's own discovery refuses a checkout of dubious ownership, and a caller's
