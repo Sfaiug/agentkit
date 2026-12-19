@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from test_delivery_past_edits import BEFORE, NOW, SINCE, blame
 from fixtures.live_runs import LiveRuns
-from agentkit import config, history, land, round_tests, suite_times
+from agentkit import (config, gitcall, history, land, local_objects, record,
+                      round_tests, suite_times, verification_patterns)
 
 LINE = "sh suite.sh --token=secret-value"
 SHARDED = ': "$AK_SHARD"; sh suite.sh'
@@ -200,6 +201,71 @@ class SelectionEvidence(LiveRuns):
         self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"],
                          [{"name": "whole_edit.py", "reason": "edited", "estimated_seconds": None}])
         self.assertFalse((config.STATE / "history.db").exists())
+
+    def _commit(self, files, msg):
+        for rel, body in files.items():
+            path = self.wt / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        self.git(self.wt, "add", ".")
+        self.git(self.wt, "commit", "-qm", msg)
+
+    def test_pattern_matches_proposal_ordering_exclusions_and_unrelated_paths(self):
+        self._commit({
+            "limit.py": 'inventory("example_*.js"); dup("example_*.js")\n',
+            "rules/spec_check.py": "check('specs/*.rs'); alt(`specs/*.rs`); bad('../specs/*.rs')\n",
+            "rules/local_only.py": 'check("example_*.js")\n', "recent.py": 'check("example_*.js")\n',
+            "part.py": 'check("example_*.js")\n', "linked.py": 'check("example_*.js")\n',
+            "whole_edit.py": 'check("example_*.js")\n',
+        }, "seed rules")
+        self.base = self.head()
+        self.keep_times({"limit.py": 0.2, "rules/spec_check.py": 0.2, "rules/local_only.py": 0.1,
+                         "recent.py": 1.0, "part.py": 0.1, "linked.py": 0.1, "whole_edit.py": 0.1})
+        self._commit({"notes.txt": "unrelated\n"}, "unrelated change")
+        with patch.object(land, "red_tests", return_value=()):
+            self.assertIsNone(round_tests.chosen(self.loop()))
+        self.assertNotIn("pattern_matches", strict_json(self.round_dir / f"selection-{self.head()}.json"))
+        self.git(self.wt, "mv", "linked.py", "moved_rule.py")
+        self._commit({"specs/core.rs": "fn main() {}\n", "example_widget.js": "ok\n",
+                      "whole_edit.py": "edited\n"}, "trigger rules")
+        self.landed("recent-1", "recent.py", at=BEFORE)
+        head = self.head()
+        with patch.object(land, "red_tests", return_value=("part.py",)):
+            got = round_tests.chosen(self.loop(head=head))
+        self.assertEqual(got, (LINE, ["moved_rule.py", "whole_edit.py", "recent.py"]))
+        self.assertEqual(strict_json(self.round_dir / f"selection-{head}.json")["pattern_matches"],
+                         ["limit.py", "rules/spec_check.py", "recent.py"])
+
+    def test_pattern_matches_target_tree_unavailable_discovery_and_stops(self):
+        self._commit({"limit.py": 'check("example_*.js")\n'}, "target rule")
+        target_sha = self.head()
+        self._commit({"recent.py": 'check("example_*.js")\n',
+                      "late_rule.py": 'check("example_*.js")\n'}, "post-target edits")
+        self.base = self.head()
+        self.keep_times({"limit.py": 0.2, "recent.py": 0.1, "late_rule.py": 0.05, "whole_edit.py": 1.5})
+        self._commit({"example_widget.js": "ok\n", "whole_edit.py": "changed\n"}, "change")
+        (self.wt / "limit.py").write_text("pass\n")
+        lp = self.loop()
+        lp.state["target_sha"] = target_sha
+        with patch.object(land, "red_tests", return_value=()):
+            self.assertEqual(round_tests.chosen(lp), (LINE, ["whole_edit.py"]))
+        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["pattern_matches"],
+                         ["limit.py"])
+        for head, override in (("1" * 40, patch.object(verification_patterns, "matches", side_effect=RuntimeError)),
+                               ("2" * 40, patch.object(verification_patterns, "MAX_BYTES", 1))):
+            lp = self.loop(head=head)
+            lp.state["target_sha"] = target_sha
+            with override, patch.object(land, "red_tests", return_value=()):
+                self.assertEqual(round_tests.chosen(lp), (LINE, ["whole_edit.py"]))
+            data = strict_json(self.round_dir / f"selection-{head}.json")
+            self.assertEqual((data["tests"][0]["name"], "pattern_matches" in data), ("whole_edit.py", False))
+        for idx, exc in enumerate((record.StopRequested("stop"), gitcall.Stopped("stopped")), 3):
+            lp = self.loop(head=str(idx) * 40)
+            lp.state["target_sha"] = target_sha
+            with patch.object(local_objects, "reader", side_effect=exc), \
+                    patch.object(land, "red_tests", return_value=()):
+                with self.assertRaises(type(exc)):
+                    round_tests.chosen(lp)
 
 
 if __name__ == "__main__":
