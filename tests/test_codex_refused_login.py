@@ -17,7 +17,9 @@ home, fake, args = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"),
 open(fake / "codex.log", "a").write(json.dumps({"args": args, "home": os.environ.get("CODEX_HOME")}) + "\n")
 if args[-2:] == ["debug", "models"] and (fake / "renew").is_file():
     (home / "auth.json").write_bytes((fake / "renew").read_bytes())
-elif "login" in args:
+elif args[-2:] == ["login", "status"]:
+    sys.exit(0 if (home / "auth.json").is_file() else 1)
+elif args[-2:] == ["login", "--device-auth"]:
     (home / "auth.json").unlink(missing_ok=True)
     if not os.environ.get("FAKE_CUT_SHORT"):
         home.mkdir(parents=True, exist_ok=True); (home / "auth.json").write_bytes((fake / "login").read_bytes())
@@ -197,8 +199,13 @@ class CodexRefusedLogin(CodexAdapterCase):
                 self.assertEqual((proc.returncode, codex[0]["args"][-2:], usual_ref.exists(),
                                   self.run_adapter("auth")[0].returncode), (0, ["login", "--device-auth"], False, 0))
         self.write_login(self.usual, "tok-revoked"); usual_ref.write_text(sha256("tok-revoked") + "\n")
-        self.run_adapter("login", extra_env={"FAKE_CUT_SHORT": "1"}, tty=True)
-        self.assertEqual(self.run_adapter("auth")[0].returncode, 1)
+        (self.fake / "login").write_text(auth_doc("tok-revoked"))
+        for env in ({"FAKE_CUT_SHORT": "1"}, {}):
+            proc, _, codex = self.run_adapter("login", extra_env=env, tty=True)
+            self.assertEqual(codex[0]["args"][-2:], ["login", "--device-auth"])
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(usual_ref.read_text().strip(), sha256("tok-revoked"))
+            self.assertEqual(self.run_adapter("auth")[0].returncode, 1)
         acct_ref.write_text(sha256("tok-second") + "\n")
         self.assertEqual(self.run_adapter("logout")[0].returncode, 0)
         self.assertEqual((usual_ref.exists(), acct_ref.exists()), (False, True))

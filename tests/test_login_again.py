@@ -6,11 +6,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-# adapter -> (its harness's program, where the saved login lives, the sign-in it runs)
-HARNESSES = {"claude.sh": ("claude", ".claude/.credentials.json", ["auth", "login"]),
-             "codex.sh": ("codex", ".codex/auth.json", ["login", "--device-auth"]),
-             "grokbuild.sh": ("grok", ".grok/auth.json", ["login"]),
-             "muse.sh": ("muse", ".config/muse/auth.json", ["login"])}
+# adapter -> (its harness's program, where the saved login lives, the calls it makes)
+STORE = ["-c", 'cli_auth_credentials_store="file"']
+HARNESSES = {"claude.sh": ("claude", ".claude/.credentials.json", [["auth", "login"]]),
+             "codex.sh": ("codex", ".codex/auth.json", [STORE + ["login", "--device-auth"],
+                                                        STORE + ["login", "status"]]),
+             "grokbuild.sh": ("grok", ".grok/auth.json", [["login"]]),
+             "muse.sh": ("muse", ".config/muse/auth.json", [["login"]])}
 
 
 class LoginAgain(unittest.TestCase):
@@ -20,7 +22,18 @@ class LoginAgain(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
             (home / "bin").mkdir()
-            for name, text in ((program, """#!/bin/sh\njq -nc '$ARGS.positional' --args -- "$@" >>"$HOME/calls"\n"""),
+            harness = """#!/bin/sh
+jq -nc '$ARGS.positional' --args -- "$@" >>"$HOME/calls"
+"""
+            if program == "codex":
+                harness += """auth="${CODEX_HOME:-$HOME/.codex}/auth.json"
+case "$*" in
+  *"login --device-auth") echo '{"tokens":{"access_token":"new"}}' >"$auth" ;;
+  *"login status") test -s "$auth" ;;
+  *) exit 1 ;;
+esac
+"""
+            for name, text in ((program, harness),
                                ("security", "#!/bin/sh\nexit 1\n")):    # no Keychain login
                 (home / "bin" / name).write_text(text)
                 (home / "bin" / name).chmod(0o755)
@@ -45,7 +58,7 @@ class LoginAgain(unittest.TestCase):
                 self.assertEqual((proc.returncode, calls), (0, []), proc.stderr)
                 self.assertIn("already logged in", proc.stdout)
                 proc, calls = self.login(adapter, "again")
-                self.assertEqual((proc.returncode, calls), (0, [sign_in]), proc.stderr)
+                self.assertEqual((proc.returncode, calls), (0, sign_in), proc.stderr)
 
 
 if __name__ == "__main__":

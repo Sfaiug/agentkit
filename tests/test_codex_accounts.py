@@ -29,10 +29,21 @@ home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 args = sys.argv[1:]
 call = {"args": args, "home": os.environ.get("CODEX_HOME"),
         "keys": [os.environ.get("OPENAI_API_KEY"), os.environ.get("CODEX_API_KEY")]}
-if "login" in args:
-    (home / "auth.json").unlink(missing_ok=True)    # as codex 0.163's: the old login goes first
-    if not os.environ.get("FAKE_CUT_SHORT"):    # as codex 0.163's cut short: exit 0, no login
-        (home / "auth.json").write_text('{"tokens":{"access_token":"tok-new"}}')
+result = os.environ.get("FAKE_RESULT")
+code = 0
+if args[-2:] == ["login", "--device-auth"]:
+    auth = home / "auth.json"
+    auth.unlink(missing_ok=True)    # as codex 0.163's: the old login goes first
+    if result == "invalid":
+        auth.write_text('{}')
+    elif result == "expired":
+        auth.write_text('{"tokens":{"access_token":"tok-stale","expires_at":1}}')
+    elif result != "cancel":    # cut short: exit 0, no login
+        auth.write_text('{"tokens":{"access_token":"tok-new"}}')
+    if result == "failure":
+        code = 7
+elif args[-2:] == ["login", "status"]:
+    code = int(result == "rejected" or not (home / "auth.json").is_file())
 elif "logout" in args:
     (home / "auth.json").unlink()
 else:
@@ -41,8 +52,13 @@ else:
         call["resumed"] = (home / "sessions" / (args[args.index("resume") + 1] + ".jsonl")).read_text()
     sys.stdin.read()
     print(json.dumps({"type": "thread.started", "thread_id": "thread-2"}))
+if "FAKE_STANDING" in os.environ:
+    standing = Path(os.environ["FAKE_STANDING"])
+    call["standing"] = standing.read_text() if standing.is_file() else None
+    call["mode"] = home.stat().st_mode & 0o777
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps(call) + "\n")
+sys.exit(code)
 '''
 
 # The bearer token out of the `-H @file` header, logged with the URL; every endpoint answers
@@ -195,36 +211,52 @@ class CodexAccounts(unittest.TestCase):
             self.login(own, token)
         self.each(login)
 
-    def test_a_sign_in_cut_short_fails_and_login_again_keeps_the_old_login(self):
-        old = (self.second / "auth.json").read_bytes()
+    def test_reauthentication_keeps_the_working_login_available(self):
         primary, secondary = pty.openpty()
-        try:
-            new = b'{"tokens":{"access_token":"tok-new"}}'
-            for cut, code, login in (("1", 1, old), ("", 0, new)):
-                self.env["FAKE_CUT_SHORT"] = cut
-                proc, _ = self.adapter("second", "login", "again", stdin=secondary)
-                self.assertEqual((proc.returncode, (self.second / "auth.json").read_bytes()),
-                                 (code, login), proc.stderr)
-                self.assertEqual([p.name for p in self.second.glob("auth.json*")], ["auth.json"])
-            (self.second / "auth.json").unlink()
-            self.env["FAKE_CUT_SHORT"] = "1"
-            proc, _ = self.adapter("second", "login", stdin=secondary)
-            self.assertEqual((proc.returncode, (self.second / "auth.json").exists()), (1, False))
-        finally:
-            os.close(primary)
-            os.close(secondary)
+        self.addCleanup(os.close, primary)
+        self.addCleanup(os.close, secondary)
 
-    def test_login_again_cut_short_keeps_the_usual_login_too(self):
-        old = (self.usual / "auth.json").read_bytes()
-        self.env["FAKE_CUT_SHORT"] = "1"
+        def renew(account, own, token):
+            auth = own / "auth.json"
+            old, inode = auth.read_text(), auth.stat().st_ino
+            self.env["FAKE_STANDING"] = str(auth)
+            for result in ("cancel", "failure", "invalid", "expired", "rejected", "success"):
+                with self.subTest(result=result):
+                    self.env["FAKE_RESULT"] = result
+                    proc, calls = self.adapter(account, "login", "again", stdin=secondary)
+                    self.assertEqual(proc.returncode == 0, result == "success", proc.stderr)
+                    self.assertTrue(calls, proc.stderr)
+                    device = calls[0]
+                    self.assertEqual(device["args"][-2:], ["login", "--device-auth"])
+                    for call in calls:
+                        self.assertEqual(call["standing"], old)
+                        self.assertEqual(call["mode"], 0o700)
+                        self.assertEqual(call["home"], device["home"])
+                        self.assertEqual(call["keys"], [None, None])
+                        self.assertIn('cli_auth_credentials_store="file"', call["args"])
+                    self.assertFalse(Path(device["home"]).exists())
+                    if result in ("success", "rejected"):
+                        self.assertEqual(calls[-1]["args"][-2:], ["login", "status"])
+                    if result == "success":
+                        self.assertNotEqual(auth.stat().st_ino, inode)
+                        self.assertEqual(json.loads(auth.read_text()), {"tokens": {"access_token": "tok-new"}})
+                        self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
+                    else:
+                        self.assertEqual(auth.stat().st_ino, inode)
+                        self.assertEqual(auth.read_text(), old)
+                    self.assertEqual(list(own.glob("auth.json*")), [auth])
+        self.each(renew)
+
+    def test_first_named_sign_in_cut_short_fails(self):
+        (self.second / "auth.json").unlink()
+        self.env["FAKE_RESULT"] = "cancel"
         primary, secondary = pty.openpty()
         try:
-            proc, _ = self.adapter("default", "login", "again", stdin=secondary)
+            proc, _ = self.adapter("second", "login", stdin=secondary)
         finally:
             os.close(primary)
             os.close(secondary)
-        self.assertEqual((self.usual / "auth.json").read_bytes(), old, proc.stderr)
-        self.assertEqual([p.name for p in self.usual.glob("auth.json*")], ["auth.json"])
+        self.assertEqual((proc.returncode, (self.second / "auth.json").exists()), (1, False))
 
     def test_logout_signs_out_the_account_login_alone(self):
         def logout(account, own, token):

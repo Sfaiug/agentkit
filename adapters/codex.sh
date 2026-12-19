@@ -165,6 +165,40 @@ home() {
   fi
 }
 
+auth() {
+  local tok exp
+  # Can a turn authenticate right now?  Return 0 and say so, or 1 with one line saying why
+  # not.  Without jq the file cannot be read at all, so the question is not answered: 2 is
+  # no answer, and the caller carries on as it did before this verb existed rather than passing
+  # a token nothing has checked.  `seat` asks about the interactive login, which on Codex is
+  # the same one a headless turn uses -- there is no second credential here to tell apart.
+  grep -q '[^[:space:]]' "$AUTH" 2>/dev/null || {
+    echo "codex: no $AUTH; run \`codex login\`" >&2; return 1; }
+  command -v jq >/dev/null || {
+    echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
+  # The key itself, not the file's size: a file that is not JSON, or that carries no access
+  # token, is a `no` and never a login nobody looked inside.
+  tok=$(tokenof); [ -n "$tok" ] || {
+    echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; return 1; }
+  # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
+  # in auth.json is judged below as today.
+  refused "$tok" && { echo "codex: ChatGPT refused the login in $AUTH; run \`codex login\`" >&2; return 1; }
+  # auth.json records an expiry only on some plans; where it records none at all, its presence
+  # is the whole answer -- a refresh that fails says so on the seat's screen and in a turn's
+  # stderr.  One it records but nobody can read is not the same thing, and is a `no`.
+  exp=$(jq -r '(.tokens.expires_at // .expires_at // empty) | tostring' "$AUTH" 2>/dev/null)
+  case "$exp" in '')
+    echo "codex: $AUTH is present and records no expiry$(who)"; return 0 ;;
+  esac
+  case "$exp" in null|*[!0-9]*)
+    echo "codex: the expiry in $AUTH cannot be read; run \`codex login\`" >&2; return 1 ;;
+  esac
+  [ "${#exp}" -gt 11 ] && exp=$(( exp / 1000 ))    # milliseconds where it records them
+  [ "$exp" -gt "$(date +%s)" ] || {
+    echo "codex: the token in $AUTH expired; run \`codex login\`" >&2; return 1; }
+  echo "codex: the token in $AUTH is still valid$(who)"
+}
+
 case "$cmd" in
 run)
   [ $# -ge 5 ] || { echo "codex.sh run needs <model> <effort> <workspace> <prompt-file> <out-dir> [session-id]" >&2; exit 2; }
@@ -403,14 +437,24 @@ login)
   fi
   if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then echo "codex: already logged in"; exit 0; fi
   [ -t 0 ] || { echo "codex: not logged in; run \`codex login --device-auth\` in a terminal" >&2; exit 1; }
-  # codex 0.163 deletes the login it signs in over as its sign-in starts, and exits 0 when that
-  # sign-in is cut short with ^C: `again` sets the old login aside, the usual one's too, and puts
-  # it back unless a new one was written; an account's login is judged by its file
-  aside=""; [ "${1:-}" = again ] && [ -s "$AUTH" ] && aside="$AUTH.aside"
   set --
   if [ -n "$ACCOUNT" ]; then home || exit 2; set -- -c "$STORE"; fi
-  [ -z "$aside" ] || { mv -f -- "$AUTH" "$aside" || exit 1
-    trap 'if [ -s "$AUTH" ]; then rm -f -- "$aside"; else mv -f -- "$aside" "$AUTH"; fi' EXIT; }
+  # Codex deletes the login it signs in over and can exit 0 on Ctrl-C. Stage beside
+  # the standing file so the rename is atomic once both Codex and ak accept the login.
+  if [ -s "$AUTH" ]; then
+    stage=$(mktemp -d "$LOGIN/.login.XXXXXX") || exit 1
+    trap 'rm -rf -- "$stage"' EXIT
+    unset OPENAI_API_KEY CODEX_API_KEY
+    export CODEX_HOME="$stage"
+    codex -c "$STORE" login --device-auth || exit $?
+    fresh="$stage/auth.json"
+    [ -f "$fresh" ] && [ ! -L "$fresh" ] && [ -s "$fresh" ] &&
+      codex -c "$STORE" login status >/dev/null 2>&1 && AUTH="$fresh" auth >/dev/null 2>&1 || {
+        echo "codex: sign-in did not save a usable login" >&2; exit 1; }
+    [ -f "$AUTH" ] && chmod 600 "$fresh" && mv -f -- "$fresh" "$AUTH" || exit 1
+    rm -f -- "$REFUSED"
+    exit 0
+  fi
   codex "$@" login --device-auth && { [ -z "$ACCOUNT" ] || [ -s "$AUTH" ]; }
   rc=$?; [ "$rc" -eq 0 ] && [ -s "$AUTH" ] && rm -f -- "$REFUSED"; exit $rc ;;
 logout)
@@ -462,37 +506,7 @@ lend)
     exit 1; }
   [ "${2:-}" = own ] && [ -n "$ACCOUNT" ] && at=${AUTH#"$HOME/"} || at=.codex/auth.json
   printf '%s' "$lent" | python3 "$(dirname -- "${BASH_SOURCE[0]}")/../tools/lend.py" "$1" "$at" ;;
-auth)
-  # Can a turn authenticate right now?  Exit 0 and say so, or exit 1 with one line saying why
-  # not.  Without jq the file cannot be read at all, so the question is not answered: exit 2 is
-  # no answer, and the caller carries on as it did before this verb existed rather than passing
-  # a token nothing has checked.  `seat` asks about the interactive login, which on Codex is
-  # the same one a headless turn uses -- there is no second credential here to tell apart.
-  grep -q '[^[:space:]]' "$AUTH" 2>/dev/null || {
-    echo "codex: no $AUTH; run \`codex login\`" >&2; exit 1; }
-  command -v jq >/dev/null || {
-    echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; exit 2; }
-  # The key itself, not the file's size: a file that is not JSON, or that carries no access
-  # token, is a `no` and never a login nobody looked inside.
-  tok=$(tokenof); [ -n "$tok" ] || {
-    echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; exit 1; }
-  # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
-  # in auth.json is judged below as today.
-  refused "$tok" && { echo "codex: ChatGPT refused the login in $AUTH; run \`codex login\`" >&2; exit 1; }
-  # auth.json records an expiry only on some plans; where it records none at all, its presence
-  # is the whole answer -- a refresh that fails says so on the seat's screen and in a turn's
-  # stderr.  One it records but nobody can read is not the same thing, and is a `no`.
-  exp=$(jq -r '(.tokens.expires_at // .expires_at // empty) | tostring' "$AUTH" 2>/dev/null)
-  case "$exp" in '')
-    echo "codex: $AUTH is present and records no expiry$(who)"; exit 0 ;;
-  esac
-  case "$exp" in null|*[!0-9]*)
-    echo "codex: the expiry in $AUTH cannot be read; run \`codex login\`" >&2; exit 1 ;;
-  esac
-  [ "${#exp}" -gt 11 ] && exp=$(( exp / 1000 ))    # milliseconds where it records them
-  [ "$exp" -gt "$(date +%s)" ] || {
-    echo "codex: the token in $AUTH expired; run \`codex login\`" >&2; exit 1; }
-  echo "codex: the token in $AUTH is still valid$(who)" ;;
+auth) auth ;;
 hooks)
   # Codex takes its hooks on the command line, and the seat wrapper already builds that line:
   # tools/codex-seat.py installs them per launch, beside the SessionStart receipt that says
