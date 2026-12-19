@@ -185,33 +185,39 @@ class ProjectFetch(Sandbox):
             verification.consume({repo}, {repo}, turn, visit)
             write.assert_not_called()
         turn.assert_called_once()
+        verification.consume(set(), {repo}, turn, visit)
+        verification.consume({repo}, {repo}, turn, visit)
         self.shadow.unlink()
         verification.consume(set(), {repo}, turn, visit)
         self.run_fetch(1)
         verification.consume({repo}, {repo}, turn, visit)
-        self.assertEqual([call.args[2] for call in visit.call_args_list], [None, None])
+        self.assertEqual([call.args[2] for call in visit.call_args_list], [None, None, None])
 
     @patch.object(verification, "STATE_BYTES", 1024)
-    def test_changed_lineage_inside_turn_defers_even_the_same_ticket(self):
+    def test_changed_or_ambiguous_request_inside_turn_defers_even_the_same_ticket(self):
         repo = self.root / "acme"
         large = dict(self.request("b", 2), pending=[["b" * 40, "c" * 40]] * 256)
-        rows = {str(repo): self.request("a", 1), str(self.root / "demo"): large}
-        self.shadow.write_text(json.dumps(rows))
+        row = self.request("a", 1)
+        original = json.dumps({str(repo): row, str(self.root / "demo"): large})
 
         @contextmanager
         def acquire(path, row):
-            rows[str(path)]["pending"] = [["a" * 40, "b" * 40]]
-            self.shadow.write_text(json.dumps(rows))
+            self.shadow.write_text(changed)
             yield 1
 
         visit = Mock(return_value=None)
-        verification.consume({repo}, {repo}, acquire, visit)
+        duplicate = json.dumps({str(repo): self.request("b", 2)})
+        row["pending"] = [["a" * 40, "b" * 40]]
+        conflict = original.replace('"noticed":', '"noticed": 2, "noticed":', 1)
+        for changed in (duplicate[:-1] + ", " + original[1:], conflict, json.dumps({str(repo): row})):
+            self.shadow.write_text(original)
+            verification.consume({repo}, {repo}, acquire, visit)
         visit.assert_not_called()
         verification.consume({repo}, {repo}, acquire, visit)
         verification.consume({repo}, {repo}, acquire, visit)
-        visit.assert_called_once_with(repo, rows[str(repo)], None, 1)
+        visit.assert_called_once_with(repo, row, None, 1)
 
-    def test_interruption_and_failed_completion_keep_the_last_report_without_retry(self):
+    def test_only_a_reserved_attempt_runs_and_only_completion_replaces_the_report(self):
         repo = self.root / "acme"
         turn, visit = MagicMock(), Mock(return_value={"first": 1})
         turn.return_value.__exit__.return_value = True  # Even a suppressing context must let failures through.
@@ -222,49 +228,42 @@ class ProjectFetch(Sandbox):
 
         with patch.object(turn.return_value, "__enter__", side_effect=StopIteration), self.assertRaises(StopIteration):
             step("a", 1)
+        with patch.object(orch, "replace_file", side_effect=OSError("full")):
+            step("a", 1)
+        with patch.object(orch, "replace_file", side_effect=record.StopRequested), self.assertRaises(
+                record.StopRequested):
+            step("a", 1)
+        visit.assert_not_called()
         step("a", 1)
         visit.side_effect = OSError("caller")
         with self.assertRaisesRegex(OSError, "caller"):
             step("b", 2)
         step("b", 3)
-        real = orch.replace_file
 
-        def full(path, data):
-            if json.loads(data)["attempts"][str(repo)]["completed"]:
-                raise OSError("full")
-            real(path, data)
+        def full(*args):
+            write.side_effect = OSError("full")
+            return {"second": 2}
 
-        visit.side_effect = [{"second": 2}, {"large": "x" * verification.REPORT_BYTES}, None]
-        with patch.object(orch, "replace_file", full):
+        with patch.object(orch, "replace_file", wraps=orch.replace_file) as write:
+            visit.side_effect = full
             step("c", 4)
+        visit.side_effect = [{"large": "x" * verification.REPORT_BYTES}, None]
         step("c", 5)
         step("d", 6)
         step("e", 7)
         self.assertEqual([call.args[2] for call in visit.call_args_list[2:]], [
             dict(target="origin/main", tip=tip * 40, completed=False, report={"first": 1}) for tip in "bcd"])
 
-    def test_failed_reservation_and_unreadable_state_never_start_work(self):
+    def test_unreadable_state_never_starts_work(self):
         repo = self.root / "acme"
         self.shadow.write_text(json.dumps({str(repo): self.request("a", 1)}))
-        turn, visit = Mock(return_value=nullcontext(None)), Mock(return_value={})
-
-        def step():
-            verification.consume({repo}, {repo}, turn, visit)
-
-        step()
-        turn.return_value = nullcontext(1)
-        with patch.object(orch, "replace_file", side_effect=OSError("full")):
-            step()
-        with patch.object(orch, "replace_file", side_effect=record.StopRequested), self.assertRaises(
-                record.StopRequested):
-            step()
+        forbidden = Mock(side_effect=AssertionError)
         ledger = config.STATE / "verification-ledger.json"
         with patch.object(orch, "replace_file") as write, patch.object(verification, "STATE_BYTES", 1024):
-            for bad in (b"{", b"{}", b'{"waiting": {}, "attempts": []}', b" " * 1024 + ledger.read_bytes()):
+            for bad in (b"{", b"{}", b'{"waiting": {}, "attempts": []}', b" " * 1024 + b'{"waiting": {}, "attempts": {}}'):
                 ledger.write_bytes(bad)
-                step()
+                verification.consume({repo}, {repo}, forbidden, forbidden)
             write.assert_not_called()
-        visit.assert_not_called()
 
     def test_shadow_keeps_every_new_default_revision(self):
         up, repo = self.make_repo("acme", config.CODE / 'a"\\b\n c')

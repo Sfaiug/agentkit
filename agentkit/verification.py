@@ -83,7 +83,12 @@ def _request(repo, env, previous):
 
 def _previous(path, wanted):
     """Bound a single entry, never the number of checkouts a previous pass could have seen."""
-    decoder, digest, kept = json.JSONDecoder(), hashlib.sha256(), {}
+    def unique(pairs):
+        row = dict(pairs)
+        return row if len(row) == len(pairs) else None
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique)
+    digest, kept = hashlib.sha256(), {}
     with config.open_regular(path) as raw, io.TextIOWrapper(raw, "utf-8", newline="") as stream:
         text, pos, eof = "", 0, False
 
@@ -109,7 +114,7 @@ def _previous(path, wanted):
                     raise ValueError
                 row, pos = decoder.raw_decode(text, pos)
                 if key in wanted:
-                    kept[key] = row
+                    kept[key] = row if key not in kept else None
                 if take("}"):
                     break
                 if not take(","):
@@ -235,19 +240,6 @@ def _offer(state, eligible, rows):
     return verification_queue.offer(ready, waiting)[1]
 
 
-class _Admission:
-    """Let admission clean up on failure without letting it suppress a failure or stop."""
-
-    def __init__(self, context):
-        self.context = context
-
-    def __enter__(self):
-        return self.context.__enter__()
-
-    def __exit__(self, *exc):
-        self.context.__exit__(*exc)
-
-
 def consume(registered, eligible, turn, visit):
     """Offer one current default. A reservation spends its wait even if the visit never returns."""
     path = config.STATE / "verification-ledger.json"
@@ -270,16 +262,23 @@ def consume(registered, eligible, turn, visit):
 
         key, target, tip, _ = ticket
         repo, row = Path(key), rows[key]
-        with _Admission(turn(repo, deepcopy(row))) as slot:
-            if slot is None or _requests({key}) != {key: row}:
-                return
-            prior = state["attempts"].get(key)
-            del state["waiting"][key]
-            entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"])
-            state["attempts"][key] = entry
-            if not _save(path, state):
-                return
-            result = visit(repo, row, prior, slot)
+        failure = None
+        with turn(repo, deepcopy(row)) as slot:
+            try:
+                if slot is None or _requests({key}) != {key: row}:
+                    return
+                prior = state["attempts"].get(key)
+                del state["waiting"][key]
+                entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"])
+                state["attempts"][key] = entry
+                if not _save(path, state):
+                    return
+                result = visit(repo, row, prior, slot)
+            except BaseException as exc:
+                failure = exc
+                raise
+        if failure is not None:  # Admission cleanup may have suppressed the failure or stop.
+            raise failure
         if _report(result):
             entry.update(completed=True, report=result)
             _save(path, state)
