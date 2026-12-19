@@ -96,7 +96,8 @@ class ReplacedRecords(OverlappingReads):
     def test_stat_a_open_b_then_import_before_or_during_recheck(self):
         self.targets()
         cases = (("a", None, "a", "a"), ("a", None, EIO, None), ("c", None, EIO, "c"), ("c", "a", EIO, None),
-                 ("a", "a", EIO, None), ("a", "a", "b", None), ("c", "a", "a", "a"), ("a", "c", EIO, "c"), ("a", "c", "b", "c"))
+                 ("a", "a", EIO, None), ("a", "a", "b", None), ("c", "a", "a", "a"), ("a", "c", EIO, "c"),
+                 ("a", "c", "b", None), ("a", "c", "b", "c"), ("a", "a", "b", "a"))
         for name, again, final, kept in cases:
             self.point("a", forget=True)
             with self.on_stat(self.path, lambda n: self.point("b")):
@@ -106,11 +107,13 @@ class ReplacedRecords(OverlappingReads):
             self.import_whole(name)
             def recheck(n):
                 self.assertFalse(parsed._LOCK.locked())
-                again and self.import_whole(again)
+                # An import during the stat, then the path names the whole the case keeps.
+                again and n == 1 and (self.import_whole(again), kept and self.point(kept))
                 if final is EIO: raise EIO
             with self.on_stat(self.path, recheck) as stats:
                 self.assertEqual(finish(), {"ak/b"})
-            self.assertEqual((stats, self.whole() is (self.entries[kept][1] if kept else None)), (["fix-api"], True))
+            looks = 1 + (final is not EIO and again not in (None, final))  # a whole changed in a stat: a look more
+            self.assertEqual((stats, self.whole() is (self.entries[kept][1] if kept else None)), (["fix-api"] * looks, True))
 
     def test_late_import_of_the_old_stamp_after_stat_or_disappearance(self):
         self.targets()
@@ -175,8 +178,7 @@ class ReplacedRecords(OverlappingReads):
     def test_other_files_retiring_leave_a_read_to_publish(self):
         def retire(name):
             self.assertIsNotNone(record.read_state(self.receipt(name)[0], shared=True))
-            path = self.receipt(name, notes="")[1]
-            self.assertEqual((record._read_named(path)["run_id"], parsed.kept(path, record._state)), (name, None))
+            self.assertEqual((record._read_named(path := self.receipt(name, notes="")[1])["run_id"], parsed.kept(path, record._state)), (name, None))
         self.write()
         older = self.blocked(self.shared, at=(record, "_parsed"))
         retire("one")

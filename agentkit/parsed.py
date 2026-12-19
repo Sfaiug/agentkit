@@ -123,7 +123,7 @@ def _protected(entry):
 
 
 def measure(fileno, read, observe=None):
-    """Only a file unchanged across the read vouches for the result; `observe` gets each fstat."""
+    """Only an opened file unchanged across the read can vouch for the result."""
     try:
         info = os.fstat(fileno())
     except OSError:
@@ -166,7 +166,7 @@ class _Refresh(tuple):
 
     def recheck(self, path, now):
         latest = _restat(path, missing=_ABSENT)
-        self.checked, self.last = now if latest else self.before, latest or self.last
+        self.checked, self.last = now if latest else False, latest or self.last
         return latest
 
     def retire(self, path):
@@ -179,13 +179,13 @@ class _Refresh(tuple):
                 confirmed = hits or not entry.hint
                 if confirmed and self.answered:
                     return  # A snapshot answer cannot displace another reader's confirmed whole.
-                # Obsolete if untouched since the last good look, or unconfirmed with a stamp seen
-                # replaced: an import may postdate any stat, so an unseen stamp may be current.
+                # A stat vouches only against a whole kept since the snapshot before it. After a
+                # failed one, only an unconfirmed stamp the lookup saw replaced goes.
                 if now == (self.checked or self.before) or (
-                        self.checked and not confirmed and entry.stamp in self.known):
+                        self.checked is False and not confirmed and entry.stamp in self.known):
                     return _retire(self)
-                if self.checked:
-                    return
+                if self.checked is False or self.checked and confirmed:
+                    return  # a confirmed whole changed since the stat may be current
             self.recheck(path, now)
 
 
