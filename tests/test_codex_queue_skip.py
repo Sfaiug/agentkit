@@ -118,12 +118,12 @@ class CodexQueueSkip(Sandbox):
         live()
 
     def test_distinct_options(self):
-        q1, q2, q3, q4 = (codex.question_id(c, i) for c in ("call-size", "call-lit") for i in (0, 1))
-        ask = lambda a, b, ids=(q1, q2): {"questions": [
-            {"id": qid, "text": codex.question_line({"title": "Which size?", "options": opt}) if isinstance(opt, list) else opt}
-            for qid, opt in zip(ids, (a, b))]}
+        ask = lambda call, a, b: ({"questions": [
+            {"id": codex.question_id(call, i),
+             "text": codex.question_line({"title": "Which size?", "options": o}) if isinstance(o, list) else o}
+            for i, o in enumerate((a, b))]}, [codex.question_id(call, 0), codex.question_id(call, 1)])
         clip = lambda row: [" ", "  \x1b[38;5;75mWhich size?", f"\x1b[39m  \x1b[1;7m› {row}      ", "\x1b[0m "]
-        sizes, rec = ask(["Small", "Large"], ["Mini", "Tall"]), config.session_records()[SEAT]
+        (sizes, (q1, q2)), rec = ask("call-size", ["Small", "Large"], ["Mini", "Tall"]), config.session_records()[SEAT]
         self.seat(unasked=sizes)                                           # eligibility still holds
         self.assertIsNone(self.observe(clip("1. Small")))
         self.seat(unasked=sizes, clipped_questions=[q1, q2])
@@ -133,22 +133,24 @@ class CodexQueueSkip(Sandbox):
         self.assertEqual((bool(self.observe(clip("1. Small"))), codex_skip.skipped(rec, sizes)), (True, [q1]))
         self.seat(unasked=sizes)                                           # second card also passes as same-call sibling
         self.assertEqual((bool(self.observe(clip("1. Mini"))), codex_skip.skipped(rec, sizes)), (True, [q1, q2]))
-        bound = ask(["Small box", "Large"], ["Smaller box", "Tall"], (q3, q4))
-        self.seat(unasked=bound, clipped_questions=[q3, q4])
-        self.assertIsNone(self.observe(clip("1. Small")))
-        self.assertEqual((bool(self.observe(clip("1. Small box"))), codex_skip.skipped(rec, bound)), (True, [q3]))
-        literal = ask(["Mini", "Tall"], ["Small · 2. Medium", "Large"], (q3, q4))
-        self.seat(unasked=literal, clipped_questions=[q3, q4])
-        for row in ("1. Small · 2. Medium", "1. Smal"):
-            self.assertEqual((bool(self.observe(clip(row))), codex_skip.skipped(rec, literal)), (True, [q3, q4]))
-        for pair, rows in ((ask(["Small box", "Large"], ["Small bag", "Tall"]), ("1. Small box",)),
-                           (ask(["Small", "Large"], ["Smaller", "Tall"]), ("1. Small",)),
-                           (ask(["Café", "Large"], ["Mini", "Tall"]), ("1. Mini",)),
-                           (ask(["Small café table", "Large"], ["Mini table", "Tall"]), ("1. Mini table", "1. Small café table")),
-                           (ask(["Small", "Large"], "Which size?"), ("1. Small",))):
-            self.seat(unasked=pair, clipped_questions=[q1, q2])
+        for i, (a, b, row, pick) in enumerate((
+                ("Small box", "Smaller box", "1. Small box", 0), ("Small · 2. Medium", "Mini", "1. Small · 2. Medium", 0),
+                ("Small · 2. Medium", "Mini", "1. Smal", 0), ("Small ·  2. Medium", "Mini", "1. Small ·  2. Medium", 0),
+                ("Small example · 2. Medium", "Mini", "1. Small example · 2.", 0),
+                ("Small example · 2. · 3. Medium", "Mini", "1. Small example · 2. · 3. Medium", 0),
+                ("Small example · 2. · 3. Medium", "Mini", "1. Mini", 1))):
+            pair, ids = ask(f"call-ok-{i}", [a, "Large"], [b, "Tall"])
+            self.seat(unasked=pair, clipped_questions=ids)
+            self.assertEqual((bool(self.observe(clip(row))), codex_skip.skipped(rec, pair)), (True, [ids[pick]]), (i, row))
+        for i, (a, b, rows) in enumerate((
+                (["Small box", "Large"], ["Smaller box", "Tall"], ("1. Small",)), (["Small", "Large"], ["Smaller", "Tall"], ("1. Small",)),
+                (["Small box", "Large"], ["Small bag", "Tall"], ("1. Small box",)), (["Café", "Large"], ["Mini", "Tall"], ("1. Mini",)),
+                (["Small café table", "Large"], ["Mini table", "Tall"], ("1. Mini table", "1. Small café table")),
+                (["Small", "Large"], "Which size?", ("1. Small",)))):
+            pair, ids = ask(f"call-no-{i}", a, b)
+            self.seat(unasked=pair, clipped_questions=ids)
             for row in rows:
-                self.assertIsNone(self.observe(clip(row)), (pair, row))
+                self.assertIsNone(self.observe(clip(row)), (i, row))
 
 
 if __name__ == "__main__":
