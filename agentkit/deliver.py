@@ -1149,9 +1149,29 @@ def land_from_line(lp, upstream, deliver):
         # saved by an older lander, whose lane of looks alone landed a change on its own tests
         return rejoin_line(lp, upstream, "it lands through the whole suite, not as looks alone")
     if landing.green_delivery(wait):
-        turn = turn_path(lp, upstream)
+        saved = wait.get("line")
+        turn = saved_turn_path(saved)
+        if turn is None:
+            return roundloop.note(lp, f"saved landing line {saved!r} is not a genuine lock name",
+                                  failed=True)
         try:
             with landing_weight(lp), merge_lock(lp, upstream):
+                try:
+                    current = turn_path(lp, upstream).name
+                except ValueError as exc:
+                    return roundloop.note(
+                        lp,
+                        f"current landing line for {upstream} could not be resolved "
+                        f"against checked line {turn.name}: {exc}",
+                        failed=True,
+                    )
+                if current != turn.name:
+                    return roundloop.note(
+                        lp,
+                        f"current landing line {current} for {upstream} does not match "
+                        f"checked line {turn.name}",
+                        failed=True,
+                    )
                 gitcall.fetch(lp.wt, "origin", "--prune", check=True)
                 tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
                 how = roundloop.how_to_integrate(lp)
@@ -1282,7 +1302,14 @@ def merge_lock(lp, upstream):
     """Serialize deliveries to one repository and target; the kernel releases a dead holder."""
     from . import gate  # here, not at the top: it reaches run
     config.RUNS.mkdir(parents=True, exist_ok=True)
-    turn = turn_path(lp, upstream)
+    wait = lp.state.get("waiting_on")
+    if isinstance(wait, dict) and landing.green_delivery(wait):
+        saved = wait.get("line")
+        turn = saved_turn_path(saved)
+        if turn is None:
+            raise config.Error(f"saved landing line {saved!r} is not a genuine lock name")
+    else:
+        turn = turn_path(lp, upstream)
     with turn.open("a") as lock:
         try:
             while True:
@@ -1360,6 +1387,16 @@ def remote_key(url):
     parts = urlsplit(url)
     host, path = (scp[1], scp[2]) if scp else (parts.hostname, parts.path)
     return f"{host}/{path.strip('/').removesuffix('.git')}".lower() if host else url
+
+
+_LOCK_NAME = re.compile(r"\.merge-[0-9a-f]{64}\.lock")
+
+
+def saved_turn_path(name):
+    """The saved line lock under `config.RUNS`, or None if `name` is not a genuine lock basename."""
+    if not isinstance(name, str) or not _LOCK_NAME.fullmatch(name):
+        return None
+    return config.RUNS / name
 
 
 def merge_lock_path(url, upstream):
