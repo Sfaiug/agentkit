@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akbin import AK, REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 from test_key_esc_leaves_a_login import WAITS, login
 from test_key_log_in_again_only_when_needed import LIT, UNLIT, acts, lines
@@ -22,7 +22,7 @@ LINK = "https://acme.test/login"
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class SubscriptionReauthentication(unittest.TestCase):
-    def open(self, named=False):
+    def open(self, named=False, interrupt=None):
         self.home = Home()
         self.addCleanup(self.home.close)
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass", relay="pass")
@@ -42,7 +42,9 @@ class SubscriptionReauthentication(unittest.TestCase):
         week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "resets": 1}
         self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             "openai": {"accounts": {"default": week, "two": week}} if named else week}})
-        self.term = Terminal(self.home, env={"NO_COLOR": "1"})
+        env = {"NO_COLOR": "1"}
+        self.term = (Terminal(self.home, "-c", 'stty intr "$1" && exec "$0"', AK, interrupt,
+                              program="/bin/sh", env=env) if interrupt else Terminal(self.home, env=env))
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
@@ -123,8 +125,20 @@ class SubscriptionReauthentication(unittest.TestCase):
         self.update(receipt, state="running")
         self.offered(False)
 
-    def test_ctrl_c_cannot_renew_the_old_login_even_when_the_adapter_exits_zero(self):
+    def test_a_login_cannot_renew_a_different_harness_waiting_by_the_time_it_finishes(self):
         self.open()
+        self.receipt()
+        self.term.keys("Down")
+        self.offered(True)
+        before = self.logins.read_bytes()
+        self.start()
+        self.receipt(waiting_for="relay")
+        self.term.keys("Enter")
+        self.offered(True)
+        self.assertEqual(self.logins.read_bytes(), before)
+
+    def interrupt_login(self, key, interrupt=None):
+        self.open(interrupt=interrupt)
         self.receipt()
         self.term.keys("Down")
         self.offered(True)
@@ -134,10 +148,16 @@ class SubscriptionReauthentication(unittest.TestCase):
             "exec ", f'[ "$1" = login ] && {{ {login(self.fake.dir)}; }}\nexec ', 1))
         self.term.keys("Enter")
         self.term.wait(WAITS)
-        self.term.keys("C-c")
+        self.term.keys(key)
         self.offered(True)
         self.assertTrue((self.fake.dir / "interrupted").exists())
         self.assertEqual(self.logins.read_bytes(), before)
+
+    def test_ctrl_c_cannot_renew_the_old_login_even_when_the_adapter_exits_zero(self):
+        self.interrupt_login("C-c")
+
+    def test_the_configured_interrupt_cannot_renew_the_old_login(self):
+        self.interrupt_login("C-x", "^X")
 
 
 if __name__ == "__main__":

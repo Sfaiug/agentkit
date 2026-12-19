@@ -30,7 +30,7 @@ class EscDetector:
 
     def __init__(self, esc_wait=ESC_WAIT):
         self.esc_wait = esc_wait
-        self.cancel_on_ctrl_c = False
+        self.interrupt = None
         self.cancelled = self._paste = False
         self.deadline = None
         self._buf = self._tail = self.after = b''    # `after`: input that followed the cancel
@@ -52,7 +52,7 @@ class EscDetector:
             self.reconstruct_tail(data)
             return b''
         if (not self._paste and not self._buf and 0x1b not in data
-                and not (self.cancel_on_ctrl_c and 0x03 in data)):
+                and (self.interrupt is None or self.interrupt not in data)):
             return bytes(out) + data
         for idx, byte in enumerate(data):
             ch = bytes((byte,))
@@ -63,7 +63,7 @@ class EscDetector:
                     self._paste, self._tail = False, b''
                 continue
             seq = self._buf + ch
-            cancel = seq in _CANCEL_SEQS or self.cancel_on_ctrl_c and byte == 0x03
+            cancel = seq in _CANCEL_SEQS or ch == self.interrupt
             if cancel or self._buf == b'\x1b' and byte in b'\r\n':
                 # Esc then Enter cancels too, and the Enter stays the user's.
                 self._buf, self.cancelled, self._double = b'', True, seq == b'\x1b\x1b'
@@ -467,9 +467,9 @@ def _stop_pgrp(child, pgid, first, pump=None, interrupt=lambda: 0, extra_pgrps=l
             pump() if pump is not None else time.sleep(0.01)
     return False
 
-def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT, cancel_on_ctrl_c=False):
+def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT, cancel_on_interrupt=False):
     """(exit code, cancelled) of `argv` on a terminal led by tools/pty_lead.py. A bare Esc cancels,
-    as does ^C with `cancel_on_ctrl_c`.
+    as does the terminal's interrupt key with `cancel_on_interrupt`.
     Normal exit leaves spawned browsers alive; Esc, hangup or a signal stops its foreground groups, the signal re-raised."""
     env_buf = memoryview(_encode_env(os.environb if env is None else env))
     wake_r = wake_w = info_r = info_w = env_r = env_w = master = slave = child = relay = saved_tty = out_blocking = pgid = None
@@ -546,8 +546,10 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT, cancel_on_ctrl_c=False
         if info_err: raise info_err
         if env_w is not None: return 1, False    # `finally` kills the helper before env_w closes: no program starts
         relay = Relay(master, 0, 1, lambda _data: None, esc_wait=esc_wait, drop_overflow=stdin_is_tty, keep_input=True, wake_fd=wake_r)
-        if relay.esc:
-            relay.esc.cancel_on_ctrl_c = cancel_on_ctrl_c
+        if cancel_on_interrupt and relay.esc and saved_tty and saved_tty[3] & termios.ISIG:
+            intr = saved_tty[6][termios.VINTR]
+            if intr[0] != os.fpathconf(0, "PC_VDISABLE"):
+                relay.esc.interrupt = intr
         while child.poll() is None and not (relay.cancelled or terminated or hung_up or relay_err):
             step(0.1)
             if resized: resized = False; resize()

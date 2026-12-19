@@ -5593,7 +5593,7 @@ def _tty_fd(stream):    # its descriptor where it is a terminal: a stand-in's Tr
 
 
 def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False,
-                   hint="", cancel_on_ctrl_c=False):
+                   hint="", cancel_on_interrupt=False):
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
@@ -5602,7 +5602,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     login, last of them, that exits 0 takes it at once to wait (_wait_job) on whether its
     harness has that login now (`seat_auth`), and one it says it has not did not finish.  The
     first that fails ends them, and waits until what it said has been read: what to say about
-    it under the matrix, or "".  A bare Esc (also ^C with `cancel_on_ctrl_c`) at a login stops it
+    it under the matrix, or "".  A bare Esc (also the terminal's interrupt key with
+    `cancel_on_interrupt`) at a login stops it
     (pty_relay.run_cancellable) and ends them unsaid, unwaited: _CANCELLED.  With `new`,
     `account` is a name no subscription lists yet, and one that fails or is stopped first takes
     what the harness made for it with it (its adapter's `forget`): a login nobody lists is one
@@ -5650,7 +5651,7 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                **config.provider_env([provider] if provider else [])}
                         if login and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1:
                             code, cancelled = pty_relay.run_cancellable(
-                                argv, env=env, cancel_on_ctrl_c=cancel_on_ctrl_c)
+                                argv, env=env, cancel_on_interrupt=cancel_on_interrupt)
                         else:
                             code, cancelled = subprocess.run(argv, env=env).returncode, False
                         if not (code or cancelled) and login:
@@ -5697,20 +5698,23 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     return failed
 
 
-def sign_in(cfg, keyboard, picked, harness, key=False):
+def sign_in(cfg, keyboard, picked, key=None):
     """Run `login again` for `picked` (provider, account, label) on the harness the row
     offered. Ask a finished login its end at once (_renewed)."""
     provider, account, label = picked
     login = provider, account or config.DEFAULT_ACCOUNT
-    # Recovery may have released the wait while the page was waiting for Enter or a click.
-    if key and key_harness(login) != harness:
+    # A wait can arrive, change harness or end between the draw and Enter or a click.
+    if key_harness(login) != key:
         return ""
+    harness = key or logins.harness(cfg, provider)
     # The old login can still pass auth even after a sign-in interrupted with ^C exits 0.
     hint = "Open the link in a private window on the device with your physical security key."
     if failed := _adapter_verbs(keyboard, harness, ("login again",), label, account, provider,
-                                hint=hint if key else "", cancel_on_ctrl_c=key):
+                                hint=hint if key else "", cancel_on_interrupt=bool(key)):
         return "" if failed is _CANCELLED else f"{label}'s sign-in did not finish"
-    _renewed(cfg, *login, label)
+    # A new request that appeared during sign-in never had its key login opened.
+    if key_harness(login) in (None, key):
+        _renewed(cfg, *login, label)
     return ""
 
 
@@ -5962,7 +5966,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     harness = key or (ends and logins.harness(cfg, name))
     acts = {}
     if harness and config.signs_in_again(harness, account):
-        acts["login", key] = lambda: sign_in(cfg, keyboard, picked, harness=harness, key=bool(key))
+        acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
     if in_hand(prov):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]

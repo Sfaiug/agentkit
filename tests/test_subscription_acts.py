@@ -100,25 +100,26 @@ class SubscriptionActs(Sandbox):
         menu.config_subscriptions(self.cfg, None)
         self.assertEqual((spent, removed), ([], ["Claude"]))
 
-    def test_enter_cannot_start_a_key_login_released_since_the_draw(self):
-        (config.STATE / "logins.json").unlink()
+    def test_enter_cannot_start_a_login_when_a_key_wait_arrived_or_ended_since_the_draw(self):
         receipt = config.RUNS / "fix-api" / "run.json"
         receipt.parent.mkdir()
-        wait = {"state": "waiting_login", "waiting_for": "codex", "login_wait": {
+        wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
         number = self.rows.index("ChatGPT") + 1
 
         def keys():
+            receipt.write_text(json.dumps(wait))
+            yield "enter", None
             receipt.write_text(json.dumps({**wait, "login_back_at": time.time()}))
             yield "enter", None
             yield "back", None
 
-        receipt.write_text(json.dumps(wait))
         with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
-            before, after = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, number),
-                                       keys())
-        self.assertIn("[→ log in again]", "\n".join(before))
-        self.assertNotIn("log in again", "\n".join(after))
+            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, number), keys())
+        self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
+                         [False, True, False])
+        for frame in frames:
+            self.assertIn("[→ log in again]", "\n".join(frame))
         run.assert_not_called()
 
     def drive(self, *keys):
