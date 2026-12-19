@@ -34,9 +34,8 @@ class LiveNotice(Sandbox):
         self.stack.enter_context(patch.object(parsed, "FRESH", 0))
         config.session_path("acme").write_text("{}")
         config.session_path("old").write_text('{"renamed": "acme"}')
-        archived = [word for word in record.ENDED if word != "error"]
         for n in range(120):
-            put(f"archive-{n}", archived[n % len(archived)],
+            put(f"archive-{n}", record.ENDED[n % len(record.ENDED)],
                 round_summaries=[{"summary": "x" * 4096}])
         put("finished", "pass", finished_at=9999)
         put("previous", "running", run_id="merge-acme")
@@ -62,6 +61,27 @@ class LiveNotice(Sandbox):
                 with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL):
                     self.assertFalse(wakes("web", records))
             self.check_reads(opened, cold=True)
+
+    def test_retired_errors_stay_compact(self):
+        config.session_path("tools").write_text("{}")
+        large = "x" * 4096
+        for n, at in enumerate((None, True, False, "10020", large, [large], {"at": large})):
+            put(f"retired-{n}", "error", "tools", finished_at=9990, error_retry_at=at)
+        record.branches("widget")
+        census = watch.Census()
+        with parses() as opened:
+            self.assertTrue(wakes("tools", census))
+        self.check_reads(opened)
+        for path in config.RUNS.glob("retired-*/run.json"):
+            self.assertNotIn(large, json.dumps(parsed.kept(path, record._named)[1]))
+
+        put("retired-0", "error", "tools", finished_at=9990, error_retry_at=0.0)
+        with patch.object(time, "time", return_value=time.time() + watch.LIVE_INTERVAL), \
+                parses() as opened:
+            self.assertFalse(wakes("tools", census))
+            config.session_path("tools").unlink()
+            self.assertTrue(wakes("tools", census))
+        self.assertEqual(opened, ["retired-0"])
 
     def test_direct_asks_reuse_wholes_and_recheck_retry_admission(self):
         with parses() as opened:

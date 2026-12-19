@@ -254,12 +254,17 @@ def runs():
     return look.once("runs", runs_now)
 
 
-_NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state")
+_NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at")
 
 
 def _named(state):
     """The compact fields kept of a record (`branches`, `matching`), None for none."""
-    return None if state is None else {key: state[key] for key in _NAMED_FIELDS if key in state}
+    if state is None:
+        return None
+    named = {key: state[key] for key in _NAMED_FIELDS if key in state}
+    if isinstance(named.get("error_retry_at"), (str, list, dict)):
+        del named["error_retry_at"]  # A malformed stamp could keep a whole history.
+    return named
 
 
 def _parsed_or_none(text):
