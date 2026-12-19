@@ -178,7 +178,7 @@ def local_cap():
     return min(LOCAL_CEILING, round(TOOL_CAP * max(1, host.load_per_core())))
 
 
-def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None):
+def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, before_retry=None):
     """(exit code, stdout, stderr) for every git and gh call this module makes, in `tool_env`
     as `env` changes it (None drops a variable), with `merge_config` for a git that merges.
     Pass `decode` to read stdout directly from bytes without newline translation.
@@ -212,6 +212,8 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None):
                 return None, "", (f"`{' '.join(cmd[:3])}` was killed after {timeout:g}s{tries}: "
                                   "the remote did not answer")
             time.sleep(1)
+            if before_retry is not None:
+                before_retry()
     out = decode(proc.stdout) if decode else proc.stdout
     err = proc.stderr.decode(errors="replace") if decode else proc.stderr
     text_out = out.decode(errors="replace") if isinstance(out, bytes) else out
@@ -253,13 +255,14 @@ def trimmed(args, out):
     return out if "-z" in args else out.strip()
 
 
-def git_out(repo, *args, timeout=None, env=None):
+def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     """(exit code, output) -- for the steps whose failure is a result to report, not an exception.
 
     A stop is never a result: a timeout, or a prompt it was refused, raises Stopped, so no
     caller can route it into conflict handling or read it as an ordinary non-zero exit.
     """
-    code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env)
+    extra = {"before_retry": before_retry} if before_retry is not None else {}
+    code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
         raise Stopped(f"git {' '.join(args)} stopped in {repo}: {(out + err).strip()}")
     return code, trimmed(args, out + err)

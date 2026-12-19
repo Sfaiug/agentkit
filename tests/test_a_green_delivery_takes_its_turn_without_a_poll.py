@@ -5,13 +5,14 @@ Offline: real Git and checks, sandbox records, fake processes and wakes, an inje
 """
 
 import fcntl
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, land, record, run, gate
 from fixtures.clock import Clock
-from agentkit import config, deliver as delivery, gitcall, roundloop
+from agentkit import config, deliver as delivery, gitcall, local_clone, roundloop
 
 
 class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
@@ -400,6 +401,365 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
                 self.assertEqual(set(config.RUNS.iterdir()), before)
                 self.assertFalse((config.RUNS.parent / "escape.lock").exists())
                 self.assertFalse((config.RUNS / "sub").exists())
+
+    def test_push_destination_stays_with_queued_run(self):
+        cfg = config.load()
+        exec_p, rev_p = run.review_providers(cfg, "opus", "astra")
+        git_out = gitcall.git_out
+
+        def bare(name):
+            path = self.root / f"{name}.git"
+            run.git(self.root, "clone", "--bare", str(self.remote), str(path))
+            return path
+
+        def branch_tip(remote_path, branch):
+            return run.git(remote_path, "rev-parse", "--verify", "--quiet",
+                           f"refs/heads/{branch}", check=False)
+
+        def make_run(name, *, join=True, receipt_digest=None, **files):
+            branch = f"ak/{name}"
+            base = run.git(self.repo, "rev-parse", "origin/main")
+            run.git(self.repo, "checkout", "-b", branch, base)
+            for path, text in {"work.txt": "work\n", **files}.items():
+                (self.repo / path).write_text(text)
+            self.commit(name)
+            identity = run.commit_identity(self.repo)
+            directory = config.RUNS / name
+            directory.mkdir()
+            (directory / "task.md").write_text(
+                f"# {name}\n\n## Done when\n```bash\ntrue\n```\n")
+            said = []
+            state = {
+                "run_id": name, "title": name, "state": "running", "verdict": "PASS", "rounds": 3,
+                "repo": str(self.repo), "worktree": str(self.repo), "branch": branch,
+                "base": "origin/main", "target": "main", "base_sha": base,
+                "executor": "opus", "reviewer": "astra", "merge_method": "squash",
+                "merged": False, "merge_failed": False, "merge_note": None,
+                "review": {"executor": "opus", "executor_provider": exec_p,
+                           "reviewer": "astra", "reviewer_provider": rev_p,
+                           "returncode": 0, "verdict": "PASS", "done_when": True,
+                           "passed_head_sha": identity["head_sha"], **identity},
+                "round_summaries": [{"round": 1, "verdict": "PASS", "done_when": True,
+                                     "summary": "work", **identity}],
+                **({"origin_digest": receipt_digest} if receipt_digest else {}),
+                **({} if join else {"state": "waiting",
+                                    "waiting_on": {"line": self.turn.name, "joined": 9}}),
+            }
+            record.save_state(directory, state)
+            lp = run.Loop(cfg, directory, state, {}, said.append, self.repo, "", ["true"], "")
+            if join:
+                with patch.object(local_clone, "origin_digests", wraps=local_clone.origin_digests) as reads:
+                    self.assertFalse(delivery.join_line(lp, "origin/main", lambda: delivery.push(lp)))
+                reads.assert_called_once_with(self.repo)
+                self.assertEqual(lp.state["waiting_on"]["line"], self.turn.name)
+                self.assertRegex(lp.state["delivery_origin_digest"], r"^[0-9a-f]{64}$")
+                self.assertRegex(lp.state["delivery_fetch_digest"], r"^[0-9a-f]{64}$")
+            return lp, said
+
+        def deliver_ready(lp, deliver=None):
+            lp.state = record.read_state(lp.run_dir)
+            lp.state.update(state="running", merge_failed=False, merge_note=None)
+            lp.write()
+            run.git(self.repo, "checkout", lp.state["branch"])
+            return delivery.land_from_line(lp, "origin/main", deliver or (lambda: delivery.push(lp)))
+
+        second = bare("secret-redirect")
+        lp, said = make_run("redirected", receipt_digest="a" * 64, **{"redirected.txt": "r\n"})
+        initial_digest = lp.state["delivery_origin_digest"]
+        self.assertEqual(initial_digest, local_clone.origin_digest(self.repo))
+        self.assertEqual(record.read_state(lp.run_dir)["origin_digest"], "a" * 64)
+        self.advance()
+        land.check_line(self.turn)
+        # A line retry (moved target -> rejoin_line) preserves the join-time digest.
+        self.advance(**{"moved.txt": "moved\n"})
+        self.assertFalse(deliver_ready(lp))
+        self.assertEqual(record.read_state(lp.run_dir)["delivery_origin_digest"], initial_digest)
+        land.check_line(self.turn)
+
+        def assert_refused(case, mutate, restore, *, deliver=None):
+            with self.subTest(case=case):
+                pushes = []
+
+                def track(wt, *args, **kw):
+                    if args and args[0] == "push":
+                        pushes.append(args)
+                    return git_out(wt, *args, **kw)
+
+                verdict = self.wait(lp.run_dir)
+                said.clear()
+                mutate()
+                try:
+                    self.assertEqual(delivery.turn_path(lp, "origin/main"), self.turn)
+                    with patch.object(gitcall, "git_out", side_effect=track):
+                        self.assertFalse(deliver_ready(lp, deliver))
+                finally:
+                    restore()
+                saved = record.read_state(lp.run_dir)
+                self.assertEqual(pushes, [])
+                self.assertTrue(saved["merge_failed"])
+                self.assertTrue(saved["merge_note"])
+                self.assertEqual(saved["waiting_on"], verdict)
+                self.assertEqual(saved["delivery_origin_digest"], initial_digest)
+                self.assertEqual(saved["origin_digest"], "a" * 64)
+                self.assertFalse(saved.get("delivery_sha"))
+                self.assertEqual(branch_tip(self.remote, "ak/redirected"), "")
+                self.assertEqual(branch_tip(second, "ak/redirected"), "")
+                for text in (saved["merge_note"], (lp.run_dir / "run.json").read_text(), *said):
+                    self.assertNotIn("secret-redirect", text)
+
+        assert_refused(
+            "replace-pushurl",
+            lambda: run.git(self.repo, "remote", "set-url", "--push", "origin", str(second)),
+            lambda: run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False))
+        assert_refused(
+            "add-pushurl",
+            lambda: (run.git(self.repo, "remote", "set-url", "--push", "origin", str(self.remote)),
+                     run.git(self.repo, "remote", "set-url", "--add", "--push", "origin", str(second))),
+            lambda: run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False))
+        assert_refused(
+            "pushInsteadOf",
+            lambda: run.git(self.repo, "config", f"url.{second}.pushInsteadOf", str(self.remote)),
+            lambda: run.git(self.repo, "config", "--unset-all",
+                            f"url.{second}.pushInsteadOf", check=False))
+
+        legacy_origin = self.repo / ".git" / "remotes" / "origin"
+
+        def unreadable_before_push():
+            run.git(self.repo, "config", "--unset-all", "remote.origin.url")
+            legacy_origin.mkdir(parents=True)
+            try:
+                return delivery.push(lp)
+            finally:
+                legacy_origin.rmdir()
+                run.git(self.repo, "config", "remote.origin.url", str(self.remote))
+
+        assert_refused("unreadable-origin", lambda: None, lambda: None, deliver=unreadable_before_push)
+
+        # Malformed origin config on a green wake reports unreadable settings via both paths.
+        cfg_path = self.repo / ".git" / "config"
+        raw_cfg = cfg_path.read_bytes()
+        run.git(self.repo, "checkout", lp.state["branch"])
+        head_before = run.git(self.repo, "rev-parse", "HEAD")
+        lp.state = record.read_state(lp.run_dir)
+        lp.state.update(state="running", merge_failed=False, merge_note=None)
+        lp.write()
+        cfg_path.write_bytes(raw_cfg + b'\n[remote "origin"]\n\tpushurl\n')
+        try:
+            self.assertFalse(delivery.land_from_line(lp, "origin/main", lambda: delivery.push(lp)))
+            direct_note = record.read_state(lp.run_dir)["merge_note"]
+            with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                    patch.object(delivery, "rights", return_value=("acme/widget", "WRITE")):
+                self.assertFalse(delivery.merge(lp))
+            merge_note = record.read_state(lp.run_dir)["merge_note"]
+        finally:
+            cfg_path.write_bytes(raw_cfg)
+        self.assertIn("cannot read origin", direct_note.lower())
+        self.assertIn("cannot read origin", merge_note.lower())
+        self.assertEqual(run.git(self.repo, "rev-parse", "HEAD"), head_before)
+
+        # A push retry inside git_push rechecks before sending to origin again.
+        pushes = []
+
+        def reject_once(wt, *args, **kw):
+            if args and args[0] == "push":
+                pushes.append(args)
+                return 1, "! [remote rejected] ak/redirected -> ak/redirected (failed)"
+            return git_out(wt, *args, **kw)
+
+        def redirect_during_retry(_seconds):
+            run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+
+        said.clear()
+        with patch.object(gitcall, "git_out", side_effect=reject_once), \
+                patch.object(delivery, "time", Clock(redirect_during_retry)):
+            self.assertFalse(deliver_ready(lp))
+        run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+        saved = record.read_state(lp.run_dir)
+        self.assertEqual(len(pushes), 1)
+        self.assertTrue(saved["merge_failed"])
+        self.assertFalse(saved.get("delivery_sha"))
+        self.assertEqual(branch_tip(second, "ak/redirected"), "")
+        for text in (saved["merge_note"], (lp.run_dir / "run.json").read_text(), *said):
+            self.assertNotIn("secret-redirect", text)
+
+        # A timeout retry inside gitcall.tool_run also rechecks before retrying git push.
+        timeout_pushes = []
+        real_run_capped = gitcall.run_capped
+
+        def timeout_once(cmd, **kw):
+            if cmd[:4] == ["git", "-C", str(self.repo), "push"]:
+                timeout_pushes.append(cmd)
+                if len(timeout_pushes) == 1:
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return real_run_capped(cmd, **kw)
+
+        said.clear()
+        with patch.object(gitcall, "run_capped", side_effect=timeout_once), \
+                patch.object(gitcall, "time", Clock(redirect_during_retry)):
+            self.assertFalse(deliver_ready(lp))
+        run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+        saved = record.read_state(lp.run_dir)
+        self.assertEqual(len(timeout_pushes), 1)
+        self.assertTrue(saved["merge_failed"])
+        self.assertFalse(saved.get("delivery_sha"))
+        for text in (saved["merge_note"], (lp.run_dir / "run.json").read_text(), *said):
+            self.assertNotIn("secret-redirect", text)
+
+        # Restoring the original origin settings lets the queued run push normally.
+        self.assertTrue(deliver_ready(lp))
+        self.assertEqual(branch_tip(self.remote, "ak/redirected"),
+                         record.read_state(lp.run_dir)["delivery_sha"])
+        self.assertEqual(branch_tip(second, "ak/redirected"), "")
+        self.assertEqual(record.read_state(lp.run_dir)["origin_digest"], "a" * 64)
+
+        # A changed fetch URL on the same line (case-distinct mirror or query token) is refused
+        # before fetch across green delivery, landing repair, and fresh join without leaking URLs.
+        file_url = "file://localhost" + str(self.remote)
+        run.git(self.repo, "remote", "set-url", "origin", file_url)
+        file_turn = delivery.turn_path(lp, "origin/main")
+        q_lp, q_said = make_run("query-check", join=False, **{"query.txt": "q\n"})
+        q_lp.state.pop("waiting_on", None)
+        q_lp.state["state"] = "running"
+        q_lp.write()
+        self.assertFalse(delivery.join_line(q_lp, "origin/main", lambda: delivery.push(q_lp)))
+        self.assertEqual(q_lp.state["waiting_on"]["line"], file_turn.name)
+        q_head, q_base = run.git(self.repo, "rev-parse", "HEAD"), q_lp.state["base_sha"]
+        land.check_line(file_turn)
+        mirror = self.remote.with_name("Origin.git")
+        run.git(self.root, "clone", "--bare", str(self.remote), str(mirror))
+        run.git(mirror, "fetch", str(self.repo), "ak/query-check:main")
+        try:
+            run.git(self.repo, "remote", "set-url", "origin", "file://localhost" + str(mirror))
+            self.assertEqual(delivery.turn_path(q_lp, "origin/main"), file_turn)
+            self.assertFalse(deliver_ready(q_lp, lambda: self.fail("mirror pushed")))
+            m_saved = record.read_state(q_lp.run_dir)
+            self.assertTrue(m_saved["merge_failed"] and not m_saved.get("on_target"))
+            self.assertEqual((run.git(self.repo, "rev-parse", "HEAD"), m_saved["base_sha"]),
+                             (q_head, q_base))
+
+            run.git(self.repo, "remote", "set-url", "origin", file_url + "?token=secret-query-token")
+            self.assertEqual(delivery.turn_path(q_lp, "origin/main"), file_turn)
+            self.assertFalse(deliver_ready(q_lp))
+            check_log = q_lp.run_dir / "pr-checks.log"
+            check_log.write_text("required checks failed: fixture\n")
+            for waiting_on in ({**self.wait(q_lp.run_dir), "fix": {"line": "red", "log": str(check_log)}},
+                               None):
+                q_lp.state = record.read_state(q_lp.run_dir)
+                q_lp.state.update(state="running", merge_failed=False, merge_note=None)
+                if waiting_on is None:
+                    q_lp.state.pop("waiting_on", None)
+                else:
+                    q_lp.state["waiting_on"] = waiting_on
+                q_lp.write()
+                with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                        patch.object(delivery, "rights", return_value=("acme/widget", "WRITE")):
+                    self.assertFalse(delivery.merge(q_lp))
+                q_saved = record.read_state(q_lp.run_dir)
+                self.assertTrue(q_saved["merge_failed"])
+                for text in (q_saved["merge_note"], (q_lp.run_dir / "run.json").read_text(), *q_said):
+                    self.assertNotIn("secret-query-token", text)
+        finally:
+            run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
+
+        # Failed integration before joining does not pin a stale digest; a separate push
+        # destination configured before the first actual join is honored.
+        separate = bare("separate-push")
+        sep_lp, _ = make_run("separate", join=False, receipt_digest="b" * 64,
+                             **{"separate.txt": "s\n"})
+        sep_lp.state.pop("waiting_on", None)
+        sep_lp.state["state"] = "running"
+        sep_lp.write()
+        offline = self.root / "offline.git"
+        self.remote.rename(offline)
+        try:
+            self.assertFalse(delivery.join_line(sep_lp, "origin/main", lambda: delivery.push(sep_lp)))
+            self.assertNotIn("delivery_origin_digest", record.read_state(sep_lp.run_dir))
+        finally:
+            offline.rename(self.remote)
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(separate))
+        sep_lp.state = record.read_state(sep_lp.run_dir)
+        sep_lp.state.update(state="running", merge_failed=False, merge_note=None)
+        sep_lp.write()
+        self.assertFalse(delivery.join_line(sep_lp, "origin/main", lambda: delivery.push(sep_lp)))
+        land.check_line(self.turn)
+        self.assertTrue(deliver_ready(sep_lp))
+        self.assertEqual(branch_tip(separate, "ak/separate"),
+                         record.read_state(sep_lp.run_dir)["delivery_sha"])
+        self.assertEqual(branch_tip(self.remote, "ak/separate"), "")
+        self.assertEqual(record.read_state(sep_lp.run_dir)["origin_digest"], "b" * 64)
+        run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+
+        # Compatibility: an older saved run without delivery_origin_digest still pushes.
+        old_lp, _ = make_run("legacy", join=False, **{"legacy.txt": "old\n"})
+        land.check_line(self.turn)
+        self.assertTrue(deliver_ready(old_lp))
+        self.assertEqual(branch_tip(self.remote, "ak/legacy"),
+                         record.read_state(old_lp.run_dir)["delivery_sha"])
+
+        # A push-only origin change does not block already-covered work or fork delivery, and a
+        # refused head via delivery.merge still wakes the next green member immediately.
+        covered_lp, _ = make_run("covered", **{"covered.txt": "c\n"})
+        land.check_line(self.turn)
+        run.git(self.repo, "push", "origin", "ak/covered:main")
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+        try:
+            self.assertFalse(deliver_ready(covered_lp, lambda: self.fail("covered pushed")))
+            cov = record.read_state(covered_lp.run_dir)
+            self.assertTrue(cov["on_target"] and not cov["merge_failed"] and "waiting_on" not in cov)
+        finally:
+            run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+
+        fork_lp, _ = make_run("forked", **{"forked.txt": "f\n"})
+        land.check_line(self.turn)
+        fork_remote = bare("fork-dest")
+        run.git(self.repo, "remote", "add", "fork", str(fork_remote))
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+        try:
+            def fake_gh(_cwd, *args, **_kw):
+                return (0, "contributor") if args[:2] == ("api", "user") else (
+                    0, "https://github.com/acme/widget/pull/42")
+
+            fork_lp.state = record.read_state(fork_lp.run_dir)
+            fork_lp.state["state"] = "running"
+            fork_lp.write()
+            run.git(self.repo, "checkout", "ak/forked")
+            with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                    patch.object(delivery, "rights", return_value=("acme/widget", "READ")), \
+                    patch.object(gitcall, "gh", side_effect=fake_gh):
+                self.assertFalse(delivery.merge(fork_lp))
+            fork_saved = record.read_state(fork_lp.run_dir)
+            self.assertFalse(fork_saved["merge_failed"])
+            self.assertEqual(fork_saved["pr"], "https://github.com/acme/widget/pull/42")
+            self.assertEqual(branch_tip(fork_remote, "ak/forked"),
+                             run.git(self.repo, "rev-parse", "ak/forked"))
+            self.assertEqual(branch_tip(self.remote, "ak/forked"), "")
+            self.assertEqual(branch_tip(second, "ak/forked"), "")
+            fork_lp.state = record.read_state(fork_lp.run_dir)
+            fork_lp.state.pop("waiting_on", None)
+            fork_lp.state["state"] = "pass"
+            fork_lp.write()
+        finally:
+            run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
+            run.git(self.repo, "remote", "remove", "fork", check=False)
+
+        head_lp, _ = make_run("head-refused", **{"head.txt": "h\n"})
+        tail_lp, _ = make_run("tail-next", **{"tail.txt": "t\n"})
+        land.check_line(self.turn)
+        run.git(self.repo, "remote", "set-url", "--push", "origin", str(second))
+        try:
+            self.wake.reset_mock()
+            head_lp.state = record.read_state(head_lp.run_dir)
+            head_lp.state["state"] = "running"
+            head_lp.write()
+            run.git(self.repo, "checkout", "ak/head-refused")
+            with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                    patch.object(delivery, "rights", return_value=("acme/widget", "WRITE")):
+                self.assertFalse(delivery.merge(head_lp))
+            self.assertTrue(record.read_state(head_lp.run_dir)["merge_failed"])
+            self.assertEqual([c.args[0] for c in self.wake.call_args_list], [tail_lp.run_dir.name])
+        finally:
+            run.git(self.repo, "config", "--unset-all", "remote.origin.pushurl", check=False)
 
 
 if __name__ == "__main__":

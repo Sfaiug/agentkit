@@ -19,8 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import (config, gitcall, handback, history, land as landing, prompts, record as run_record,
-               roundloop, task as taskfile, transitions, turns)
+from . import (config, gitcall, handback, history, land as landing, local_clone, prompts,
+               record as run_record, roundloop, task as taskfile, transitions, turns)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -43,8 +43,48 @@ DELETE_HEAD_MUTATION = (
     "refUpdates:[{name:$name,beforeOid:$beforeOid,afterOid:$afterOid}]}){clientMutationId}}")
 
 
+class _OriginChanged(config.Error):
+    """The worktree's origin settings no longer match the digest recorded at line join."""
+
+
+def _read_delivery_origin(lp, *, fetch_only=False):
+    try:
+        if not lp.wt:
+            raise config.Error("missing worktree")
+        return local_clone.origin_digests(lp.wt)[1 if fetch_only else 0]
+    except (config.Error, OSError):
+        raise _OriginChanged(f"cannot read origin settings at {lp.wt}") from None
+
+
+def _check_delivery_origin(lp, *, fetch_only=False):
+    """Refuse if the join-time origin digest cannot be read or differs."""
+    if "delivery_origin_digest" not in lp.state:
+        return
+    current = _read_delivery_origin(lp, fetch_only=fetch_only)
+    key = "delivery_fetch_digest" if fetch_only else "delivery_origin_digest"
+    if key not in lp.state:
+        return
+    expected = lp.state[key]
+    if not isinstance(expected, str) or current != expected:
+        raise _OriginChanged(f"origin settings at {lp.wt} changed since joining the line")
+
+
+def _origin_ready(lp, *, fetch_only=False):
+    try:
+        _check_delivery_origin(lp, fetch_only=fetch_only)
+    except _OriginChanged as exc:
+        return roundloop.note(lp, str(exc), failed=True)
+    return True
+
+
+def _pushing_to_origin(args):
+    return len(args) >= 2 and args[-2] == "origin" and "--" not in args[:-2]
+
+
 def push(lp):
     require_review_pass(lp)
+    if not _origin_ready(lp):
+        return False
     branch = lp.state["branch"]
     head = gitcall.git(lp.wt, "rev-parse", "HEAD", check=False)
     if lp.state.get("merge_method") == "rebase":
@@ -80,7 +120,10 @@ def push(lp):
     # --force-with-lease from the start: a rebased branch is a rewrite, and a resumed or
     # retried run finds its own earlier push already on origin.  Pinned to what was seen, so
     # a fetch in another worktree since cannot move the lease onto another run's commit
-    rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "-u", "origin", branch)
+    try:
+        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "-u", "origin", branch)
+    except _OriginChanged as exc:
+        return roundloop.note(lp, str(exc), failed=True)
     if rc != 0:
         # a name this run never pushed, already on origin: another run took it while this one
         # worked, and the lease git refuses to break is the only thing that says so
@@ -98,8 +141,13 @@ def git_push(lp, *args):
     """`git push` with `args`, as `gitcall.git_out` answers it, GitHub refusing it for a reason
     of its own waited out and tried again up to GITHUB_RETRIES times: the same push over the
     same lease, so a retry can never replace what anyone pushed meanwhile."""
+    check = (lambda: _check_delivery_origin(lp)) if (
+        _pushing_to_origin(args) and "delivery_origin_digest" in lp.state) else None
+    extra = {"before_retry": check} if check else {}
     for tried in range(1, GITHUB_RETRIES + 1):
-        rc, out = gitcall.git_out(lp.wt, "push", *args)
+        if check:
+            check()
+        rc, out = gitcall.git_out(lp.wt, "push", *args, **extra)
         refused = REMOTE_REJECTED.search(out) if rc else None
         if not refused:
             return rc, out
@@ -109,7 +157,9 @@ def git_push(lp, *args):
         step = history.close_step(lp.state.get("run_id"), log=lp.log)   # a wait, not work
         time.sleep(delay)
         history.open_step(lp.state.get("run_id"), step, log=lp.log)
-    return gitcall.git_out(lp.wt, "push", *args)
+    if check:
+        check()
+    return gitcall.git_out(lp.wt, "push", *args, **extra)
 
 
 def github_body(text, run_id, tail=""):
@@ -1078,12 +1128,23 @@ def join_line(lp, upstream, deliver):
     if (lp.state.get("waiting_on") or {}).get("line"):
         return land_from_line(lp, upstream, deliver)
     require_review_pass(lp)
+    if not _origin_ready(lp, fetch_only=True):
+        return False
     with landing_mark(lp):
         if not roundloop.integrate(lp, upstream):
             return False
     require_review_pass(lp)
-    lp.state.update(state="waiting", waiting_on={"line": turn_path(lp, upstream).name,
-                                               "joined": time.time()},
+    digest = fetch_digest = None
+    if not lp.state.get("review_pr") and "delivery_origin_digest" not in lp.state:
+        try:
+            digest, fetch_digest = local_clone.origin_digests(lp.wt)
+        except (config.Error, OSError):
+            return roundloop.note(lp, f"cannot read origin settings at {lp.wt}", failed=True)
+    line = turn_path(lp, upstream).name
+    if digest is not None:
+        lp.state["delivery_origin_digest"] = digest
+        lp.state["delivery_fetch_digest"] = fetch_digest
+    lp.state.update(state="waiting", waiting_on={"line": line, "joined": time.time()},
                     error="waiting for the lander", finished_at=None)
     lp.state.pop("recovery_pending", None)
     lp.write()
@@ -1123,6 +1184,8 @@ def release_line(run_dir, log):
 
 
 def on_checked_line(lp, upstream, turn):
+    if not _origin_ready(lp, fetch_only=True):
+        return False
     try:
         current = turn_path(lp, upstream).name
     except ValueError as exc:
@@ -1173,7 +1236,12 @@ def land_from_line(lp, upstream, deliver):
             with landing_weight(lp), merge_lock(lp, upstream):
                 if not on_checked_line(lp, upstream, turn):
                     return False
-                gitcall.fetch(lp.wt, "origin", "--prune", check=True)
+                try:
+                    gitcall.fetch(lp.wt, "origin", "--prune", check=True)
+                except config.Error:
+                    if not _origin_ready(lp, fetch_only=True):
+                        return False
+                    raise
                 if not on_checked_line(lp, upstream, turn):
                     return False
                 tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
@@ -1247,6 +1315,8 @@ def land_from_line(lp, upstream, deliver):
     if lp.state.get("review_pr"):
         # a head the seat pushed past its review is new work, reviewed as a round: no landing red
         return fail_pr_landing(lp, failure, landing=not failure.get("moved"))
+    if not _origin_ready(lp, fetch_only=True):
+        return False
     count = landing_count(failure)
     if not wait.get("fixing"):
         lp.state[count] = lp.state.get(count, 0) + 1
@@ -1434,8 +1504,11 @@ def merge(lp):
     # and says so with exit 1.  `--no-merge` is how a run opts out of the job in the first place.
     if shutil.which("gh") is None:
         return roundloop.note(lp, "no `gh` on PATH; push and open the PR yourself", failed=True)
-    if "origin" not in gitcall.git(lp.wt, "remote", check=False).split():
-        return roundloop.note(lp, f"{lp.state['repo']} has no `origin` remote to merge into", failed=True)
+    if not (lp.state.get("waiting_on") or {}).get("line"):
+        if not _origin_ready(lp, fetch_only=True):
+            return False
+        if "origin" not in gitcall.git(lp.wt, "remote", check=False).split():
+            return roundloop.note(lp, f"{lp.state['repo']} has no `origin` remote to merge into", failed=True)
     upstream = lp.target if lp.target.startswith("origin/") else f"origin/{lp.target}"
     target_branch = upstream.split("/", 1)[1]
     if branch == target_branch:
