@@ -1,4 +1,9 @@
-"""Observe one whole split suite run in a history snapshot. Never a release decision."""
+"""Observe one whole split suite run.
+
+`complete` sees only the rows its caller supplies. `clean_split(decision_id)` supplies every
+matching landing check in the sealed decision's window from one snapshot or abstains.
+Neither authorizes release.
+"""
 
 from contextlib import closing
 import hashlib
