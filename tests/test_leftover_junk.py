@@ -3,6 +3,7 @@ Offline."""
 
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -32,8 +33,8 @@ class LeftoverJunk(unittest.TestCase):
         for key in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG"):
             os.environ.pop(key, None)
 
-    def repo(self):
-        repo = Path(tempfile.mkdtemp(dir=self.root))
+    def repo(self, parent=None):
+        repo = Path(tempfile.mkdtemp(dir=parent or self.root))
         run.git(repo, "init", "-b", "main")
         run.git(repo, "config", "user.name", "fixture")
         run.git(repo, "config", "user.email", "fixture@localhost")
@@ -160,6 +161,59 @@ class LeftoverJunk(unittest.TestCase):
         (repo / "app.py").write_text("value = 2\n")
         gitcall.commit_leftovers(repo, [].append, set(), {"title": "Fix the API's rounding"})
         self.assertEqual(run.git(repo, "log", "-1", "--format=%s"), "Fix the API's rounding")
+
+    def test_only_the_workers_checkout_is_committed(self):
+        # what an inherited variable or the worker's own core.worktree names is another
+        # repository, and so is the enclosing checkout git finds once the worker's .git is
+        # gone, even under a name with a colon, which splits a GIT_CEILING_DIRECTORIES
+        reads = (("rev-parse", "HEAD"), ("ls-files", "--stage"), ("diff",))
+        for how in ("GIT_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    "core.worktree", "gone"):
+            with self.subTest(how=how):
+                outer = self.repo(tempfile.mkdtemp(prefix="build:", dir=self.root))
+                child = self.repo(outer)
+                for checkout, value in ((outer, 2), (child, 3)):
+                    (checkout / "app.py").write_text(f"value = {value}\n")
+                # held in the outer store already, the worker's edit is never written to its own
+                run.git(outer, "hash-object", "-w", "--", str(child / "app.py"))
+                untouched = [run.git(outer, *args) for args in reads]
+                objects = str(outer / ".git" / "objects")
+                inherited = {"GIT_DIR": {how: str(outer / ".git"), "GIT_WORK_TREE": str(outer)},
+                             "GIT_OBJECT_DIRECTORY": {how: objects},
+                             # quoted, as git splits this list on colons too
+                             "GIT_ALTERNATE_OBJECT_DIRECTORIES": {how: f'"{objects}"'}}.get(how, {})
+                if how == "core.worktree":
+                    run.git(child, "config", how, str(outer))
+                if how == "gone":
+                    shutil.rmtree(child / ".git")
+                with patch.dict(os.environ, inherited):
+                    gitcall.commit_leftovers(child, [].append, set(), {"title": "fix api"})
+                self.assertEqual([run.git(outer, *args) for args in reads], untouched)
+                if how != "gone":
+                    self.assertEqual(run.git(child, "show", "HEAD:app.py"), "value = 3")
+                    # nothing of another work tree in its own index either; named, as its
+                    # core.worktree names the outer one
+                    self.assertEqual(run.git(child, f"--work-tree={child}", "status",
+                                             "--porcelain"), "")
+
+    def test_git_refusals_and_the_callers_config_still_hold(self):
+        # only git's own discovery refuses a checkout of dubious ownership, and a caller's
+        # config (here a pre-commit hook that rejects) is the caller's, not a checkout's
+        hook = self.root / "hooks" / "pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        for inherited in ({"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"},
+                          {"GIT_CONFIG_PARAMETERS": f"'core.hooksPath={hook.parent}'"},
+                          {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                           "GIT_CONFIG_VALUE_0": str(hook.parent)}):
+            with self.subTest(inherited=inherited):
+                repo = self.repo()
+                (repo / "app.py").write_text("value = 2\n")
+                before = run.git(repo, "rev-parse", "HEAD")
+                with patch.dict(os.environ, inherited):
+                    gitcall.commit_leftovers(repo, [].append, set(), {"title": "fix api"})
+                self.assertEqual(run.git(repo, "rev-parse", "HEAD"), before)
 
     def test_other_work_commits_and_artifacts_stay_out(self):
         repo = self.repo()
