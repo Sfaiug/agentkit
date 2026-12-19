@@ -326,10 +326,9 @@ def unended_or_snapshot():
 
 
 def _read_named(path):
-    if (whole := parsed.current(path, _state)) is not None:
-        return whole
     try:
-        return parsed.read(path, _named, from_text=lambda text: _named(_parsed_or_none(text)))
+        return parsed.read(path, _named, prefer=_state,
+                           from_text=lambda text: _named(_parsed_or_none(text)))
     except (OSError, UnicodeDecodeError, RecursionError):
         return None
 

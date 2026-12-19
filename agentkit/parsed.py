@@ -49,7 +49,7 @@ class _CensusLock:
 
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
-_LISTINGS = {}             # (path, parse): changes seen by each in-flight directory read
+_LISTINGS = {}             # (path, parse): changes seen by each watching reader
 _LOCK = threading.Lock()
 CENSUS_LOCK = _CensusLock()
 
@@ -71,6 +71,11 @@ def _match(found, stamp, before=None, *, promote=True):
         return found
     if before is not None and before.stamp == stamp:
         return before
+
+
+def _whole(key, stamp, before=None):
+    if key is not None:
+        return _match(_KEPT.get(key), stamp, before, promote=False)
 
 
 def _snapshot(key):
@@ -110,42 +115,66 @@ def measure(fileno, read):
     return value, stamp if stamp == after else None, mature
 
 
-def read(path, parse, *, from_text=None, select=None, from_open=None):
+def _release(watch, changes):
+    for key in watch:
+        if (readers := _LISTINGS.get(key)) is not None:
+            readers.pop(id(changes), None)
+            if not readers:
+                del _LISTINGS[key]
+    watch.clear()
+
+
+def read(path, parse, *, from_text=None, select=None, from_open=None, prefer=None):
     """Reuse `parse(path)` while its stat is unchanged. With `from_text`, stamp the opened file.
     `from_open(path)` can instead return `measure`'s result for its own descriptor.
     With `select=(compact, want)`, keep just `compact(value)` for a rejected parse. A compact
-    hit can rule out a record without opening it when there is no whole entry."""
+    hit can rule out a record without opening it when there is no whole entry.
+    A compact text reader can `prefer` a matching whole parse without promoting a hint."""
     key = os.fspath(path), parse
-    if from_open is None:
+    preferred = (key[0], prefer) if prefer is not None and from_text is not None else None
+    if from_open is None and preferred is None:
         return _read(path, key, from_text, select)
-    changes = set()
+    watch, changes = [], set()
     try:
-        return _read(path, key, from_text, select, from_open, changes)
+        return _read(path, key, from_text, select, from_open, changes, preferred, watch)
     finally:
-        with _LOCK:
-            if (readers := _LISTINGS.get(key)) is not None:
-                readers.pop(id(changes), None)
-                if not readers:
-                    del _LISTINGS[key]
+        if watch:
+            with _LOCK:
+                _release(watch, changes)
 
 
-def _read(path, key, from_text, select, from_open=None, changes=()):
+def _read(path, key, from_text, select, from_open=None, changes=(), preferred=None, watch=()):
     path_only = from_text is None and from_open is None
     _, parse = key
     compact_key = (key[0], select[0]) if select is not None else None
     with _LOCK:
-        if from_open is not None:
-            _LISTINGS.setdefault(key, {})[id(changes)] = changes
         before, confirmations = _snapshot(key)
         before_hint = before.hint if before is not None else False
         shown = _snapshot(compact_key) if select is not None else (None, 0)
+        whole, hits = _snapshot(preferred) if preferred is not None else (None, 0)
+        if from_open is not None:
+            watch.append(key)
+        elif (preferred is not None and before is not None
+              and (whole is None or whole.stamp != before.stamp)):
+            # A different publication can disappear again before stat returns.
+            watch.extend((key, preferred))
+        for each in watch:
+            _LISTINGS.setdefault(each, {})[id(changes)] = changes
     compact = shown[0]
     ruled_out = compact is not None and (compact.value is None or not select[1](compact.value))
     try:
-        info = os.stat(path)
+        # Keep the second chance a compact read had after a failed whole lookup.
+        try:
+            info = os.stat(path)
+        except OSError:
+            if whole is None:
+                raise
+            info = os.stat(path)
     except OSError:
         if before is not None or ruled_out:
             with _LOCK:
+                if preferred is not None:
+                    _release(watch, changes)
                 if (before is not None
                         and not _protected(before)
                         and (_KEPT.get(key) is before and before.hint == before_hint
@@ -174,12 +203,21 @@ def _read(path, key, from_text, select, from_open=None, changes=()):
             if mature and not (value is None and _protected(found)):
                 _store(key, _Entry(stamp, value))
         return value
+    competing = False
     with _LOCK:
-        if changes:
+        if preferred is not None:
+            _release(watch, changes)
+            if match := _whole(preferred, stamp, whole):
+                return match.value
+            # A confirmed whole can also mean the path switched back during stat.
+            competing = (any(s is not None and s != stamp for s in changes)
+                         or (whole is not None and whole.confirmations != hits))
+            changes.clear()
+        elif changes:
             # Only the current listing can answer now. A new scan starts after these changes.
             before, confirmations = _snapshot(key)
             changes.clear()
-        hit = _match(_KEPT.get(key), stamp, before)
+        hit = None if competing else _match(_KEPT.get(key), stamp, before)
         if (ruled_out and before is None and key not in _KEPT
                 and _KEPT.get(compact_key) is compact and _match(compact, stamp)):
             return None
@@ -189,6 +227,10 @@ def _read(path, key, from_text, select, from_open=None, changes=()):
         else:
             with (path if isinstance(path, Path) else Path(path)).open() as source:
                 text, stamp, mature = measure(source.fileno, source.read)
+            if preferred is not None and stamp is not None:
+                with _LOCK:
+                    if match := _whole(preferred, stamp, whole):
+                        return match.value
             value = from_text(text)
         if select is not None and stamp is not None:
             with _LOCK:
@@ -202,17 +244,19 @@ def _read(path, key, from_text, select, from_open=None, changes=()):
     seen = {key: (before, confirmations)}
     if select is not None:
         seen[compact_key] = shown
+    if preferred is not None:
+        seen[preferred] = whole, hits
     if refused:
         _publish(path, key, seen, stamp, mature,
                  None if value is None else select[0](value), compact_key, changes)
         return None
-    answer = _publish(path, key, seen, stamp, mature, value, key, changes)
+    answer = _publish(path, key, seen, stamp, mature, value, key, changes, preferred)
     if select is not None and answer is not value and answer is not None and not select[1](answer):
         return None
     return answer
 
 
-def _publish(path, key, seen, stamp, mature, value, into, changes):
+def _publish(path, key, seen, stamp, mature, value, into, changes, preferred=None):
     """A selection guards both entries, even when keeping the whole."""
     before = seen[key][0]
 
@@ -232,6 +276,8 @@ def _publish(path, key, seen, stamp, mature, value, into, changes):
         _store(into, _Entry(stamp, value))
 
     with _LOCK:
+        if match := _whole(preferred, stamp):
+            return match.value
         # A compact hit still needs the checks below if there is an old whole to retire.
         fallback = None if changes else before
         if (into == key or before is None) and (match := _match(_KEPT.get(into), stamp, fallback)):
@@ -248,6 +294,8 @@ def _publish(path, key, seen, stamp, mature, value, into, changes):
     # Another reader kept or confirmed a different file. Recheck the path and both entries.
     latest = _restat(path)
     with _LOCK:
+        if match := _whole(preferred, stamp):
+            return match.value
         if into == key and (match := _match(_KEPT.get(key), stamp)):
             return match.value
         if latest == stamp and {each: _snapshot(each) for each in seen} == now:
@@ -275,7 +323,7 @@ def current(path, parse):
     if found is None or (stamp := _restat(path)) is None:
         return None
     with _LOCK:
-        match = _match(_KEPT.get(key), stamp, found, promote=False)
+        match = _whole(key, stamp, found)
     return match.value if match is not None else None
 
 
