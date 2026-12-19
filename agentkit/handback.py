@@ -2190,22 +2190,25 @@ def launch_grace(state, now):
     return started is not None and now - started < QUEUED_GRACE
 
 
-def reap(run_dir, state, memory_probe=None):
+def reap(run_dir, state, memory_probe=None, dead=None):
     """Keep dead loops and abandoned launch receipts as unfinished, explicitly recoverable work.
 
     A scope the kernel ended for its memory cap is the exception: that is a `fail`,
     with the cap in the reason, not an interruption to resume.  `memory_probe`
     stands in for the manager so a test can say what the scope reported without
-    asking a real one.
+    asking a real one.  `dead` is a receipt its caller proved names a reused pid: dead whatever
+    /proc says while the record read under the lock is exactly it, else left as it is for None.
     """
     state = run_record.read_state(run_dir) or state
-    if state.get("state") not in run_record.ACTIVE and not transitions.needs_recovery(state):
+    if dead is None and state.get("state") not in run_record.ACTIVE and not transitions.needs_recovery(state):
         if state.get("state") not in run_record.ENDED:
             return state
         # else: an ended run whose loop may have died before its final cleanup --
         # fall through and sweep what it left behind, once per loop
     with run_record.recovery_lock(run_dir):
-        state = run_record.read_state(run_dir) or state  # a menu snapshot may predate a resume
+        state = (locked := run_record.read_state(run_dir)) or state  # a menu snapshot may predate a resume
+        if dead is not None and locked != dead:
+            return None
         status = state.get("state")
         if status == "queued" and state.get("slot_waiting"):
             return state  # the tick adopts dead waiters without losing their place
@@ -2221,7 +2224,7 @@ def reap(run_dir, state, memory_probe=None):
                 and not isinstance(holding, bool) and time.time() < holding):
             return state  # the tick is waiting out this dead loop's backoff before its next try
         if (status in run_record.ACTIVE and not launch_grace(state, time.time())
-                and not run_record.process_active(state)):
+                and (dead is not None or not run_record.process_active(state))):
             cap_reason = (memory_cap_reason(state, probe=memory_probe)
                           if status == "running" else None)
             if cap_reason:
