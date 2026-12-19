@@ -1262,7 +1262,8 @@ def _target_tip(lp, upstream, turn):
     if available():
         return tip
     # A narrow clone may skip this branch. Leave the ordinary fetch's merge sources intact.
-    rc, _ = gitcall.fetch(lp.wt, "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", ref)
+    rc, _ = gitcall.fetch(lp.wt, "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+                          "--refmap=", "origin", ref)
     if not on_checked_line(lp, upstream, turn):
         return None
     if rc or not available():

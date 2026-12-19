@@ -797,6 +797,7 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         with patch.object(gitcall, "fetch", wraps=gitcall.fetch) as fetch:
             self.assertTrue(delivery.land_from_line(lp, "origin/release", deliver))
         self.assertEqual(fetch.call_count, 2)
+        self.assertIn("--no-recurse-submodules", fetch.call_args.args)
         self.assertEqual(record.read_state(member)["target_sha"], tip)
         self.assertEqual(run.git(self.repo, "rev-parse", "origin/release"), self.base)
         self.assertEqual(run.git(self.repo, "rev-parse", "origin/main"), main)
