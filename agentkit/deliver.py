@@ -1254,8 +1254,19 @@ def _target_tip(lp, upstream, turn):
     if not _COMMIT_OID.fullmatch(tip):
         roundloop.note(lp, f"origin advertised an invalid object ID for {ref}", failed=True)
         return None
-    if gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
-                   f"{tip}^{{commit}}", check=False, env=_LOCAL_OBJECT_ENV) != tip:
+
+    def available():
+        return gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
+                           f"{tip}^{{commit}}", check=False, env=_LOCAL_OBJECT_ENV) == tip
+
+    if available():
+        return tip
+    # A narrow clone may skip this branch. Leave the ordinary fetch's merge sources intact.
+    rc, _ = gitcall.fetch(lp.wt, "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+                          "--refmap=", "origin", ref)
+    if not on_checked_line(lp, upstream, turn):
+        return None
+    if rc or not available():
         roundloop.note(lp, f"origin {ref} commit {tip[:12]} is not locally available", failed=True)
         return None
     return tip
