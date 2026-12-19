@@ -8,10 +8,12 @@ What comes back is every caller's: read it, never change it in place.
 """
 
 from dataclasses import dataclass
+from itertools import compress
 import os
 from pathlib import Path
 import threading
 import time
+import weakref
 
 
 class _CensusLock:
@@ -49,7 +51,7 @@ class _CensusLock:
 
 FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
-_LISTINGS = {}             # (path, parse): changes seen by each watching reader
+_LISTINGS = set()          # one _Watch per read in progress
 _LOCK = threading.Lock()
 CENSUS_LOCK = _CensusLock()
 
@@ -83,10 +85,24 @@ def _snapshot(key):
     return entry, entry.confirmations if entry is not None else 0
 
 
+class _Reading:
+    """Lives only on the iterator stack, even when a debugger keeps every Python frame."""
+
+
+class _Watch(weakref.ref):
+    """Collect changes to the keys of a live read."""
+    __slots__ = "keys", "changes"
+    __hash__ = object.__hash__   # discard can first hash a dead watch if cancelled before add
+
+
 def _changed(key, stamp):
-    if readers := _LISTINGS.get(key):
-        for changes in readers.values():
-            changes.add(stamp)
+    # Readers can leave without the lock, even during a collection inside a C call.
+    for watch in list(_LISTINGS):
+        if key in watch.keys:
+            # Dereferencing the watch would keep a cancelled read alive. Check membership
+            # inside set.update so no Python step can separate the check from delivery.
+            live = map(_LISTINGS.__contains__, (watch,))
+            watch.changes.update(compress((stamp,), live))
 
 
 def _store(key, entry):
@@ -115,15 +131,6 @@ def measure(fileno, read):
     return value, stamp if stamp == after else None, mature
 
 
-def _release(watch, changes):
-    for key in watch:
-        if (readers := _LISTINGS.get(key)) is not None:
-            readers.pop(id(changes), None)
-            if not readers:
-                del _LISTINGS[key]
-    watch.clear()
-
-
 def read(path, parse, *, from_text=None, select=None, from_open=None, prefer=None):
     """Reuse `parse(path)` while its stat is unchanged. With `from_text`, stamp the opened file.
     `from_open(path)` can instead return `measure`'s result for its own descriptor.
@@ -134,24 +141,17 @@ def read(path, parse, *, from_text=None, select=None, from_open=None, prefer=Non
     preferred = (key[0], prefer) if prefer is not None and from_text is not None else None
     if from_open is None and preferred is None:
         return _read(path, key, from_text, select)
-    # Either entry can appear and disappear again while stat is in progress.
-    watch = [key] if preferred is None else [key, preferred]
-    changes = set()
-    try:
-        return _read(path, key, from_text, select, from_open, changes, preferred, watch)
-    finally:
-        if watch:
-            try:
-                with _LOCK:
-                    _release(watch, changes)
-            except BaseException:
-                # Even entering the lock can be interrupted. Finish unregistering before unwinding.
-                with _LOCK:
-                    _release(watch, changes)
-                raise
+    # Only map's iterator holds the _Reading. Unwinding drops it and calls discard
+    # without entering a cleanup lock or running interruptible Python code.
+    for watch in map(_Watch, [_Reading()], [_LISTINGS.discard]):
+        # Either entry can appear and disappear again while stat is in progress.
+        watch.keys = (key,) if preferred is None else (key, preferred)
+        watch.changes = set()
+        return _read(path, key, from_text, select, from_open, preferred, watch)
 
 
-def _read(path, key, from_text, select, from_open=None, changes=(), preferred=None, watch=()):
+def _read(path, key, from_text, select, from_open=None, preferred=None, watch=None):
+    changes = watch.changes if watch is not None else ()
     path_only = from_text is None and from_open is None
     _, parse = key
     compact_key = (key[0], select[0]) if select is not None else None
@@ -160,8 +160,8 @@ def _read(path, key, from_text, select, from_open=None, changes=(), preferred=No
         before_hint = before.hint if before is not None else False
         shown = _snapshot(compact_key) if select is not None else (None, 0)
         whole, hits = _snapshot(preferred) if preferred is not None else (None, 0)
-        for each in watch:
-            _LISTINGS.setdefault(each, {})[id(changes)] = changes
+        if watch is not None:
+            _LISTINGS.add(watch)
     compact = shown[0]
     ruled_out = compact is not None and (compact.value is None or not select[1](compact.value))
     try:
@@ -176,7 +176,7 @@ def _read(path, key, from_text, select, from_open=None, changes=(), preferred=No
         if before is not None or ruled_out or preferred is not None:
             with _LOCK:
                 if preferred is not None:
-                    _release(watch, changes)
+                    _LISTINGS.discard(watch)
                 if (before is not None
                         and not _protected(before)
                         and (_KEPT.get(key) is before and before.hint == before_hint
@@ -208,7 +208,7 @@ def _read(path, key, from_text, select, from_open=None, changes=(), preferred=No
     competing = False
     with _LOCK:
         if preferred is not None:
-            _release(watch, changes)
+            _LISTINGS.discard(watch)
             # A matching whole from before stat is a valid snapshot. A late whole
             # may come from an older descriptor, so check for competing changes first.
             if whole is None or whole.stamp != stamp:

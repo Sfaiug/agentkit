@@ -150,7 +150,7 @@ class BranchLookup(OverlappingReads):
                 except KeyboardInterrupt:
                     self.write(f"ak/next-{at}")
                     self.assertEqual(self.branches(), {f"ak/next-{at}"})
-                    self.assertEqual(parsed._LISTINGS, {})
+                    self.assertFalse(parsed._LISTINGS)
                 else:
                     break
 

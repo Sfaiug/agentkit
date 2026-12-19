@@ -1,6 +1,10 @@
 """A shared list of runs belongs to the directory opened, even when a link switches back."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import partial
+import gc
+from itertools import count, product
 import os
 from pathlib import Path
 import resource
@@ -236,17 +240,188 @@ class DirectoryReads(Sandbox):
             self.assertEqual(open_runs._listed(False), [])
         self.assertEqual(open_runs._listed(False), [str(config.RUNS / "build")])
 
-    def test_interrupted_listing_releases_its_reader_at_every_lock_entry(self):
+    def test_repeated_interruptions_release_readers(self):
         listing = open_runs._listed(False)
-        for full in (False, True):
-            with patch.object(parsed, "_LOCK") as lock:
-                self.assertEqual(open_runs._listed(full), listing)
-            for at in range(lock.__enter__.call_count):
-                with patch.object(parsed, "_LOCK") as lock, self.assertRaises(KeyboardInterrupt):
-                    lock.__enter__.side_effect = [None] * at + [KeyboardInterrupt, None]
-                    open_runs._listed(full)
-                self.assertEqual(parsed._LISTINGS, {})
-                self.assertEqual(open_runs._listed(False), listing)
+
+        def interrupt(*reading):
+            self.assertEqual(open_runs._listed(False), listing)
+            for times, full in product((1, 2, 5), (False, True)):
+                with patch.object(parsed, "_LOCK") as lock:
+                    self.assertEqual(open_runs._listed(full), listing)
+                for at in range(lock.__enter__.call_count):
+                    entries = [None] * at + [KeyboardInterrupt] * times + [None]
+                    with self.subTest(reading=bool(reading), times=times, full=full, at=at):
+                        with patch.object(parsed, "_LOCK") as lock, self.assertRaises(KeyboardInterrupt):
+                            lock.__enter__.side_effect = entries
+                            open_runs._listed(full)
+                        self.assertEqual(parsed._LISTINGS, set(reading))
+                        self.assertEqual(open_runs._listed(False), listing)
+
+        def reading(path):
+            (watch,) = parsed._LISTINGS
+            interrupt(watch)
+            # Full reads still invalidate the active reader.
+            self.assertIn(None, watch.changes)
+            return open_runs._scan(path)
+
+        interrupt()
+        self.assertEqual(open_runs._listed(True, reading), listing)
+        self.assertFalse(parsed._LISTINGS)
+
+    def test_cancelled_reader_leaves_even_when_a_profiler_keeps_completed_frames(self):
+        frames = []
+
+        def retain(frame, event, arg):
+            if event == "return":
+                frames.append(frame)
+
+        def reading(path):
+            (active,) = parsed._LISTINGS
+
+            def cancel(path):
+                (gone,) = parsed._LISTINGS - {active}
+                raise KeyboardInterrupt(gone)
+
+            previous = sys.getprofile()
+            sys.setprofile(retain)
+            try:
+                open_runs._listed(False, cancel)
+            except KeyboardInterrupt as cancelled:
+                (gone,) = cancelled.args
+                self.assertEqual(parsed._LISTINGS, {active})
+                parsed.forget(path, record.run_paths)
+                self.assertEqual(active.changes, {None})
+                self.assertFalse(gone.changes)
+            else:
+                self.fail("cancellation did not reach the caller")
+            finally:
+                sys.setprofile(previous)
+            return open_runs._scan(path)
+
+        self.assertEqual(open_runs._listed(True, reading), [str(config.RUNS / "build")])
+        self.assertFalse(parsed._LISTINGS)
+
+    def leave_during_change(self, arm):
+        """Check that the other reader sees the change and report whether one left during it."""
+        entered, go, left = threading.Semaphore(0), threading.Event(), []
+
+        def held(leaves, path):
+            entered.release()
+            self.assertTrue(go.wait(10))
+            if leaves:
+                raise KeyboardInterrupt
+            return open_runs._scan(path)
+
+        def leave():
+            # A read leaves without the lock this change holds, so the change then waits for it.
+            if not left:
+                go.set()
+                leaving.exception(10)
+                left.append((gone in parsed._LISTINGS, set(gone.changes)))
+
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                leaving = pool.submit(open_runs._listed, False, partial(held, True))
+                self.assertTrue(entered.acquire(timeout=10))
+                (gone,) = parsed._LISTINGS
+                staying = pool.submit(open_runs._listed, False, partial(held, False))
+                self.assertTrue(entered.acquire(timeout=10))
+                self.assertEqual(len(parsed._LISTINGS), 2)
+                with arm(leave):
+                    parsed.forget(config.RUNS, record.run_paths)
+            finally:
+                go.set()
+            with self.assertRaises(KeyboardInterrupt):
+                leaving.result(10)
+            self.assertEqual(staying.result(10), [str(config.RUNS / "build")])
+        self.assertIsNone(parsed.kept(config.RUNS, record.run_paths))
+        self.assertFalse(parsed._LISTINGS)
+        if left:
+            registered, changes = left[0]
+            self.assertFalse(registered)
+            self.assertEqual(gone.changes, changes)   # nothing reached it once it left
+        return bool(left)
+
+    def test_a_change_reaches_a_reader_while_another_leaves_at_any_step(self):
+        for at in count():
+            @contextmanager
+            def at_step(leave):
+                steps, previous, profile = count(), sys.gettrace(), sys.getprofile()
+
+                def trace(frame, event, arg):
+                    # A debugger can pause within a line, even just before a native call.
+                    changing = frame.f_code is parsed._changed.__code__
+                    if changing:
+                        frame.f_trace_opcodes = True
+                    if (event == "line" or changing and event in ("opcode", "c_call")) and next(steps) == at:
+                        leave()
+                    return trace
+
+                sys.settrace(trace)
+                sys.setprofile(trace)
+                try:
+                    yield
+                finally:
+                    sys.setprofile(profile)
+                    sys.settrace(previous)
+
+            if not self.leave_during_change(at_step):
+                break
+
+    def test_a_read_leaving_during_a_collection_cannot_break_a_change(self):
+        @contextmanager
+        def in_a_collection(leave):
+            # 3.11 can start a collection inside a C call, such as one copying the registry.
+            def collecting(phase, info):
+                if phase == "start" and sys._getframe(1).f_code is parsed._changed.__code__:
+                    leave()
+
+            thresholds = gc.get_threshold()
+            gc.callbacks.append(collecting)
+            gc.set_threshold(1)
+            try:
+                yield
+            finally:
+                gc.set_threshold(*thresholds)
+                gc.callbacks.remove(collecting)
+
+        self.assertTrue(self.leave_during_change(in_a_collection))
+
+    def test_cancelled_cleanup_still_releases_its_reader(self):
+        # A trace hook can stop a read at any step, and a caller can keep the traceback.
+        listing = open_runs._listed(False)
+
+        def reading(path):
+            (active,) = parsed._LISTINGS
+            for full in (False, True):
+                for at in count():
+                    events, previous, kept = count(), sys.gettrace(), None
+
+                    def trace(frame, event, arg):
+                        # read and what it calls but _read, whose lock entries come above
+                        caller = frame if frame.f_code is parsed.read.__code__ else frame.f_back
+                        if (caller is not None and caller.f_code is parsed.read.__code__
+                                and frame.f_code is not parsed._read.__code__
+                                and next(events) == at):
+                            raise KeyboardInterrupt
+                        return trace
+
+                    sys.settrace(trace)
+                    try:
+                        open_runs._listed(full)
+                    except KeyboardInterrupt as cancelled:
+                        kept = cancelled
+                    finally:
+                        sys.settrace(previous)
+                    with self.subTest(full=full, at=at):
+                        self.assertEqual(parsed._LISTINGS, {active})
+                    self.assertEqual(open_runs._listed(False), listing)
+                    if kept is None:
+                        break
+            return open_runs._scan(path)
+
+        self.assertEqual(open_runs._listed(True, reading), listing)
+        self.assertFalse(parsed._LISTINGS)
 
     def test_interrupted_scan_preserves_signal_handlers_and_closes_the_directory(self):
         old = signal.signal(signal.SIGALRM, Mock(side_effect=TimeoutError))
