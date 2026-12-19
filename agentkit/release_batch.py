@@ -7,7 +7,6 @@ waits, gates, reads and releases nothing itself, and its hint is never approval 
 
 from contextlib import ExitStack
 import json
-from operator import attrgetter
 import os
 import re
 import stat
@@ -16,8 +15,6 @@ from . import land, record, waiter
 
 LIMIT = 8 << 20     # bytes per snapshot
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
-_STAMP = attrgetter("st_dev", "st_ino", "st_mode", "st_uid", "st_nlink",
-                    "st_size", "st_mtime_ns", "st_ctime_ns")
 _ID = re.compile(r"(?!0+\Z)(?:[0-9a-f]{40}|[0-9a-f]{64})")   # a full lowercase Git ID, not zero
 _RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")         # a run directory: one component
 _FIELDS = ("at", "leader", "checks", "code", "tested")
@@ -35,17 +32,26 @@ def _time(value):
     return record.finite_number(value) and value > 0
 
 
+def _stamp(info):
+    identity = info.st_dev, info.st_ino, info.st_mode, info.st_uid
+    # Other runs and logs can change a directory's contents without touching either record.
+    if stat.S_ISDIR(info.st_mode):
+        return identity
+    return (*identity, info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def pending(tree, turn, now):
     """The prefix hint for a default tip, or None unless the line's .green and the last
     member's run.json both stayed in place and unchanged through the two reads."""
     seen = []
+    contents = {}
     uid = os.geteuid()
 
     def hold(name, parent, flags=0):
         fd = os.open(name, _READ | flags, dir_fd=parent)
         opened.callback(os.close, fd)
         info = os.fstat(fd)
-        seen.append((parent, name, _STAMP(info)))
+        seen.append((parent, name, _stamp(info)))
         return fd, info
 
     def snapshot(parent, name, *folders):
@@ -57,6 +63,7 @@ def pending(tree, turn, now):
         raw = os.read(fd, info.st_size)
         if len(raw) != info.st_size:
             raise ValueError("short read")
+        contents[fd] = raw
         return json.loads(raw.decode(), parse_constant=int, object_pairs_hook=waiter._strict)
 
     def read(name):
@@ -73,9 +80,12 @@ def pending(tree, turn, now):
             hint = prefix(tree, turn.name, now, trees, read)
             if hint is None:
                 return None
+            # A same-size rewrite can leave both timestamps unchanged.
+            if any(os.pread(fd, len(raw), 0) != raw for fd, raw in contents.items()):
+                return None
             # A pinned descriptor alone would miss a replacement of the file or its directory.
             for parent, name, stamp in reversed(seen):
-                if _STAMP(os.stat(name, dir_fd=parent, follow_symlinks=False)) != stamp:
+                if _stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) != stamp:
                     return None
             return hint
     except (OSError, ValueError, KeyError, TypeError, RecursionError):

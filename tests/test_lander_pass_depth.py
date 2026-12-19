@@ -733,15 +733,19 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             with self.assertRaises(record.StopRequested):
                 hint()
 
-    def test_pending_rechecks_both_names_and_the_member_folder_after_the_last_read(self):
+    def test_pending_rechecks_both_records_and_their_directories_after_the_last_read(self):
         green, last, hint = self.delivery_records()
-        read = os.read
+        read, stat = os.read, os.stat
 
-        def after_read(fd, size):
-            raw = read(fd, size)
-            if os.path.samestat(os.fstat(fd), last.stat()):
-                change()
-            return raw
+        def during(change):
+            def after_read(fd, size):
+                raw = read(fd, size)
+                if os.path.samestat(os.fstat(fd), last.stat()):
+                    change()
+                return raw
+
+            with patch.object(os, "read", after_read):
+                return hint()
 
         def replace(path):
             fresh = self.root / "fresh"
@@ -752,12 +756,26 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             moved = last.parent.rename(self.root / "moved")
             last.parent.symlink_to(moved)
 
-        for change in (lambda: replace(green), lambda: replace(last),
-                       lambda: os.utime(green, (1, 1)), lambda: os.utime(last, (1, 1)),
-                       swap_folder):
-            self.assertIsNotNone(hint())
-            with patch.object(os, "read", after_read):
-                self.assertIsNone(hint())
+        expected = hint()
+        for path in (green, last):
+            with self.subTest(path=path.name):
+                os.utime(path.parent, (1, 1))
+                self.assertEqual(during(lambda: (path.parent / "other").mkdir()), expected)
+                self.assertIsNone(during(lambda: replace(path)))
+                self.assertIsNone(during(lambda: os.utime(path, (1, 1))))
+
+                # An in-place write can land in the same timestamp tick as the original.
+                before, raw = path.stat(), path.read_bytes()
+
+                def same_tick(name, **kw):
+                    return before if name == path.name else stat(name, **kw)
+
+                with patch.object(os, "stat", same_tick):
+                    changed = during(lambda: path.write_bytes(b" " * len(raw)))
+                path.write_bytes(raw)
+                self.assertIsNone(changed)
+        self.assertEqual(hint(), expected)
+        self.assertIsNone(during(swap_folder))
 
     def test_batch_delivery_omits_single_unbatched_suiteless_failed_and_over_red(self):
         # Single member
