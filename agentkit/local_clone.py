@@ -193,7 +193,7 @@ def _hash_list(digest, tag, items):
         digest.update(b"\n")
 
 
-def origin_digest(repo):
+def origin_digest(repo, *, fetch_only=False):
     """Digest effective fetch/push listings and raw origin URL keys without storing URLs."""
     env = gitcall.base_env(repo)
     fetch_urls = _origin_git(repo, env, "remote", "get-url", "--all", "origin", absent=2)
@@ -219,9 +219,11 @@ def origin_digest(repo):
     eff_push = _effective_list(repo, active_push or active_fetch, push_urls, tables,
                                push_instead_of=not active_push)
     digest = hashlib.sha256()
-    for tag, value in (("fetch", fetch_urls), ("push", push_urls),
-                       ("url", config_urls), ("pushurl", config_pushurls)):
+    parts = (("fetch", fetch_urls), ("url", config_urls)) if fetch_only else (
+        ("fetch", fetch_urls), ("push", push_urls), ("url", config_urls), ("pushurl", config_pushurls))
+    for tag, value in parts:
         _hash_part(digest, tag, value)
     _hash_list(digest, "eff_fetch", eff_fetch)
-    _hash_list(digest, "eff_push", eff_push)
+    if not fetch_only:
+        _hash_list(digest, "eff_push", eff_push)
     return digest.hexdigest()

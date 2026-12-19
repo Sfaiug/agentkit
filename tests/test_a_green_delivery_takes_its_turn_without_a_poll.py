@@ -610,7 +610,8 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertEqual(branch_tip(second, "ak/redirected"), "")
         self.assertEqual(record.read_state(lp.run_dir)["origin_digest"], "a" * 64)
 
-        # A changed fetch URL query on the same line is refused before fetch without leaking it.
+        # A changed fetch URL on the same line (case-distinct mirror or query token) is refused
+        # before fetch across green delivery, landing repair, and fresh join without leaking URLs.
         file_url = "file://localhost" + str(self.remote)
         run.git(self.repo, "remote", "set-url", "origin", file_url)
         file_turn = delivery.turn_path(lp, "origin/main")
@@ -620,17 +621,43 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         q_lp.write()
         self.assertFalse(delivery.join_line(q_lp, "origin/main", lambda: delivery.push(q_lp)))
         self.assertEqual(q_lp.state["waiting_on"]["line"], file_turn.name)
+        q_head, q_base = run.git(self.repo, "rev-parse", "HEAD"), q_lp.state["base_sha"]
         land.check_line(file_turn)
-        run.git(self.repo, "remote", "set-url", "origin", file_url + "?token=secret-query-token")
-        self.assertEqual(delivery.turn_path(q_lp, "origin/main"), file_turn)
+        mirror = self.remote.with_name("Origin.git")
+        run.git(self.root, "clone", "--bare", str(self.remote), str(mirror))
+        run.git(mirror, "fetch", str(self.repo), "ak/query-check:main")
         try:
+            run.git(self.repo, "remote", "set-url", "origin", "file://localhost" + str(mirror))
+            self.assertEqual(delivery.turn_path(q_lp, "origin/main"), file_turn)
+            self.assertFalse(deliver_ready(q_lp, lambda: self.fail("mirror pushed")))
+            m_saved = record.read_state(q_lp.run_dir)
+            self.assertTrue(m_saved["merge_failed"] and not m_saved.get("on_target"))
+            self.assertEqual((run.git(self.repo, "rev-parse", "HEAD"), m_saved["base_sha"]),
+                             (q_head, q_base))
+
+            run.git(self.repo, "remote", "set-url", "origin", file_url + "?token=secret-query-token")
+            self.assertEqual(delivery.turn_path(q_lp, "origin/main"), file_turn)
             self.assertFalse(deliver_ready(q_lp))
+            check_log = q_lp.run_dir / "pr-checks.log"
+            check_log.write_text("required checks failed: fixture\n")
+            for waiting_on in ({**self.wait(q_lp.run_dir), "fix": {"line": "red", "log": str(check_log)}},
+                               None):
+                q_lp.state = record.read_state(q_lp.run_dir)
+                q_lp.state.update(state="running", merge_failed=False, merge_note=None)
+                if waiting_on is None:
+                    q_lp.state.pop("waiting_on", None)
+                else:
+                    q_lp.state["waiting_on"] = waiting_on
+                q_lp.write()
+                with patch.object(delivery.shutil, "which", return_value="/fixture/gh"), \
+                        patch.object(delivery, "rights", return_value=("acme/widget", "WRITE")):
+                    self.assertFalse(delivery.merge(q_lp))
+                q_saved = record.read_state(q_lp.run_dir)
+                self.assertTrue(q_saved["merge_failed"])
+                for text in (q_saved["merge_note"], (q_lp.run_dir / "run.json").read_text(), *q_said):
+                    self.assertNotIn("secret-query-token", text)
         finally:
             run.git(self.repo, "remote", "set-url", "origin", str(self.remote))
-        q_saved = record.read_state(q_lp.run_dir)
-        self.assertTrue(q_saved["merge_failed"])
-        for text in (q_saved["merge_note"], (q_lp.run_dir / "run.json").read_text(), *q_said):
-            self.assertNotIn("secret-query-token", text)
 
         # Failed integration before joining does not pin a stale digest; a separate push
         # destination configured before the first actual join is honored.

@@ -47,28 +47,32 @@ class _OriginChanged(config.Error):
     """The worktree's origin settings no longer match the digest recorded at line join."""
 
 
-def _read_delivery_origin(lp):
+def _read_delivery_origin(lp, *, fetch_only=False):
     try:
         if not lp.wt:
             raise config.Error("missing worktree")
-        return local_clone.origin_digest(lp.wt)
+        return (local_clone.origin_digest(lp.wt, fetch_only=True)
+                if fetch_only else local_clone.origin_digest(lp.wt))
     except (config.Error, OSError):
         raise _OriginChanged(f"cannot read origin settings at {lp.wt}") from None
 
 
-def _check_delivery_origin(lp, *, match=True):
-    """Refuse if the join-time origin digest cannot be read, or (with `match`) differs."""
+def _check_delivery_origin(lp, *, fetch_only=False):
+    """Refuse if the join-time origin digest cannot be read or differs."""
     if "delivery_origin_digest" not in lp.state:
         return
-    expected = lp.state["delivery_origin_digest"]
-    current = _read_delivery_origin(lp)
-    if match and (not isinstance(expected, str) or current != expected):
+    current = _read_delivery_origin(lp, fetch_only=fetch_only)
+    key = "delivery_fetch_digest" if fetch_only else "delivery_origin_digest"
+    if key not in lp.state:
+        return
+    expected = lp.state[key]
+    if not isinstance(expected, str) or current != expected:
         raise _OriginChanged(f"origin settings at {lp.wt} changed since joining the line")
 
 
-def _origin_ready(lp, *, match=True):
+def _origin_ready(lp, *, fetch_only=False):
     try:
-        _check_delivery_origin(lp, match=match)
+        _check_delivery_origin(lp, fetch_only=fetch_only)
     except _OriginChanged as exc:
         return roundloop.note(lp, str(exc), failed=True)
     return True
@@ -1125,19 +1129,23 @@ def join_line(lp, upstream, deliver):
     if (lp.state.get("waiting_on") or {}).get("line"):
         return land_from_line(lp, upstream, deliver)
     require_review_pass(lp)
+    if not _origin_ready(lp, fetch_only=True):
+        return False
     with landing_mark(lp):
         if not roundloop.integrate(lp, upstream):
             return False
     require_review_pass(lp)
-    digest = None
+    digest = fetch_digest = None
     if not lp.state.get("review_pr") and "delivery_origin_digest" not in lp.state:
         try:
             digest = local_clone.origin_digest(lp.wt)
+            fetch_digest = local_clone.origin_digest(lp.wt, fetch_only=True)
         except (config.Error, OSError):
             return roundloop.note(lp, f"cannot read origin settings at {lp.wt}", failed=True)
     line = turn_path(lp, upstream).name
     if digest is not None:
         lp.state["delivery_origin_digest"] = digest
+        lp.state["delivery_fetch_digest"] = fetch_digest
     lp.state.update(state="waiting", waiting_on={"line": line, "joined": time.time()},
                     error="waiting for the lander", finished_at=None)
     lp.state.pop("recovery_pending", None)
@@ -1178,7 +1186,7 @@ def release_line(run_dir, log):
 
 
 def on_checked_line(lp, upstream, turn):
-    if not _origin_ready(lp, match=False):
+    if not _origin_ready(lp, fetch_only=True):
         return False
     try:
         current = turn_path(lp, upstream).name
@@ -1233,7 +1241,7 @@ def land_from_line(lp, upstream, deliver):
                 try:
                     gitcall.fetch(lp.wt, "origin", "--prune", check=True)
                 except config.Error:
-                    if not _origin_ready(lp):
+                    if not _origin_ready(lp, fetch_only=True):
                         return False
                     raise
                 if not on_checked_line(lp, upstream, turn):
@@ -1309,6 +1317,8 @@ def land_from_line(lp, upstream, deliver):
     if lp.state.get("review_pr"):
         # a head the seat pushed past its review is new work, reviewed as a round: no landing red
         return fail_pr_landing(lp, failure, landing=not failure.get("moved"))
+    if not _origin_ready(lp, fetch_only=True):
+        return False
     count = landing_count(failure)
     if not wait.get("fixing"):
         lp.state[count] = lp.state.get(count, 0) + 1
@@ -1497,7 +1507,7 @@ def merge(lp):
     if shutil.which("gh") is None:
         return roundloop.note(lp, "no `gh` on PATH; push and open the PR yourself", failed=True)
     if not (lp.state.get("waiting_on") or {}).get("line"):
-        if not _origin_ready(lp, match=False):
+        if not _origin_ready(lp, fetch_only=True):
             return False
         if "origin" not in gitcall.git(lp.wt, "remote", check=False).split():
             return roundloop.note(lp, f"{lp.state['repo']} has no `origin` remote to merge into", failed=True)
