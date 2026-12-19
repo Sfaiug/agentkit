@@ -2974,7 +2974,8 @@ def screen_question(harness, session, found):
     """A question decided on that seat's screen, as `notify._confirmed_question_ids` confirms
     it: by its rule, read afresh off the seat's launch pane."""
     return {"question_source": "screen", "question_rule": found.get("rule"),
-            "question_harness": harness, "question_seat": session}
+            "question_harness": harness, "question_seat": session,
+            "question_ids": _question_ids(found.get("queued_questions"))}
 
 
 def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None):

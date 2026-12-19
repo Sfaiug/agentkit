@@ -1475,18 +1475,21 @@ def _queue_replaced(session, card, answer):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
-def _send_card(session, kind, card, answer, completion=None):
+def _send_card(session, kind, card, answer, completion=None, *, hold=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`."""
+    key = _card_key(card["episode"])
+    asking = kind == "needs" and _read_event(key) is None
+    # A crash can leave an event queued before the card is marked sent. Never delay its retry.
+    if asking and hold:
+        return 0
     previous = last(session, include_seen=True)
     text = answer["reason"]
     # the seat's word shows its notice on one line; the card carries the notice as written
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
     payload = card_payload(kind, session)
-    key = _card_key(card["episode"])
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    asking = kind == "needs" and _read_event(key) is None
     question_ids, candidates = _confirmed_question_ids(session, answer) if asking else ([], [])
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
@@ -1630,6 +1633,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
+    previous = card
     if answered_here:
         carried = _carry_card(session, card)
         # The answer ends the needs you it answered, its card left as it went out: one still
@@ -1643,16 +1647,27 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
                     now, declared.get("time", 0) if asked else 0), "began": max(
                     answered_at, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
-        _card_write(session, card)
-        return 0
-    if card.get("sent"):
+    elif card.get("sent"):
         if not _queue_replaced(session, card, answer):
             return 0
         # The old queue was answered and another drawn between two looks: an episode of its
         # own from this look on, held below as any other is.
         card = {"word": "needs you", "since": now, "began": now,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+    # Only a wholly new group starts another minute. A look without ids proves no
+    # change, and the episode's own start still decides which replies answer it.
+    displayed = card.get("displayed", {})
+    ids = [current] if (current := answer.get("current_question")) else answer.get("question_ids")
+    prior = displayed.get("ids")
+    if ids and ids != prior:
+        displayed = dict(displayed, ids=ids)
+        if prior and not any(q in prior for q in ids):
+            displayed["replaced_at"] = now
+        card = dict(card, displayed=displayed)
+    if card is not previous:
         _card_write(session, card)
+    if answered_here:
+        return 0
     # His keys hold back a card that is not out yet, and a client in the seat holds back a
     # question's for as long as he is there: a seat works on with its question standing, so a
     # glance at it must not answer it.  The minute counts from his last key, though he left
@@ -1671,7 +1686,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
     from . import watch
     if _history(card) or watch.seat_closed_by_owner(session):
         return 0
-    return _send_card(session, "needs", card, answer)
+    hold = wait > 0 and "replaced_at" in displayed and now - displayed["replaced_at"] < wait
+    return _send_card(session, "needs", card, answer, hold=hold)
 
 
 def done_transition(session, card, answer, now, completion):
