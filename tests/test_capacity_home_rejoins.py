@@ -1,0 +1,237 @@
+"""A suite that starts on a helper while this host's places are taken splits into enough pieces for
+both: the places its first look here saw count, as many as fit at its own cost with the host at
+rest.  They only size the split: each piece here still takes a turn, and none runs while none is
+free.  Offline, on test_suite_helper's fakes and the gate's own turns: a machine fitting two VMs, a
+rival suite holding this host's turns, injected readings.
+"""
+
+from contextlib import contextmanager
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import test_suite_helper as fixture
+from agentkit import config, gate, helper, worker
+
+ACQUIRE = gate._acquire_gate_turn    # the gate itself, which the fixture fakes
+VMS, MEM = 2, 500
+SUITE, RIVAL, NEXT = (f"{fixture.SUITE} # {name}" for name in ("acme", "rival", "next"))
+ROOMY = {"mem_total_mb": 64000, "free_mb": 64000}
+
+
+class HomeRejoins(unittest.TestCase):
+    def setUp(self):
+        fixture.SuiteHelper.setUp(self)
+        self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_RUNS": ""}))
+        os.environ.pop("AK_MIN_FREE_MB", None)
+        self.stack.enter_context(patch.object(gate, "_acquire_gate_turn", ACQUIRE))
+        self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.01))
+        self.stack.enter_context(patch.object(worker, "limited", side_effect=lambda *_a, env, **_kw:
+                                              self.go("there", env)))
+        self.stack.enter_context(patch.object(worker, "boxed", side_effect=lambda *_a, env, **_kw:
+                                              self.go("here", env)))
+        self.room = self.stack.enter_context(patch.object(helper, "room", side_effect=self.fits))
+        self.ran, self.lock, self.piece = [], threading.Lock(), lambda place: 0
+
+    def fits(self, *_args, **_kw):
+        """The machine takes a turn's suite at its first probe and has no room at a later one."""
+        return ((VMS, 2, 2 * MEM, VMS), "") if self.room.call_count == 1 else (None, "has no room")
+
+    def go(self, place, env):
+        with self.lock:
+            self.ran.append((place, env["AK_SHARD"], env.get("AK_HEAVY_TURN")))
+        return self.piece(place), "", False
+
+    def cost(self, command, cpus):
+        gate.suite_cost(command, self.repo, None)[0].write_text(
+            json.dumps({"cpus": cpus, "mem_mb": MEM}))
+
+    @contextmanager
+    def host(self, readings, rival=None, cpus=1):
+        """This host at `readings`, a suite of `cpus` a piece; another, of `rival` a piece, holds
+        every turn it got here, until released."""
+        self.cost(SUITE, cpus)
+        with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings)}):
+            held = None
+            if rival:
+                self.cost(RIVAL, rival)
+                held = ACQUIRE(None, None, None, RIVAL, self.repo,
+                               context={"repo": str(self.repo)}, wait=False)
+            try:
+                yield held
+            finally:
+                if held:
+                    held.release()
+
+    def turn(self):
+        for thread in threading.enumerate():    # a question the last suite left unanswered
+            if thread.name == gate.ASKING:
+                thread.join()
+        self.room.reset_mock()
+        return gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo,
+                              context={"repo": str(self.repo)})
+
+    def split(self, command=SUITE):
+        """How many pieces `command` ran as, inside a list's own turn as checks run it: each once,
+        but what a machine gave back."""
+        self.ran.clear()
+        code, text, killed = gate.run_suite(command, 30, cwd=self.repo, output=io.BytesIO(),
+                                            activity=self.root / "live.log")
+        self.assertEqual((code, killed), (0, False), text)
+        count = int(self.ran[0][1].split("/")[1])
+        self.assertEqual({shard for _, shard, _ in self.ran},
+                         {f"{k}/{count}" for k in range(1, count + 1)})
+        return count
+
+    def here(self):
+        return [heavy for place, _, heavy in self.ran if place == "here"]
+
+    def test_a_home_whose_rival_ends_keeps_both_busy_each_piece_on_a_turn(self):
+        # Each VM holds its piece until seven run here at once; whichever place is free takes the
+        # rest.  With `returned`, the first piece sent there comes back, and that VM takes no other.
+        for returned in (0, helper.LOST, helper.FULL):
+            joined = threading.Event()
+            full = threading.Barrier(7, action=joined.set, timeout=10)
+            at_once, most, back = 0, 0, [returned] * bool(returned)
+            with self.subTest(returned=returned), \
+                    self.host({"cpus": 7, **ROOMY}, rival=1) as rival:
+                def piece(place):
+                    nonlocal at_once, most
+                    if place == "there":
+                        with self.lock:
+                            rival.release()
+                            if back:
+                                return back.pop()
+                        joined.wait(10)
+                        return 0
+                    with self.lock:
+                        at_once += 1
+                        most = max(most, at_once)
+                        nth = len(self.here())
+                    if nth <= 7:
+                        full.wait()
+                    with self.lock:
+                        at_once -= 1
+                    return 0
+
+                self.assertEqual(len(rival.slots), 7)
+                self.piece = piece
+                with self.turn():
+                    self.assertEqual(self.split(), 2 * (7 + VMS))
+                self.assertEqual((set(self.here()), most), ({"1"}, 7))
+                self.assertEqual(len(self.ran), 18 + bool(returned))
+                self.assertEqual(gate._heavy_held(), [])
+
+    def test_places_count_at_this_suite_s_cost_and_only_where_read(self):
+        eight = {"cpus": 8, **ROOMY}
+        for name, readings, places in (
+                ("cheaper rival", eight, 4),
+                ("slice quota", {**eight, "slice_cpu_quota": 4}, 2),
+                ("check's quota", {**eight, "check_cpu_limit": 4}, 2),
+                ("slice memory", {**eight, "slice_memory_used_mb": 0,
+                                  "slice_memory_high_mb": 3 * MEM}, 3),
+                ("quota below a piece", {**eight, "slice_cpu_quota": 1}, 0),
+                ("memory below its reserve", {**eight, "mem_total_mb": 1000, "free_mb": 1000}, 0),
+                ("free memory alone", {"cpus": 8, "free_mb": 3 * MEM}, 3),
+                ("total memory alone", {"mem_total_mb": 16000}, 0),
+                ("nothing read", {}, 0)):
+            reserve = {"AK_MIN_FREE_MB": "3000"} if "reserve" in name else {}
+            with self.subTest(name), patch.object(gate, "HEAVY_CPUS", 0.5), \
+                    self.host(eight, rival=0.5, cpus=2) as rival, \
+                    patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings), **reserve}):
+                self.assertEqual(len(rival.slots), 16)
+                with self.turn():
+                    self.assertEqual(self.split(), 2 * (places + VMS))
+                # The rival ran on: no piece ran here, and nothing beside its turns was held.
+                self.assertEqual((self.here(), len(gate._heavy_held())), ([], 16))
+        # Four would fit at rest; beside a rival of dearer pieces the first look saw two.
+        with self.host(eight, rival=4, cpus=2) as rival, self.turn():
+            self.assertEqual((len(rival.slots), self.split()), (2, 2 * (2 + VMS)))
+
+    def test_a_home_free_at_once_or_taking_no_tests_counts_as_before(self):
+        with self.host({"cpus": 7, **ROOMY}), self.turn():
+            self.assertEqual((self.split(), self.here()), (14, ["1"] * 14))
+            self.room.assert_not_called()
+        executor = gate.ThreadPoolExecutor
+
+        def role_goes(**kw):    # the last thing set up before the pieces are dealt out
+            (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n'
+                                                          'work = ["turns"]\n')
+            return executor(**kw)
+
+        with self.host({"cpus": 7, **ROOMY}, rival=1), \
+                patch.object(gate, "ThreadPoolExecutor", side_effect=role_goes), \
+                patch.object(gate, "_Pieces", wraps=gate._Pieces) as dealt:
+            for looked in (True, False):    # the role goes after a first look here, then before it
+                with self.subTest(looked=looked), self.turn():
+                    self.assertEqual(bool(gate._GATE_HELD.seen), looked)
+                    self.assertEqual((self.split(), self.here()), (2 * VMS, []))
+                    dealt.assert_called_with(range(2 * VMS), defer=True)
+
+    def test_each_command_counts_at_its_own_cost_and_only_in_the_turn_that_looked(self):
+        with self.host({"cpus": 7, **ROOMY}, rival=1):
+            self.cost(NEXT, 2)
+            with patch.object(gate, "GATE_POLL", 60), \
+                    patch.object(gate, "_run_readings", wraps=gate._run_readings) as readings, \
+                    patch.object(config, "min_free_mb", wraps=config.min_free_mb) as reserve, \
+                    self.turn():
+                self.assertEqual((self.split(), self.split(NEXT), self.split()),
+                                 (2 * (7 + VMS), 2 * (3 + VMS), 2 * (7 + VMS)))
+                # The first look alone read this host, and once, as no poll came.
+                self.assertEqual((readings.call_count, reserve.call_count), (1, 1))
+            self.assertIsNone(gate._GATE_HELD.seen)
+            with self.assertRaises(KeyError), self.turn():
+                self.assertEqual(gate._GATE_HELD.seen[2], 7)
+                raise KeyError
+            self.assertIsNone(gate._GATE_HELD.seen)
+
+    def test_the_first_look_reads_the_reserve_once_with_the_turns_locked(self):
+        # The owner changes the reserve as the lock is taken: the claim and the split follow it.
+        place_costs, min_free_mb, reads = gate._place_costs, config.min_free_mb, []
+        room = {"cpus": 7, "mem_total_mb": 4000, "free_mb": 4000}
+        squeezed = {**room, "slice_memory_pressure": gate.MEMORY_PRESSURE_LIMIT + 1}
+
+        def reserve(*args, **kw):
+            with (config.RUNS / ".heavy-costs").open("a") as costs:
+                try:
+                    fcntl.flock(costs, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    reads.append("unlocked")
+                except BlockingIOError:
+                    reads.append("locked")
+            return min_free_mb(*args, **kw)
+
+        for name, readings, rival, before, after, claimed, pieces, read in (
+                ("free, raised", room, None, 0, 3000, 2, 4, ["locked"]),
+                ("free, lowered", room, None, 3000, 0, 7, 14, ["locked"]),
+                ("busy, raised", room, 1, 0, 3000, 0, 2 * (2 + VMS), ["locked"]),
+                ("busy, lowered", room, 1, 3000, 0, 0, 2 * (7 + VMS), ["locked"]),
+                ("free, under pressure", squeezed, None, 0, 0, 1, 2, []),
+                ("busy, under pressure", squeezed, 1, 0, 0, 0, 2 * VMS, [])):
+            @contextmanager
+            def changing():
+                with place_costs():
+                    os.environ["AK_MIN_FREE_MB"] = str(after)
+                    yield
+
+            with self.subTest(name), self.host({"cpus": 7, **ROOMY}, rival=rival), \
+                    patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings),
+                                            "AK_MIN_FREE_MB": str(before)}), \
+                    patch.object(gate, "_place_costs", changing), \
+                    patch.object(config, "min_free_mb", reserve):
+                reads.clear()
+                with self.turn():
+                    self.assertEqual(reads, read)
+                    hold = gate._GATE_HELD.hold
+                    self.assertEqual(len(hold.slots) if hold else 0, claimed)
+                    self.assertEqual(self.split(), pieces)
+
+
+if __name__ == "__main__":
+    unittest.main()

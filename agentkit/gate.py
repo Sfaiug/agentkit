@@ -1275,7 +1275,7 @@ class _GateHold:
 
 def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
                         job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=(), check=False,
-                        landing_since=None):
+                        landing_since=None, seen=None):
     """Running suites plus how many more the live headroom fits; at least one.
 
     The runs slice's idle cores over one suite's 0.7, and free memory over 0.4 GB,
@@ -1296,6 +1296,7 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     (`_held_cost`), and the rest -- the caller's own and those saying nothing -- the caller's:
     two lines whose pieces cost 2.0 and 0.7 counted each other's at their own and put 25.9
     cores' worth on 18 (11 Nov 2026).  With no `running` given, every held turn is another's.
+    `seen`, a list, gets what `_more` weighed.
     """
     if running is None:
         others = _heavy_held()
@@ -1303,7 +1304,7 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     if readings is None:
         readings = _run_readings(check=unit or check)
     more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check,
-                 landing_since=landing_since)
+                 landing_since=landing_since, seen=seen)
     return 1 if more is None else max(1, running + more)
 
 
@@ -1319,25 +1320,30 @@ def fits_whole(command, cwd):
     """Whether the host has room now, beside the turns held here, for every piece of the suite
     `command` at once, as `derived_heavy_limit` reads it at a piece's measured cost under the
     check's own CPU and memory limits.  A suite in pieces takes each turn the host frees
-    (`_GateHold.take`), so it has as many as fit with nothing using the host: in its cores,
-    the slice's and this check's, its memory and the slice's, and the check's soft and hard
-    memory limits (the room left under the hard ones where only that is read); one not cut into
-    pieces is one.
+    (`_GateHold.take`), so it has as many as fit with nothing using the host (`_at_rest`); one
+    not cut into pieces is one.
     Where neither resource answers it has, as the derived limit fails open."""
     cpus, mem_mb = suite_cost(command, cwd, None)[1:]
     readings, others = _run_readings(check=True), _heavy_held()
     memory = _shared_memory(readings)
     room = _more(readings, len(others), cpus, mem_mb, True, others, memory=memory)
-    every = 1
-    if names_shard(command):
-        wholes = [(host._reading(readings, "cpus", "nproc"), cpus),
-                  (host._reading(readings, "slice_cpu_quota"), cpus),
-                  (_check_cpu_limit(readings), cpus),
-                  (memory[1], mem_mb),
-                  *((free if ceiling is None else ceiling, mem_mb)
-                    for _, free, ceiling in _memory_ceilings(readings, True))]
-        every = min((_fits(whole, cost) for whole, cost in wholes if whole is not None), default=1)
+    every = _at_rest(readings, memory[1], cpus, mem_mb) if names_shard(command) else 1
     return room is None or room >= max(1, every)
+
+
+def _at_rest(readings, whole_mb, cpus, mem_mb):
+    """How many pieces of that cost fit with nothing using the host: in its cores, the slice's
+    and this check's, its memory and the slice's (`whole_mb` from `_shared_memory`), and
+    the check's soft and hard memory limits (the room left under the hard ones where only that
+    is read). 0 where none of them is read."""
+    wholes = [(host._reading(readings, "cpus", "nproc"), cpus),
+              (host._reading(readings, "slice_cpu_quota"), cpus),
+              (_check_cpu_limit(readings), cpus),
+              (whole_mb, mem_mb),
+              *((free if ceiling is None else ceiling, mem_mb)
+                for _, free, ceiling in _memory_ceilings(readings, True))]
+    return max(0, min((_fits(whole, cost) for whole, cost in wholes if whole is not None),
+                      default=0))
 
 
 def _memory_ceilings(readings, check):
@@ -1474,9 +1480,10 @@ def _shared_cpu_free(readings, effective, landing_since):
 
 
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
-          landing_since=None):
+          landing_since=None, seen=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
-    neither resource answers."""
+    neither resource answers.  Only a measured capacity leaves the readings and their
+    `_shared_memory` in `seen`."""
     if _memory_pressure_reason(readings)[0]:
         return 0
     cpu_quota = host._reading(readings, "slice_cpu_quota")
@@ -1522,6 +1529,8 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
                               - mine - sum(not cost for cost in inside))
     if not candidates:
         return None
+    if seen is not None:
+        seen[:] = readings, (mem_free, mem_whole)
     said = [cost for cost in others if cost]
     candidates += [_fits(total - sum(cost[part] for cost in said), job) - (running - len(said))
                    for part, (total, job) in enumerate(((cpu_whole, job_cpus),
@@ -1552,13 +1561,14 @@ def whole_checks_that_fit(command=None):
 
 
 def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None,
-                       elsewhere=None, until=None, wait=True):
+                       elsewhere=None, until=None, wait=True, seen=None):
     """Hold host-wide heavy-suite turns.
 
     While it waits it asks `elsewhere()` each poll, before it looks for a turn here; once that
     answers, it stops waiting and holds none, as it does once `until(seconds)` answers: that
     waits out each poll in place of a sleep, and is asked again once this ranks first for a turn.
     Without `wait` it holds only a turn free at its first look, and none where it would wait.
+    `seen`, a list, gets what that look weighed (`_more`) and the limit it came to.
     """
     record = context if context is not None else (run_record.read_state(run_dir) or {}
                                                 if run_dir else {})
@@ -1589,7 +1599,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             _seed_landing_wait(run_dir, me_since)
         waiting.enter_context(landing_wait(is_landing, me_since, self_id, line, False))
         slots = []
-        def admit(mine=(), idle=0, cost=cost):
+        def admit(mine=(), idle=0, cost=cost, seen=None):
             """`idle` of `mine` run no piece: they are of those the headroom fits, not running."""
             try:
                 pinned = None if pieces else config.max_gates()
@@ -1624,7 +1634,10 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
                         readings, held - idle, *cost, unit=pieces, others=others, check=True,
+                        seen=seen,
                         **({"landing_since": landing_since} if line and landing_since is not None else {}))
+                    if seen:
+                        seen.append(new_limit)
                     while len(slots) < new_limit:
                         slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
                     candidates = []
@@ -1643,7 +1656,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     for fh in probes:
                         fcntl.flock(fh, fcntl.LOCK_UN)
         place = me_since
-        slot, limit, held = admit()
+        slot, limit, held = admit(seen=seen)
         if not limit:
             files.close()
             return None
@@ -1797,12 +1810,14 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
     _GATE_HELD.prepared = {}    # one tree can serve several commands of the list
+    _GATE_HELD.seen = []    # what the first look here saw (`_acquire_gate_turn`)
     record = ExitStack()
     try:
         _GATE_HELD.home = lambda elsewhere=None, path=log_path, **kw: _acquire_gate_turn(
             run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere, **kw)
         sharded = command and cwd and names_shard(command)
-        _GATE_HELD.hold = _GATE_HELD.home(wait=False) if sharded and _home_tests() else None
+        _GATE_HELD.hold = (_GATE_HELD.home(wait=False, seen=_GATE_HELD.seen)
+                           if sharded and _home_tests() else None)
         if sharded and not _GATE_HELD.hold:
             cost = suite_cost(command, cwd, run_dir)[1:]
             _, times = record.enter_context(_record(cwd))
@@ -1830,7 +1845,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
         record.close()
         current, _GATE_HELD.hold = getattr(_GATE_HELD, "hold", None), None
         away = _GATE_HELD.away
-        _GATE_HELD.prepared = None
+        _GATE_HELD.prepared = _GATE_HELD.seen = None
         _GATE_HELD.away = _GATE_HELD.home = _GATE_HELD.here = None
         if current is not None:
             current.release()
@@ -2562,8 +2577,15 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             "command is not sent to the suite helper (suite already holds a local turn)")
         home_reasons = {}
         prepared = getattr(_GATE_HELD, "prepared", None)
+        # Home can join once turns free. Reprice the first look for this command since a
+        # rival's pieces may be cheaper. Sampling again would spend the helper's deadline.
+        joining = 0
+        if away and not hold and (look := getattr(_GATE_HELD, "seen", None)):
+            readings, (room, whole), most = look
+            joining = 2 * min(most, _at_rest(readings, room if whole is None else whole, cpu, mem))
 
-        with ExitStack() as files, ThreadPoolExecutor(max_workers=2 * count + 1) as pool:
+        with ExitStack() as files, ThreadPoolExecutor(
+                max_workers=2 * (count + joining) + 1) as pool:
             early = None
             starts, helper_starts, first_shards = 0, 0, set()
 
@@ -2911,8 +2933,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     cancel.set()
                     raise
 
+            # One reading of the role, as the pieces are dealt out, sizes the split and the waits.
+            home = _home_tests()
+            count += joining if home else 0
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(
-                range(count), defer=not _home_tests())
+                range(count), defer=not home)
             # a place here for each piece: the hold's turns decide how many run at once
             pull(0 if away and not hold else count)
             # Those on the helper held none of this host's memory, nor needed its CPU.
