@@ -179,9 +179,8 @@ class HeavySuiteTurns(unittest.TestCase):
 
     def test_a_turn_shed_after_the_probe_is_locked_again_when_taken(self):
         directory = self.record("pieces", ACME)
-        with patch.object(gate, "_room_readings", return_value={}), \
-                patch.object(gate, "derived_heavy_limit", return_value=2) as limit, \
-                patch.object(host, "cpu_room", return_value=None):
+        with patch.dict(os.environ, AK_HOST_READINGS="{}"), \
+                patch.object(gate, "derived_heavy_limit", return_value=2) as limit:
             hold = gate._acquire_gate_turn(directory, directory / "gate.log", None,
                                            'echo "$AK_SHARD"', self.root, wait=False)
             self.addCleanup(hold.release)

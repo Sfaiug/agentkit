@@ -1173,10 +1173,9 @@ class _GateHold:
         piece taking asks the host for the turns freed since (`more`), keeping one for each of
         the `wanted()` pieces that wait for one, its own among them: the others go at once to
         the next holder in rank.
-        Beside a piece of its own it takes an idle turn only while the host's cores, less the
-        threads that want one now, fit one more piece (`host.cpu_room`): CPU used never passes
-        the cores, however many threads wait for one.  Room it waits for as for a turn, but as
-        no waiter in the host's line: it holds one.  The next piece looks once this one has its
+        Beside a piece of its own it takes an idle turn only while CPU and memory still fit
+        one more piece (`_piece_fits`). It waits for room without joining the host's line,
+        since it already holds a turn. The next piece looks once this one has its
         turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
@@ -1213,8 +1212,7 @@ class _GateHold:
                                 self.queue.enter_context(self.queued())
                                 self.shown = True
                     if idle:
-                        room = host.cpu_room()
-                        fits = room is None or _fits(room, cost[0]) > 0
+                        fits = _piece_fits(*cost)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1437,6 +1435,25 @@ def _shared_memory(readings, check, others):
     return room, whole, *_memory_ceilings(readings, check, others)
 
 
+def _memory_candidates(memory, cost):
+    """How many pieces fit now under each measured limit, before counting reservations."""
+    free, _, _, ceilings = memory
+    rooms = [free, *(room for _, room, _ in ceilings)]
+    return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
+
+
+def _piece_fits(cpus, mem_mb):
+    """An idle turn is already reserved. Only live room can have gone away."""
+    room = host.cpu_room()
+    if room is not None and _fits(room, cpus) < 1:
+        return False
+    readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
+    if _memory_pressure_reason(readings)[0]:
+        return False
+    memory = _shared_memory(readings, True, ())
+    return all(places > 0 for places in _memory_candidates(memory, mem_mb))
+
+
 def _first_waiting_queued_at(now):
     """`queued_at` of the fresh `first_in_line` run when `.slots.queue` and its regular
     `run.json` consistently mark a waiting top-level run; None otherwise."""
@@ -1565,18 +1582,14 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
 
 
 def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_cpus, job_mem_mb):
-    mem_free, mem_whole, _, ceilings = memory
-    candidates = []
+    _, mem_whole, _, ceilings = memory
+    candidates = _memory_candidates(memory, job_mem_mb)
     if cpu_free is not None:
         candidates.append(_fits(cpu_free, job_cpus))
-    if mem_free is not None:
-        candidates.append(_fits(mem_free, job_mem_mb))
     mine = max(0, running - len(others))
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
-    for inside, free, ceiling in ceilings:
-        if run_record.finite_number(free):
-            candidates.append(_fits(free, job_mem_mb))
+    for inside, _, ceiling in ceilings:
         if run_record.finite_number(ceiling):
             candidates.append(_fits(ceiling - sum(cost[1] for cost in inside if cost), job_mem_mb)
                               - mine - sum(not cost for cost in inside))

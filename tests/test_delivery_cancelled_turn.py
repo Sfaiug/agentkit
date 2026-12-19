@@ -8,6 +8,7 @@ and error cleanup of `taking`.
 
 from contextlib import ExitStack, contextmanager
 import fcntl
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -36,6 +37,7 @@ class CancelledTurn(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-cancelled-turn-", dir=REPO)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, AK_HOST_READINGS="{}", AK_MIN_FREE_MB="0"))
 
     def make_turns(self, count, prefix="turn"):
         """`count` open lock files, each exclusively locked until shed or test cleanup."""
@@ -68,9 +70,8 @@ class CancelledTurn(unittest.TestCase):
         original = hold.take(lambda: False)
         self.assertIs(original, turns[0])
 
-        with patch.object(host, "cpu_room", return_value=None):
-            taken = hold.take(stop.is_set, wanted=lambda: 2,
-                              claim=lambda: claimed.append(True) or True)
+        taken = hold.take(stop.is_set, wanted=lambda: 2,
+                          claim=lambda: claimed.append(True) or True)
 
         self.assertIsNone(taken)
         self.assertEqual(claimed, [])
@@ -153,9 +154,8 @@ class CancelledTurn(unittest.TestCase):
         original = hold.take(lambda: False)
         self.assertIs(original, turns[0])
 
-        with patch.object(host, "cpu_room", return_value=None):
-            taken = hold.take(lambda: False, wanted=lambda: 1,
-                              claim=lambda: claims.append(True) and False)
+        taken = hold.take(lambda: False, wanted=lambda: 1,
+                          claim=lambda: claims.append(True) and False)
 
         self.assertIsNone(taken)
         self.assertEqual(claims, [True])
@@ -175,15 +175,14 @@ class CancelledTurn(unittest.TestCase):
         pieces = gate._Pieces([0, 1, 2])
         pieces.hold = hold
 
-        with patch.object(host, "cpu_room", return_value=None):
-            self.assertEqual(pieces.next(lambda: False, None), (0, turns[1], False))
-            self.assertEqual(pieces.next(lambda: False, None), (1, turns[0], False))
-            # Piece 0 fails and queues a real repeat while original piece 1 still runs on turns[0].
-            pieces.done(0, False, turns[1], None, repeat=True)
-            hold.shed()
-            self.assertEqual((pieces.early, pieces.waiting, sorted(pieces.out)), (0, [0, 2], [1]))
-            self.assertEqual([is_locked(turn) for turn in turns], [True, False, True])
-            cancelled = pieces.next(stop.is_set, None)
+        self.assertEqual(pieces.next(lambda: False, None), (0, turns[1], False))
+        self.assertEqual(pieces.next(lambda: False, None), (1, turns[0], False))
+        # Piece 0 fails and queues a real repeat while original piece 1 still runs on turns[0].
+        pieces.done(0, False, turns[1], None, repeat=True)
+        hold.shed()
+        self.assertEqual((pieces.early, pieces.waiting, sorted(pieces.out)), (0, [0, 2], [1]))
+        self.assertEqual([is_locked(turn) for turn in turns], [True, False, True])
+        cancelled = pieces.next(stop.is_set, None)
 
         self.assertIsNone(cancelled)
         # Repeat 0 is still queued (so `spare()` cannot shed it), yet its surplus turn is free.
@@ -199,8 +198,7 @@ class CancelledTurn(unittest.TestCase):
         original = hold.take(lambda: False)
         self.assertIs(original, turns[0])
 
-        with patch.object(host, "cpu_room", return_value=None):
-            claimed = hold.take(lambda: False, wanted=lambda: 1, claim=lambda: True)
+        claimed = hold.take(lambda: False, wanted=lambda: 1, claim=lambda: True)
 
         self.assertIs(claimed, turns[1])
         # Accepted control: original and claimed turns stay locked; extra unwanted turn is shed.
@@ -231,16 +229,14 @@ class CancelledTurn(unittest.TestCase):
         def broken_claim():
             raise RuntimeError("claim failed")
 
-        with patch.object(host, "cpu_room", return_value=None), \
-                self.assertRaisesRegex(RuntimeError, "claim failed"):
+        with self.assertRaisesRegex(RuntimeError, "claim failed"):
             hold.take(lambda: False, wanted=lambda: 1, claim=broken_claim)
 
         self.assertEqual([is_locked(turn) for turn in turns], [True, False])
         self.assertFalse(hold.taking.locked())
 
         # Even if shed itself fails during abandonment, `taking` is not retained.
-        with patch.object(host, "cpu_room", return_value=None), \
-                patch.object(hold, "shed", side_effect=OSError("flock failed")), \
+        with patch.object(hold, "shed", side_effect=OSError("flock failed")), \
                 self.assertRaisesRegex(OSError, "flock failed"):
             hold.take(lambda: True)
         self.assertFalse(hold.taking.locked())
