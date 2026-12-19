@@ -1,4 +1,4 @@
-"""A damaged time on one queued run neither stops admission nor earns that run a place in line.
+"""A damaged time on one run waiting for or holding a slot stops no admission and ranks as none.
 
 Offline: temporary state, invented seats, fake processes and healthy host readings.
 """
@@ -48,6 +48,19 @@ class QueueDates(AdmissionFixture, unittest.TestCase):
     def test_a_usable_queue_time_stands_whatever_the_start_says(self):
         for started_at in (None, 50, *DAMAGED):
             self.assert_line("abc", a=(100, 100), b=(150, started_at), c=(200, 200))
+
+    def test_a_holder_with_no_usable_slot_start_is_the_one_to_wait_for(self):
+        for started_at, first in ((150, "a"), (50, "b"), *((damaged, "b") for damaged in DAMAGED)):
+            with self.subTest(started_at=started_at):
+                for name, at in (("a", 100), ("b", started_at)):
+                    self.queued(name, 1, "acme", state="running", slot_waiting=False, pid=1,
+                                slot_started_at=at)
+                self.queued("c", 300, "acme")
+                reason = gate.seat_full("acme", 2)
+                self.assertIn("has 1 waiting and 2 holding", reason)
+                self.assertIn(f"`ak wait {first}`", reason)
+            shutil.rmtree(config.RUNS)
+            config.RUNS.mkdir()
 
     def test_future_times_and_whole_numbers_rank_exactly(self):
         ahead = 2 ** 60     # past a float's whole numbers: rounded, these two would tie

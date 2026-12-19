@@ -258,7 +258,7 @@ def seat_full(seat, launches):
     for directory, other in transitions.runs_by_seat(run_record.unended()).get(seat, []):
         place = slot_place(other)
         if place == "holding":
-            holding.append((other.get("slot_started_at") or 0, directory.name))
+            holding.append((transitions.slot_started(other), directory.name))
         elif place == "waiting":
             waiting.append((transitions.first_queued(other), directory.name))
     room = max(len(holding), 1) - len(waiting)
@@ -360,7 +360,7 @@ def _shows_nothing_yet(run):
         at = (config.RUNS / str(run.get("run_id")) / worker.LAUNCHED).stat().st_mtime
     except OSError:
         return True
-    return at < (run.get("slot_started_at") or 0) or time.time() - at < STARTING
+    return at < transitions.slot_started(run) or time.time() - at < STARTING
 
 
 def _starting(state, peak):
