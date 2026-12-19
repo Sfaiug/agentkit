@@ -1805,24 +1805,59 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
             _write(publish, log)
 
 
+def _rss_pids(pid):
+    """The loop and all its descendants. A missing or stale list invalidates the whole walk."""
+    def child_lists(parent):
+        tasks = host.PROC / str(parent) / "task"
+        tids = os.listdir(tasks)
+        if str(parent) not in tids or not all(tid.isdigit() for tid in tids):
+            raise ValueError
+        return {tid: (tasks / tid / "children").read_bytes() for tid in tids}
+
+    def task_children(parent):
+        snapshots[parent] = child_lists(parent)
+        for data in snapshots[parent].values():
+            for word in data.split():
+                if not word.isdigit() or not (child := int(word)):
+                    raise ValueError
+                yield child
+
+    def walk(table=None):
+        pids, todo = {pid}, [pid]
+        while todo:
+            parent = todo.pop()
+            children = task_children(parent) if table is None else table.get(parent, ())
+            for child in children:
+                if child in pids:
+                    continue
+                if table is None:
+                    # A child names the process leader even when another thread launched it.
+                    stat = host.proc_stat(child, host.PROC)
+                    if stat is None or stat.ppid != parent:
+                        raise ValueError
+                pids.add(child)
+                todo.append(child)
+        return pids
+
+    snapshots = {}
+    with contextlib.suppress(OSError, ValueError):
+        pids = walk()
+        # An exit can move a child to an earlier thread or ancestor. Recheck after the whole walk.
+        if all(child_lists(parent) == lists for parent, lists in snapshots.items()):
+            return pids
+
+    table = {}
+    for entry in os.listdir(host.PROC):
+        if entry.isdigit() and (stat := host.proc_stat(entry, host.PROC)) is not None:
+            table.setdefault(stat.ppid, []).append(int(entry))
+    return walk(table)
+
+
 def sample_rss(run_id, pid=None, *, log=None):
     """Sample the loop process tree from procfs and retain the largest RSS."""
     pid = os.getpid() if pid is None else int(pid)
     try:
-        children = {}
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit():
-                continue
-            stat = host.proc_stat(entry.name)
-            if stat is not None:
-                children.setdefault(stat.ppid, []).append(int(entry.name))
-        pids, todo = set(), [pid]
-        while todo:
-            current = todo.pop()
-            if current in pids:
-                continue
-            pids.add(current)
-            todo.extend(children.get(current, ()))
+        pids = _rss_pids(pid)
         mb = sum(host.resident_bytes(current) or 0 for current in pids) / (1024 * 1024)
     except (OSError, ValueError, TypeError):
         return None
