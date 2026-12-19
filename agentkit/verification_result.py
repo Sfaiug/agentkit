@@ -1,4 +1,4 @@
-"""Observe one whole split suite run.
+"""Observe one whole split suite run or one independent selection.
 
 `complete` sees only the rows its caller supplies. `clean_split` supplies the sealed decision's
 matching landing checks. `reference` also sees retries within a piece in the same snapshot.
@@ -12,12 +12,47 @@ import math
 import re
 import sqlite3
 
-from . import history, landing_history
+from . import history, landing_history, suite_maintenance, verification_patterns
 
 PIECES = 1024       # a larger set is refused unread, so its caller abstains
 TEXT = 1 << 16      # maximum command or alert length
 # One command, so no newline: a stored list holds one command a line.
 _PIECE = re.compile(r"AK_SHARD=([0-9]+)/([0-9]+) ([^\n\0]+)")
+
+
+def selected(only, ran, failed, flaky, absent, code, killed):
+    """What one focused command reported. Cases can add detail but cannot stand in for files."""
+    from . import gate, land
+
+    fields = only, ran, failed, flaky, absent
+    if (not all(type(names) is list for names in fields)
+            or not 1 <= len(only) <= verification_patterns.MAX_OUTPUT
+            or len(ran) > verification_patterns.MAX_TESTS
+            or len(failed) + len(flaky) + len(absent) > 256):
+        return None
+    hashes = []
+    for names in fields:
+        try:
+            values = landing_history._digests(names)
+        except ValueError:
+            return None
+        if len(values) != len(names) or any(name.splitlines() != [name] for name in names):
+            return None
+        hashes.append(values)
+    if not all(map(suite_maintenance._file, only)):
+        return None
+
+    files, seen = set(only), set(ran)
+    outcome = "unknown"
+    if (killed is False and type(code) is int and gate.ran_to_end(code) and not flaky and not absent
+            and files <= seen and all(land._file(name) in files for name in seen)):
+        if code == 0 and not failed:
+            outcome = "pass"
+        elif code != 0 and failed and seen.issuperset(failed):
+            outcome = "fail"
+    asked, _, labels, recovered, missing = hashes
+    return dict(kind="selected", outcome=outcome, reported=len(ran), asked=asked,
+                labels=labels, flaky=recovered, absent=missing)
 
 
 def complete(rows, digest, began, ended):
