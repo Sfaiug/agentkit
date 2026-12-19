@@ -8630,8 +8630,11 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
             if not state:
                 continue
             if state.get("state") == "queued" and state.get("slot_waiting"):
+                # A waiter the dead-loop pass holds for its backoff -- on the record, or about
+                # to be this tick, which a dry run never writes -- waits the quiet minutes out.
                 if (run_record.process_active(state) or _resume_ordered(state, now)
-                        or handback.launch_grace(state, now)):
+                        or handback.launch_grace(state, now)
+                        or _dead_plan(state, run_dir, now)[0] in ("wait", "wait-quiet")):
                     continue
                 if dry_run:
                     log(f"would restart the slot waiter for {run_dir.name}")
