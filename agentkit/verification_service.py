@@ -91,9 +91,10 @@ def integrated(repo, base, head, line, tree, seal):
     runner received. A git out of time raises gitcall.Stopped.
     """
     try:
-        # Resolved once, so base and head are read from one repository.
+        # Resolved once, so base and head are read from one repository; a locator failing
+        # as subject's own reader would is declined as it is.
         repo = os.fspath(repo)
-    except TypeError:
+    except (TypeError, OSError, ValueError):
         return None
     pinned = isinstance(repo, str) and verification_history.subject(repo, head)
     origin = pinned and pinned[0] == tree and verification_history.subject(repo, base)
