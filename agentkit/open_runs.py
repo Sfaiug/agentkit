@@ -7,7 +7,7 @@ directories as one list of strings.  A full read looks at every run again, its p
 and itself classified again, so a run at rest that moved, or a symlink that did, shows by then.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 import errno
 import os
 from pathlib import Path
@@ -59,23 +59,31 @@ class _Listing:
 
         def scan():
             with gate:
-                if future is None:   # interrupted before the pool could track its worker
+                if future is None:   # interrupted during start
                     return
             began = time.thread_time()
             try:
-                return _scan(path)
+                future.set_result(_scan(path))
+            except BaseException as exc:
+                future.set_exception(exc)
             finally:
                 self.cpu = time.thread_time() - began
 
-        with ThreadPoolExecutor(1) as pool:
-            try:
-                with gate:
-                    future = pool.submit(scan)
-            except RuntimeError:   # no thread available
-                return record.run_paths(path), None, False
-            # Queue the worker's exit before a signal can interrupt the final join.
-            pool.shutdown(wait=False)
+        worker = threading.Thread(target=scan)
+        try:
+            with gate:
+                try:
+                    worker.start()
+                except RuntimeError as exc:
+                    from .run import starved
+                    if not starved(exc):
+                        raise
+                    return record.run_paths(path), None, False
+                future = Future()
             return future.result()
+        finally:
+            if future is not None:
+                worker.join()
 
 
 def _listed(full, listing=None):

@@ -219,12 +219,10 @@ def run_paths(path, fd=None):
                 continue
     if fd is not None:
         # Descriptor scans give bare names, always as text.
+        prefix = os.path.join(os.fsdecode(path), "")
+        paths = [prefix + name for name in paths]
         if isinstance(os.fspath(path), bytes):
-            prefix = os.path.join(path, b"")
-            paths = [prefix + os.fsencode(name) for name in paths]
-        else:
-            prefix = os.path.join(path, "")
-            paths = [prefix + name for name in paths]
+            paths = list(map(os.fsencode, paths))
     paths.sort()
     return paths
 
