@@ -40,8 +40,7 @@ def snapshot(cwd, *, limit=None):
         path = _path(project)
         if limit is None:
             return project, path.read_text()
-        with path.open("rb") as source:
-            raw = source.read(limit + 1)
+        raw = config.read_regular(path, limit + 1)
         return project, raw.decode() if len(raw) <= limit else ""
     except (OSError, UnicodeError):
         return project, ""

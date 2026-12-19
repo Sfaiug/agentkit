@@ -1,8 +1,7 @@
 """The lander's decisions, their actual checks and later attribution in a sandbox history.db."""
 
-from contextlib import closing, nullcontext
+from contextlib import closing
 import hashlib
-import io
 import json
 import os
 import sqlite3
@@ -11,7 +10,8 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import history, landing_history, suite_times, verification_delta, verification_patterns
+from agentkit import (config, gitcall, history, landing_history, suite_times, verification_delta,
+                      verification_patterns)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -213,15 +213,20 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertIsNone(outcome)
         self.assertEqual(json.loads(raw)["base"], target_tree)
 
-    def test_forecast_bounds_the_read_even_when_the_prefix_is_valid_json(self):
+    def test_forecast_reads_only_a_bounded_regular_timing_file(self):
         prefix = b'{"base.txt":1}'.ljust(1024)
-        source = io.BytesIO(prefix + b" " * 1024)
+        path = suite_times._path(gitcall.repository_ids(self.repo)[1])
         tree = run.git(self.repo, "write-tree")
-        with (patch.object(verification_delta, "LIMIT", len(prefix)),
-              patch.object(suite_times, "_path") as path):
-            path.return_value.open.return_value = nullcontext(source)
+        with patch.object(verification_delta, "LIMIT", len(prefix)):
+            path.write_bytes(prefix)
+            self.assertIsNotNone(landing_history._forecast(self.repo, tree, tree))
+            path.write_bytes(prefix + b" " * 1024)
+            with patch.object(config, "read_regular", wraps=config.read_regular) as read:
+                self.assertIsNone(landing_history._forecast(self.repo, tree, tree))
+            read.assert_called_once_with(path, len(prefix) + 1)
+            path.unlink()
+            os.mkfifo(path)
             self.assertIsNone(landing_history._forecast(self.repo, tree, tree))
-        self.assertEqual(source.tell(), len(prefix) + 1)
 
     def test_only_regular_files_in_the_sealed_tree_can_seed_unpriced_tests(self):
         (self.repo / "catalog.zz").mkdir()
