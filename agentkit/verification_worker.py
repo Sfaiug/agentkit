@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import time
@@ -101,19 +102,21 @@ def check(repo, commit, target, env):
 
 def _clean(trace):
     """Whether `trace` is a regular file of at most TRACE_BYTES holding complete events, at least
-    one, none an error, each Git process's last its end (`atexit`): one killed or still running
-    reported less than it did.  Only each event's kind and process are read, never a message."""
+    one, none an error, each Git process's last its end: `atexit`, or the SIGPIPE of a reader
+    that took all it wanted (`signal`).  One killed or still running reported less than it did.
+    Only each event's kind, process and signal are read, never a message."""
     try:
         with open(os.open(trace, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
             data = file.read(TRACE_BYTES + 1) if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else b""
         if not (0 < len(data) <= TRACE_BYTES and data.endswith(b"\n")):
             return False
-        last = {}
+        ended = {}
         for line in data.splitlines():
             event = json.loads(line)
             if type(event) is not dict or event.get("event") in (None, "error"):
                 return False
-            last[event.get("sid")] = event["event"]
-        return all(kind == "atexit" for kind in last.values())
+            ended[event.get("sid")] = event["event"] == "atexit" or (
+                event["event"] == "signal" and event.get("signo") == signal.SIGPIPE)
+        return all(ended.values())
     except (OSError, ValueError, TypeError, RecursionError):     # UnicodeDecodeError included
         return False
