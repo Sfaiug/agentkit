@@ -2101,6 +2101,7 @@ def conclude_memory_cap(run_dir, state, reason):
     an interruption: resuming a leak repeats it.
     """
     state.update(state="fail", verdict="FAIL", finished_at=time.time(), error=reason)
+    clear_launch(state)
     for key in ("recovery_pending", "interruption_reason", "interrupted_at",
                 "waiting_for", "login_resume_at", "login_back_at"):
         state.pop(key, None)
@@ -2130,6 +2131,23 @@ def _birth(owner):
             and isinstance(ident.get("boot"), str) and ident["boot"] and type(ident.get("ticks")) is int):
         return pid, ident["boot"], ident["ticks"]
     return None
+
+
+def pending_handoff(state):
+    """A running or interrupted launch still owned by its recorded launcher."""
+    if state.get("state") not in ("running", "interrupted") or state.get("launch_pending") is not True:
+        return False
+    owner = state.get("launch_owner")
+    if not isinstance(owner, dict) or "process_identity" not in state or "process_identity" not in owner:
+        return False
+    pid = state.get("pid")
+    if type(pid) is not int or pid <= 0 or type(owner.get("pid")) is not int or owner["pid"] != pid:
+        return False
+    if state["process_identity"] is None and owner["process_identity"] is None:
+        return True
+    birth = _birth(owner)
+    return (birth is not None and birth == _birth(state)
+            and bool(birth[1].strip()) and birth[2] >= 0)
 
 
 def taken_over(state):
