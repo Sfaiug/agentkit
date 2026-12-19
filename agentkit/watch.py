@@ -3182,29 +3182,47 @@ def ask_origin(harness, native):
         return native, False
 
 
-def _ask_ids(data, native):
-    """First observation per id (True if clipped), with retired True entries marked None."""
-    origin = data.get("ask_origin")
-    if not native or not isinstance(origin, dict) or origin.get("native_turn") != native:
-        return {}
-    ids = origin.get("ids")
-    return ids if isinstance(ids, dict) else {}
+class AskOrigins:
+    """First observations for one native turn. Bind the turn so a later retirement
+    cannot clear a new turn's questions, even if it reuses the same ids."""
 
+    def __init__(self, name, native=None):
+        self.name = name
+        self.native = native if native is not None else _prompt_turn(name)[1]
 
-def initially_clipped(name):
-    """Active ids first kept while the launch was too short to draw the queue."""
-    ids = _ask_ids(seat_read(name), _prompt_turn(name)[1])
-    return [qid for qid, active in ids.items() if active is True]
+    def _ids(self, data):
+        origin = data.get("ask_origin")
+        if not self.native or not isinstance(origin, dict) or origin.get("native_turn") != self.native:
+            return {}
+        ids = origin.get("ids")
+        return ids if isinstance(ids, dict) else {}
 
+    def _field(self, ids):
+        return {"ask_origin": {"native_turn": self.native, "ids": ids}}
 
-def retire_ask_origin(name, native, question_ids):
-    """Retired ids stay known even after their answers remove them from unasked."""
-    with seat_lock(name):
-        data = seat_read(name)
-        ids = _ask_ids(data, native)
-        retired = {qid: None for qid in question_ids if ids.get(qid) is True}
-        if retired:
-            _seat_put(name, data, {"ask_origin": {"native_turn": native, "ids": ids | retired}})
+    def observe(self, data, kept, question_id, clipped):
+        """The field for the same write that keeps this question."""
+        ids = self._ids(data).copy()
+        # A keep predating tracking already had its first appearance.
+        for q in kept:
+            if isinstance(q["id"], str) and q["id"]:
+                ids.setdefault(q["id"], False)
+        ids.setdefault(question_id, clipped)
+        return self._field(ids)
+
+    def active(self):
+        """Ids first kept while the launch was too short to draw the queue."""
+        ids = self._ids(seat_read(self.name))
+        return [qid for qid, active in ids.items() if active is True]
+
+    def retire(self, question_ids):
+        """Retired ids stay known even after their answers remove them from unasked."""
+        with seat_lock(self.name):
+            data = seat_read(self.name)
+            ids = self._ids(data)
+            retired = {qid: None for qid in question_ids if ids.get(qid) is True}
+            if retired:
+                _seat_put(self.name, data, self._field(ids | retired))
 
 
 def keep(name, text, question_id=None, ask_origin=None):
@@ -3217,13 +3235,8 @@ def keep(name, text, question_id=None, ask_origin=None):
             kept = questions_kept(data.get("unasked"))
             fields = {"wait": None}
             if ask_origin and native == ask_origin[0] and question_id:
-                ids = _ask_ids(data, native).copy()
-                # A keep predating tracking already had its first appearance.
-                for q in kept:
-                    if isinstance(q["id"], str) and q["id"]:
-                        ids.setdefault(q["id"], False)
-                ids.setdefault(question_id, ask_origin[1])
-                fields["ask_origin"] = {"native_turn": native, "ids": ids}
+                origins = AskOrigins(name, native)
+                fields.update(origins.observe(data, kept, question_id, ask_origin[1]))
             kept.append({"text": text, "at": time.time(), "id": question_id,
                          "asked_again": data.get("asked_again"), "prompted_at": turn,
                          **({"native_turn": native} if native is not None else {})})

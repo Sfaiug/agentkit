@@ -114,7 +114,6 @@ class CodexQueueNavigation(CodexLiveQuestions):
 
     def test_ask_origin(self):
         event = dict(CALL, session_id="acme", turn_id="first")
-        native = config.native_turn(event)
         ids = [codex.question_id(CALL["tool_use_id"], n) for n in range(2)]
 
         def prompt(turn):
@@ -123,9 +122,10 @@ class CodexQueueNavigation(CodexLiveQuestions):
 
         def ask(**change):
             self.assertIsNone(codex.ask(dict(event, **change)))
-            return watch.initially_clipped(SEAT)
+            return watch.AskOrigins(SEAT).active()
 
         prompt("first")
+        first = watch.AskOrigins(SEAT)
         short = (4, "\n".join(COMPOSER[:4]))
         with patch.dict(os.environ, {orch.SOCKET_ENV: ""}), \
                 patch.object(orch, "launch_pane", return_value="%7") as launch, \
@@ -133,8 +133,8 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual(ask(), ids)
             launch.assert_called_once_with(SEAT, "")
             frame.assert_called_once_with("%7", "")
-            watch.retire_ask_origin(SEAT, native, ids[:1])
-            self.assertEqual(watch.initially_clipped(SEAT), ids[1:])
+            first.retire(ids[:1])
+            self.assertEqual(first.active(), ids[1:])
             notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=ids[:1])
             self.assertEqual([q["id"] for q in watch.seat_read(SEAT)["unasked"]["questions"]], ids[1:])
             self.assertEqual(ask(), ids[1:])
@@ -156,7 +156,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             frame.side_effect = None
             event["turn_id"] = "next"
             self.assertEqual(ask(), ids)
-            watch.retire_ask_origin(SEAT, native, ids)
+            first.retire(ids)
             self.assertEqual(ask(tool_use_id="raced"), ids)
 
     def test_answerable_when_clipped(self):
