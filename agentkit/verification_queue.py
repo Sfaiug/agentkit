@@ -105,7 +105,7 @@ def offer(requests, previous, taken=None):
         if (type(old) is list and len(old) == 4 and _valid(checkout, *old[:3]) and old[0] == new[0]
                 and (old[3] is None or _positive(old[3]))):
             # None: admitted, so this observation needs no turn until it changes.
-            since = None if taken == [checkout, *old[:3]] else old[3]
+            since = None if taken == [checkout, *old[:3]] and _valid(*taken) else old[3]
             if since is None and old[1:3] != new[1:]:
                 since = new[2]
         state[checkout] = [*new, since]

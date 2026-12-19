@@ -417,6 +417,10 @@ class Offer(unittest.TestCase):
         for taken in (acme[:3], [*acme[:3], 6], ["/beta", *acme[1:]], acme[:1] * 4):
             with self.subTest(taken=taken):
                 self.assertEqual(self.offer(good, valid, taken)[1], acme)
+        # Python's True equals 1, yet is no notice time.
+        lone = {"/acme": _row(a, 1)}
+        state, ticket = self.offer(lone, {})
+        self.assertEqual(self.offer(lone, state, [*ticket[:3], True])[1], ticket)
 
 
 if __name__ == "__main__":
