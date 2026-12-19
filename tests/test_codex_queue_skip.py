@@ -117,6 +117,37 @@ class CodexQueueSkip(Sandbox):
         self.assertIsNone(self.observe(CLIP_SPLIT, receipt=new_receipt))
         live()
 
+    def test_distinct_options(self):
+        q1, q2 = codex.question_id("call-size", 0), codex.question_id("call-size", 1)
+        q3, q4 = codex.question_id("call-lit", 0), codex.question_id("call-lit", 1)
+        ask = lambda a, b, ids=(q1, q2): {"questions": [
+            {"id": qid, "text": codex.question_line({"title": "Which size?", "options": opt}) if isinstance(opt, list) else opt}
+            for qid, opt in zip(ids, (a, b))]}
+        clip = lambda row: [" ", "  \x1b[38;5;75mWhich size?", f"\x1b[39m  \x1b[1;7m› {row}      ", "\x1b[0m "]
+        sizes, rec = ask(["Small", "Large"], ["Mini", "Tall"]), config.session_records()[SEAT]
+        self.seat(unasked=sizes)                                           # eligibility still holds
+        self.assertIsNone(self.observe(clip("1. Small")))
+        self.seat(unasked=sizes, clipped_questions=[q1, q2])
+        full = [*FULL[:2], "  \x1b[38;5;75mWhich size?\x1b[39m   ", FULL[3], "  \x1b[1;7m› 1. Small    \x1b[0m  ", *FULL[5:]]
+        for bad in (full, clip("2. Large"), clip("1. Small box"), clip("1. Small…"), clip("1. Small...")):
+            self.assertIsNone(self.observe(bad))
+        self.assertIsNotNone(self.observe(clip("1. Small")))
+        self.assertEqual(codex_skip.skipped(rec, sizes), [q1])
+        self.seat(unasked=sizes)                                           # second card also passes as same-call sibling
+        self.assertIsNotNone(self.observe(clip("1. Mini")))
+        self.assertEqual(codex_skip.skipped(rec, sizes), [q1, q2])
+        literal = ask(["Small · 2. Medium", "Large"], ["Mini", "Tall"], (q3, q4))
+        self.seat(unasked=literal, clipped_questions=[q3, q4])
+        for row in ("1. Small · 2. Medium", "1. Smal"):
+            self.assertIsNotNone(self.observe(clip(row)))
+            self.assertEqual(codex_skip.skipped(rec, literal), [q3])
+        for pair, row in ((ask(["Small box", "Large"], ["Small bag", "Tall"]), "1. Small box"),
+                          (ask(["Small", "Large"], ["Smaller", "Tall"]), "1. Small"),
+                          (ask(["Café", "Large"], ["Mini", "Tall"]), "1. Mini"),
+                          (ask(["Small", "Large"], "Which size?"), "1. Small")):
+            self.seat(unasked=pair, clipped_questions=[q1, q2])
+            self.assertIsNone(self.observe(clip(row)), (pair, row))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

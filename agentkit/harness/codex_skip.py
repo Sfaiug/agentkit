@@ -12,8 +12,9 @@ KEY = "skipped_questions"
 RESET = r"(?:\x1b\[(?:0|22|27|39|)m)"
 BLANK = re.compile(rf"^(?:{RESET}|[ ])*$")
 BLUE = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*38;5;75m([^\x1b]+?)[ ]*(?:{RESET}[ ]*)*$")
-HIGHLIGHT = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*(?:1;7|7;1|7)m› \d+\. [^\x1b\s][^\x1b]*?(?:{RESET}[ ]*)*$")
+HIGHLIGHT = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*(?:1;7|7;1|7)m› (\d+)\. ([^\x1b\s][^\x1b]*?)(?:{RESET}[ ]*)*$")
 OPTION = re.compile(r"^    \d+\. \S")
+WORD = re.compile(r"([A-Za-z0-9]+)(?: |\Z)")
 
 
 def _blue(line):
@@ -22,11 +23,12 @@ def _blue(line):
 
 def _visible_title(pane):
     if not isinstance(pane, str) or not pane:
-        return None, False
+        return None, False, None
     lines = pane.splitlines()
     if len(lines) == 4:
-        return (title, True) if (BLANK.fullmatch(lines[0]) and HIGHLIGHT.fullmatch(lines[2])
-                                 and BLANK.fullmatch(lines[3]) and (title := _blue(lines[1]))) else (None, False)
+        if BLANK.fullmatch(lines[0]) and (hi := HIGHLIGHT.fullmatch(lines[2])) and BLANK.fullmatch(lines[3]) and (title := _blue(lines[1])):
+            return title, True, hi.group(2).rstrip(" ") if hi.group(1) == "1" else None
+        return None, False, None
     try:
         state, rule, evidence = watch.screen_state("codex", pane)
     except config.Error:
@@ -40,8 +42,8 @@ def _visible_title(pane):
             hi += bool(HIGHLIGHT.fullmatch(lines[shown[p]]))
             p -= 1
         k = shown[p] if hi == 1 and p >= 0 else -1
-        return (title, False) if k >= 0 and (title := _blue(lines[k])) and not (k > 0 and _blue(lines[k - 1])) else (None, False)
-    return None, False
+        return (title, False, None) if k >= 0 and (title := _blue(lines[k])) and not (k > 0 and _blue(lines[k - 1])) else (None, False, None)
+    return None, False, None
 
 
 def _call_key(qid):
@@ -54,6 +56,21 @@ def _call_key(qid):
 
 def _matches_title(text, title):
     return text == title or (text.startswith(prefix := title + " Options: 1. ") and bool(text[len(prefix):].strip()))
+
+
+def _match_option(matched, title, option1):
+    # Clipped same-title cards: compare only plain opening ASCII words (never parse option separators).
+    if not (m := WORD.match(option1)):
+        return set()
+    vis, prefix, items = m.group(1), title + " Options: 1. ", []
+    for q in matched:
+        if not q["text"].startswith(prefix) or not (m := WORD.match(tail := q["text"][len(prefix):])):
+            return set()
+        items.append((q["id"], m.group(1), tail))
+    hits = [(qid, tail) for qid, word, tail in items if word.startswith(vis)]
+    vis_norm = " ".join(part for part in option1.split(" ") if part)
+    ids = {qid for qid, _ in hits}
+    return ids if len(ids) == 1 and all(tail.startswith(vis_norm) for _, tail in hits) else set()
 
 
 def _active_origins(name):
@@ -96,10 +113,13 @@ def observer(seat, capture, receipt=None):
             return None
         unasked = (state := watch.seat_read(name)).get("unasked")
         kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
-        title, clipped = _visible_title(capture()) if kept else (None, False)
+        title, clipped, option1 = _visible_title(capture()) if kept else (None, False, None)
         if not title:
             return None
-        matches = {q["id"] for q in kept if _matches_title(q["text"], title)}
+        matched = [q for q in kept if _matches_title(q["text"], title)]
+        matches = {q["id"] for q in matched}
+        if len(matches) > 1 and clipped and option1:
+            matches = _match_option(matched, title, option1)
         if len(matches) != 1:
             return None
         qid = matches.pop()
