@@ -56,6 +56,21 @@ def _matches_title(text, title):
     return text == title or (text.startswith(prefix := title + " Options: 1. ") and bool(text[len(prefix):].strip()))
 
 
+def _active_origins(name):
+    # Follow plan.prompt_latch across renames, but never wait on a FIFO before forwarding Ctrl+].
+    from .. import plan
+    found = []
+    try:
+        for each in plan.names(name):
+            latch = config._read_json(config.stop_path(each))
+            if isinstance(latch, dict) and type(latch.get("turn")) in (int, float):
+                found.append((latch["turn"], each, latch))
+    except config.Error:
+        return []
+    native = config.native_turn(max(found)[2].get("native_turn")) if found else None
+    return watch.AskOrigins(name, native).active() if native else []
+
+
 def skipped(record, unasked, *, blocking=True):
     """Native question ids recorded skipped on this launch that still stand in `unasked`."""
     kept = {q["id"] for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]} if isinstance(record, dict) else set()
@@ -93,7 +108,7 @@ def observer(seat, capture, receipt=None):
             if not clipped:
                 return None
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
-            if _call_key(qid) not in calls and qid not in watch.AskOrigins(name).active():
+            if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
         kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
         def save():

@@ -38,14 +38,21 @@ class CodexQueueSkip(Sandbox):
 
     def test_origin(self):
         native = ["acme", "first"]
-        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "native_turn": native})
+        latch = config.stop_path(SEAT)
+        prompt = {"session": SEAT, "turn": 1, "native_turn": native}
+        config.write_latch(latch, prompt)
         questions = [(q["text"], q["id"]) for q in UNASKED["questions"]]
         for clipped in (False, True):
             self.seat()
             self.assertTrue(watch.keep_questions(SEAT, questions, ask_origin=(native, clipped)))
-            self.assertEqual(bool(self.observe(CLIP_SPLIT)), clipped)
-            self.assertEqual(codex_skip.skipped(config.session_records()[SEAT], UNASKED), [Q_SHAPE] if clipped else [])
-            self.assertIsNone(self.observe(FULL))
+            self.assertEqual(bool(self.observe(CLIP_SPLIT, run=False)), clipped)
+        self.assertIsNone(self.observe(FULL))
+        latch.unlink()
+        os.mkfifo(latch)
+        self.assertIsNone(self.observe(CLIP_SPLIT))
+        config.write_latch(latch, prompt)
+        self.assertIsNotNone(self.observe(CLIP_SPLIT))
+        self.assertEqual(codex_skip.skipped(config.session_record(SEAT), UNASKED), [Q_SHAPE])
 
     def test_full_scrolled_clipped_and_sibling_after_lost_group(self):
         self.seat(unasked=UNASKED, queued_questions=[Q_SHAPE, Q_COLOR])
