@@ -1,9 +1,9 @@
 """Project fetches overlap across Git stores and publish the defaults seen in each pass."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 import errno, json, os, subprocess, threading, time, unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, gitcall, host, orch, record, verification, verification_history
@@ -135,6 +135,137 @@ class ProjectFetch(Sandbox):
     def revision(self, repo):
         return self.git(repo, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
 
+    def request(self, tip, noticed):
+        return dict(target="origin/main", tip=tip * 40, noticed=noticed, pending=[], incomplete=True)
+
+    def test_capacity_refusal_keeps_the_oldest_wait_but_admission_spends_it(self):
+        a, b, other = (self.root / name for name in ("acme", "demo", "other"))
+        registered, eligible = {a, b}, {a, b, other}
+        visits = []
+
+        def publish(tip, at):
+            rows = {str(other): self.request("e", 1), str(a): self.request(tip, at), str(b): self.request("b", 3)}
+            self.shadow.write_text(json.dumps(rows))
+
+        def visit(repo, row, prior, slot):
+            verification.consume(registered, eligible, forbidden, forbidden)
+            visits.append((repo, row["tip"], prior, slot))
+            return {"checked": row["tip"]}
+
+        forbidden = Mock(side_effect=AssertionError)
+        turn = Mock(return_value=nullcontext(None))
+        publish("a", 2)
+        verification.consume(registered, eligible, turn, forbidden)
+        turn.assert_called_once_with(a, self.request("a", 2))
+        turn.return_value = nullcontext("slot")
+        publish("c", 4)
+        verification.consume(registered, {other}, forbidden, forbidden)
+        verification.consume(registered, eligible, turn, visit)
+        publish("d", 1)  # Clock correction after admission cannot put acme back ahead of demo.
+        verification.consume(registered, eligible, turn, visit)
+        verification.consume(registered, {a}, turn, visit)
+        self.assertEqual(visits, [
+            (a, "c" * 40, None, "slot"), (b, "b" * 40, None, "slot"),
+            (a, "d" * 40, dict(target="origin/main", tip="c" * 40, completed=True,
+                               report={"checked": "c" * 40}), "slot")])
+
+    def test_fetch_gap_and_ineligibility_keep_an_attempt_until_unregistered(self):
+        up, repo = self.make_repo("acme")
+        turn, visit = Mock(return_value=nullcontext(1)), Mock(return_value={})
+        self.run_fetch(1)
+        verification.consume({repo}, {repo}, turn, visit)
+        parked = up.rename(self.root / "offline")
+        with self.assertRaises(config.Error):
+            self.run_fetch(1)
+        verification.consume({repo}, {repo}, turn, visit)
+        parked.rename(up)
+        self.run_fetch(1, patch.object(time, "time", return_value=20000))
+        with patch.object(orch, "replace_file") as write:
+            verification.consume({repo}, set(), turn, visit)
+            verification.consume({repo}, {repo}, turn, visit)
+            write.assert_not_called()
+        turn.assert_called_once()
+        verification.consume(set(), {repo}, turn, visit)
+        verification.consume({repo}, {repo}, turn, visit)
+        self.shadow.unlink()
+        verification.consume(set(), {repo}, turn, visit)
+        self.run_fetch(1)
+        verification.consume({repo}, {repo}, turn, visit)
+        self.assertEqual([call.args[2] for call in visit.call_args_list], [None, None, None])
+
+    @patch.object(verification, "STATE_BYTES", 1024)
+    def test_changed_or_ambiguous_request_inside_turn_defers_even_the_same_ticket(self):
+        repo, other = self.root / "acme", self.root / "demo"
+        row = self.request("a", 1)
+        rows = {str(repo): row, str(other): dict(self.request("b", 2), pending=[["b" * 40, "c" * 40]] * 256)}
+        original = json.dumps(rows)
+
+        @contextmanager
+        def acquire(path, row):
+            self.shadow.write_text(changed)
+            yield 1
+
+        visit = Mock(return_value=None)
+        duplicate = json.dumps({str(repo): self.request("b", 2)})
+        row["pending"] = [["a" * 40, "b" * 40]]
+        conflict = original.replace('"noticed":', '"noticed": 2, "noticed":', 1)
+        for changed in (duplicate[:-1] + ", " + original[1:], conflict, json.dumps(rows)):
+            self.shadow.write_text(original)
+            verification.consume({repo, other}, {repo, other}, acquire, visit)
+            verification.consume({repo, other}, set(), acquire, visit)
+        visit.assert_not_called()
+        verification.consume({repo, other}, {repo, other}, acquire, visit)
+        verification.consume({repo}, {repo}, acquire, visit)
+        visit.assert_called_once_with(repo, row, None, 1)
+
+    def test_only_a_reserved_attempt_runs_and_only_completion_replaces_the_report(self):
+        repo = self.root / "acme"
+        turn, visit = MagicMock(), Mock(return_value={"first": 1})
+        turn.return_value.__exit__.return_value = True  # Even a suppressing context must let failures through.
+
+        def step(tip, at):
+            self.shadow.write_text(json.dumps({str(repo): self.request(tip, at)}))
+            verification.consume({repo}, {repo}, turn, visit)
+
+        with patch.object(turn.return_value, "__enter__", side_effect=StopIteration), self.assertRaises(StopIteration):
+            step("a", 1)
+        with patch.object(orch, "replace_file", side_effect=OSError("full")):
+            step("a", 1)
+        with patch.object(orch, "replace_file", side_effect=record.StopRequested), self.assertRaises(
+                record.StopRequested):
+            step("a", 1)
+        visit.assert_not_called()
+        step("a", 1)
+        visit.side_effect = OSError("caller")
+        with self.assertRaisesRegex(OSError, "caller"):
+            step("b", 2)
+        step("b", 3)
+
+        def full(*args):
+            write.side_effect = OSError("full")
+            return {"second": 2}
+
+        with patch.object(orch, "replace_file", wraps=orch.replace_file) as write:
+            visit.side_effect = full
+            step("c", 4)
+        visit.side_effect = [{"large": "x" * verification.REPORT_BYTES}, None]
+        step("c", 5)
+        step("d", 6)
+        step("e", 7)
+        self.assertEqual([call.args[2] for call in visit.call_args_list[2:]], [
+            dict(target="origin/main", tip=tip * 40, completed=False, report={"first": 1}) for tip in "bcd"])
+
+    def test_unreadable_state_never_starts_work(self):
+        repo = self.root / "acme"
+        self.shadow.write_text(json.dumps({str(repo): self.request("a", 1)}))
+        forbidden = Mock(side_effect=AssertionError)
+        ledger = config.STATE / "verification-ledger.json"
+        with patch.object(orch, "replace_file") as write, patch.object(verification, "STATE_BYTES", 1024):
+            for bad in (b"{", b"{}", b'{"waiting": {}, "attempts": []}', b" " * 1024 + b'{"waiting": {}, "attempts": {}}'):
+                ledger.write_bytes(bad)
+                verification.consume({repo}, {repo}, forbidden, forbidden)
+            write.assert_not_called()
+
     def test_shadow_keeps_every_new_default_revision(self):
         up, repo = self.make_repo("acme", config.CODE / 'a"\\b\n c')
         linked = config.CODE / "linked"
@@ -154,6 +285,10 @@ class ProjectFetch(Sandbox):
         broken = self.revision(up)
         self.git(up, "revert", "--no-edit", "HEAD")
         fixed = self.revision(up)
+        check(20, 20, [broken, fixed])
+        rows = json.loads(self.shadow.read_bytes())
+        rows[str(repo)]["noticed"] = float("nan")
+        self.shadow.write_text(json.dumps(rows))
         check(20, 20, [broken, fixed])
         with patch.object(orch, "replace_file", wraps=orch.replace_file) as write:
             check(30, 20, [broken, fixed])
