@@ -13,7 +13,6 @@ directory it is run in.  Judged by what the terminal shows, config.toml and the 
 under a temporary HOME; this test fails against `/bin/false`.
 """
 
-import re
 import sys
 from pathlib import Path
 import unittest
@@ -22,9 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, REPO, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_new_subscription_signs_in_afresh import MAIN_KEYS, PAGE, lines, row_at, title
+import test_key_unfinished_sign_in_leaves_nothing as unfinished
 
-MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-PAGE = "agentkit · config · subscriptions"
 # Claude Code's own sign-out, as `claude auth logout` does it: its config directory's login gone
 CLAUDE = """#!/bin/sh
 [ "$*" = "auth logout" ] || exit 2
@@ -32,21 +31,6 @@ CLAUDE = """#!/bin/sh
 rm -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
 """
 ACCOUNTS = {"anthropic": {"mode": "subscription", "accounts": ["default", "a1", "b2"]}}
-
-
-def lines(screen):
-    return [line.rstrip() for line in screen.split("\n")]
-
-
-def title(screen):
-    """The screen's name on its header line, the clock off it."""
-    return lines(screen)[0].rsplit(" ", 1)[0].strip()
-
-
-def row_at(screen, row, mark="[› ]"):
-    """The line of `row` on the screen, a subscription's with its meter after it, or None."""
-    return next((number for number, line in enumerate(lines(screen))
-                 if re.fullmatch(rf"{mark} {re.escape(row)}(  .*)?", line)), None)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -78,19 +62,9 @@ class Subscriptions(unittest.TestCase):
         self.term.wait("› Fable 5.1")
         self.to("Subscriptions")
         self.term.keys("Enter")
-        self.term.wait(lambda screen: title(screen) == PAGE)
+        self.term.wait(unfinished.on_page)
 
-    def to(self, row):
-        """The highlight moved, a line at a time, onto the line that reads `row`."""
-        for _ in range(20):
-            screen = self.term.screen()
-            if row_at(screen, row, "›") is not None:
-                return
-            shown = lines(screen)
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
-            self.term.keys("Down" if row_at(screen, row) > now else "Up")
-            self.term.wait(lambda screen: lines(screen)[now] != shown[now])
-        self.fail(f"the highlight never reached {row}")
+    to = unfinished.UnfinishedSignInLeavesNothing.to
 
     def remove(self, row, asked, gone=None):
         """`− remove` under `row`, the card's words checked, and Remove picked: the page after,
@@ -99,7 +73,7 @@ class Subscriptions(unittest.TestCase):
         self.term.keys("Right", "Right", "Enter")          # `− remove`, last on its line
         self.assertIn(asked, lines(self.term.wait(lambda screen: "  × Remove" in lines(screen))))
         self.term.keys("Down", "Enter")
-        return self.term.wait(lambda screen: title(screen) == PAGE
+        return self.term.wait(lambda screen: unfinished.on_page(screen)
                               and row_at(screen, gone or row) is None)
 
     def signed_in(self):
