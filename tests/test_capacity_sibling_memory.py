@@ -62,6 +62,27 @@ class SiblingMemory(unittest.TestCase):
                 claim.assert_called_once_with()
                 self.assertEqual(set(hold.slots) - set(hold.idle), {first, second})
 
+    def test_recheck_without_waiting_when_one_of_two_siblings_finishes(self):
+        with self.running() as (hold, first):
+            self.sample(free=3500, cpu_wanted=0)
+            self.assertIsNotNone(hold.take(lambda: False))
+            self.sample(free=1000, cpu_wanted=0)
+            read = host.host_readings
+
+            def look(**kw):
+                readings = read(**kw)
+                if readings["free_mb"] == 1000:
+                    self.sample(free=3500, cpu_wanted=0)
+                    hold.give(first)
+                return readings
+
+            with patch.object(host, "host_readings", side_effect=look) as memory, \
+                    patch.object(hold.lock, "wait") as wait:
+                self.assertIsNotNone(hold.take(lambda: False))
+            wait.assert_not_called()
+            self.assertEqual(memory.call_count, 2)
+            self.assertTrue(hold.uneven)
+
     def test_last_finish_or_stop_during_the_look_or_wait(self):
         for during in ("look", "wait"):
             for stop in (False, True):
