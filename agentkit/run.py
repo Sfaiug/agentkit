@@ -875,14 +875,31 @@ def depth_refused():
     return True
 
 
+# The receipt's fields that say whose slot it is: notes land beside them (a freeze, a thaw), while a
+# replacement, dead or alive, or another birth of this pid changes one.
+GRANTED = ("run_id", "state", "pid", "process_identity", "slot_started_at")
+
+
 @contextmanager
 def run_slot(run_dir, prior=None, validate=None):
     between = functools.partial(pickup_while_queued, run_dir, validate=validate)
     state = gate.wait_for_slot(run_dir, between=between, validate=validate)
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
-        with run_record.record(run_dir) as current, versions.checkout(versions.pinned(state)) as path:
-            current["ak_checkout"] = state["ak_checkout"] = str(path)
-            current.flush()
+        def won(current):
+            if any((current or {}).get(key) != state.get(key) for key in GRANTED):
+                # its pin, or its failure, would be written onto whoever took the slot since
+                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
+
+        with ExitStack() as held:
+            try:    # outside the run's lock, which every save and a stop wait on: a clone takes a while
+                path = held.enter_context(versions.checkout(versions.pinned(state)))
+            except Exception:
+                with run_record.recovery_lock(run_dir):
+                    won(run_record.read_state(run_dir))
+                raise
+            with run_record.record(run_dir) as current:
+                won(current)
+                current["ak_checkout"] = state["ak_checkout"] = str(path)
             os.environ[config.RUN_DIR_ENV] = str(run_dir)
             versions.enter(path)
     if prior is not None:
