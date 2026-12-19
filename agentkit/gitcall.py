@@ -999,7 +999,11 @@ def add_paths(wt, paths, env=None):
     selected = [f":(literal){path}" for path in paths
                 if path in indexed or os.path.lexists(Path(wt) / path)]
     if selected:
-        git(wt, "add", "--", *selected, env=env)
+        # The caller's global pathspec settings would read `:(literal)` as name text, match
+        # another case, or refuse the specs, so this add reads each as exactly its path.
+        exact = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+                               "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"))
+        git(wt, "add", "--", *selected, env={**(env or {}), **exact})
 
 
 @contextmanager
