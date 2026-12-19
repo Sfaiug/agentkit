@@ -683,13 +683,10 @@ def _cpu_identity(group, fd=None):
 
 def _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir):
     """Sample even uncapped ancestors: a limit can appear during the window."""
-    root = cgroup_path("", cgroup_root)
-    identities = {root: _cpu_identity(root)}
-    for path in (_runs_cpu_groups(slice_dir, cpu_dir, cgroup_root),
-                 _check_cpu_groups(cgroup_file, cgroup_root)):
-        for group, fd, _ in path:
-            identities[group] = _cpu_identity(group, fd)
-    return identities
+    return {group: _cpu_identity(group, fd)
+            for path in (_runs_cpu_groups(slice_dir, cpu_dir, cgroup_root),
+                         _check_cpu_groups(cgroup_file, cgroup_root))
+            for group, fd, _ in path}
 
 
 def _cpu_path_limit(path, cpus, groups):
@@ -783,11 +780,11 @@ def _group_text(file, verify):
         os.close(fd)
 
 
-def _usec_read(path, stalled="full", identities=None):
+def _usec_read(path, stalled="full", identities=None, *, hold=False):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
     once, its count below 2**64.  Other finite values still read as before, with no exact count;
-    non-finite values are unread."""
+    non-finite values are unread.  `hold` names in `identities` a group it does not name yet."""
     pressure = path.name == "cpu.pressure"
     avg = r"[0-9]+\.[0-9]{2}"
     name, key, form = ((f"{stalled} ", "(?:some|full) ",
@@ -796,6 +793,8 @@ def _usec_read(path, stalled="full", identities=None):
     try:
         file = path if pressure else path / "cpu.stat"
         text, identity = _group_text(file, identities is not None)
+        if hold and identity is not None:
+            identities.setdefault(file.parent, identity)
         same = identities is None or (identity is not None
                                       and identities.get(file.parent) == identity)
         rows = [line for line in (text or "").splitlines() if line.startswith(name)]
@@ -865,8 +864,9 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None, *, du
     Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
     A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
+    # A group none named is held to the directory its first read finds.
     first_rates = {cgroup: read for cgroup in cgroups
-                   if (read := _usec_read(cgroup, identities=identities))[0] is not None}
+                   if (read := _usec_read(cgroup, identities=identities, hold=True))[0] is not None}
     # Subtract integer nanoseconds before converting so long uptimes keep subsecond precision.
     rates_start = time.monotonic_ns() if first_rates else None
     first_stalls = {path: value for path in pressure_paths
@@ -1409,8 +1409,7 @@ def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None, *, cgroup_file=None, rates
         root = cgroup_path("", cgroup_root)
         groups.setdefault(_cpu_identity(root) or root, (None, set()))[1].add(cpus)
         steady = getattr(rates, "steady", ())
-        used = {identity: rates[group] for group, identity in identities.items()
-                if identity is not None and group in steady and group in rates}
+        used = {identity: rates[group] for group, identity in identities.items() if group in steady}
         readings["cpu_groups"] = [(limit, used.get(identity))
                                   for identity, (_, limits) in groups.items() for limit in limits]
     return readings
@@ -1459,11 +1458,12 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
             identities = {} if priority else None
         if background:
-            identities = _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir)
+            # A group made again before its first read is measured as the one it now is.
+            walked, identities = _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir), {}
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(identities if background else ()), *(lower or ()), *scopes, *stalls))]
+            *(walked if background else ()), *(lower or ()), *scopes, *stalls))]
         if during is not None:
             rates, _ = _sample_cpu(targets, identities=identities, during=during)
         elif pressure_window is not None:
@@ -1495,7 +1495,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
     readings = {"slice_cpu_used": cpu_used, "outside_cpu_used": outside}
     if background:
         readings.update(_cpu_limits(slice_dir, cpu_dir, cgroup_root, cgroup_file=cgroup_file,
-                                    rates=rates, identities=identities))
+                                    rates=rates, identities=walked | identities))
     if priority:
         readings["kept_cpu"], readings["seats_cpu_used"] = shared
     # What the runs building ran on a CPU, and stood still waiting for one, in cores.

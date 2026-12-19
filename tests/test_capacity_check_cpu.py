@@ -150,6 +150,37 @@ class CheckCpuCeiling(unittest.TestCase):
         self.assertCountEqual(r["cpu_groups"], [(8, 5), (3, 2), (0.75, None)])
         self.assertEqual((r["slice_cpu_quota"], r["check_cpu_limit"]), (3, 0.75))
 
+    def test_background_keeps_rates_of_sampled_groups_the_walk_missed(self):
+        # The caller moves into a sibling the building's sum already samples.
+        for scope in (self.worker_dir, self.sibling_dir):
+            self.write(scope, "cpu.weight", "100\n")
+        self.write(self.sibling_dir, "cpu.max", "50000 100000\n")
+        moved = f"0::{self.worker_rel.replace('worker', 'sibling')}\n"
+        r = self.background({self.sibling_dir: 0.25}, lambda: self.membership.write_text(moved),
+                            slice_dir=self.slice_dir, cpu_dir=self.runs_dir)
+        self.assertEqual(r["check_cpu_limit"], 0.5)
+        self.assertIn((0.5, 0.25), r["cpu_groups"])
+        # The runs slice is made, as at a first launch, then made again, each after the walk
+        # and before its counter's first read.
+        shutil.rmtree(self.runs_dir)
+        walk = host._cpu_identities
+
+        def made(*args):
+            identities = walk(*args)
+            if self.runs_dir.exists():
+                self.runs_dir.rename(self.root / "retired.slice")
+            self.runs_dir.mkdir()
+            self.write(self.runs_dir, "cpu.max", "50000 100000\n")
+            self.write(self.runs_dir, "cpu.stat", "usage_usec 1000000\n")
+            return identities
+
+        for _ in range(2):
+            with patch.object(host, "_cpu_identities", made):
+                r = self.background({}, lambda: self.write(self.runs_dir, "cpu.stat", "usage_usec 1250000\n"),
+                                    slice_dir=self.slice_dir, cpu_dir=self.runs_dir)
+            self.assertEqual((r["slice_cpu_used"], r["slice_cpu_quota"]), (0.25, 0.5))
+            self.assertIn((0.5, 0.25), r["cpu_groups"])
+
     def test_background_only_steady_counters_count_even_at_zero_load(self):
         self.write(self.slice_dir, "cpu.max", "300000 100000\n")
         self.write(self.runs_dir, "cpu.max", "200000 100000\n")
