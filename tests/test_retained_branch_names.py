@@ -230,10 +230,9 @@ class RetainedBranchNames(unittest.TestCase):
                 self.assertEqual(record.branches(self.repo), {"ak/fix-api"})
             self.assertNotIn("mine", names)
             self.assertEqual(self.whole(), 1)
-        # replaced since: read for its names alone, and what is kept whole stays as it was
         self.receipt("mine", "ak/fix-api-7", notes="x" * BULK)
         self.assertEqual(record.branches(self.repo), {"ak/fix-api-7"})
-        self.assertEqual(parsed.kept(mine, record._state)[1]["branch"], "ak/fix-api")
+        self.assertIsNone(parsed.kept(mine, record._state))
 
     def test_the_lock_opens_only_what_changed_after_the_look_before_it(self):
         removed = self.receipt("removed", "ak/fix-api-3")

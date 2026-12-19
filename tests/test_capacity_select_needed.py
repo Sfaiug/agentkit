@@ -130,7 +130,9 @@ class SelectNeeded(OverlappingReads):
                     patch.object(parsed.time, "time_ns", return_value=gone.stat().st_ctime_ns):
                 finish = self.blocked(self.excluded, at=(record, "_parsed"))
                 if case == "recheck":
-                    self.assertEqual(self.branches(), {"ak/gone"})
+                    # Publish competing names without retiring the whole under test.
+                    with parsed.CENSUS_LOCK:
+                        self.assertEqual(self.pool.submit(self.branches).result(10), {"ak/gone"})
                 point(live)
                 if case == "shared":
                     self.shared()

@@ -89,11 +89,12 @@ class BranchLookup(OverlappingReads):
             self.path.unlink(missing_ok=True)
             self.path.symlink_to(target)
 
-        point(first)
-        whole = self.shared()
         point(second)
         self.assertEqual(self.branches(), {"ak/second"})
         self.warm(self.branches, {"ak/second"})
+        point(first)
+        whole = self.shared()
+        point(second)
         with self.on_stat(self.path, lambda n: n == 1 and (point(first), self.assertIs(self.shared(), whole))):
             self.assertIs(self.named(), whole)
 
