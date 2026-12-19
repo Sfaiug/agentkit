@@ -248,6 +248,21 @@ class Contract(Fixture):
         self.assertNotEqual(temps[1], temps[2])
         self.assertTrue(record.read_state(self.run_dir)["handback_pending"])
 
+    def test_a_save_from_an_older_copy_leaves_the_decision_mark_as_the_watcher_wrote_it(self):
+        typed = {"line": "The maintainer requested changes.", "seat": 1}
+        for before, after in ((None, typed), (typed, None)):    # typed, then seen sent
+            with self.subTest(after=after):
+                handback.mark_delivery(self.run_dir, record.read_state(self.run_dir),
+                                       decision_typed=before)
+                older = record.read_state(self.run_dir)
+                handback.mark_delivery(self.run_dir, record.read_state(self.run_dir),
+                                       decision_typed=after)
+                older["step"] = "execute"
+                record.save_state(self.run_dir, older)
+                # its own change and the watcher's mark, on the record and the saver's copy alike
+                self.assertEqual((older.get("decision_typed"), older["step"]), (after, "execute"))
+                self.assertEqual(record.read_state(self.run_dir), older)
+
     def test_an_unreadable_record_is_left_as_it_is_and_the_caller_learns_it(self):
         path = self.run_dir / "run.json"
         path.write_text('{"state": "runn')
