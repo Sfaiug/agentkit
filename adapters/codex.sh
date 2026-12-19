@@ -116,13 +116,13 @@ who() {
   email=$(claim '["email"]') && [ -n "$email" ] && printf '; logged in as %s' "$email"
 }
 
-# The access token auth.json currently holds, and whether $REFUSED holds its (or $1's) digest.
-tokenof() { jq -r '.tokens.access_token? // .access_token? | strings | select(length > 0)' "$AUTH" 2>/dev/null || true; }
+# Match the exact token usage sent, even when auth rejects it as blank.
+ACCESS_TOKEN='(.tokens.access_token? // .access_token? | strings | select(length > 0))'
 digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 refused() {
   local rec tok=${1:-}
   rec=$(cat -- "$REFUSED" 2>/dev/null || true); [ -n "$rec" ] || return 1
-  [ -n "$tok" ] || tok=$(tokenof)
+  [ -n "$tok" ] || tok=$(jq -r "$ACCESS_TOKEN" "$AUTH" 2>/dev/null)
   [ -n "$tok" ] && [ "$rec" = "$(printf '%s' "$tok" | digest)" ]
 }
 
@@ -140,7 +140,7 @@ mkhdr() {
   mkdir -p -- "$TMPD" && chmod 700 "$TMPD" 2>/dev/null   # BSD chmod has no -- option
   HF=$(mktemp "$TMPD/.hdr.XXXXXX") || return 1
   chmod 600 "$HF"
-  jq -er '(.tokens.access_token? // .access_token? | strings | select(length > 0)) as $t
+  jq -er "$ACCESS_TOKEN"' as $t
     | "Authorization: Bearer \($t)", "chatgpt-account-id: \(.tokens.account_id?)"' \
       "$AUTH" >"$HF" 2>/dev/null || { rm -f -- "$HF"; return 2; }
   IFS= read -r TOK <"$HF"
@@ -178,7 +178,7 @@ auth() {
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
   # The key itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
-  tok=$(tokenof); [ -n "$tok" ] || {
+  tok=$(jq -r "$ACCESS_TOKEN"' | select(test("[^[:space:]]"))' "$AUTH" 2>/dev/null) && [ -n "$tok" ] || {
     echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; return 1; }
   # `usage` writes down a token ChatGPT refused even after renewal in $REFUSED; any other token
   # in auth.json is judged below as today.

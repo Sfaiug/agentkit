@@ -1,6 +1,7 @@
 """A ChatGPT login the server refuses after codex renews is a logout until replaced; offline."""
 
 import base64, hashlib, json, os, pty, subprocess, tempfile, unittest
+from itertools import product
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -188,10 +189,10 @@ class CodexRefusedLogin(CodexAdapterCase):
         self.state.mkdir(parents=True, exist_ok=True)
         usual_ref, acct_ref = self.state / "codex-refused", self.state / "codex-refused-second"
         (self.fake / "login").write_text(auth_doc("tok-signed", "fresh@example.test"))
-        for forbid in ("", "other@example.test\tmain"):
-            with self.subTest(forbid=bool(forbid)):
-                self.write_login(self.usual, "tok-revoked", "other@example.test")
-                usual_ref.write_text(sha256("tok-revoked") + "\n")
+        for token, forbid in product(("tok-revoked", "   "), ("", "other@example.test\tmain")):
+            with self.subTest(token=token, forbid=bool(forbid)):
+                self.write_login(self.usual, token, "other@example.test")
+                usual_ref.write_text(sha256(token) + "\n")
                 env = {"AGENTKIT_FORBID_EMAILS": forbid} if forbid else None
                 proc, _, codex = self.run_adapter("login", extra_env=env)
                 self.assertEqual((proc.returncode, codex), (1, []))

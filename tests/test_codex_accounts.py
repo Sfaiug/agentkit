@@ -182,12 +182,21 @@ class CodexAccounts(unittest.TestCase):
                 proc, _ = self.adapter(account, "auth", *seat)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn(str(own / "auth.json"), proc.stdout)
-            self.login(own, token, expires=1)    # spent, while the other login is still good
-            proc, _ = self.adapter(account, "auth")
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn(str(own / "auth.json"), proc.stderr)
+            for bad, expires in ((token, 1), ("   ", VALID)):
+                self.login(own, bad, expires)
+                proc, _ = self.adapter(account, "auth")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(str(own / "auth.json"), proc.stderr)
             self.login(own, token)
         self.each(auth)
+
+    def test_auth_refuses_a_truncated_login_with_errexit(self):
+        self.env["SHELLOPTS"] = "errexit"
+        (self.usual / "auth.json").write_text('{"tokens":')
+        for seat in ([], ["seat"]):
+            proc, _ = self.adapter("default", "auth", *seat)
+            self.assertEqual((proc.returncode, len(proc.stderr.splitlines())), (1, 1))
+            self.assertIn("codex login", proc.stderr)
 
     def test_login_signs_the_account_in_to_its_own_home(self):
         def login(account, own, token):
