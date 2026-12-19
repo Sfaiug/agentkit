@@ -21,8 +21,9 @@ from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import (beside_review, change_rules, config, gitcall, hand_in, handback, history, prompts, record as run_record,
-               round_tests, staffing, suite_times, task as taskfile, transitions, turns, worker)
+from . import (beside_review, care_probe, change_rules, config, gitcall, hand_in, handback, history,
+               prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
+               transitions, turns, worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -525,7 +526,14 @@ def verify_work(lp, cmds=None):
     from . import gate  # here, not at the top: it reaches run
     if cmds is None:
         cmds = lp.every
+    care = run_record.care_followup(lp.state)
+    if care:
+        lp.state.pop("regression_checked", None)
     lp.step("done-when")
+    if care and (lp.scratch or not prompts.commit_sha(lp.state.get("base_sha"))
+                 or gitcall.git(lp.wt, "cat-file", "-t", lp.base_sha, check=False) != "commit"):
+        lp.validation = {}
+        return False, "regression.sh needs a pinned base commit."
     check = gate.run_done_when
     if not lp.scratch and not lp.state.get("review_pr"):
         gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
@@ -536,14 +544,21 @@ def verify_work(lp, cmds=None):
     follow_target(lp)
     lp.validation = {} if lp.scratch else gitcall.commit_identity(lp.wt)
     head = lp.validation.get("head_sha")
+    if care and (not prompts.commit_pair(lp.base_sha, head)
+                 or not prompts.commit_sha(lp.validation.get("tree_sha"))):
+        return False, "regression.sh needs distinct pinned head and base commits."
     with history.check((lp.run_dir, lp.rnd, "rules", head), "files_scope, rules_check",
                        time.time()) as ended:
         checks = (files_scope(lp), rules_check(lp))
         ended["exit"] = int(any(checks))
     clean = lp.scratch or lp.state.get("review_pr") or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
-    ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
-                     lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                     checked=(lp.run_dir, lp.rnd, "done-when", head))
+    if care:
+        receipt, text = care_probe.compare(lp, cmds, head)
+        ok = receipt is not None
+    else:
+        ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
+                         lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                         checked=(lp.run_dir, lp.rnd, "done-when", head))
     if not lp.scratch and not lp.state.get("review_pr") and (
             not clean or gitcall.commit_identity(lp.wt) != lp.validation or
             gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] != 0):
@@ -553,7 +568,7 @@ def verify_work(lp, cmds=None):
         if failure:
             ok = False
             text += "\n\n" + failure
-    if ok:
+    if ok and not care:
         failure = regression_fails_before(lp)
         if failure:
             ok = False
@@ -562,6 +577,9 @@ def verify_work(lp, cmds=None):
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"
                 + text)
         (lp.round_dir / "donewhen.log").write_text(text)
+    if ok and care:
+        lp.state["regression_checked"] = receipt
+        lp.save()
     return ok, text
 
 

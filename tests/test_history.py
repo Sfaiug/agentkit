@@ -909,7 +909,7 @@ class HistoryTests(unittest.TestCase):
             ("cmd-promoted", head): (2, False), ("cmd-promoted", base): (0, False),
         }
 
-        def fake_proof(_lp, command, _log, revision=None, _tests_from=None):
+        def fake_proof(_lp, command, _log, revision=None, _tests_from=None, **_kw):
             code, killed = outcomes[(command, revision)]
             return {"returncode": code, "output": "", "killed": killed}
 

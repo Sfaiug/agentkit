@@ -5,16 +5,19 @@ replaced the file or its folder: the command carries the bytes and reads no path
 """
 
 from contextlib import ExitStack
+import copy
 import hashlib
 import os
 from pathlib import Path
 import shlex
 import stat
 
-from . import turns
+from . import gitcall, hand_in, prompts, turns, verification_checkout
 
 # Four characters a byte still fits one 128 KiB Linux argument (MAX_ARG_STRLEN).
 LIMIT = 16 * 1024
+# What bash reads at start: options, posix mode, compatibility level and a file to source.
+STARTUP = ("BASH_COMPAT", "BASH_ENV", "BASHOPTS", "POSIXLY_CORRECT", "SHELLOPTS")
 
 
 def capture(run_dir, commands):
@@ -39,11 +42,9 @@ def capture(run_dir, commands):
         return None
     # Every byte in octal: a single line in which no word of the check, AK_SHARD say, appears.
     # Positional, not a variable the environment could have exported to the check. Unexported,
-    # what bash reads at start (options, posix mode, compatibility level, a file to source) leaves
-    # its default grammar.
+    # STARTUP leaves bash its default grammar.
     value = "".join(f"\\{byte:03o}" for byte in data)
-    return (f"set -- $'{value}'; "
-            "export -n BASH_COMPAT BASH_ENV BASHOPTS POSIXLY_CORRECT SHELLOPTS; "
+    return (f"set -- $'{value}'; export -n {' '.join(STARTUP)}; "
             "bash --noprofile --norc -n -c \"$1\" || exit 125; "
             "exec bash --noprofile --norc -c \"$1\" regression.sh", hashlib.sha256(data).hexdigest())
 
@@ -60,3 +61,47 @@ def _read(run_dir):
             return None
         with open(fd, "rb", closefd=False) as file:
             return file.read(LIMIT + 1)
+
+
+def compare(lp, cmds, head):
+    """(receipt or None, the gate's log) of one capture run on fresh checkouts, to exit 0 on `head`
+    and 1 on base; the log holds the command's record as `run_done_when` writes one."""
+    captured = capture(lp.run_dir, cmds)
+    if not captured or cmds != lp.every:
+        return None, "\n\n".join(f"$ {cmd}\n[not run: maintenance takes a valid regression.sh "
+                                 "as its only per-round check]" for cmd in cmds or ["regression.sh"])
+    command, digest = captured
+    base, private, text = lp.base_sha, copy.copy(lp), f"$ {cmds[0]}\n"
+    fails = "\n\n$ regression.sh must fail on base\n[exit 1]\n"     # as an ordinary run's gate says
+    # The tree is already prepared. proof_on must never record checkout recovery for it.
+    private.scratch = True
+    # Read where the history is (a shallow clone's boundary stays there). With code, base takes
+    # the changed tests as head has them, each the two hold differently at it or below it, as its
+    # literal pathspec reaches: git refuses the whole restore for a test both lack, as one removed
+    # on a base the branch did not start from. Listed by no pathspec an inherited setting reads.
+    tests = prompts.changed_test_paths(lp, head)
+    if tests != prompts.changed_paths(lp, head):
+        differ = gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", base,
+                                   head).split("\0")
+        tests = [path for path in tests
+                 if any(name == path or name.startswith(path + "/") for name in differ)]
+    else:
+        tests = []
+    for side, commit, expected in (("head", head, 0), ("base", base, 1)):
+        with verification_checkout.opened(lp.wt, commit, lp.upstream, head,
+                                          tests if side == "base" else ()) as checkout:
+            proof = None
+            if checkout is not None:
+                private.wt = checkout
+                # Nothing inherited sends its git to another repository or runs before the bytes.
+                fresh = dict.fromkeys([*gitcall.project_env(checkout), *STARTUP])
+                proof = prompts.proof_on(private, command, lp.round_dir / f"regression-{side}.log",
+                                         commit, env=fresh)
+        shown = hand_in.proof_text(proof) if proof else f"[not run: no checkout of {commit}]\n"
+        if not proof or proof["killed"] is not False or proof["returncode"] != expected:
+            return None, text + (shown if side == "head" else f"{fails}On {base}:\n{shown}")
+        if side == "head":
+            text += shown
+    if lp.state.get("base_sha") != base or capture(lp.run_dir, cmds) != captured:
+        return None, f"{text}{fails}The base commit or regression.sh changed during verification."
+    return {"head_sha": head, "base_sha": base, "script_sha256": digest}, text

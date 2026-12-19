@@ -182,6 +182,10 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertEqual(roundloop.regression_fails_before(lp), "")
         self.assertIn("flaky", (self.directory / "regression-base.log").read_text())
         self.assert_restored(head)
+        ok, text = run.verify_work(self.maintenance())
+        self.assertTrue(ok, text)
+        self.assertIn("flaky", (self.directory / "round-1/regression-base.log").read_text())
+        self.assert_restored(head)
 
     def test_other_runs_and_failing_done_when_do_not_probe(self):
         lp = self.loop(["true"])
@@ -226,6 +230,176 @@ class RegressionFailsBefore(unittest.TestCase):
                 run.verify_work(lp)
         self.assert_restored(self.base)
         self.assertFalse(record.read_state(self.directory).get("regression_checked"))
+
+    def maintenance(self):
+        lp = self.loop()
+        lp.state["followup"] = {"run": "parent", "care": "f" * 64, "text": "preserve coverage"}
+        return lp
+
+    def change_keep(self):
+        (self.wt / "keep.txt").write_text("new\n")
+        self.commit("Change keep")
+        return run.git(self.wt, "rev-parse", "HEAD")
+
+    def test_maintenance_cannot_prove_a_failure_with_ignored_output_from_head(self):
+        (self.wt / ".gitignore").write_text("noise/\n")
+        self.commit("Ignore generated output")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        head = self.change_keep()
+        noise = self.wt / "noise"
+        noise.mkdir()
+        (noise / "unrelated").write_bytes(b"keep")
+        self.script.write_text("mkdir -p noise\n"
+                               "if grep -qx new keep.txt; then touch noise/result; exit 0; fi\n"
+                               "test ! -f noise/result\n")
+        lp = self.maintenance()
+        self.assertFalse(run.verify_work(lp)[0])
+        self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
+        self.assertNotIn("regression_checked", lp.state)
+        self.assertFalse((noise / "result").exists())
+        self.assertEqual((noise / "unrelated").read_bytes(), b"keep")
+        self.assert_restored(head)
+
+    def test_maintenance_repeats_both_sides_even_with_an_exact_receipt(self):
+        head = self.change_keep()
+        self.script.write_text("echo checking\ngrep -qx new keep.txt\n")
+        lp = self.maintenance()
+        lp.state["regression_checked"] = True
+        receipt = {"head_sha": head, "base_sha": self.base,
+                   "script_sha256": hashlib.sha256(self.script.read_bytes()).hexdigest()}
+        for _ in range(2):
+            with patch.object(worker, "boxed", wraps=worker.boxed) as boxed:
+                ok, text = run.verify_work(lp)
+            self.assertTrue(ok, text)
+            self.assertIn("checking", text)
+            self.assertEqual(record.read_state(self.directory)["regression_checked"], receipt)
+            first, second = boxed.call_args_list
+            self.assertEqual(first.args[0], second.args[0])
+            self.assertEqual(len({first.kwargs["cwd"], second.kwargs["cwd"], str(self.wt)}), 3)
+        with patch.object(worker, "boxed", side_effect=run.Stopped("fixture stop")):
+            with self.assertRaises(run.Stopped):
+                run.verify_work(lp)
+        self.assertNotIn("regression_checked", record.read_state(self.directory))
+        self.assert_restored(head)
+
+    def test_replacing_the_script_after_head_neither_changes_the_base_check_nor_earns_proof(self):
+        self.change_keep()
+        self.script.write_text("echo original\ngrep -qx new keep.txt\n")
+        lp = self.maintenance()
+        boxed = worker.boxed
+
+        def replace(*args, **kwargs):
+            result = boxed(*args, **kwargs)
+            self.script.write_text("exit 0\n")
+            return result
+
+        with patch.object(worker, "boxed", side_effect=replace):
+            self.assertFalse(run.verify_work(lp)[0])
+        self.assertIn("original", (self.directory / "round-1/regression-base.log").read_text())
+        self.assertNotIn("regression_checked", record.read_state(self.directory))
+
+    def test_maintenance_lays_changed_tests_over_base_code_only(self):
+        # After the branch took them, the target drops tests/gone.py, so neither side holds it,
+        # and makes tests/widget a folder, whose files only base holds below the deleted path.
+        widget = self.wt / "tests/widget"
+        (self.wt / "tests/gone.py").write_text("assert True\n")
+        widget.write_text("assert True\n")
+        self.commit("Add tests")
+        run.git(self.wt, "checkout", "-qB", "main")
+        (self.wt / "tests/gone.py").unlink()
+        widget.unlink()
+        widget.mkdir()
+        (widget / "check.py").write_text("assert True\n")
+        self.commit("Move the widget test")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "checkout", "-q", "ak/fix-api")
+        (self.wt / "tests/gone.py").unlink()
+        widget.unlink()
+        (self.wt / "tests/added.py").write_text("assert True\n")
+        (self.wt / "tests/check.py").write_text("from broken import first\nassert first([]) is None\n")
+        (self.wt / "tests/removed.py").unlink()
+        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
+        self.commit("Handle empty input")
+        # Both tips and their fork, not the fork's parent: only the clone knows where history ends.
+        run.git(self.root, "clone", "-q", "--depth=2", "--no-single-branch", self.wt.as_uri(),
+                str(self.root / "shallow"))
+        self.wt = self.root / "shallow"
+        self.script.write_text("test -e tests/added.py -a ! -e tests/removed.py || exit 2\n"
+                               "test ! -e tests/widget/check.py || exit 2\n"
+                               "PYTHONPATH=. python3 tests/check.py\n")
+        for lp, logs in ((self.loop(), self.directory), (self.maintenance(), self.directory / "round-1")):
+            ok, text = run.verify_work(lp)
+            self.assertTrue(ok, text)
+            self.assertIn("IndexError", (logs / "regression-base.log").read_text())
+
+    def test_maintenance_trials_inherit_no_other_repository_nor_bash_startup(self):
+        (self.wt / ".gitignore").write_text("tests/removed.py\n")
+        self.commit("Ignore local notes at the old test path")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "tests/removed.py").unlink()
+        head = self.change_keep()
+        (self.wt / "tests/removed.py").write_text("local notes\n")
+        self.script.write_text("test ! -e tests/removed.py || exit 2\n"
+                               "git show HEAD:keep.txt | grep -qx new\n")
+        (startup := self.root / "startup.sh").write_text("exit 3\n")
+        with patch.dict(os.environ, {"GIT_DIR": str(self.wt / ".git"), "GIT_WORK_TREE": str(self.wt),
+                                     "BASH_ENV": str(startup)}):
+            ok, text = run.verify_work(self.maintenance())
+        self.assertTrue(ok, text)
+        self.assertEqual((self.wt / "tests/removed.py").read_text(), "local notes\n")
+        self.assert_restored(head)
+
+    def test_inherited_git_settings_neither_change_nor_omit_a_test_laid_over_base(self):
+        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
+        (self.wt / "tests/same.sh").write_text('test "$(cat keep.txt)" = base\n')
+        self.commit("Handle empty input, testing what base already does")
+        self.script.write_text("test -s tests/same.sh && bash tests/same.sh\n")
+        (settings := self.root / "gitconfig").write_text("[core]\n\tautocrlf = true\n")
+        for env in ({"GIT_CONFIG_GLOBAL": str(settings)}, {"GIT_LITERAL_PATHSPECS": "1"}):
+            with patch.dict(os.environ, env):
+                self.assertFalse(run.verify_work(self.maintenance())[0], env)
+            self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
+
+    def test_maintenance_needs_a_completed_zero_and_one(self):
+        self.change_keep()
+        lp = self.maintenance()
+        self.script.write_text("grep -qx new keep.txt\n")
+        self.assertTrue(run.verify_work(lp)[0])
+        for code in (2, 124, 125, 126, 127, 137):
+            self.script.write_text(f"grep -qx new keep.txt || exit {code}\n")
+            self.assertFalse(run.verify_work(lp)[0], code)
+            self.assertNotIn("regression_checked", record.read_state(self.directory))
+        self.script.write_text("grep -qx new keep.txt\n")
+        for killed in (0, 1):
+            with patch.object(worker, "boxed", side_effect=[(n, "", n == killed) for n in (0, 1)]):
+                self.assertFalse(run.verify_work(lp)[0])
+        # A long failure on head keeps its middle in the head's log and counts as one failed check.
+        self.script.write_text("pad() { printf '%9000s\\n' ''; }\npad\necho widget-count-3\npad\nexit 1\n")
+        ok, text = run.verify_work(lp)
+        self.assertFalse(ok)
+        self.assertEqual(prompts.done_when_counts(text, lp.every), (0, 1))
+        lp.rnd = 2      # a later round keeps that log
+        lp.round_dir.mkdir()
+        self.script.write_text("grep -qx new keep.txt\n")
+        self.assertTrue(run.verify_work(lp)[0])
+        self.assertIn("widget-count-3", (self.directory / "round-1/regression-head.log").read_text())
+
+    def test_maintenance_refuses_missing_or_invalid_inputs_without_running_any_command(self):
+        self.change_keep()
+        lp = self.maintenance()
+        with patch.object(worker, "boxed") as boxed:
+            self.assertFalse(run.verify_work(lp)[0])
+            self.script.write_bytes(b"\0")
+            self.assertFalse(run.verify_work(lp)[0])
+            self.script.write_text("grep -qx new keep.txt\n")
+            self.assertFalse(run.verify_work(lp, ["true"])[0])
+            with patch.object(config, "TMP", self.root / "missing"):
+                self.assertFalse(run.verify_work(lp)[0])
+            with patch.object(roundloop.gitcall, "commit_identity", return_value={}):
+                self.assertFalse(run.verify_work(lp)[0])
+            del lp.state["base_sha"]
+            self.assertFalse(run.verify_work(lp)[0])
+            boxed.assert_not_called()
 
     def captured(self, data, commands=None):
         self.script.write_bytes(data)
