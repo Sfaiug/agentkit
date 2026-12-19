@@ -236,6 +236,18 @@ class DirectoryReads(Sandbox):
             self.assertEqual(open_runs._listed(False), [])
         self.assertEqual(open_runs._listed(False), [str(config.RUNS / "build")])
 
+    def test_interrupted_listing_releases_its_reader_at_every_lock_entry(self):
+        listing = open_runs._listed(False)
+        for full in (False, True):
+            with patch.object(parsed, "_LOCK") as lock:
+                self.assertEqual(open_runs._listed(full), listing)
+            for at in range(lock.__enter__.call_count):
+                with patch.object(parsed, "_LOCK") as lock, self.assertRaises(KeyboardInterrupt):
+                    lock.__enter__.side_effect = [None] * at + [KeyboardInterrupt, None]
+                    open_runs._listed(full)
+                self.assertEqual(parsed._LISTINGS, {})
+                self.assertEqual(open_runs._listed(False), listing)
+
     def test_interrupted_scan_preserves_signal_handlers_and_closes_the_directory(self):
         old = signal.signal(signal.SIGALRM, Mock(side_effect=TimeoutError))
         self.addCleanup(signal.signal, signal.SIGALRM, old)
