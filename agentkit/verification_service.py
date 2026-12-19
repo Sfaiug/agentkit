@@ -11,7 +11,8 @@ import math
 import os
 import re
 
-from . import local_objects, verification, verification_coverage, verification_history
+from . import (gate, landing_history, local_objects, verification, verification_coverage,
+               verification_history)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SUITE = "whole"
@@ -77,6 +78,26 @@ def observe(repo, checkpoint, tip, previous, probe):
         observation = _account(repo, revisions, probe, (("tree", tree), ("kind", _SUITE),
                                                         ("rules", rules), ("command_sha256", digest)))
     return observation, verification_coverage.carry(previous, observation, limit)
+
+
+def integrated(repo, base, head, line, tree, seal):
+    """`verification_history.subject(repo, head)` of integrated commit head, owning tree, when
+    target commit base holds the same AGENTS.md blob and one `tests:` command `gate.names_shard`
+    splits, and seal is exactly `landing_history._shadow_payload` of line, tree and head with
+    base's root tree and that one command; else None.
+
+    Only commits' own objects are read, never the checkout's files, so an advanced branch is
+    never compared. The seal names trees and a command digest, never who sealed it or what a
+    runner received. A git out of time raises gitcall.Stopped.
+    """
+    if not isinstance(repo, (str, os.PathLike)):
+        return None
+    pinned = verification_history.subject(repo, head)
+    origin = pinned and pinned[0] == tree and verification_history.subject(repo, base)
+    if not (origin and origin[1:] == pinned[1:] and gate.names_shard(pinned[2])):
+        return None
+    sealed = landing_history._shadow_payload(line, tree, head, (origin[0], tree, (pinned[2],)))
+    return pinned if type(seal) is str and seal == sealed else None
 
 
 def _account(repo, revisions, probe, pin=()):
