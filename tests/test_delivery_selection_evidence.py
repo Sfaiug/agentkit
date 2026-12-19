@@ -360,7 +360,7 @@ class SelectionEvidence(LiveRuns):
                      (base, head, "acme/main", tree, seal.replace(":", ": ")), (base, head, "", tree, None)):
             with self.subTest(args=args):
                 self.assertIsNone(verification_service.integrated(self.repo, *args))
-        self.assertIsNone(verification_service.integrated(None, base, head, "acme/main", tree, seal))
+        self.assertIsNone(verification_service.integrated(object(), base, head, "acme/main", tree, seal))
         for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
             with patch.object(local_objects, "reader", side_effect=exc):
                 self.assertRaises(type(exc), verification_service.integrated,
