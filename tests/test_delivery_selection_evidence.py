@@ -210,6 +210,62 @@ class SelectionEvidence(LiveRuns):
         self.git(self.wt, "add", ".")
         self.git(self.wt, "commit", "-qm", msg)
 
+    def test_impact_counts_frequency_shifts_per_path_in_protected_blobs(self):
+        tests = {"repeat": "DROP", "move": "moved", "single": "fresh " * 20,
+                 "deleted": "answer", "unchanged": "steady", "binary": "\0fresh",
+                 "guard": "rare_check('*.old')", "noise": "noise", "length": "ab " + "x" * 108}
+        self._commit({**tests, "old.old": "Rare__Answer moved", "unpriced": "answer",
+                      "src": "steady drop drop drop drop"}, "seed identifiers")
+        before = self.git(self.wt, "write-tree")
+        (self.wt / "old.old").unlink()
+        self._commit({"src": "drop STEADY fresh ab " + "x" * 108, "new": "moved",
+                      "data": "noise\0"}, "change counts")
+        after = self.git(self.wt, "write-tree")
+        for path in (*tests, "src", "new"):
+            (self.wt / path).write_text("unrelated")
+        times = dict.fromkeys([*tests, "old.old", "./src", "new", "data"], 1.0)
+        changed = ["src", "new", "old.old", "data"]
+        with patch.object(verification_patterns, "_read_blobs", wraps=verification_patterns._read_blobs) as read:
+            result = verification_patterns.impact(self.wt, before, after, times, changed)
+        self.assertEqual(result, {"patterns": ["guard"],
+                                  "related": ["repeat", "move", "deleted", "single", "guard"]})
+        # "new" and "move" even share the same blob.
+        oids = [oid for call in read.call_args_list for oid in call.args[1]]
+        self.assertEqual(len(oids), len(set(oids)))
+        self.assertEqual(result["patterns"], verification_patterns.matches(self.wt, after, times, changed))
+
+    def test_impact_counts_names_for_rarity_and_unique_vocabulary_for_length(self):
+        tests = {"first": "half", "second": "half", "third": "half",
+                 "long": "needle a b c", "short": "needle needle", "other": "none"}
+        (self.wt / "link").symlink_to("first")
+        self._commit(tests, "six priced files")
+        before = self.git(self.wt, "write-tree")
+        self._commit({"src": "half needle"}, "query")
+        after = self.git(self.wt, "write-tree")
+        times = dict.fromkeys([*tests, "link", "missing", "src"], 1)
+        self.assertEqual(verification_patterns.impact(self.wt, before, after, times, ["src"]),
+                         {"patterns": [], "related": ["short", "long"]})
+        times["./first"] = times["recent.py"] = times["part.py"] = 1
+        self.assertEqual(verification_patterns.impact(self.wt, before, after, times, ["src"])["related"],
+                         ["short", "long", "./first", "first", "second", "third"])
+
+    def test_impact_declines_invalid_edits_and_excess_without_swallowing_stops(self):
+        self._commit({"test": "alpha beta"}, "test")
+        before = self.git(self.wt, "write-tree")
+        self._commit({"src": "alpha beta"}, "same content")
+        after = self.git(self.wt, "write-tree")
+        times = {"test": 1, "recent.py": 1, "limit.py": 1}
+        args = self.wt, before, after, times, ["src"]
+        self.assertEqual(verification_patterns.impact(*args)["related"], ["test"])
+        for bound in ("MAX_CHANGE_BYTES", "MAX_QUERY_TERMS", "MAX_HITS", "MAX_VOCABULARY"):
+            with self.subTest(bound=bound), patch.object(verification_patterns, bound, 1):
+                self.assertIsNone(verification_patterns.impact(*args))
+        for changed in ("src", ["src", "../bad"], ["missing"], [None]):
+            self.assertIsNone(verification_patterns.impact(self.wt, before, after, times, changed))
+        for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(verification_patterns, "_read_blobs", side_effect=exc):
+                self.assertRaises(type(exc), verification_patterns.impact, *args)
+
     def test_pattern_matches_proposal_ordering_exclusions_and_unrelated_paths(self):
         self._commit({
             "limit.py": '/* don\'t skip */ inventory("dir",/* match. */"example_*.js"); dup("example_*.js")\n',

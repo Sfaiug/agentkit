@@ -1,7 +1,8 @@
-"""Probable cross-file test rules from simple filename patterns in the protected target tree."""
+"""Indirect test candidates from filename patterns and changed identifiers in Git trees."""
 
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-import fnmatch, hashlib, posixpath, re, subprocess
+import fnmatch, hashlib, math, posixpath, re, subprocess
 from itertools import islice
 from pathlib import PurePosixPath
 
@@ -9,6 +10,8 @@ from . import config, gitcall, local_objects, record, suite_maintenance
 
 MAX_CHANGED, MAX_TESTS, MAX_BYTES = 4_096, 20_000, 64 * 1024 * 1024
 MAX_PATTERNS_PER_BLOB, MAX_COMBINATIONS, MAX_OUTPUT = 64, 200_000, 64
+MAX_CHANGE_BYTES, MAX_QUERY_TERMS, MAX_HITS = 4 * 1024 * 1024, 50_000, 500_000
+MAX_VOCABULARY = 250_000
 _LOOKUP_BATCH, _LOOKUP_BYTES, _SIZE_BATCH = 500, 64 * 1024, 1_000
 _READ_BATCH_OIDS, _READ_BATCH_BYTES = 512, 4 * 1024 * 1024
 _DOT = re.compile(r"^(?:\./)+")
@@ -45,6 +48,18 @@ def _lookup_batches(names):
         yield from _chunks(group, lambda name: len(name.encode()), _LOOKUP_BATCH, _LOOKUP_BYTES)
 
 
+def _lookup(git, empty, tree, paths):
+    blobs = {}
+    for batch in _lookup_batches(paths):
+        found = suite_maintenance._blobs(git, empty, tree, batch)
+        if found is None or not found.keys() <= set(batch):
+            raise ValueError("unavailable tree entries")
+        if not all(local_objects._oid(oid, len(tree)) for oid in found.values()):
+            raise ValueError("invalid blob id")
+        blobs.update(found)
+    return blobs
+
+
 def _blob_sizes(git, oids):
     sizes, total = {}, 0
     for batch in _chunks(oids, lambda _: 1, _SIZE_BATCH, _SIZE_BATCH):
@@ -77,6 +92,69 @@ def _read_blobs(git, batch, sizes):
     return found if pos == len(data) else None
 
 
+def _contents(git, sizes, cached):
+    for oid in sizes:
+        if oid in cached:
+            yield oid, cached[oid]
+    missing = (oid for oid in sizes if oid not in cached)
+    for batch in _chunks(missing, sizes.__getitem__, _READ_BATCH_OIDS, _READ_BATCH_BYTES):
+        if (blobs := _read_blobs(git, batch, sizes)) is None:
+            raise ValueError("unavailable blobs")
+        yield from blobs
+
+
+def _words(blob):
+    if b"\0" in blob:
+        return
+    for match in re.finditer(rb"\w+", blob):
+        word = match[0].lower()
+        yield word
+        if b"_" in word:
+            for part in re.finditer(rb"[a-z0-9]+", word):
+                yield part[0]
+
+
+def _query(git, empty, base_tree, tree, changed):
+    before = _lookup(git, empty, base_tree, changed)
+    after = _lookup(git, empty, tree, changed)
+    if before.keys() | after.keys() != set(changed):
+        raise ValueError("missing changed files")
+    oids = [*before.values(), *after.values()]
+    sizes = _blob_sizes(git, dict.fromkeys(oids))
+    if sizes is None or sum(sizes[oid] for oid in oids) > MAX_CHANGE_BYTES:
+        raise ValueError("unavailable or excessive change")
+    blobs = dict(_contents(git, sizes, {}))
+    query = Counter()
+    for path in changed:
+        # A move between files must not cancel out.
+        delta = Counter()
+        for files, sign in ((before, -1), (after, 1)):
+            if path not in files:
+                continue
+            for word in _words(blobs[files[path]]):
+                if 3 <= len(word) <= 107:
+                    delta[word] += sign
+                    if len(delta) > MAX_VOCABULARY:
+                        raise ValueError("excessive change vocabulary")
+        for word, count in delta.items():
+            if count:
+                query[word] += abs(count)
+                if len(query) > MAX_QUERY_TERMS:
+                    raise ValueError("excessive query")
+    return query, blobs
+
+
+def _rank(query, hits, lengths):
+    total = len(lengths)
+    scores = defaultdict(list)
+    for word, names in hits.items():
+        if 2 * len(names) < total:
+            weight = math.log((total + 1) / (len(names) + 1)) ** 2 * math.log1p(query[word])
+            for name in names:
+                scores[name].append(weight)
+    return sorted(scores, key=lambda name: (-math.fsum(scores[name]) / (20 + lengths[name]) ** 0.35, name))
+
+
 def _patterns(blob):
     found = []
     for match in _QUOTED.finditer(blob):
@@ -102,6 +180,21 @@ def _matches_any(pats, changed, local, remaining):
 def matches(checkout, tree, times, changed_paths, excluded=()):
     """Timed existing regular test files in `tree` matching `changed_paths` in (seconds, name)
     order once each; None when unavailable or over bounds."""
+    result = _scan(checkout, tree, times, changed_paths, excluded, None)
+    return result["patterns"] if result is not None else None
+
+
+def impact(checkout, base_tree, tree, times, changed_paths):
+    """Pattern matches and ranked tests for all regular-file edits between two known trees.
+
+    Binary blobs (containing NUL) contribute no words. Return None if unavailable or over bounds.
+    """
+    if not isinstance(base_tree, str) or not local_objects._oid(base_tree := base_tree.lower()):
+        return None
+    return _scan(checkout, tree, times, changed_paths, (), base_tree)
+
+
+def _scan(checkout, tree, times, changed_paths, excluded, base_tree):
     if (not isinstance(tree, str) or not local_objects._oid(tree := tree.lower())
             or not isinstance(times, Mapping)
             or isinstance(changed_paths, (str, bytes, bytearray))
@@ -110,11 +203,24 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
     raw_changed = list(islice(changed_paths, MAX_CHANGED + 1))
     if len(raw_changed) > MAX_CHANGED:
         return None
-    if not (changed := list(dict.fromkeys(p for p in raw_changed if _relative(p)))):
-        return []
+    digest = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
+    empty = digest.hexdigest()
+    if base_tree is not None:
+        if len(base_tree) != len(tree) or empty in (tree, base_tree):
+            return None
+        try:
+            if any(not _relative(p) or len(p.encode()) > 4096 for p in raw_changed):
+                return None
+        except UnicodeEncodeError:
+            return None
+    else:
+        raw_changed = filter(_relative, raw_changed)
+    result = {"patterns": [], "related": []}
+    if not (changed := list(dict.fromkeys(raw_changed))):
+        return result
     raw_skip = [p for p in (excluded or ()) if isinstance(p, str)]
     skip = set(changed) | set(raw_skip) | {_DOT.sub("", p) for p in raw_skip if len(p) <= 4096}
-    candidates, by_path = {}, {}
+    by_path, count = defaultdict(list), 0
     for scanned, (name, raw) in enumerate(times.items(), 1):
         if scanned > MAX_TESTS * 5:
             return None
@@ -123,50 +229,62 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
         path = _DOT.sub("", name)
         if (path not in skip and suite_maintenance._file(path)
                 and len(path.encode()) <= 4096 and record.finite_number(raw) and raw >= 0):
-            if len(candidates) >= MAX_TESTS:
+            count += 1
+            if count > MAX_TESTS:
                 return None
-            candidates[name] = float(raw)
-            by_path.setdefault(path, []).append(name)
-    if not by_path:
-        return []
-    by_dir = {}
-    for path in changed:
-        by_dir.setdefault(posixpath.dirname(path), []).append(posixpath.basename(path))
-    digest = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
-    empty = digest.hexdigest()
+            by_path[path].append((float(raw), name))
+    if not by_path and base_tree is None:
+        return result
     try:
         with local_objects.reader(checkout, digest.name) as (git, matches_format):
             if not matches_format():
                 return None
             if tree == empty:
-                return []
-            by_blob = {}
-            for batch in _lookup_batches(list(by_path)):
-                if (found := suite_maintenance._blobs(git, empty, tree, batch)) is None:
-                    return None
-                for path, oid in found.items():
-                    if path not in by_path or not local_objects._oid(oid, len(tree)):
-                        return None
-                    by_blob.setdefault(oid, []).append(path)
-            if not by_blob or (sizes := _blob_sizes(git, oids := list(by_blob))) is None:
-                return [] if not by_blob else None
-            remaining, matched = MAX_COMBINATIONS, []
-            for batch in _chunks(oids, sizes.__getitem__, _READ_BATCH_OIDS, _READ_BATCH_BYTES):
-                if (blobs_read := _read_blobs(git, batch, sizes)) is None:
-                    return None
-                for oid, blob in blobs_read:
-                    if not (pats := _patterns(blob)):
-                        continue
-                    for path in by_blob[oid]:
-                        hit, remaining = _matches_any(
-                            pats, changed, by_dir.get(posixpath.dirname(path), ()), remaining)
-                        if hit is None:
-                            return None
-                        if hit:
-                            matched.extend((candidates[name], name) for name in by_path[path])
+                return result
+            query, cached = {}, {}
+            if base_tree is not None:
+                query, cached = _query(git, empty, base_tree, tree, changed)
+            files = _lookup(git, empty, tree, by_path)
+            return _evaluate(git, files, by_path, changed, query, cached)
     except (gitcall.Stopped, record.StopRequested):
         raise
     except (config.Error, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
+
+
+def _evaluate(git, files, by_path, changed, query, cached):
+    by_dir = {}
+    for path in changed:
+        by_dir.setdefault(posixpath.dirname(path), []).append(posixpath.basename(path))
+    by_blob = defaultdict(list)
+    for path, oid in files.items():
+        by_blob[oid].append(path)
+    if (sizes := _blob_sizes(git, by_blob)) is None:
+        return None
+    remaining, matched = MAX_COMBINATIONS, []
+    hits, lengths, retained = defaultdict(list), {}, 0
+    for oid, blob in _contents(git, sizes, cached):
+        if query:
+            vocabulary = set()
+            for word in _words(blob):
+                vocabulary.add(word)
+                if len(vocabulary) > MAX_VOCABULARY:
+                    return None
+            names = [name for path in by_blob[oid] for _, name in by_path[path]]
+            lengths.update(dict.fromkeys(names, len(vocabulary)))
+            for word in query.keys() & vocabulary:
+                retained += len(names)
+                if retained > MAX_HITS:
+                    return None
+                hits[word].extend(names)
+        if not (pats := _patterns(blob)):
+            continue
+        for path in by_blob[oid]:
+            hit, remaining = _matches_any(
+                pats, changed, by_dir.get(posixpath.dirname(path), ()), remaining)
+            if hit is None:
+                return None
+            if hit:
+                matched.extend(by_path[path])
     matched.sort()
-    return [name for _, name in matched[:MAX_OUTPUT]]
+    return {"patterns": [name for _, name in matched[:MAX_OUTPUT]], "related": _rank(query, hits, lengths)}
