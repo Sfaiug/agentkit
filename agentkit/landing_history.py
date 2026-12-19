@@ -297,16 +297,19 @@ def _streak(rows, repository, suite):
     return {path: (blob, seen) for path, (blob, seen) in found.items() if len(seen) > 1}
 
 
+def _shadow_identity(line, tree, head, base, candidate):
+    return (type(line) is str and line.strip() and "\0" not in line
+            and _oid(base) and _oid(tree) and _oid(head)
+            and type(candidate) is str and candidate == tree
+            and len(base) == len(tree) == len(head) and head not in (base, tree))
+
+
 def _shadow_payload(line, tree, head, shadow):
     """Compact JSON {v:1,base,tree,commands} for an ordinary whole check, or None on invalid input."""
-    if (type(line) is not str or not line.strip() or "\0" in line
-            or type(shadow) is not tuple or len(shadow) != 3):
+    if type(shadow) is not tuple or len(shadow) != 3:
         return None
     base, candidate, checks = shadow
-    if (not (_oid(base) and _oid(tree) and _oid(head))
-            or type(candidate) is not str or candidate != tree
-            or not (len(base) == len(tree) == len(head)) or head in (base, tree)
-            or type(checks) is not tuple):
+    if not _shadow_identity(line, tree, head, base, candidate) or type(checks) is not tuple:
         return None
     # Only exact tuples of exact strings are hashed: mutable lists can change before dispatch,
     # and arbitrary generators can exhaust before execution or deadlock under the history lock.
@@ -318,6 +321,19 @@ def _shadow_payload(line, tree, head, shadow):
     digest = hashlib.sha256(json.dumps(ordered, separators=(",", ":")).encode()).hexdigest()
     return json.dumps({"v": 1, "base": base, "tree": tree, "commands": digest},
                       separators=(",", ":"), allow_nan=False)
+
+
+def shadow_digest(raw, line, tree, head):
+    """The planned command digest if the seal agrees with the recorded stack."""
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique) if type(raw) is str else None
+    except (ValueError, RecursionError):
+        return None
+    if (type(data) is dict and data.keys() == {"v", "base", "tree", "commands"}
+            and type(data["v"]) is int and data["v"] == 1
+            and _shadow_identity(line, tree, head, data["base"], data["tree"])
+            and type(data["commands"]) is str and re.fullmatch("[0-9a-f]{64}", data["commands"])):
+        return data["commands"]
 
 
 def _record_verification_shadow(db, row, stack, head, started, shadow):

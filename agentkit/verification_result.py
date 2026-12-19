@@ -1,13 +1,18 @@
-"""Whether supplied `checks` rows (`history.CHECKS_SCHEMA`) are exactly one whole split suite run.
+"""Observe one whole split suite run.
 
-It reads only the rows its caller hands it, so it describes that snapshot, never immutable
-evidence: it proves a whole check only to a caller that supplies every row of one decision window.
+`complete` sees only the rows its caller supplies. `clean_split(decision_id)` supplies every
+matching landing check in the sealed decision's window from one snapshot or abstains.
+Neither authorizes release.
 """
 
+from contextlib import closing
 import hashlib
 import json
 import math
 import re
+import sqlite3
+
+from . import history, landing_history
 
 PIECES = 1024       # a larger set is refused unread, so its caller abstains
 TEXT = 1 << 16      # a longer command is refused unread
@@ -51,3 +56,43 @@ def complete(rows, digest, began, ended):
 def _moment(value):
     """Whether `value` is a positive time as SQLite gives one: an int, or a finite float."""
     return (type(value) is int or type(value) is float and math.isfinite(value)) and value > 0
+
+
+def clean_split(decision_id):
+    """(repository_id, split_id, N) for a sealed ordinary PASS with exactly one clean split."""
+    if type(decision_id) is not int or decision_id <= 0:
+        return None
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
+            # Return true in C. SQLite swallows even KeyboardInterrupt in a Python callback.
+            db.set_progress_handler(True.__bool__, 50_000)
+            db.execute("PRAGMA busy_timeout=0")
+            db.execute("BEGIN")
+            decision = db.execute(
+                "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
+                "after_check, through_check, verification_shadow FROM landing_decisions "
+                "WHERE rowid=? AND decision='check' AND outcome='pass'", (decision_id,)).fetchone()
+            if not decision:
+                return None
+            line, run, tree, head, began, ended, after, through, seal = decision
+            digest = landing_history.shadow_digest(seal, line, tree, head)
+            if not (digest and type(run) is str and run.strip() and "\0" not in run
+                    and type(after) is int and type(through) is int and 0 <= after < through):
+                return None
+            # The index's implicit rowid bounds the search even on a run with many later retries.
+            checks = db.execute(
+                "SELECT repository_id, split_id, command, exit, rerun, narrow, "
+                "requested_at, started_at, finished_at FROM checks INDEXED BY checks_run_id "
+                "WHERE run_id=? AND rowid>? AND rowid<=? AND kind='landing' AND tree=? LIMIT ?",
+                (run, after, through, head, PIECES + 1))
+            rows = []
+            for row in checks:
+                # The byte limit allows four bytes per character. Reject oversized text before
+                # retaining a whole split of it.
+                if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
+                    return None
+                rows.append(row)
+        return complete(rows, digest, began, ended)
+    except (OSError, sqlite3.Error, OverflowError, MemoryError):
+        return None
