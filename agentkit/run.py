@@ -2098,7 +2098,7 @@ def _valid_resume_receipt(state, *, reporting=True):
                 rows is None or (isinstance(rows, list) and all(isinstance(r, (list, tuple)) and [type(x) for x in r] == [str, str] for r in rows))
                 for rows in (dw.values() if isinstance(dw, dict) else [dw])))
             # only ever written as a count
-            or any(k in state and (type(state[k]) is not int or state[k] < 0) for k in ("rounds", "step_round"))):
+            or any(k in state and (type(state[k]) is not int or state[k] < 0) for k in ("rounds", "step_round", "run_depth"))):
         return False
     if "round_summaries" not in state:
         return True
@@ -2241,8 +2241,8 @@ def resume_run(argv, seen=None):
     # back from a lightweight waiter or a head pickup (`pickup_while_queued`), or entering the version
     # its slot was won for (`run_slot`), its word gone before any worker could inherit it: either
     # carries on only its own receipt
-    entering = seen["granted"] = versions.granted(pop=True)
-    returning = bool(entering or os.environ.get(waiter.SLOT_WAIT_ENV, "").strip())
+    holds = seen["granted"] = versions.granted(pop=True)    # the slot it holds, as `grant` keeps it
+    returning = bool(holds or os.environ.get(waiter.SLOT_WAIT_ENV, "").strip())
     ids = [arg for arg in argv if not arg.startswith("-") and arg != "--bg"]
     if not returning and ids and jobs.receipt_path(config.JOBS / ids[0]).exists():
         result = jobs.cmd_job_resume(argv)
@@ -2257,7 +2257,7 @@ def resume_run(argv, seen=None):
     config.ensure_dirs()
     run_dir, gone = config.RUNS / run_id, f"no resumable run: {run_id} (looked in {config.RUNS})"
     owns = lambda cur: _resume_child_dir(argv) == run_dir and (
-        _owns_granted(run_dir, cur, seen, entering) if entering else _owns_queued_resume(run_dir, cur, seen, for_error=False))
+        _owns_granted(run_dir, cur, seen, holds) if holds else _owns_queued_resume(run_dir, cur, seen, for_error=False))
 
     # A continuation must never take up a successor as a direct launch.
     def validate(current):
@@ -2349,12 +2349,13 @@ def resume_run(argv, seen=None):
             # queued launch: one that entered with its slot holds it through a note left since (`owns`)
             with gate.slot_lock(run_dir):
                 current = run_record.read_state(run_dir)
-                if not (owns(current) if entering else current == state) or not leaves_line(current, cfg):
+                if not (owns(current) if holds else current == state) or not leaves_line(current, cfg):
                     raise config.Error("the run changed while choosing recovery; select it again")
                 state = current
                 state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
                 run_record.save_state(run_dir, state)
-            launch = functools.partial(drive, validate=functools.partial(_check_grant, run_dir, grant(state)))
+            # what it holds from here is the queued receipt it wrote
+            holds, launch = grant(state), functools.partial(drive, validate=validate)
         seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
         return launch(cfg, run_dir, opts, log, prior=state if wt and not job else None, job=job)
     active = not child and state.get("state") in run_record.ACTIVE

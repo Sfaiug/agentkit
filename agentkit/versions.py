@@ -74,7 +74,8 @@ def checkout(code=None):
     source = Path.home() / "agentkit"
     path = Path(code) if code else config.REPO
     if path != source.resolve() and path.parent != config.HOME / VERSIONS:
-        yield path
+        # as the process it enters names itself (`config.REPO`), so no link to it enters it again
+        yield path.resolve()
         return
     with holding() as directory:
         if not (source / "bin" / "ak").is_file():
@@ -94,7 +95,7 @@ def checkout(code=None):
             if code:
                 raise config.Error(f"cannot check out ak {sha[:12]}: {said}")
             new.rename(path)
-        yield path
+        yield path.resolve()
 
 
 def keep_link():

@@ -1,6 +1,6 @@
 """A waiter entering its pinned version acts only on the very slot it was granted (offline)."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 import json, os, subprocess, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +16,8 @@ TAKEN = {"lost birth": lambda s: s.update(process_identity=None), "still waiting
          "unreadable receipt": None,
          # what a started run's loop reads, gone or broken
          "rounds gone": lambda s: s.pop("rounds"), "round history gone": lambda s: s.pop("round_summaries"),
-         "null round history": lambda s: s.update(round_summaries=None), "executor gone": lambda s: s.pop("executor")}
+         "null round history": lambda s: s.update(round_summaries=None), "executor gone": lambda s: s.pop("executor"),
+         "broken depth": lambda s: s.update(run_depth=["acme"])}
 # where the version entered may meet a change: right after each of these returns
 WINDOWS = {"drive": (run, "started_on"), "admission": (gate, "wait_for_slot"), "requeue": (record, "save_state"), "config": (config, "load"),
            "unit": (run, "own_unit")}
@@ -28,8 +29,10 @@ class GrantedEntry(PinnedReturn):
         argv = [str(REPO / "bin" / "ak"), "run", "resume", *self.argv]
         self.enterContext(patch.object(run.sys, "argv", argv))
         self.enterContext(patch.object(run.sys, "orig_argv", [run.sys.executable, *argv]))
-        self.inherited, self.installed = [], config.HOME / "installed-ak"
+        self.inherited, self.installed, pin = [], config.HOME / "installed-ak", config.HOME / "pinned-ak"
         self.installed.symlink_to(REPO)
+        pin.symlink_to(REPO)    # a pin reached through a link enters, and is recorded as, the checkout it names
+        self.saved = json.dumps({**json.loads(self.saved[0]), "ak_checkout": str(pin)}).encode(), *self.saved[1:]
 
     def work(self, *args, **kwargs):
         self.inherited.append(versions.GRANTED_ENV in os.environ)
@@ -40,8 +43,7 @@ class GrantedEntry(PinnedReturn):
         `entry` runs before that version reads the receipt and each of `at` once in its window: what
         that version's resume returns."""
         execs = []
-        with patch.object(config, "REPO", self.installed), patch.object(versions, "enter", ENTER), \
-                patch.object(versions, "checkout", lambda _code: nullcontext(REPO)), self.assertRaises(Replaced), \
+        with patch.object(config, "REPO", self.installed), patch.object(versions, "enter", ENTER), self.assertRaises(Replaced), \
                 patch.object(os, "execv", side_effect=lambda *_a: (execs.append(dict(os.environ)), (_ for _ in ()).throw(Replaced()))[1]):
             self.resume()
         with patch.dict(os.environ, execs[0], clear=True), patch.object(os, "execv", side_effect=AssertionError("followed a pin")), \
@@ -75,6 +77,17 @@ class GrantedEntry(PinnedReturn):
                     self.assertEqual((self.pins, self.unit.called), ([], window == "admission"))
                     self.enter.assert_not_called()
 
+    def test_a_successor_queued_as_admission_fails_is_left_as_found(self):
+        def successor():    # queued in its place, as the config admission reads breaks
+            with record.record(self.target) as state:
+                state.update(state="queued", slot_waiting=True, resume_from="interrupted", **self.other_owner)
+            os.environ["AK_MAX_RUNS"] = "many"
+            self.seen.append((self.path.read_bytes(), self.log_path.read_bytes()))
+        for asks_again in (False, True):
+            with self.subTest(asks_again=asks_again):
+                self.assertEqual(self.entered(self.member if asks_again else None, unit=successor), 1)
+                self.untouched(*self.seen[0])
+
     def test_another_birth_of_its_pid_takes_up_nothing(self):
         def reborn():   # the word, receipt and pid agree, but this process was born after the slot was won
             birth = record.process_owner()["process_identity"]
@@ -102,12 +115,13 @@ class GrantedEntry(PinnedReturn):
             self.entered()
         loop.assert_called_once()
 
+    def member(self):   # let in as a delivery of its finished work, it holds no PASS that stands
+        with record.record(self.target) as state:
+            state.update(verdict="PASS", waiting_on={"line": ".merge-acme.lock", "joined": 1.0})
+            (Path(state["worktree"]) / "done").write_text("ok\n")
+
     def test_leaving_its_landing_line_it_asks_again_as_its_own_launch(self):
-        def member():   # let in as a delivery of its finished work, it holds no PASS that stands
-            with record.record(self.target) as state:
-                state.update(verdict="PASS", waiting_on={"line": ".merge-acme.lock", "joined": 1.0})
-                (Path(state["worktree"]) / "done").write_text("ok\n")
-        now = float(self.counted.split()[1])
+        member, now = self.member, float(self.counted.split()[1])
         notes = lambda: [watch.note_freeze(self.target, frozen, now + i) for i, frozen in enumerate((True, False))]
         self.assertEqual(self.entered(member, config=notes, requeue=notes), 0)     # a freeze and thaw as it asks again
         state = record.read_state(self.target)
@@ -119,11 +133,17 @@ class GrantedEntry(PinnedReturn):
             with record.record(self.target) as state:
                 state.update(state="interrupted", slot_waiting=False, pid=self.other_pid + 1)
             self.seen.append((self.path.read_bytes(), self.log_path.read_bytes()))
-        # or queued under this pid, of another birth, epoch or pin
-        for case in ("successor", "same pid, other start ticks", "other slot start", "other checkout"):
+        def linked():   # its receipt swapped for a link to a copy of it
+            self.path.rename(borrowed := self.target / "borrowed.json")
+            self.path.symlink_to(borrowed)
+            self.seen.append((self.path.read_bytes(), self.log_path.read_bytes()))
+        # or queued under this pid, of another birth, epoch or pin, or no receipt of its own
+        changes = {"successor": successor, "linked receipt": linked}
+        for case in ("successor", "same pid, other start ticks", "other slot start", "other checkout", "linked receipt"):
             with self.subTest(case=case):
-                self.assertEqual(self.entered(member, requeue=successor if case == "successor" else lambda: self.take(case)), 1)
+                self.assertEqual(self.entered(member, requeue=changes.get(case, lambda: self.take(case))), 1)
                 self.untouched(*self.seen[0])
+        self.assertTrue(self.path.is_symlink())
 
     def test_failing_it_never_reports_on_a_receipt_queued_again(self):
         def broken(case=None):
