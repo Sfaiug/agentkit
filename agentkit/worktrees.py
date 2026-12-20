@@ -1,5 +1,6 @@
 """A run's worktree and local branch: whether they may go, and taking them."""
 
+from contextlib import suppress
 import os
 import shutil
 import subprocess
@@ -224,6 +225,29 @@ def drop_unrecorded_checkout(repo, wt, branch, log):
 CLEANUP_LIMIT = 600
 
 
+def _cleanup_branch(wt):
+    """The checked-out ref, or None if we could not tell. A pruned registration
+    leaves a gitfile pointing nowhere, just as removable as a plain directory."""
+    dot = wt / ".git"
+    try:
+        try:
+            dot.lstat()
+            if dot.is_file():
+                retention.git_pointer(wt, dot).stat()
+        except FileNotFoundError:
+            return "unregistered"
+        # Compare the ref byte for byte. Decoding can give two names the same spelling.
+        code, branch, err = gitcall.tool_run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"],
+                                             decode=bytes)
+        if code == 1 and not err:
+            return "detached"
+        if code == 0 and branch:
+            return branch
+    except (OSError, ValueError, config.Error):
+        pass
+    return None
+
+
 def run_repo_cleanup(wt, run_dir):
     """A repository's declared `cleanup:` line, once, in the checkout before it goes.
 
@@ -238,20 +262,41 @@ def run_repo_cleanup(wt, run_dir):
     beside the run's own log.  It gets the repo's secrets (~/.agentkit/env/<repo>.env)
     as the run's commands did, but only its own environment does: a stop, a sweep or
     the collector may be no run loop at all, and may clean several repositories.
-    Whatever it does, the removal goes ahead and the run's record is untouched: a
-    failing, missing or timed-out cleanup leaves one line in the run's log and nothing
-    else.  No declaration, no checkout, or no run directory
-    left to report into, and this is exactly as if it had never been called.
+    The command's success or failure never decides removal. Return False if we
+    cannot verify that what remains is the checkout the command started in.
     """
+    wt = Path(wt)
     try:
         cmd = gitcall.declared(wt, "cleanup")
-        if not cmd or not Path(wt).is_dir():
+        if not cmd or not wt.is_dir():
             return
-        target = Path(run_dir) / "cleanup.log"
+        fh = (Path(run_dir) / "cleanup.log").open("x")
+    except (OSError, ValueError):
+        return                          # no log or it ran once already
+
+    held = None
+    try:
+        # Keep the inode in use even if the command deletes and recreates the directory.
+        with suppress(OSError):
+            held = os.open(wt, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        before = _cleanup_branch(wt)
+        _run_cleanup_line(wt, run_dir, cmd, fh)
+        after = _cleanup_branch(wt)
         try:
-            fh = target.open("x")
-        except FileExistsError:
-            return                      # it ran once already; a retry removes, never re-runs
+            current = wt.lstat()
+        except FileNotFoundError:
+            return True                 # the command removed its own tree
+        return (held is not None and os.path.samestat(os.fstat(held), current)
+                and before is not None and before == after)
+    except OSError:
+        return False
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def _run_cleanup_line(wt, run_dir, cmd, fh):
+    try:
         with fh:
             fh.write(f"$ {cmd}\n")
             fh.flush()
@@ -328,6 +373,7 @@ def stop_checkout(state, log, keep_branch=False):
     True when nothing asked to go is left: the worktree is gone and the branch is
     gone or kept on purpose.  Anything still on disk -- a live loop, a checkout
     under ~/code, a git that said no -- is a False the caller reports honestly.
+    None refuses a possible replacement during cleanup, even to a fallback removal.
     A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
     stop reports, where a seat's release marks only True (`stop.release_session`).
     """
@@ -347,7 +393,11 @@ def stop_checkout(state, log, keep_branch=False):
     if keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
         return False
     if isinstance(run_id, str) and run_id:
-        run_repo_cleanup(wt, config.RUNS / run_id)
+        if run_repo_cleanup(wt, config.RUNS / run_id) is False:
+            # An OSError here would send the collector into its fallback removal.
+            with suppress(OSError):
+                log(f"WARN left worktree {wt}: could not confirm the same checkout and branch after cleanup")
+            return None
     try:
         code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt))
     except run.Stopped as exc:
