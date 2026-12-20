@@ -298,10 +298,31 @@ local_store() {
     '^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$' >/dev/null
   [ "$?" = 1 ]
 }
+# healthy COPY [VERIFIED], under its lock: resolving a commit doesn't read its old blobs.
+# Return the object file checksums. Only an exact match with files already verified under
+# this lock lets us check just connectivity. Another suite pinning the same tips costs no walk.
+healthy() (
+  local_store "$1" && cd "$1" || exit 1
+  set -o pipefail
+  export LC_ALL=C
+  files=$(find objects -type f -exec cksum {} + | sort) || exit 1
+  inventory=$({ git --git-dir=. for-each-ref --format='%(objectname)' | sort -u &&
+    printf '%s\n' "$files"; } | cksum) || exit 1
+  [ -n "$inventory" ] || exit 1
+  printf '%s\n' "$files"
+  if [ -e checked ]; then
+    printf '%s\n' "$inventory" | cmp -s - checked && exit 0
+    [ "$?" = 1 ] || exit 1
+  fi
+  walk=
+  if [ "$#" = 2 ] && [ "$files" = "$2" ]; then walk=--connectivity-only; fi
+  git --git-dir=. fsck $walk --no-dangling --no-reflogs >/dev/null 2>&1 &&
+    printf '%s\n' "$inventory" >checked.part && mv -f checked.part checked
+)
 # known COPY, under the same lock as expiry: mark the copy in use for the coming prepare.
 known() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
-  local_store "$1" && touch -c "$1" || return 1
+  healthy "$1" >/dev/null && touch -c "$1" || return 1
   git -C "$1" rev-parse -q --verify refs/known/base || [ "$?" = 1 ]
 }
 # history KEY COPY, under the copy's lock: the parcel's history into the repository's copy. Refs
@@ -310,17 +331,40 @@ known() {
 # what the parcel left out: exit 3, and helper.py sends the whole history.
 history() {
   [ -e "$2" ] || [ -L "$2" ] || exit 3
-  local_store "$2" || exit 253
-  read -r tree base <"$ROOT/$1/heads" &&
-    { [ ! -e "$ROOT/$1/repo.bundle" ] ||
-      git -C "$2" bundle unbundle "$ROOT/$1/repo.bundle" >/dev/null; } &&
-    rm -f "$ROOT/$1/repo.bundle" && git -C "$2" cat-file -e "$tree^{commit}" &&
+  verified=$(healthy "$2") || exit 253
+  read -r tree base <"$ROOT/$1/heads" || exit 3
+  bundle=$ROOT/$1/repo.bundle
+  if [ -e "$bundle" ]; then
+    # unbundle checks the header and prerequisites but runs index-pack without --strict.
+    # Let Git verify the header, then check each incoming object as the pack is read.
+    git -C "$2" bundle verify "$bundle" >/dev/null 2>&1 || exit 3
+    if pack=$({ while IFS= read -r line && [ -n "$line" ]; do :; done
+      git -C "$2" index-pack --stdin --fix-thin --strict; } <"$bundle" 2>/dev/null); then
+      # index-pack checked the input. Verify the files on disk after recording their
+      # checksums, so any later change forces a full check.
+      read -r _ hash <<<"$pack"
+      added=$(cd "$2" && cksum objects/pack/pack-"$hash".*) || exit 253
+      git -C "$2" verify-pack "objects/pack/pack-$hash.idx" >/dev/null 2>&1 || exit 253
+      verified=$(printf '%s\n' ${verified:+"$verified"} "$added" | LC_ALL=C sort -u) || exit 253
+    else
+      # Some old trees (zero-padded modes) only warn in fsck. Drop the rejected temporary
+      # pack and let a full check decide before pinning the new commits.
+      rm -f "$2"/objects/pack/tmp_pack_* && git -C "$2" bundle unbundle "$bundle" >/dev/null ||
+        exit 3
+      verified=$(healthy "$2") || exit 253
+    fi
+    # verify checks prerequisites, but the pack must also supply the advertised tips.
+    tips=$(git -C "$2" bundle list-heads "$bundle") || exit 3
+    while read -r tip ref; do git -C "$2" cat-file -e "$tip" || exit 3; done <<<"$tips"
+  fi
+  rm -f "$bundle" && git -C "$2" cat-file -e "$tree^{commit}" &&
     git -C "$2" update-ref "refs/suites/$1/tree" "$tree" &&
     { [ -z "$base" ] || { git -C "$2" update-ref "refs/suites/$1/base" "$base" &&
       git -C "$2" update-ref refs/known/base "$base"; }; } || exit 3
   git -C "$2" for-each-ref --format='%(refname:lstrip=2)' refs/suites | while read -r ref; do
     [ -d "$ROOT/${ref%/*}" ] || git -C "$2" update-ref -d "refs/suites/$ref"; done
-  git -C "$2" -c gc.autoDetach=false gc --auto --quiet >/dev/null 2>&1
+  git -C "$2" -c gc.autoDetach=false gc --auto --quiet >/dev/null 2>&1 || exit
+  healthy "$2" "$verified" >/dev/null || exit 253
 }
 # fetch PROGRAM URLFILE, under its version's lock: a turn's harness program, unless a turn before
 # this one fetched it, whole or not at all: it stays outside the directory `turn` mounts until it
