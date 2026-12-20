@@ -389,7 +389,7 @@ class LocalObjects(Sandbox):
         # duplicates, bad UTF-8 and symlinks are never split, deduplicated or silently cleared.
         formatted = [
             (version(prefix + 'printf "dir/test\\r\\n[case]\\r\\n" > "$AK_RAN"'), "pass", 2, []),
-            (version(prefix + 'printf "dir/test\\n  \\n[case]\\n\\n" > "$AK_RAN"; printf "dir/test\\r\\n" > "$AK_FAILED"; exit 1'),
+            (version(prefix + 'printf "dir/test\\n \\f\\n[case]\\n\\302\\240\\r\\n" > "$AK_RAN"; printf "dir/test\\r\\n" > "$AK_FAILED"; exit 1'),
              "fail", 2, [sha("dir/test")])]
         bad_reports = [version(cmd) for cmd in (
             prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(\"dir/test\\u2028[case]\\n\".encode())'",

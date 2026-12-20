@@ -161,7 +161,7 @@ def _names(git_fd, name):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    return [line for line in re.split(r"\r?\n", text) if line.strip(" \t")]
+    return [line for line in re.split(r"\r?\n", text) if line.strip()]
 
 
 def _cut(trace):
