@@ -887,9 +887,20 @@ def depth_refused():
     return True
 
 
-# The receipt's fields that say whose slot it is: notes land beside them (a freeze, a thaw), while a
-# replacement, dead or alive, or another birth of this pid changes one.
-GRANTED = ("run_id", "state", "pid", "process_identity", "slot_started_at")
+# A replacement, relaunch or different checkout changes the grant. Notes, freezes and thaws can land beside it.
+GRANTED = ("run_id", "state", "pid", "process_identity", "slot_started_at", "slot_waiting", "launch_pending",
+           "ak_checkout", "worktree", "scratch", "repo", "review_pr", "branch", "base", "base_sha", "target")
+
+
+def _check_grant(run_dir, state, current):
+    """A broken or displaced grant gives this launch no receipt to pin or finish."""
+    # Compare as saved so 0 differs from False and a float from an integer, even inside process_identity.
+    granted = lambda s: json.dumps({key: s[key] for key in GRANTED if key in s}, sort_keys=True)
+    # Old and unstarted runs can lack fields read by the loop or its error report. Keep each one the grant had.
+    fields = ("rounds", "round_summaries", "executor", "reviewer", "verdict", "findings")
+    if (granted(current) != granted(state) or not _valid_resume_receipt(current, reporting=False)
+            or any(key in state and key not in current for key in fields)):
+        raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
 
 
 @contextmanager
@@ -905,9 +916,7 @@ def run_slot(run_dir, prior=None, validate=None):
                 current = held.enter_context(run_record.record(run_dir))
             except run_record.Unreadable:
                 current = {}
-            if any(current.get(key) != state.get(key) for key in GRANTED):
-                # whoever took the slot since owns the receipt: no pin, worker or ending of this launch's
-                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
+            _check_grant(run_dir, state, current)
             path = held.enter_context(versions.checkout(versions.pinned(state)))
             current["ak_checkout"] = state["ak_checkout"] = str(path)
             current.flush()
@@ -2061,25 +2070,30 @@ def _readable_resume_state(state, *, allow_bad_row=False):
     return _readable_last_round(state, allow_bad_row=allow_bad_row)
 
 
-def _valid_resume_receipt(state):
-    """Whether handoff state and receipt fields read by error handling and reporting are valid."""
+def _valid_resume_receipt(state, *, reporting=True):
+    """Check the fields present at handoff. Only a report requires a full set of reporting fields."""
     ok = lambda ks, t: all((v := state.get(k)) is None or isinstance(v, t) for k in ks)
     if (not _readable_resume_state(state)
             or ((lp := state.get("launch_pending")) is not None and lp is not False)
-            or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check", "done_when_failure"), dict)
-            or not ok(("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "findings_file",
+            or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check"), dict)
+            or not ok(("title", "ak_checkout", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "target", "findings", "findings_file",
                        "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
             or any((v := state.get(k)) is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)) for k in ("followups", "followup_runs", "notes", "disputes"))
             or ((p := state.get("followup_plan")) is not None and not (isinstance(p, list) and all(isinstance(e, dict) and isinstance(e.get("outcome"), str) for e in p)))
             or ((r := state.get("landing_red_patches")) is not None and not isinstance(r, list))
             or ((fc := state.get("final_check")) and not ((ln := fc.get("line")) is None or isinstance(ln, str)))
-            or ((dw := state.get("done_when_failure")) and any(rows is not None and (not isinstance(rows, list) or any(not isinstance(r, (list, tuple)) or len(r) != 2 for r in rows)) for rows in dw.values()))
-            or any((v := state.get(k)) is not None and (type(v) is not int or v < 0) for k in ("rounds", "step_round"))):
+            # rows of a command and its last line (`prompts.failing_checks`), each gate's, or one flat list in a record
+            # from before each gate kept its own history (`roundloop.same_failure`)
+            or ((dw := state.get("done_when_failure")) is not None and not all(
+                rows is None or (isinstance(rows, list) and all(isinstance(r, (list, tuple)) and [type(x) for x in r] == [str, str] for r in rows))
+                for rows in (dw.values() if isinstance(dw, dict) else [dw])))
+            # only ever written as a count
+            or any(k in state and (type(state[k]) is not int or state[k] < 0) for k in ("rounds", "step_round"))):
         return False
     if "round_summaries" not in state:
         return True
     return (isinstance(summaries := state["round_summaries"], list)
-            and not (state.get("worktree") and not state.get("review_pr") and (
+            and not (reporting and state.get("worktree") and not state.get("review_pr") and (
                 not all(k in state for k in ("verdict", "executor", "findings"))
                 or (not run_record.no_review(state) and ("reviewer" not in state or type(state.get("rounds")) is not int))
                 or (not state.get("scratch") and not (isinstance(state.get("branch"), str) and isinstance(state.get("base_sha"), str)))))
