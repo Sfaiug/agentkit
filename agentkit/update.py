@@ -1284,17 +1284,16 @@ def _batch_measurement(now):
             fd = os.open("live-check-passed", flags, dir_fd=state)
             opened.callback(os.close, fd)
             info = os.fstat(fd)
-            if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 256):
+            if (not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 256)
+                    or len(raw := os.read(fd, info.st_size + 1)) != info.st_size
+                    or os.pread(fd, len(raw) + 1, 0) != raw):
                 return None
-            raw = os.read(fd, info.st_size + 1)
             for marker in (config.STATE / "live-check-held", config.STATE / PENDING,
                            config.TMP / PUT_BACK, versions.keep_link()):
                 with suppress(FileNotFoundError):
                     os.lstat(marker)
                     return None
-            file_stamp = stamp(info)
-            if (len(raw) != info.st_size or os.pread(fd, len(raw) + 1, 0) != raw
-                    or stamp(os.stat("live-check-passed", dir_fd=state, follow_symlinks=False)) != file_stamp
+            if (stamp(os.stat("live-check-passed", dir_fd=state, follow_symlinks=False)) != (file_stamp := stamp(info))
                     or stamp(os.stat(config.STATE, follow_symlinks=False)) != stamp(os.fstat(state))):
                 return None
         ended, took = json.loads(raw.decode())

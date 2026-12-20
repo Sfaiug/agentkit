@@ -701,8 +701,9 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             os.rmdir(argv[3])
         return self.launch.called
 
-    def starts_hooked(self, *, on_read=None, on_scan=None, on_lstat=None, on_listdir=None, age=15):
-        git, read, lstat, listdir, scans, fired = update._git, os.read, os.lstat, os.listdir, 0, False
+    def starts_hooked(self, *, on_read=None, on_pread=None, on_scan=None, on_lstat=None, on_listdir=None, age=15):
+        git, read, pread, lstat, listdir = update._git, os.read, os.pread, os.lstat, os.listdir
+        scans, fired, same = 0, False, lambda fd: os.path.samestat(os.fstat(fd), self.measurement.stat())
         def fire(fn, *args):
             nonlocal fired
             fired = fired or (bool(fn) and bool(fn(scans, *args)))
@@ -712,8 +713,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             on_scan and scans == 2 and on_scan()
             return git(cmd, *a, **kw)
         with patch.object(update, "_git", side_effect=w_git), \
-                patch.object(os, "read", lambda fd, n: (raw := read(fd, n),
-                    os.path.samestat(os.fstat(fd), self.measurement.stat()) and fire(on_read))[0]), \
+                patch.object(os, "read", lambda fd, n: (raw := read(fd, n), same(fd) and fire(on_read))[0]), \
+                patch.object(os, "pread", lambda fd, *a: (same(fd) and fire(on_pread), pread(fd, *a))[1]), \
                 patch.object(os, "lstat", lambda p, *a, **kw: (fire(on_lstat, p), lstat(p, *a, **kw))[1]), \
                 patch.object(os, "listdir", lambda fd, *a, **kw: (
                     isinstance(fd, int) and fire(on_listdir, fd), listdir(fd, *a, **kw))[1]):
@@ -735,7 +736,6 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         self.assertTrue(self.starts_live())
         other.replace(self.measurement)
         self.assertFalse(self.starts_live())
-        # A concurrent gate can publish a faster or newer same-duration pass mid-probe.
         for began, ended in ((self.green - 119, self.green + 1), (self.green - 361, self.green - 1)):
             self.measurement.write_text(json.dumps([self.green - 21, 360]))
             self.lapse.side_effect = lambda b=began, e=ended: update._note_pass("live", b, e)
@@ -748,7 +748,6 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             self.assertEqual(self.starts_live(pos, age), starts)
         self.lapse.side_effect = lambda: setattr(self.clock, "return_value", 1)
         self.assertTrue(self.starts_live(2, age=59))
-        # The lookup can exhaust the poll budget, replace a login or change its margin.
         pending, held, now = release_batch.pending, config.STATE / "live-check-held", self.green + 59
         pending_file, put_back = config.STATE / update.PENDING, config.TMP / update.PUT_BACK
         keep, tmp_mode = update.versions.keep_link(), config.TMP.stat().st_mode
@@ -762,7 +761,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 folder.chmod(mode)
             for item in (held, pending_file, keep, path):
                 item.unlink(missing_ok=True)
-            update.shutil.rmtree(put_back, ignore_errors=True)
+            if os.path.lexists(put_back):
+                (update.shutil.rmtree if put_back.is_dir() else put_back.unlink)(put_back)
         clean()
         def changed(*args):
             hint = pending(*args)
@@ -793,7 +793,6 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             self.assertFalse(self.starts_hooked(age=89, **hooks)[0])
             self.assertEqual(self.logs, [held.read_text()])
             clean()
-        # Recovery markers, unreadable markers and rollback refs must disable deferral.
         self.measurement.write_text(json.dumps([self.green, 480]))
         def mutate_ref(kind):
             if kind == "corrupt":
@@ -803,7 +802,7 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 if kind != "mark":
                     (path.parent if kind == "failed" else path.parent.parent).chmod(0o300)
         for during_probe, mutate in (
-                *((True, fn) for fn in (pending_file.touch, put_back.mkdir,
+                *((True, fn) for fn in (pending_file.touch, put_back.touch, put_back.mkdir,
                     lambda: (put_back.mkdir(), config.TMP.chmod(0o600)) and None,
                     lambda: (keep.symlink_to(self.repo), config.TMP.chmod(0o600)) and None)),
                 *((m, lambda k=k: mutate_ref(k)) for m in (False, True)
@@ -815,10 +814,12 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 clean()
         with patch.object(update, "_git", side_effect=lambda c, *a, **kw: (1, "") if c == "for-each-ref" else git(c, *a, **kw)):
             self.assertTrue(self.starts_live())
-        # Changes during final read, recovery check or ref-dir validation must disable deferral.
+        # Changes during final read, pread, recovery check or ref-dir scan must disable deferral.
         faster = lambda: update._note_pass("live", self.green - 121, self.green - 1)
         for hooks in (*({"on_read": lambda s, fn=fn: s == 2 and (fn() or True)}
                         for fn in (faster, pending_file.touch, put_back.mkdir)),
+                      *({"on_pread": lambda s, fn=fn: s == 2 and (fn() or True)}
+                        for fn in (pending_file.touch, put_back.mkdir, lambda: keep.symlink_to(self.repo))),
                       {"on_lstat": lambda s, p: s == 2 and p == keep and (faster() or True)},
                       {"on_listdir": lambda s, fd: s == 2 and os.path.samestat(
                           os.fstat(fd), path.parent.stat()) and (mutate_ref("mark") or True)}):
@@ -831,7 +832,6 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         os.utime(check / "exit", (self.green - 1, self.green - 1))
         with patch.object(update, "_alive", return_value=False):
             self.assertTrue(self.starts_live(2))
-        # The batch is looked up for the exact tip, line and stop signal.
         run.git(self.repo, "update-ref", "refs/remotes/origin/main", self.tips[-1])
         waits = lambda tip, up="origin/main": bool(
             (f := release_batch.wait_budget(self.repo, up, tip, 360, 180, self.green + 15)) and f(0))
