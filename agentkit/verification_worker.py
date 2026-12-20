@@ -1,4 +1,4 @@
-"""One admitted whole check of a pinned default-branch revision, in a private checkout of it.
+"""One admitted whole or selected check of a pinned revision, in a private checkout of it.
 
 A mutable checkout would judge whatever it holds by then, so the command runs once, offline, in
 a box over a private checkout of exactly `commit` (`verification_checkout`), as the rule and
@@ -19,7 +19,7 @@ import subprocess
 import time
 
 from . import (config, delivery_latency, gate, gitcall, record, verification_checkout,
-               verification_history, verification_inputs, worker)
+               verification_history, verification_inputs, verification_result, worker)
 
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
@@ -60,12 +60,26 @@ def check(repo, commit, target, env):
     process short, or a failure naming no test after which Git there no longer reads the whole
     history (`HISTORY`).  A background sample, it never runs past the slowest delivery target.
     """
+    return _run(repo, commit, target, env)
+
+
+def selected(repo, commit, target, env, only):
+    """`verification_result.selected` with `check`'s revision, command and resource fields for
+    one run of `commit`'s split-capable `tests:` command (`gate.names_shard`) over `only`, or
+    None where the request, rule or box is declined.  An uncertain run stays "unknown" or None."""
+    if verification_result.selected(only, [], [], [], [], 0, True) is None:
+        return None
+    return _run(repo, commit, target, env, only=list(only))
+
+
+def _run(repo, commit, target, env, only=None):
     pinned = verification_history.subject(repo, commit)
-    if pinned is None:
+    if pinned is None or only is not None and not gate.names_shard(pinned[2]):
         return None
     tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN
+    ran = [] if only is not None else None
     failed, flaky, absent, used = [], [], [], {}
     with verification_checkout.opened(repo, commit, target) as wd:
         guard = wd and verification_inputs.freeze(wd)
@@ -79,7 +93,8 @@ def check(repo, commit, target, env):
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)],
-                                        ceiling, failed=failed, flaky=flaky, absent=absent, used=used)
+                                        ceiling, only=only, ran=ran, failed=failed, flaky=flaky,
+                                        absent=absent, used=used)
                 seconds = time.monotonic() - began
                 # The trace is read only once the checkout shows its original entries. What a
                 # Git process stopped short never delivered could have been tests, so then only a
@@ -87,7 +102,7 @@ def check(repo, commit, target, env):
                 ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
                          and guard() and (cut := _cut(wd / TRACE)) is not None
                          and (not cut or code and failed))
-                if ended and code and not failed:
+                if only is None and ended and code and not failed:
                     left = began + ceiling - time.monotonic()
                     ended = left > 0 and not boxed(HISTORY, left)[0]
             except gitcall.Stopped:
@@ -96,11 +111,16 @@ def check(repo, commit, target, env):
             # into to hide what it must, the box's own Git failing.
             except (OSError, subprocess.SubprocessError, config.Error):
                 return None
-    return {"kind": "whole", "rules": rules, "commit": commit, "tree": tree,
+    meta = {"rules": rules, "commit": commit, "tree": tree,
             "command_sha256": hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode())
             .hexdigest(), "seconds": seconds, "box_cpu_seconds": used.get("box_cpu_seconds"),
-            "peak_mb": used.get("peak_mb"),
-            "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
+            "peak_mb": used.get("peak_mb")}
+    if only is None:
+        return {"kind": "whole", **meta,
+                "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
+    result = verification_result.selected(only, ran, failed, flaky, absent, code,
+                                          bool(killed or not ended))
+    return None if result is None else {**meta, **result}
 
 
 def _cut(trace):
