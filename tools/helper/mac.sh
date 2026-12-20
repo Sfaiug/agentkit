@@ -21,6 +21,17 @@ darwin() {
     esac
   }
   lock() { lockf -k "$@"; }
+  # A separate volume can start at any directory, including the copy itself. Compare each
+  # directory's device with the parent of the copy, without descending into mounted volumes.
+  unmounted() (
+    local device format=-f    # BSD stat, or GNU stat on PATH
+    if device=$(stat -c %d "$MIRRORS" 2>/dev/null); then format=-c
+    else device=$(stat -f %d "$MIRRORS") || exit 1; fi
+    [ "$(stat "$format" %d "$1")" = "$device" ] || exit 1
+    set -o pipefail
+    find "$1" -xdev -type d -exec stat "$format" %d {} + |
+      awk -v device="$device" '$0 != device {exit 1} END {if (!NR) exit 1}'
+  )
   # probe: `container` is up, started where it was not; the Mac's CPUs and load.
   probe() {
     { container system status || container system start --enable-kernel-install; } \
@@ -250,19 +261,56 @@ admitted() {
   [ ! -e "$D/$name.lost" ] || exit "$(cat "$D/$name.lost")"
   exit "$code"
 }
-# expire, from `images` under the build lock: a repository's history unused (`known`) for a week
+# Never remove files through a mount, even on an unused copy.
+expire_copy() {
+  unmounted "$1" && find "$1" -maxdepth 0 -mtime +7 -exec rm -rf {} +
+}
+# expire, from `images` under the build lock: a repository's history unused for a week
 # goes, under its own lock, and its images with it.
 expire() {
   find "$MIRRORS" -mindepth 1 -maxdepth 1 -type d -mtime +7 2>/dev/null | while read -r old; do
-    locked "$old.lock" find "$old" -maxdepth 0 -mtime +7 -exec rm -rf {} +
+    locked "$old.lock" expire_copy "$old"
     [ -d "$old" ] || tags "ak-helper-${old##*/}" | drop
   done
+}
+# Even init can write outside the copy through Git's inherited paths.
+local_paths() {
+  [ ! -L "$MIRRORS" ] && [ ! -L "$1" ] &&
+    [ -z "$GIT_DIR$GIT_COMMON_DIR$GIT_OBJECT_DIRECTORY$GIT_ALTERNATE_OBJECT_DIRECTORIES" ] &&
+    [ -z "$GIT_SHALLOW_FILE$GIT_GRAFT_FILE$GIT_CONFIG" ]
+}
+init_copy() {
+  local_paths "$1" || return 1
+  # Image collection can expire even this copy before history takes its lock again.
+  if [ -d "$1" ]; then unmounted "$1" && touch -c "$1"
+  else git init -q --bare "$1"; fi
+}
+# local_store COPY, under its lock: only the bare store we build. The lock cannot keep borrowed
+# objects here, and a shallow or partial clone lets Git deliberately leave history out.
+local_store() {
+  local suspect
+  local_paths "$1" && [ -d "$1" ] && unmounted "$1" || return 1
+  suspect=$(find "$1" -name '*.promisor' -o ! -type d \( ! -type f -o -links +1 \)) || return 1
+  [ -z "$suspect" ] && [ ! -e "$1/.git" ] && [ ! -e "$1/commondir" ] &&
+    [ ! -e "$1/objects/info/alternates" ] && [ ! -e "$1/shallow" ] && [ ! -e "$1/info/grafts" ] &&
+    [ "$(git --git-dir="$1" rev-parse --is-bare-repository)" = true ] || return 1
+  git -C "$1" config --get-regexp \
+    '^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$' >/dev/null
+  [ "$?" = 1 ]
+}
+# known COPY, under the same lock as expiry: mark the copy in use for the coming prepare.
+known() {
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  local_store "$1" && touch -c "$1" || return 1
+  git -C "$1" rev-parse -q --verify refs/known/base || [ "$?" = 1 ]
 }
 # history KEY COPY, under the copy's lock: the parcel's history into the repository's copy. Refs
 # keep each suite's own commits while its directory lives and the last suite's origin branch,
 # for `known`; git's gc drops the rest two weeks on. A copy gone since `known` answered lacks
 # what the parcel left out: exit 3, and helper.py sends the whole history.
 history() {
+  [ -e "$2" ] || [ -L "$2" ] || exit 3
+  local_store "$2" || exit 253
   read -r tree base <"$ROOT/$1/heads" &&
     { [ ! -e "$ROOT/$1/repo.bundle" ] ||
       git -C "$2" bundle unbundle "$ROOT/$1/repo.bundle" >/dev/null; } &&
@@ -329,10 +377,8 @@ probe)     # what helper.room reads
   readings=$(probe) && room=$(left) || exit 253
   echo "$readings"
   echo "room_mb $room" ;;
-known)     # REPO: the commit its history here reaches, if any. A suite asks just before its
-  # `prepare`, so this marks the history in use: no other suite's `prepare` deletes it for a week.
-  touch -c "$MIRRORS/$2"
-  git -C "$MIRRORS/$2" rev-parse -q --verify refs/known/base 2>/dev/null; exit 0 ;;
+known)     # REPO: the commit its history here reaches, if any
+  mkdir -p "$MIRRORS" && locked "$MIRRORS/$2.lock" known "$MIRRORS/$2" || exit 253 ;;
 prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
   # Suites are admitted one at a time, before anything of theirs is unpacked.
   mkdir -p "$ROOT" || exit 253
@@ -354,7 +400,7 @@ prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
   # The repository's copy, empty at first, comes before its image, so the collection finds an
   # image whose suite then failed.
   M="$MIRRORS/$4"
-  mkdir -p "$MIRRORS" && locked "$M.lock" git init -q --bare "$M" || exit 253
+  mkdir -p "$MIRRORS" && locked "$M.lock" init_copy "$M" || exit 253
   locked "$ROOT/build.lock" images "$2" "$image" || exit
   building "$2" "$image" || exit
   locked "$M.lock" history "$2" "$M" ;;
