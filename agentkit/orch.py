@@ -166,7 +166,8 @@ _OOM_POLICY = {}           # whether its scopes take OOMPolicy=continue, asked o
 _OOM_POLICY_LOCK = threading.Lock()   # ... however many of a job's threads launch at once
 _SLICE = {}                # ... and what its slice says about itself, for the same reason
 _LITERAL = {}              # ... and the `systemd-run` a seat's scope runs, and with what
-_PROCESSES = {}            # the last reading of the process table, when, and whether it is held
+_PROCESSES = {}            # the last reading of the process table, when, and how many hold it
+_PROCESSES_LOCK = threading.RLock()
 _KEEP_OPENED_ERROR = contextvars.ContextVar("_KEEP_OPENED_ERROR", default=False)
 
 
@@ -1392,17 +1393,20 @@ def one_reading():
     """Everything inside shares one reading of the process table, however long it takes.
 
     The watch tick runs in one: its every `find` and every card asks what the panes are
-    running, and one `ps` answers all of them.  Nested, it is the outer one's reading.
+    running, and one `ps` answers all of them.  Overlapping ticks share it until the last leaves.
     """
-    if _PROCESSES.get("held"):
-        yield
-        return
-    _PROCESSES.clear()
-    _PROCESSES["held"] = True
+    with _PROCESSES_LOCK:
+        held = _PROCESSES.get("held", 0)
+        if not held:
+            _PROCESSES.clear()
+        _PROCESSES["held"] = held + 1
     try:
         yield
     finally:
-        _PROCESSES.clear()
+        with _PROCESSES_LOCK:
+            _PROCESSES["held"] -= 1
+            if not _PROCESSES["held"]:
+                _PROCESSES.clear()
 
 
 class _ProcessTable(Mapping):
@@ -1457,6 +1461,11 @@ def processes():
     screen's pass (`look`) holds it while reading it costs at most `open_runs.SHARE` of a core,
     `open_runs.CEILING` at most: hundreds of processes made each `ps` a fifth of a second here.
     """
+    with _PROCESSES_LOCK:
+        return _processes()
+
+
+def _processes():
     every = AGENT_LOOK_EVERY
     if look.passing() and "took" in _PROCESSES:
         every = max(every, min(open_runs.CEILING, _PROCESSES["took"] / open_runs.SHARE))
@@ -1511,11 +1520,12 @@ def pane_harness(pid):
 def processes_of(pids):
     """`processes`, read again where its reading has not seen one of those: a pane started
     since it is judged by what it runs."""
-    table = processes()
-    if table is not None and any(pid not in table for pid in pids):
-        _PROCESSES.pop("table", None)
+    with _PROCESSES_LOCK:
         table = processes()
-    return table
+        if table is not None and any(pid not in table for pid in pids):
+            _PROCESSES.pop("table", None)
+            table = processes()
+        return table
 
 
 def agent_in(pids, table):
