@@ -263,6 +263,8 @@ class CodexLiveQuestions(Sandbox):
         a = codex.question_id("drawn", 0)
         reads, event, sent = first(a, PANES["counting"])
         self.assertEqual((reads, event["question_ids"], sent, len(self.posts)), (launch, [a], True, 1))
+        reads, event, sent = first(codex.question_id("blank", 0), ["\x1b[48;5;235m"])    # attributes alone
+        self.assertEqual((reads, "question_ids" in event, sent, len(self.posts)), (launch, False, True, 2))
 
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]

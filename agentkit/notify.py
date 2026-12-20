@@ -1474,7 +1474,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     recheck = recheck and bool(answer.get("question_ids"))
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
-    if not (captured or "").strip():
+    if not watch.strip_sgr(captured or "").strip():     # attributes alone show nothing gone
         return [], [], 0
     try:
         state, rule, evidence = watch.screen_state(seat_harness, captured)
