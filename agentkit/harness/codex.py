@@ -1144,25 +1144,23 @@ def _main_target(name, expected, deadline):
     def location(info):
         endpoint = os.stat(sock)
         if (stat.S_ISSOCK(endpoint.st_mode) and os.path.samestat(info, os.stat(path))
-                and os.path.samestat(info, rollout.stat())):
+                and os.path.samestat(info, rollout.stat())
+                and Path(path).resolve(strict=True) == rollout and link.resolve(strict=True) == sessions):
             return _stamp(endpoint)
 
-    # Bracket the location checks with reads of the complete header. Keep the first
-    # inode alive throughout, ignoring changes to the tail even during the checks.
+    # Keep the first inode alive. A reopened file can still supply its old header
+    # after replacement, so check the location on both sides of the reread.
     _remaining(deadline)
     with config.open_regular(rollout) as first:
         info = os.fstat(first.fileno())
         header = bounded(first, first=True)
         endpoint = location(info)
-        if (not endpoint or not header.endswith(b"\n")
-                or not proven(thread, rollout, cwd, meta=decode(header)) or location(info) != endpoint):
+        if not endpoint or not header.endswith(b"\n") or not proven(thread, rollout, cwd, meta=decode(header)):
             return None
         _remaining(deadline)
         with config.open_regular(rollout) as second:
-            if (not os.path.samestat(info, os.fstat(second.fileno()))
-                    or not os.path.samestat(info, os.stat(path)) or current(sock) != endpoint
-                    or Path(path).resolve(strict=True) != rollout or link.resolve(strict=True) != sessions
-                    or bounded(second, first=True) != header):
+            if (not os.path.samestat(info, os.fstat(second.fileno())) or location(info) != endpoint
+                    or bounded(second, first=True) != header or location(info) != endpoint):
                 return None
         if all(current(p) == stamp for p, stamp in seen.items()):
             _remaining(deadline)

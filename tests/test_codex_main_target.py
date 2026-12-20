@@ -117,22 +117,22 @@ class MainTarget(Sandbox):
             self.connection.write_text(json.dumps({"socket": self.sock, **extra}))
             self.assertIsNone(target("acme", "main"))
 
-    def during_stat(self, where, change, repeat=False, sample=1):
-        sockets = 0
+    def during_stat(self, where, change, *, repeat=False, reopen=False):
         original, changed = os.stat, False
 
         def checking(path, *args, **kwargs):
-            nonlocal changed, sockets
+            nonlocal changed
             result = original(path, *args, **kwargs)
-            if path == self.sock:
-                sockets += 1
-            if sockets >= sample and path == where and (repeat or not changed):
+            if path == where and (repeat or not changed):
                 changed = True
                 change()
             return result
 
-        with patch.object(os, "stat", checking):
-            observed = target("acme", "main")
+        with contextlib.ExitStack() as stack:
+            def watch(fh):
+                stack.enter_context(patch.object(os, "stat", checking))
+
+            observed = self.during_rollout_open(watch, reopen=reopen)
         self.assertTrue(changed)
         return observed
 
@@ -142,9 +142,13 @@ class MainTarget(Sandbox):
             after = self.during_stat(self.sock, lambda: print("{}", file=out, flush=True), repeat=True)
         self.assertEqual(after, before)
 
-    def test_direct_receipt_still_needs_socket_and_mapping(self):
+    def direct_receipt(self):
         with codex._locked_receipt(self.receipt) as receipt:
             receipt["event"] = self.event | {"transcript_path": str(self.path)}
+        self.assertIsNotNone(target("acme", "main"))
+
+    def test_direct_receipt_still_needs_socket_and_mapping(self):
+        self.direct_receipt()
         displaced = self.root / "displaced"
         displaced.symlink_to(self.root / ".codex/sessions")
         self.assertIsNone(self.during_stat(self.sock, lambda: displaced.replace(self.link)))
@@ -169,33 +173,37 @@ class MainTarget(Sandbox):
         self.assertIsNone(self.during_stat(self.sock, self.receipt.unlink))
 
     def test_changes_during_second_sample(self):
-        with codex._locked_receipt(self.receipt) as receipt:
-            receipt["event"] = self.event | {"transcript_path": str(self.path)}
+        self.direct_receipt()
         header = self.path.read_text()
         subagent = header.replace('"user"', '"subagent"')
         for where, text in ((self.sock, subagent), (self.sock, header.rstrip()), (str(self.path), subagent)):
             with self.subTest(where=where, text=text):
-                self.assertIsNone(self.during_stat(where, lambda: self.path.write_text(text), sample=2))
+                self.assertIsNone(self.during_stat(where, lambda: self.path.write_text(text), reopen=True))
             self.path.write_text(header)
         replacement = self.root / "replacement"
-        replacement.write_text(header)
-        with self.subTest("replacement"):
-            self.assertIsNone(self.during_stat(self.path, lambda: replacement.replace(self.path), sample=2))
-        self.assertIsNone(self.during_stat(str(self.path), lambda: os.unlink(self.sock), sample=2))
+        for where in (self.path, str(self.path), self.sock):
+            replacement.write_text(header)
+            with self.subTest(replacement=where):
+                self.assertIsNone(self.during_stat(where, lambda: replacement.replace(self.path), reopen=True))
+        self.assertIsNone(self.during_stat(str(self.path), lambda: os.unlink(self.sock), reopen=True))
 
     def test_missing_config_becomes_unreadable(self):
         home = config.HOME / config.CONFIG_NAME
         self.assertIsNotNone(target("acme", "main"))
         self.assertIsNone(self.during_stat(self.sock, lambda: home.symlink_to(home.name)))
 
-    def during_rollout_open(self, change, deadline=None):
+    def during_rollout_open(self, change, *, reopen=False, deadline=None):
         regular = config.open_regular
+        opened = False
 
         @contextlib.contextmanager
         def delayed(path):
+            nonlocal opened
             with regular(path) as fh:
                 if path == self.path:
-                    change(fh)
+                    if opened == reopen:
+                        change(fh)
+                    opened = True
                 yield fh
 
         with patch.object(config, "open_regular", delayed):
@@ -204,16 +212,32 @@ class MainTarget(Sandbox):
     def test_replacement_during_reopen(self):
         replacement = self.root / "replacement"
         replacement.write_bytes(self.path.read_bytes())
-        opened = False
-
-        def replace(fh):
-            nonlocal opened
-            if opened:
-                replacement.replace(self.path)
-            opened = True
-
-        self.assertIsNone(self.during_rollout_open(replace))
+        self.assertIsNone(self.during_rollout_open(lambda fh: replacement.replace(self.path), reopen=True))
         self.assertFalse(replacement.exists())
+
+    def during_reread(self, change):
+        def intercept(fh):
+            read = fh.readline
+
+            def readline(limit):
+                change()
+                return read(limit)
+
+            fh.readline = readline
+
+        return self.during_rollout_open(intercept, reopen=True)
+
+    def test_changes_during_header_reread(self):
+        self.direct_receipt()
+        before = target("acme", "main")
+        with self.path.open("a") as out:
+            self.assertEqual(self.during_reread(lambda: print("{}", file=out, flush=True)), before)
+        replacement = self.root / "replacement"
+        replacement.write_bytes(self.path.read_bytes())
+        self.assertIsNone(self.during_reread(lambda: replacement.replace(self.path)))
+        self.assertIsNone(self.during_reread(self.link.unlink))
+        self.link.symlink_to(self.path.parent)
+        self.assertIsNone(self.during_reread(lambda: os.unlink(self.sock)))
 
     def test_deadline(self):
         clock = self.enterContext(patch.object(codex, "time")).monotonic
