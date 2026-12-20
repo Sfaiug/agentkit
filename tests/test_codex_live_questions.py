@@ -675,7 +675,7 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual((notify.notice_question_ids(notice), kept()), ([same, size], []))
 
         # all its turn kept skipped on a launch begun since this pass first read the seat's
-        # record, one kept since in a turn still going
+        # record, one kept since in a turn still going, as a look finds them
         with look.one_look():
             config.session_records()
             with look.aside():
@@ -684,7 +684,7 @@ class CodexLiveQuestions(Sandbox):
                 watch.turn_ended(SEAT)
                 watch.keep(SEAT, "Which font?", question_id=later)
             with notify.session_lock(SEAT):
-                self.assertFalse(notify.ask_kept(SEAT, ended=True))
+                self.assertFalse(notify.ask_kept(SEAT))
         self.assertEqual((notify.last(SEAT), kept()), (notice, [later]))
 
     def test_queued_retry_after_reply(self):
