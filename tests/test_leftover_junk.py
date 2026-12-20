@@ -1,6 +1,7 @@
 """The leftover sweep leaves run locks, dependency trees and Go build caches out of real commits.
 Offline."""
 
+import itertools
 import os
 from pathlib import Path
 import shutil
@@ -166,11 +167,18 @@ class LeftoverJunk(unittest.TestCase):
     def test_only_the_workers_checkout_is_committed(self):
         # what an inherited variable or the worker's own core.worktree names is another
         # repository, and so is the enclosing checkout git finds once the worker's .git is
-        # gone, even under a name with a colon, which splits a GIT_CEILING_DIRECTORIES
+        # gone, even under a name with a colon, which splits a GIT_CEILING_DIRECTORIES; a git
+        # that never lists the variables it keeps for one repository changes none of that
         reads = (("rev-parse", "HEAD"), ("ls-files", "--stage"), ("diff",))
-        for how in ("GIT_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                    "core.worktree", "gone"):
-            with self.subTest(how=how):
+
+        def unanswered(cmd, timeout, run_capped=gitcall.run_capped, **kw):
+            if cmd[1:] == ["rev-parse", "--local-env-vars"]:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return run_capped(cmd, timeout, **kw)
+        for how, asked in itertools.product(
+                ("GIT_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                 "core.worktree", "gone"), (gitcall.run_capped, unanswered)):
+            with self.subTest(how=how, asked=asked.__name__):
                 outer = self.repo(tempfile.mkdtemp(prefix="build:", dir=self.root))
                 child = self.repo(outer)
                 for checkout, value in ((outer, 2), (child, 3)):
@@ -187,7 +195,7 @@ class LeftoverJunk(unittest.TestCase):
                     run.git(child, "config", how, str(outer))
                 if how == "gone":
                     shutil.rmtree(child / ".git")
-                with patch.dict(os.environ, inherited):
+                with patch.dict(os.environ, inherited), patch.object(gitcall, "run_capped", asked):
                     gitcall.commit_leftovers(child, [].append, set(), {"title": "fix api"})
                 self.assertEqual([run.git(outer, *args) for args in reads], untouched)
                 if how != "gone":
@@ -196,24 +204,6 @@ class LeftoverJunk(unittest.TestCase):
                     # core.worktree names the outer one
                     self.assertEqual(run.git(child, f"--work-tree={child}", "status",
                                              "--porcelain"), "")
-
-    def test_an_unanswered_ask_for_gits_own_variables_writes_nothing(self):
-        # without git's list, an inherited object directory that already holds the worker's
-        # baseline would take the commit while the worker's HEAD moves to it
-        worker, caller = self.repo(), Path(tempfile.mkdtemp(dir=self.root))
-        run.git(self.root, "clone", "-q", "--no-hardlinks", str(worker), str(caller))
-        head = run.git(worker, "rev-parse", "HEAD")
-        (worker / "app.py").write_text("value = 2\n")
-
-        def unanswered(cmd, timeout, run_capped=gitcall.run_capped, **kw):
-            if cmd[1:] == ["rev-parse", "--local-env-vars"]:
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            return run_capped(cmd, timeout, **kw)
-        with patch.dict(os.environ, GIT_OBJECT_DIRECTORY=str(caller / ".git" / "objects")), \
-                patch.object(gitcall, "run_capped", unanswered), \
-                self.assertRaises(gitcall.Stopped):
-            gitcall.commit_leftovers(worker, [].append, set(), {"title": "fix api"})
-        self.assertEqual(run.git(worker, "rev-parse", "HEAD"), head)
 
     def test_enclosing_git_directory_stays_untouched(self):
         # a worker whose .git names the enclosing checkout's, even where that is a link to its

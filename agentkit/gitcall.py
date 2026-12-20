@@ -411,14 +411,20 @@ def project_env(repo):
     for a variable it drops (`tool_run`).  GIT_DIR names the checkout's own `.git`, so git looks
     nowhere else: not in a parent directory's repository when that `.git` was moved away or is
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
-    keeps for one repository are dropped, as git drops them entering a submodule.  A git that
-    never names them raises: what it would have dropped, an inherited GIT_OBJECT_DIRECTORY
-    say, would put another repository's objects under this checkout's refs."""
-    code, out, err = tool_run(["git", "rev-parse", "--local-env-vars"])
-    if code != 0:
-        raise (Stopped if stopped(code, err) else config.Error)(
-            f"git rev-parse --local-env-vars failed: {err.strip()}")
-    return {**dict.fromkeys(out.split()), **_worktree_env(repo)}
+    keeps for one repository are dropped, as git drops them entering a submodule."""
+    code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
+    return {**dict.fromkeys([*LOCAL_ENV, *(out.split() if code == 0 else [])]),
+            **_worktree_env(repo)}
+
+
+# What `git rev-parse --local-env-vars` names, for a git that never answers: a kept
+# GIT_OBJECT_DIRECTORY would write the checkout's commits into another repository's store.
+# A newer git's answer adds to it.
+LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+             "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+             "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+             "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+             "GIT_COMMON_DIR")
 
 
 def agents_text(repo, ref):
