@@ -340,10 +340,11 @@ history() {
     git -C "$2" bundle verify "$bundle" >/dev/null 2>&1 || exit 3
     if pack=$({ while IFS= read -r line && [ -n "$line" ]; do :; done
       git -C "$2" index-pack --stdin --fix-thin --strict; } <"$bundle" 2>/dev/null); then
-      # Only the pack just checked can extend the inventory. Damage during pinning or
-      # a repack during collection changes it again and requires a full check.
+      # index-pack checked the input. Verify the files on disk after recording their
+      # checksums, so any later change forces a full check.
       read -r _ hash <<<"$pack"
       added=$(cd "$2" && cksum objects/pack/pack-"$hash".*) || exit 253
+      git -C "$2" verify-pack "objects/pack/pack-$hash.idx" >/dev/null 2>&1 || exit 253
       verified=$(printf '%s\n' ${verified:+"$verified"} "$added" | LC_ALL=C sort -u) || exit 253
     else
       # Some old trees (zero-padded modes) only warn in fsck. Drop the rejected temporary

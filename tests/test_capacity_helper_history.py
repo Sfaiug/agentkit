@@ -108,15 +108,32 @@ class HelperHistory(unittest.TestCase):
         blob.chmod(0o600)
         self.during_import(f"truncate -s 5 {blob.relative_to(self.mirror)}")
 
+    def corrupt_packed_fixture(self):
+        blob = self.git("-C", str(self.repo), "rev-parse", f"{self.base}:fixture")
+        return f"""for pack in objects/pack/*.pack; do
+  [ -f "$pack" ] || continue
+  offset=$(git verify-pack -v "$pack" | awk '$1 == "{blob}" {{print $5}}')
+  if [ -n "$offset" ]; then
+    chmod u+w "$pack"
+    dd if=/dev/zero of="$pack" bs=1 seek="$((offset + 2))" count=2 conv=notrunc
+  fi
+done"""
+
     def test_packed_during_import(self):
         self.git("-C", str(self.mirror), "gc", "--prune=now")
-        pack = next(self.objects.glob("pack/*.pack"))
-        pack.chmod(0o600)
-        blob = self.git("-C", str(self.mirror), "rev-parse", "refs/known/base:fixture")
-        rows = self.git("verify-pack", "-v", str(pack)).splitlines()
-        offset = int(next(row.split()[4] for row in rows if row.startswith(blob + " ")))
-        self.during_import(f"dd if=/dev/zero of={pack.relative_to(self.mirror)} "
-                           f"bs=1 seek={offset + 2} count=2 conv=notrunc")
+        self.during_import(self.corrupt_packed_fixture())
+
+    def test_damaged_new_pack(self):
+        # The input passed index-pack, but the first read of its output finds different bytes.
+        checksum = self.fake / "cksum"
+        checksum.write_text(f'#!/bin/bash\n{self.corrupt_packed_fixture()}\n'
+                            'exec /usr/bin/cksum "$@"\n')
+        checksum.chmod(0o755)
+        prepared = self.prepare("second", "other")
+        checksum.unlink()
+        answer = helper._remote("acme-mac", "known", "other", text=True)
+        self.assertEqual((prepared, answer.returncode, answer.stdout),
+                         ((helper.BROKEN, []), helper.BROKEN, ""))
 
     def test_gc_exit(self):
         self.git("-C", str(self.mirror), "config", "gc.auto", "invalid")
