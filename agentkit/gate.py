@@ -885,23 +885,31 @@ def _heavy_max_existing():
 
 def _heavy_held():
     """What one piece of each held turn's holder costs (`_held_cost`), including high slots left
-    by a larger limit.
+    by a larger limit."""
+    with _place_costs():
+        return list(_held_prices(_heavy_max_existing() + 1).values())
+
+
+def _held_prices(count):
+    """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
+    turns held now, read inside `_place_costs`.
 
     Slot files persist after their suites finish; only a lock still held counts.
-    Probe existing files without creating any, so status never grows the pool.
+    Probe existing files without creating any, so status never grows the pool.  One is open at a
+    time, its price read through the handle that probed it: a check's own turn files can fill the
+    descriptor table, and a price left unread counted a 4,500 MiB holder at the reader's 500.  A
+    reader's shared lock, as NFS refuses an exclusive one on a handle that cannot write.
     """
-    held = []
-    with _place_costs():
-        for index in range(_heavy_max_existing() + 1):
-            path = gate_lock(None, index)
-            try:
-                with path.open("r") as slot:
-                    try:
-                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        held.append(_held_cost(path))
-            except OSError:
-                pass
+    held = {}
+    for index in range(count):
+        try:
+            with gate_lock(None, index).open("r") as slot:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held[index] = _held_cost(slot)
+        except OSError:
+            pass
     return held
 
 
@@ -934,11 +942,15 @@ def _say_cost(slot, cost):
         pass
 
 
-def _held_cost(path):
-    """What one piece of the holder of the turn at `path` costs and the cgroup it runs in
+def _held_cost(slot):
+    """What one piece of the holder of the turn open at `slot` costs and the cgroup it runs in
     (`_say_cost`), or None where the file says nothing: a holder on code from before 11 Nov 2026.
     One on code from before groups names no cgroup: None in its place."""
-    said = read_suite_cost(Path(path))
+    try:
+        said = json.load(slot)
+    except (OSError, ValueError):
+        said = None
+    said = said if isinstance(said, dict) else {}
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     return (*cost, Path(group) if isinstance(group, str) and group else None) if all(
         map(_a_cost, cost)) else None
@@ -1867,6 +1879,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 # minimum left unread for want of a descriptor spent the whole reserve.
                 reserve = (None if pinned is not None or _memory_pressure_reason(readings)[0]
                            else _reserve(_total_mb(readings)))
+                prices = _held_prices(total)    # holders say theirs only under this lock
                 opened = []
 
                 def open_slot(index):
@@ -1888,9 +1901,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 try:
                     slots = [open_slot(index) for index in range(total)]
                     others = []
-                    for fh in slots:
+                    for index, fh in enumerate(slots):
                         if fh not in mine and not probe(fh):
-                            others.append(_held_cost(fh.name))
+                            others.append(prices.get(index))
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
                         readings, held - idle, *cost, unit=pieces, others=others, check=True,

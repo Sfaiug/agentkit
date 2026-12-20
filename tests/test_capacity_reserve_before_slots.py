@@ -19,6 +19,13 @@ from agentkit import gate
 HOST = {"total": 8000, "free": 2640}
 
 
+def nfs_flock(fh, operation, flock=fcntl.flock):
+    """flock as NFS emulates it: an exclusive lock needs a handle open for writing."""
+    if operation & fcntl.LOCK_EX and fcntl.fcntl(fh, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    return flock(fh, operation)
+
+
 @contextmanager
 def descriptors(free):
     """Exactly `free` more descriptors this process can open."""
@@ -63,6 +70,21 @@ class ReserveBeforeSlots(unittest.TestCase):
                     patch.dict(os.environ, environ), descriptors(files + 1 + spare), \
                     self.request() as hold:
                 self.assertEqual(len(hold.slots), places)
+
+    def test_a_held_turn_keeps_its_price_with_every_turn_file_open(self):
+        self.idle_files(16)
+        self.settings.write_text("min_free_mb = 1600\n")
+        self.sample(HOST["total"], 8000)
+        with patch.object(fcntl, "flock", nfs_flock), gate.gate_lock(None, 0).open("a") as rival:
+            fcntl.flock(rival, fcntl.LOCK_EX)
+            gate._say_cost(rival, (1, 4500))
+            # 1,900 MiB above the reserve beside it: three 500 MiB pieces, eleven priced at 500.
+            with self.request() as hold:    # and what admission imports, before the table is full
+                self.assertEqual(len(hold.slots), 3)
+            with descriptors(2):    # .heavy-costs and one turn file at a time
+                self.assertEqual(gate.places(*shared.COST), 3)
+            with descriptors(16 + 1), self.request() as hold:
+                self.assertEqual(len(hold.slots), 3)
 
     def test_growing_to_full_then_shedding_leaves_room_to_read_the_reserve(self):
         # .heavy-costs and the twelve turns 8,000 MiB free fits above its reserve, then one spare;
