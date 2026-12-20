@@ -61,7 +61,7 @@ def proc_stat(pid, proc_root=PROC):
 
     The command name sits in parentheses and may hold spaces or `)`, so the fields are
     counted after the last `)`.  Linux keeps 15 bytes of a name, which may end inside a
-    UTF-8 character, so the name is never decoded strictly.  What None means -- gone,
+    UTF-8 character, so we skip the name before decoding.  What None means -- gone,
     hidden, or not proof of anything -- is the caller's to say.
     """
     try:
@@ -116,8 +116,9 @@ def environ_span(pid):
 
 def _stat_fields(process, *parts):
     """The fields of a process's stat after its name, counted after the last `)` (`proc_stat`)."""
-    with open(os.path.join(process, *parts, "stat"), errors="replace") as stream:
-        return stream.read().rsplit(")", 1)[1].split()
+    with open(os.path.join(process, *parts, "stat"), "rb", buffering=0) as stream:
+        fields = stream.read().rsplit(b")", 1)[1]
+    return fields.decode(locale.getpreferredencoding(False), errors="replace").split()
 
 
 def parents():

@@ -4,6 +4,7 @@ The stat fields are counted after the command name's last `)`, since the name ma
 anything. Offline: a fixture /proc tree under a temporary directory, and this process.
 """
 
+import io
 import os
 from pathlib import Path
 import sys
@@ -52,6 +53,28 @@ class ProcStat(unittest.TestCase):
             self.assertEqual(host._ready(group), 4)
             self.assertEqual(paths.call_count, first)
 
+    def test_count_workers_without_wrapping_every_stat_in_text(self):
+        group = self.root / "group"
+        group.mkdir()
+        (group / "cgroup.threads").write_text("8\n9\n10\n")
+        for tid, state in ((8, "R"), (9, "S"), (10, "R")):
+            task = self.root / str(tid) / "task" / str(tid)
+            task.mkdir(parents=True)
+            line = stat_line(tid, "name", state, 7, 123, 6).encode()
+            (task / "stat").write_bytes(line.replace(b"name", b"api) S 9 (\xc3"))
+            self.assertEqual(host.proc_stat(tid, task.parent), host.ProcStat(state, 7, 123, 6))
+
+        streams = []
+
+        def observe(*args, **kw):
+            stream = open(*args, **kw)
+            streams.append(type(stream))
+            return stream
+
+        with patch.object(host, "PROC", self.root), patch.object(host, "open", observe, create=True):
+            self.assertEqual(host._ready(group), 2)
+        self.assertEqual(streams, [io.FileIO] * 3)
+
     def test_a_command_name_holding_spaces_and_parens_keeps_its_fields(self):
         self.write(41, "stat", stat_line(41, "x) S 9 (y", "R", 7, 12345, 40))
         self.assertEqual(host.proc_stat(41, self.root), host.ProcStat("R", 7, 12345, 40))
@@ -74,6 +97,16 @@ class ProcStat(unittest.TestCase):
         self.write(44, "stat", "44 (cut) S 1 0\n")
         self.assertIsNone(host.proc_stat(44, self.root))
         self.assertIsNone(host.proc_stat(45, self.root))
+
+    def test_stat_fields_keep_the_default_text_encoding(self):
+        # A UTF-8 nonbreaking space before the parent pid is junk in the C locale.
+        (self.root / "49").mkdir()
+        line = stat_line(49, "worker", "R", "\u00a07", 123)
+        (self.root / "49/stat").write_bytes(line.encode())
+        with patch.object(host.locale, "getpreferredencoding", return_value="ascii"):
+            self.assertIsNone(host.proc_stat(49, self.root))
+        with patch.object(host.locale, "getpreferredencoding", return_value="utf-8"):
+            self.assertEqual(host.proc_stat(49, self.root), host.ProcStat("R", 7, 123, 0))
 
     def test_resident_bytes_are_statm_pages(self):
         self.write(46, "statm", "100 25 3 1 0 20 0\n")
