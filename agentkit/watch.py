@@ -2642,6 +2642,16 @@ def _confirmed_ids(fact, seen):
     return [qid for qid in _question_ids(fact) if qid in seen]
 
 
+def _open_form(fact, seen, when):
+    """(text, since, identity) of the first form `fact` still lists among `seen`, naming each one still listed, else None."""
+    ids = _confirmed_ids(fact, seen)
+    form = next((form for form in fact.get("forms") or () if isinstance(form, dict) and form.get("id") in ids), None)
+    if form is None:
+        return None
+    at = _stamp(form.get("at"))
+    return " ".join(str(form.get("text") or "").split()), when if at is None else at, {"question_ids": ids}
+
+
 def _single_question(fact, when):
     ids = fact.get("question_ids")
     if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0]:
@@ -2650,7 +2660,8 @@ def _single_question(fact, when):
 
 
 def _current_question(name, harness, found, asked):
-    """Card identity for a visible current hook question confirmed by one fresh `seat_fact` read."""
+    """Card identity, and text for forms, of a visible current hook question confirmed by one fresh
+    `seat_fact` read; None where every form the look saw has closed since."""
     decision, hooked_at = found.get("hooked_event"), _stamp(found.get("hooked_at"))
     if not decision or found.get("rule") != decision or hooked_at is None or decision not in marked_events(harness, "current"):
         return {}
@@ -2659,13 +2670,13 @@ def _current_question(name, harness, found, asked):
         hooked, event, text, when = hook_state(harness, fact)
     except config.Error:
         return {}
-    if hooked != "asking" or event != decision:
-        return {}
-    # Text and time describe only the first form, which may have closed since the look.
-    if isinstance(fact.get("forms"), list):
-        ids = _confirmed_ids(fact, _question_ids(found.get("form_ids")))
-        return {"question_ids": ids} if ids else {}
-    if found.get("form_ids") is not None or (text, when) != (asked, hooked_at):
+    asking, forms = hooked == "asking" and event == decision, isinstance(fact.get("forms"), list)
+    # The look's text describes only the first form it saw, which may have closed since; a
+    # launch no longer publishing forms keeps the look's word for a question SQLite still holds.
+    if (seen := _question_ids(found.get("form_ids"))) and (forms or not asking):
+        form = _open_form(fact, seen, when) if asking else None
+        return form and {"reason": form[0], **form[2]}
+    if not asking or forms or found.get("form_ids") is not None or (text, when) != (asked, hooked_at):
         return {}
     return _single_question(fact, when)
 
@@ -2684,14 +2695,8 @@ def _hidden_question(name, harness, found):
     if not (confirmed and hooked == "asking" and event == found.get("hooked_event")
             and event in marked_events(harness, "current")):
         return None
-    forms = fact.get("forms")
-    if isinstance(forms, list):
-        match = next((form for form in forms if isinstance(form, dict) and form.get("id") in confirmed), None)
-        if match is None:
-            return None
-        at = _stamp(match.get("at"))
-        return (" ".join(str(match.get("text") or "").split()), when if at is None else at,
-                {"question_ids": confirmed})
+    if isinstance(fact.get("forms"), list):
+        return _open_form(fact, confirmed, when)
     return ((" ".join(str(text or "").split()), when, _single_question(fact, when))
             if _question_ids(fact)[0] in confirmed else None)
 
@@ -4233,8 +4238,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
-        return {"word": "needs you", "reason": asked or "waiting for you",
-                "since": found.get("began"), "question": True, **source}
+        if source is not None:
+            return {"word": "needs you", "since": found.get("began"), "question": True,
+                    **source, "reason": source.get("reason", asked) or "waiting for you"}
+        # Every form the look saw has closed since: the turn that asked them runs on, as
+        # `classify` reads an answered question.
+        found = {**found, "state": "working", "hooked": "working"}
     if harness and not gone and (hidden := _hidden_question(name, harness, found)):
         return {"word": "needs you", "reason": hidden[0] or "waiting for you",
                 "since": hidden[1], "question": True, **(hidden[2] if card else {})}

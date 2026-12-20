@@ -298,6 +298,31 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual(self.card_pass(advance=1), [CARD])
         self.assertEqual(self.card_pass(), [CARD])
 
+    def test_form_text(self):
+        """Forms closing between the look and a due card pass leave the card to the first still open."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        set_forms = lambda *keys: forms.write_text(json.dumps({SESSION: [
+            {"id": "frm_" + key, "text": f"Which {key}?", "at": self.now} for key in keys]}))
+        self.write_hook("UserPromptSubmit")
+        for closed in ((), ("brand",)):
+            set_forms("size")
+            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0)), ("Which size?", []))
+            set_forms(*closed)
+            self.assertEqual(self.card_pass(), [])
+        set_forms("shape", "edge")
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0)), ("Which shape?", []))
+        set_forms("edge")
+        self.assertEqual(self.card_pass(), [CARD])
+        card = notify._card_read(SEAT)
+        self.assertEqual((notify._read_event(notify._card_key(card["episode"]))["text"], card["displayed"]["ids"]),
+                         ("Which edge?", ["frm_edge"]))
+        # A launch no longer publishing forms keeps the look's question while SQLite still asks one.
+        forms.unlink()
+        self.write_db(OPEN)
+        self.assertEqual(watch.session_state(SEAT, now=self.now, session={"name": SEAT, "attached": False}, cfg=self.cfg,
+                                             auth_out={}, gh_out={}, token_out={}, card=True)["word"], "needs you")
+
     def test_answerable_across_tabs(self):
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
