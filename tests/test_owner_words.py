@@ -1,7 +1,7 @@
 """Each harness reads the owner's own prompts from a seat's record, which the scoreboard and the
 done notice time from; every transcript and seat here lives in a temporary HOME."""
 
-from contextlib import ExitStack, closing, contextmanager, redirect_stdout
+from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
@@ -34,12 +34,12 @@ def queued_prompt(at, text, *, origin="human", mode="prompt"):
         "origin": {"kind": origin}, "humanTurn": origin == "human"}}
 
 
-def codex_prompt(at, text):
+def codex_prompt(at, text, *, thread="thread", **item):
     return {"timestamp": stamp(at), "type": "event_msg", "payload": {
-        "type": "item_completed", "thread_id": "thread", "turn_id": f"turn-{at}",
+        "type": "item_completed", "thread_id": thread, "turn_id": f"turn-{at}",
         "started_at_ms": at * 1000, "completed_at_ms": at * 1000,
         "item": {"type": "UserMessage", "id": f"user-{at}", "content": [
-            {"type": "text", "text": text, "text_elements": []}]}}}
+            {"type": "text", "text": text, "text_elements": []}], **item}}}
 
 
 def update(at, text, *, sid="thread", kind="user_message_chunk", index=0, **meta):
@@ -300,6 +300,43 @@ class OwnerWords(unittest.TestCase):
         self.append(codex_prompt(100, "continue"), codex_prompt(101, "continue"), path=path)
         expected = [{"at": 30, "text": "Use the API.\nExact words."}, {"at": 101, "text": "continue"}]
         self.assertEqual(self.messages(), expected)
+
+    def test_direct_result(self):
+        path = self.codex_seat()
+        line, message_id = "Run fix-api passed and merged.", "result-1"
+        receipt = harness.load("codex").receipt(self.record(), "thread", line)
+        receipts = config.seat_file("input", "lagoon")
+        self.append(receipt | {"message_id": message_id}, path=receipts)
+
+        def check(*expected):
+            seats = notify.conversations_of("lagoon")
+            for mode in (nullcontext(), harness.strictly()):
+                with mode:
+                    words = done_check.owner_words("lagoon", seats)
+                    self.assertEqual([(at, text) for at, text, *_ in words], list(expected))
+                    messages = [m for seat in seats for m in notify.owner_messages("lagoon", seat)]
+                    self.assertEqual(messages, [{"at": at, "text": text} for at, text in expected])
+
+        self.append(codex_prompt(101, line, id=message_id), path=path)
+        check((101, line))  # still queued
+        self.append(codex_prompt(102, line, client_id=message_id), codex_prompt(103, line), path=path)
+        check((101, line), (103, line))
+
+        old = path.with_name("old.jsonl")
+        config.update_session("lagoon", left=[{"harness": "codex", "conversation": "old",
+                                               "transcript": str(old)}])
+        self.append(codex_prompt(100, line, thread="old", client_id="pending"), path=old)
+        self.append(codex_prompt(104, line, thread="old", client_id="pending"),
+                    codex_prompt(105, line + " ", client_id="pending"),
+                    codex_prompt(106, line, client_id="pending", content=[
+                        {"type": "text", "text": line}, {"type": "image"}]),
+                    codex_prompt(107, line, client_id=message_id), path=path)
+        self.append(receipt | {"message_id": "pending"}, path=receipts)
+        for at, invalid in enumerate((None, " ", 7), 108):
+            self.append(receipt | {"message_id": invalid}, path=receipts)
+            self.append(codex_prompt(at, line, client_id=invalid), path=path)
+        check((100, line), (101, line), (103, line), (104, line), (105, line + " "),
+              (106, line), (107, line), (108, line), (109, line), (110, line))
 
     def test_codex_keeps_words_around_overly_nested_rollout_and_card_json(self):
         path = self.codex_seat()
