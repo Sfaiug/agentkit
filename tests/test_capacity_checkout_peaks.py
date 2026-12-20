@@ -129,6 +129,18 @@ class CapacityCheckoutPeaks(unittest.TestCase):
         peaks.append(self.add_run("a-4", peak=500.0, finished=NOW - 5, receipt_repo=TEAM_A))
         self.check(median(peaks), {TEAM_A: 400.0})
 
+    def test_space_named_checkout_priced_and_repeated_malformed_paths_excluded(self):
+        # Each path gets 7 runs (N=42 -> k=7, rank=6th of 7) so any accepted malformed path prices.
+        space_repo = "/home/fixture/team-a/   "
+        peaks = [self.add_run(f"space-{i}", peak=100.0 * (i + 1), finished=NOW - 20 + i,
+                              receipt_repo=space_repo) for i in range(7)]
+        for tag, path in (("surrogate", "/home/fixture/code/acme\ud800"),
+                          ("nul", "/home/fixture/code/acme\0evil"),
+                          ("rel", "acme"), ("root", "/"), ("dotdot", "/..")):
+            peaks += [self.add_run(f"{tag}-{i}", peak=900.0 + i, finished=NOW - 10 + i,
+                                   receipt_repo=path) for i in range(7)]
+        self.check(median(peaks), {space_repo: 600.0})
+
     def test_excludes_legacy_suite_old_and_bad_rows_with_one_read_and_no_second_pass(self):
         for i in range(10):
             self.add_run(f"old-{i}", peak=9000 + i, finished=WINDOW_START - 3600 - i,

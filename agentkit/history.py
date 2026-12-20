@@ -2399,7 +2399,13 @@ def _checkout_path(repo):
     if not isinstance(repo, str) or "\0" in repo or not os.path.isabs(repo):
         return None
     base = os.path.basename(repo.rstrip(os.sep))
-    return repo if base.strip() and base not in (".", "..") else None
+    if not base or base in (".", ".."):
+        return None
+    try:
+        os.fsencode(repo)
+    except UnicodeEncodeError:
+        return None
+    return repo
 
 
 def recent_peak_rss_mb(by_repo=None):
