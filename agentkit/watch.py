@@ -2947,6 +2947,11 @@ def _seat_put(name, data, fields):
     path = config.seat_state_path(name)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data) + "\n")
+    # Readers tell a write by its inode and mtime (`menu.Live.recorded`), and ext4 gives the next
+    # temporary the inode this replace frees, on a clock that ticks every few ms: two writes in
+    # one tick would put the record's stat back as it was, but for a time of its own to the ns.
+    stamp = time.time_ns()
+    os.utime(tmp, ns=(stamp, stamp))
     tmp.replace(path)
     return data
 

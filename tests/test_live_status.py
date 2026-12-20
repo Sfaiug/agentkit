@@ -497,6 +497,17 @@ class LiveStatus(unittest.TestCase):
         self.assertIn("○ idle", first)
         self.assertIn("● working", second)
 
+    def test_a_word_written_twice_within_a_clock_tick_is_still_news(self):
+        # a look writes the record twice, and the second replace can take back the inode the
+        # first freed while the filesystem's clock has not moved: the menu's stat still sees it
+        live = menu.Live(self.cfg)
+        self.addCleanup(live.close)
+        watch.seat_write("herdr", word="idle")
+        seen = live.recorded()
+        watch.seat_write("herdr", word="working")
+        watch.seat_write("herdr", reason="typing")
+        self.assertNotEqual(live.recorded(), seen)
+
     def test_the_menu_s_looks_use_the_config_the_c_screen_saved(self):
         # a model added on `c` and a seat started with it: the next background look resolves
         # that model, and keeps the seat's word and its workers on the record and the bar
