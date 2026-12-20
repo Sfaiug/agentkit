@@ -334,12 +334,25 @@ def _same_file(a, b):
     except OSError:
         try: return a.resolve() == b.resolve()
         except (OSError, RuntimeError): return False
-def _db_source(path):
-    try: return str(path.resolve())
-    except (OSError, RuntimeError): return str(path)
-def _running_part(part):
-    state = part.get("state")
-    return (isinstance(state, dict) and state.get("status") == "running") or part.get("status") == "running"
+def _path_identity(path):
+    try:
+        st = os.stat(path)
+        resolved = path.resolve(strict=True)
+        target = os.stat(resolved)
+    except (OSError, RuntimeError):
+        return None
+    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (target.st_dev, target.st_ino):
+        return None
+    return str(resolved), st.st_dev, st.st_ino
+def _part_inactive(part):
+    kind, state = part.get("type"), part.get("state")
+    if not isinstance(kind, str) or not kind:
+        return False
+    if kind == "tool":
+        return isinstance(state, dict) and state.get("status") in ("completed", "error")
+    if "state" in part and (not isinstance(state, dict) or state.get("status") not in ("completed", "error")):
+        return False
+    return "status" not in part or part.get("status") in ("completed", "error")
 
 
 def _held(sql):
@@ -398,10 +411,18 @@ def _query(conversation, columns, where, order, joins="", *, pick=False, source=
             unread(exc)
         except OSError as err:
             failed = err
+    def read(path, sql):
+        before = _path_identity(path) if source else None
+        found = rows(path, sql, conversation)
+        if not source:
+            return found, None
+        after = _path_identity(path) if found is not None and before is not None else None
+        return found, before[0] if after is not None and before == after else None
+
     candidates = list(dict.fromkeys([named, *sorted(extra)]))
     if not pick and len(candidates) == 1 and failed is None:
-        found = rows(named, plain, conversation)
-        return (found, named if found is not None else None) if source else found
+        found, db = read(named, plain)
+        return (found, db) if source else found
     joined = _held(f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
                    f" WHERE s.id = ?1 ORDER BY {order}")
@@ -412,24 +433,24 @@ def _query(conversation, columns, where, order, joins="", *, pick=False, source=
             if _finite(updated) and (best is None or updated > best[0]): best = (updated, path, None)
             continue
         try:
-            found = rows(path, joined, conversation)
+            found, db = read(path, joined)
         except OSError as exc:
             failed = failed or exc
             continue
         if found:
             updated = found[0][0]
             if _finite(updated) and (best is None or updated > best[0]):
-                best = (updated, path, [row[2:] for row in found if row[1] is not None])
+                best = (updated, db, [row[2:] for row in found if row[1] is not None])
     if pick: return best[1] if best is not None else None
     if best is not None:
         return (best[2], best[1]) if source else best[2]
     try:
-        found = rows(named, plain, conversation)
+        found, db = read(named, plain)
     except OSError as exc:
         raise failed or exc
     if not found and failed is not None:
         raise failed
-    return (found, named if found is not None else None) if source else found
+    return (found, db) if source else found
 
 
 def _source(session):
@@ -696,10 +717,14 @@ def _session_rows(conversation, query=_SESSION_QUERY, *, source=False):
         except (TypeError, ValueError):
             complete = False
             continue
-        message = message if isinstance(message, dict) else {}
-        parts = (message.get("content") or [_part(row[4]) for row in held if row[4] is not None]) if kind == "assistant" else None
+        if not isinstance(message, dict):
+            complete = False
+            message = {}
+        inline = message.get("content") if kind == "assistant" else None
+        table = [row[4] for row in held if row[4] is not None] if kind == "assistant" else []
+        parts = (inline or [_part(raw) for raw in table]) if kind == "assistant" else None
         kept = [part for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
-        if kind == "assistant" and (not isinstance(parts, list) or len(kept) != len(parts)):
+        if kind == "assistant" and (bool(inline and table) or not isinstance(parts, list) or len(kept) != len(parts)):
             complete = False
         read.append((kind, created, message, kept))
     return (read, db, complete) if source else read
@@ -822,18 +847,27 @@ def card(record, cwd, conversation):
     in the session's latest turn row (ignoring parts from before `launched`), keeping its native
     call id scoped to the session when supplied, and its database source when it is the row's
     sole running part."""
-    try:
-        if (listed := forms(record, cwd, conversation)) is not None:
-            return {"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
-                    "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None
-    except (AttributeError, TypeError, LookupError):
-        pass    # a list in no shape the plugin writes
+    forms_path = path / "forms.json" if isinstance(record, dict) and (path := path_for(record)) else None
+    no_forms = forms_path is None
+    if forms_path is not None:
+        try:
+            raw = _plain(forms_path)
+        except FileNotFoundError:
+            no_forms = not os.path.lexists(forms_path)
+        else:
+            try:
+                listed = json.loads(raw).get(conversation) or []
+                if isinstance(listed, list):
+                    return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
+                             "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
+            except (AttributeError, TypeError, ValueError, LookupError):
+                pass    # a list in no shape the plugin writes
     from . import moment, seconds
     launched = moment(record.get("launched")) if isinstance(record, dict) else None
     rows, db, complete = _session_rows(conversation, _CARD_QUERY, source=True)
     for _, written, _, parts in rows or ():
-        sole = complete and db is not None and len(rows) == 1 and sum(_running_part(p) for p in parts) == 1
-        for part in reversed(parts):
+        for idx in range(len(parts) - 1, -1, -1):
+            part = parts[idx]
             state = part.get("state")
             if (part.get("type") != "tool" or part.get("name") != "question"
                     or not isinstance(state, dict) or state.get("status") != "running"):
@@ -847,8 +881,10 @@ def card(record, cwd, conversation):
             text = next((q["question"] for q in (asked if isinstance(asked, list) else ())
                          if isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"].strip()), "")
             call = part.get("id")
+            sole = (no_forms and complete and db is not None and len(rows) == 1
+                    and all(_part_inactive(other) for i, other in enumerate(parts) if i != idx))
             extra = ({"question_ids": [json.dumps(["sqlite", conversation, call])],
-                      **({"sole_question": [_db_source(db), conversation, call]} if sole else {})}
+                      **({"sole_question": [db, conversation, call]} if sole else {})}
                      if isinstance(call, str) and call else {})
             return {"event": "Question", "kind": "", "text": text, "at": at, **extra}
     return None

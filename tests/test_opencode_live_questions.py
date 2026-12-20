@@ -5,7 +5,7 @@ import functools, json, os, sqlite3, subprocess, threading, unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, notify, orch, record, watch
+from agentkit import config, harness, notify, orch, record, watch
 from agentkit.harness import opencode
 
 SEAT, SESSION, OTHER = "fix-api", "ses_0fa1c2d3e4ffAcmeLive", "ses_0fa1c2d3e4ffAcmeOther"
@@ -116,8 +116,9 @@ class OpencodeLiveQuestions(Sandbox):
                 conn.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
                              (mid, sid, kind, seq, at_ms, at_ms, json.dumps(data)))
                 for ordinal, part in enumerate(parts):
+                    call_id = part.get("id") if isinstance(part.get("id"), str) and part.get("id") else "call_acme"
                     conn.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                                 (mid, sid, ordinal, part.get("type", "tool"), part.get("id"), at_ms, at_ms, json.dumps(part)))
+                                 (mid, sid, ordinal, part.get("type", "tool"), call_id, at_ms, at_ms, json.dumps(part)))
 
     def look(self, pane, *, attached=False, advance=1.0, looked=False):
         self.now += advance
@@ -340,18 +341,32 @@ class OpencodeLiveQuestions(Sandbox):
                                          (tool_part("running", t_b2, "Which size?", call_id="call_b"),))])
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
                          ("Which size?", [CARD, CARD], [CARD, CARD]))
-        # Competing running parts (another question or another tool) and missing ids stay on old policy.
+        # Competing, indeterminate or overlapping parts and missing ids stay on old policy.
         bash = {"type": "tool", "id": "call_sh", "name": "bash", "state": {"status": "running", "input": {}}}
+        unknown = {"type": "tool", "id": "call_sh", "name": "bash", "state": {"input": {}}}
         t_c = int((self.now + 1) * 1000)
-        for parts in (
-            (tool_part("running", t_c, "Which shape?", call_id="call_c"),
-             tool_part("running", t_c + 100, "Which edge?", call_id="call_d")),
-            (bash, tool_part("running", t_c, "Which shape?", call_id="call_c")),
-            ({k: v for k, v in tool_part("running", t_c, "No id?").items() if k != "id"},),
+        for content, parts in (
+            ([], (tool_part("running", t_c, "Which shape?", call_id="call_c"),
+                  tool_part("running", t_c + 100, "Which edge?", call_id="call_d"))),
+            ([], (bash, tool_part("running", t_c, "Which shape?", call_id="call_c"))),
+            ([], (unknown, tool_part("running", t_c, "Which shape?", call_id="call_c"))),
+            ([tool_part("running", t_c, "Which shape?", call_id="call_c")],
+             (tool_part("running", t_c, "Which edge?", call_id="call_d"),)),
+            ([], ({k: v for k, v in tool_part("running", t_c, "No id?").items() if k != "id"},)),
         ):
-            self.write_db([OPEN[0], (SESSION, "assistant", t_c, {"content": []}, parts)])
+            self.write_db([OPEN[0], (SESSION, "assistant", t_c, {"content": content}, parts)])
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass(advance=0), self.card_pass()),
                              ("needs you", [CARD, CARD], [CARD, CARD]))
+        # A present but malformed forms.json never activates legacy SQLite replacement.
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        for raw in ("{", json.dumps({SESSION: [{"id": "frm_1", "at": self.now}]})):
+            forms.write_text(raw)
+            t_f = int((self.now + 1) * 1000)
+            self.write_db([OPEN[0], (SESSION, "assistant", t_f, {"content": []},
+                                     (tool_part("running", t_f, "Which form?", call_id="call_form"),))])
+            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                             ("Which form?", [CARD, CARD], [CARD, CARD]))
+        forms.unlink()
         # A different database source (e.g. login copy) or different conversation never replaces.
         alt_db = self.db.with_name("opencode-alt.db")
         t_alt = int((self.now + 1) * 1000)
@@ -387,6 +402,33 @@ class OpencodeLiveQuestions(Sandbox):
                                      (tool_part("running", t2, "Which second?", call_id="call_f"),))])
             self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
                              ("Which second?", [CARD] * (before + 1), [CARD] * (before + 1)))
+        # A database symlink retargeted during the read cannot prove the same source.
+        self.write_db([OPEN[0], done_a])
+        self.assertEqual(self.look(WORKING)["word"], "working")
+        self.card_pass(advance=0)
+        self.status = "delivered"
+        t_s1, t_s2 = int((self.now + 1) * 1000), int((self.now + notify.CARD_WAIT + 2) * 1000)
+        login_a, login_b = self.root / "login-a.sqlite", self.root / "login-b.sqlite"
+        self.write_db([OPEN[0], (SESSION, "assistant", t_s1, {"content": []},
+                                 (tool_part("running", t_s1, "Which swap?", call_id="call_g"),))], path=login_a)
+        self.write_db([OPEN[0], (SESSION, "assistant", t_s2, {"content": []},
+                                 (tool_part("running", t_s2, "Which next?", call_id="call_h"),))], path=login_b)
+        self.db.unlink()
+        self.db.symlink_to(login_a)
+        before, real_rows, swapped = len(self.posts), harness.rows, []
+        def retarget(path, sql, *args):
+            found = real_rows(path, sql, *args)
+            if path == self.db and not swapped and found and "Which swap?" in repr(found):
+                nxt = self.db.with_suffix(".next")
+                nxt.symlink_to(login_b)
+                os.replace(nxt, self.db)
+                swapped.append(True)
+            return found
+        self.assertEqual(self.look(CLIPPED)["reason"], "Which swap?")
+        with patch.object(harness, "rows", side_effect=retarget):
+            self.assertEqual(self.card_pass(), [CARD] * (before + 1))
+        self.assertEqual((swapped, self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                         ([True], "Which next?", [CARD] * (before + 1), [CARD] * (before + 1)))
 
     def test_form_retry(self):
         """A form card Discord has not taken goes out late only while one of its forms is listed:
