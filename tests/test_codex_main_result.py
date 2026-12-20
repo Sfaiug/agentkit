@@ -103,16 +103,35 @@ class MainResult(LocalPeer, FreshStart):
         self.allow.side_effect = owner
         self.check("accepted", ack(SUBMISSION | {"input": [ITEM | {"text_elements": []}]}))
 
-    def test_expired_encoding_offer(self):
+    def test_permission_after_preparing_offer(self):
         def encode(packet):
             data = json.dumps(packet)
             if packet == ADD:
-                self.now = 112
+                self.now = ready
             return data
 
+        self.allow.side_effect = lambda: self.now < 105
         with patch.object(codex, "json", loads=json.loads, dumps=encode):
+            ready = 108
+            self.check("unsent", ack(SUBMISSION))
+            self.allow.assert_called_once_with()
+            ready = 112
             self.check("unsent")
         self.assertEqual(self.now, 112)
+        self.allow.assert_not_called()
+
+    def test_permission_and_write_budget_after_verification(self):
+        observe = codex.Client.main_target
+
+        def slow_check(*args, **kwargs):
+            if self.sent[3:]:
+                self.allow.assert_not_called()
+                self.now += 1
+            return observe(*args, **kwargs)
+
+        with patch.object(codex.Client, "main_target", side_effect=slow_check):
+            self.check("accepted", ack(SUBMISSION))
+        self.assertEqual(self.exchanges[-2], ("send", 112 - self.now))
 
     def test_expired_during_write(self):
         def last_second():

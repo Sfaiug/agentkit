@@ -1090,7 +1090,7 @@ class MainTarget(NamedTuple):
     header: bytes
 
 
-def _main_target(name, expected, deadline):
+def _main_target(name, expected, deadline, confirm):
     def bounded(fh, first=False):
         if not first:
             seen[Path(fh.name)] = _stamp(os.fstat(fh.fileno()))
@@ -1167,24 +1167,35 @@ def _main_target(name, expected, deadline):
                 return None
         # An archived rollout still has a link and the same header. Verify the
         # directory entries themselves, ignoring size and timestamps on append.
-        _remaining(deadline)
-        if os.pread(first.fileno(), len(header), 0) != header:
+        def unchanged():
+            _remaining(deadline)
+            if os.pread(first.fileno(), len(header), 0) != header:
+                return False
+            _remaining(deadline)
+            return (os.path.samestat(info, os.lstat(rollout)) and os.path.samestat(directory, link.stat())
+                    and all(current(p) == stamp for p, stamp in seen.items()))
+
+        if not unchanged():
             return None
         _remaining(deadline)
-        if (os.path.samestat(info, os.lstat(rollout)) and os.path.samestat(directory, link.stat())
-                and all(current(p) == stamp for p, stamp in seen.items())):
+        target = MainTarget(sock, rollout, receipt["launch"], remote, sessions,
+                            endpoint, (info.st_dev, info.st_ino), header)
+        # A seat can switch during permission. Check the same evidence without
+        # starting another discovery pass after permission was granted.
+        if confirm is not None:
+            if not confirm(target) or not unchanged():
+                return None
             _remaining(deadline)
-            return MainTarget(sock, rollout, receipt["launch"], remote, sessions,
-                              endpoint, (info.st_dev, info.st_ino), header)
+        return target
 
 
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
-    def main_target(name, expected, deadline=None):
+    def main_target(name, expected, deadline=None, *, confirm=None):
         """Local evidence for a fresh launch's first startup, without connecting."""
         try:
-            return _main_target(name, expected, deadline)
+            return _main_target(name, expected, deadline, confirm)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):
             return None
 
@@ -1238,16 +1249,14 @@ class Client:
                 raise config.Error("Codex app server closed its socket")
             self.buffer += chunk
 
-    def send(self, value, opcode=1, *, before_write=None):
+    def send(self, value, opcode=1, *, write_window=None):
         _remaining(self.deadline)
         data = json.dumps(value).encode() if opcode == 1 else value
         size, mask = len(data), os.urandom(4)
         header = bytes([128 | opcode, 128 | size]) if size < 126 else (
             bytes([128 | opcode, 254]) + struct.pack("!H", size))
         frame = header + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data))
-        with self._exchange():
-            if before_write:
-                before_write()
+        with (write_window or self._exchange)():
             self.socket.sendall(frame)
 
     def receive(self):
@@ -1302,10 +1311,10 @@ class Client:
         finally:
             self.deadline = previous
 
-    def call(self, method, params=None, *, before_write=None):
+    def call(self, method, params=None, *, write_window=None):
         with self._budget():
             self.serial += 1
-            self.send({"id": self.serial, "method": method, "params": params}, before_write=before_write)
+            self.send({"id": self.serial, "method": method, "params": params}, write_window=write_window)
             while True:
                 message = self.receive()
                 if (isinstance(message.get("method"), str)
@@ -1478,13 +1487,11 @@ def prove_connection(conn, sock, home, capture_path=None):
 
 def _with_main(name, expected, deadline, on_idle=None):
     """Use the main thread's own server while the seat still owns that rollout."""
-    def verify(limit=deadline):
-        if Client.main_target(name, expected, deadline=limit) != target:
-            raise config.Error("Codex main thread changed")
-        _remaining(limit)
+    def observe():
+        return Client.main_target(name, expected, deadline=deadline)
 
     try:
-        target = Client.main_target(name, expected, deadline=deadline)
+        target = observe()
         if target is None:
             return None
         # Keep the inode in use even if Codex removes the rollout during the call.
@@ -1494,12 +1501,13 @@ def _with_main(name, expected, deadline, on_idle=None):
                 return None
             _remaining(deadline)
             with contextlib.closing(Client(target.socket, deadline=deadline)) as client:
-                verify()
+                if observe() != target:
+                    return None
                 status = client.thread_activity(expected, target.rollout)
                 if on_idle and status == "idle":
-                    verify()
-                    return on_idle(client, verify)
-            verify()
+                    return on_idle(client, target)
+            if observe() != target:
+                return None
         _remaining(deadline)
         return status
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, struct.error, MemoryError, config.Error):
@@ -1515,19 +1523,23 @@ def queue_submission(name, expected, line, message_id, allow, deadline=None):
     item = {"type": "text", "text": line}
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": [item]}
 
-    def offer(client, verify):
+    def offer(client, target):
         nonlocal outcome
 
-        def before_write():
-            nonlocal outcome
-            verify(client.deadline)
-            # Even the same clientUserMessageId can enqueue twice after a lost reply.
-            outcome = "uncertain"
+        def confirm(current):
+            return current == target and allow() is True
 
-        if allow() is not True:
-            return
-        _remaining(deadline)
-        reply = client.call("thread/queue/add", params, before_write=before_write)
+        @contextlib.contextmanager
+        def write_window():
+            nonlocal outcome
+            if Client.main_target(name, expected, deadline=client.deadline, confirm=confirm) is None:
+                raise config.Error("Codex queue offer withdrawn")
+            with client._exchange():
+                # Even the same clientUserMessageId can enqueue twice after a lost reply.
+                outcome = "uncertain"
+                yield
+
+        reply = client.call("thread/queue/add", params, write_window=write_window)
         submission = reply.get("queuedSubmission")
         if (isinstance(submission, dict) and isinstance(submission.get("id"), str)
                 and submission["id"].strip() and submission.get("clientUserMessageId") == message_id
