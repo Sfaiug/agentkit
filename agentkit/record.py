@@ -211,7 +211,7 @@ def round_shown(state):
     return max(done, begun) if state.get("rounds") and begun > state["rounds"] else done
 
 
-def run_paths(path, fd=None, *, strict=False):
+def run_paths(path, fd=None, *, skipped=None):
     # Sorted as strings: comparing thousands of Paths was most of a tick's reads of the runs.
     paths = []
     with os.scandir(path if fd is None else fd) as entries:
@@ -220,8 +220,8 @@ def run_paths(path, fd=None, *, strict=False):
                 if entry.is_dir():
                     paths.append(entry.path)
             except OSError:
-                if strict:
-                    raise
+                if skipped is not None:
+                    skipped.append(entry.name)
     if fd is not None:
         # Descriptor scans give bare names, always as text.
         prefix = os.path.join(os.fsdecode(path), "")
@@ -384,14 +384,15 @@ def _unended(state):
 
 def prewarm_unended():
     """Only a complete prewarm listing can tell which names have gone."""
+    skipped = []
     try:
-        directories = run_paths(config.RUNS, strict=True)
+        directories = run_paths(config.RUNS, skipped=skipped)
     except OSError:
         return
     scope = _prime_named()
     for directory in directories:
         read_matching(directory, _unended)
-    if (pending := _PENDING_NAMED.pop(scope, None)) is None:
+    if skipped or (pending := _PENDING_NAMED.pop(scope, None)) is None:
         return
     target, root, previous = pending
     try:
