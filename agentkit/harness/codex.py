@@ -1159,7 +1159,8 @@ def _main_target(name, expected, deadline):
             return None
         _remaining(deadline)
         with config.open_regular(rollout) as second:
-            if (not os.path.samestat(info, os.fstat(second.fileno())) or current(sock) != endpoint
+            if (not os.path.samestat(info, os.fstat(second.fileno()))
+                    or not os.path.samestat(info, os.stat(path)) or current(sock) != endpoint
                     or Path(path).resolve(strict=True) != rollout or link.resolve(strict=True) != sessions
                     or bounded(second, first=True) != header):
                 return None

@@ -188,22 +188,43 @@ class MainTarget(Sandbox):
         self.assertIsNotNone(target("acme", "main"))
         self.assertIsNone(self.during_stat(self.sock, lambda: home.symlink_to(home.name)))
 
-    def test_deadline(self):
+    def during_rollout_open(self, change, deadline=None):
         regular = config.open_regular
-        clock = self.enterContext(patch.object(codex, "time")).monotonic
-        clock.return_value = 10
-        self.assertIsNone(target("acme", "main", deadline=10))
 
         @contextlib.contextmanager
         def delayed(path):
             with regular(path) as fh:
                 if path == self.path:
-                    clock.return_value = 12
-                    fh.readline = lambda *args: self.fail("read after expiry")
+                    change(fh)
                 yield fh
 
         with patch.object(config, "open_regular", delayed):
-            self.assertIsNone(target("acme", "main", deadline=12))
+            return target("acme", "main", deadline=deadline)
+
+    def test_replacement_during_reopen(self):
+        replacement = self.root / "replacement"
+        replacement.write_bytes(self.path.read_bytes())
+        opened = False
+
+        def replace(fh):
+            nonlocal opened
+            if opened:
+                replacement.replace(self.path)
+            opened = True
+
+        self.assertIsNone(self.during_rollout_open(replace))
+        self.assertFalse(replacement.exists())
+
+    def test_deadline(self):
+        clock = self.enterContext(patch.object(codex, "time")).monotonic
+        clock.return_value = 10
+        self.assertIsNone(target("acme", "main", deadline=10))
+
+        def expire(fh):
+            clock.return_value = 12
+            fh.readline = lambda *args: self.fail("read after expiry")
+
+        self.assertIsNone(self.during_rollout_open(expire, deadline=12))
 
 
 if __name__ == "__main__":
