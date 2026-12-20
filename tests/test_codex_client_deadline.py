@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -15,8 +16,18 @@ from agentkit.harness import codex
 
 
 def frame(value):
-    data = json.dumps(value).encode()
-    return bytes([129, len(data)]) + data
+    data = value if isinstance(value, bytes) else json.dumps(value).encode()
+    head = bytes([129, len(data)]) if len(data) < 126 else (
+        bytes([129, 126]) + len(data).to_bytes(2, "big"))
+    return head + data
+
+
+def unframe(packet):
+    size, start = packet[1] & 127, 2
+    if size == 126:
+        size, start = int.from_bytes(packet[2:4], "big"), 4
+    mask, payload = packet[start:start + 4], packet[start + 4:start + 4 + size]
+    return json.loads(bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
 
 
 READY = frame({"id": 1, "result": {}})
@@ -218,6 +229,133 @@ class Deadline(unittest.TestCase):
                 client.call("thread/read")
         with self.assertRaises(config.Error):
             client.call("thread/read")
+
+    def test_thread_activity(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve(strict=True)
+        rollout = root / "rollout-a.jsonl"
+        other = root / "rollout-b.jsonl"
+        rollout.write_text("{}\n")
+        other.write_text("{}\n")
+        link = root / "link.jsonl"
+        link.symlink_to(rollout)
+        dir_link = root / "dir-link"
+        dir_link.symlink_to(root)
+        hardlink = root / "hard.jsonl"
+        os.link(rollout, hardlink)
+        broken = root / "broken.jsonl"
+        broken.symlink_to(root / "missing.jsonl")
+        loop = root / "loop.jsonl"
+        loop.symlink_to(loop)
+        fifo = root / "fifo"
+        os.mkfifo(fifo)
+
+        client = codex.Client(self.path, deadline=200)
+        base = {"id": "main", "ephemeral": False, "path": str(rollout), "status": {"type": "idle"}}
+
+        def answer(fields):
+            self.chunks.append(frame({"id": client.serial + 1, **fields}))
+
+        # Idle after interleaved event/ping, plus active through file and directory symlinks.
+        sent = len(self.sent)
+        self.chunks += [frame({"method": "event"}), b"\x89\x00"]
+        answer({"result": {"thread": base}})
+        self.assertEqual(client.thread_activity("main", rollout), "idle")
+        self.assertEqual(unframe(self.sent[sent]), {
+            "id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}})
+        self.assertEqual(len(self.sent), sent + 2)  # request + pong
+        self.assertEqual(self.sent[-1][0], 138)
+        for path in (link, dir_link / rollout.name):
+            sent = len(self.sent)
+            answer({"result": {"thread": base | {
+                "path": str(path), "status": {"type": "active", "activeFlags": ["waiting"]}}}})
+            self.assertEqual(client.thread_activity("main", rollout), "active")
+            self.assertEqual(len(self.sent), sent + 1)
+            self.assertEqual(unframe(self.sent[-1]), {
+                "id": client.serial, "method": "thread/read",
+                "params": {"threadId": "main", "includeTurns": False}})
+
+        # Another rollout file under the same thread ID is unknown for rollout, active for itself.
+        same_id_other_file = base | {"path": str(other), "status": {"type": "active"}}
+        answer({"result": {"thread": same_id_other_file}})
+        self.assertIsNone(client.thread_activity("main", rollout))
+        answer({"result": {"thread": same_id_other_file}})
+        self.assertEqual(client.thread_activity("main", other), "active")
+        answer({"result": {"thread": base | {"path": str(hardlink)}}})
+        self.assertIsNone(client.thread_activity("main", rollout))
+
+        # Malformed, missing, conflicting, and error replies give None without closing.
+        bad_threads = [{k: v for k, v in base.items() if k != key} for key in base]
+        bad_threads.extend(base | change for change in (
+            {"id": "side"}, {"id": 1}, {"ephemeral": True}, {"ephemeral": 0}, {"ephemeral": None},
+            {"status": "idle"}, {"status": None}, {"status": {}},
+            {"status": {"type": "notLoaded"}}, {"status": {"type": "systemError"}},
+            {"path": os.path.relpath(rollout)}, {"path": ""}, {"path": None}, {"path": 1},
+            {"path": str(root / "missing.jsonl")}, {"path": str(broken)}, {"path": str(loop)},
+            {"path": str(rollout) + "\x00"}, {"path": str(root)}, {"path": str(fifo)}))
+        bad_replies = [
+            {}, {"result": {}}, {"result": {"thread": None}}, {"result": {"thread": []}},
+            {"result": []}, {"error": {"message": "not found"}},
+            {"error": None, "result": {"thread": base}},
+            *({"result": {"thread": thread}} for thread in bad_threads)]
+        for fields in bad_replies:
+            with self.subTest(fields=fields):
+                answer(fields)
+                self.assertIsNone(client.thread_activity("main", rollout))
+        # Duplicate keys in JSON stay invalid through Client.receive's strict parser.
+        raw = (f'{{"id":{client.serial + 1},"result":{{"thread":{{"id":"other","id":"main",'
+               f'"ephemeral":false,"path":{json.dumps(str(rollout))},'
+               f'"status":{{"type":"idle"}}}}}}}}').encode()
+        self.chunks.append(frame(raw))
+        self.assertIsNone(client.thread_activity("main", rollout))
+
+        # Invalid caller inputs send nothing.
+        sent = len(self.sent)
+        for bad_args in (("", rollout), (None, rollout), ("main\x00", rollout),
+                         ("main", str(rollout)), ("main", Path(os.path.relpath(rollout))),
+                         ("main", link), ("main", root / "missing.jsonl"), ("main", root),
+                         ("main", fifo), ("main", root / ".." / root.name / rollout.name)):
+            with self.subTest(bad_args=bad_args):
+                self.assertIsNone(client.thread_activity(*bad_args))
+        self.assertEqual(len(self.sent), sent)
+
+        # Expiry before the call, during the call, on recv timeout, and during the final path check.
+        client.deadline = self.now
+        self.assertIsNone(client.thread_activity("main", rollout))
+        self.assertEqual(len(self.sent), sent)
+
+        self.tick = 1
+        client.deadline = self.now + 1
+        self.assertIsNone(client.thread_activity("main", rollout))
+        self.tick = 0
+
+        client.deadline = self.now + 10
+        self.chunks.append(None)
+        self.assertIsNone(client.thread_activity("main", rollout))
+
+        original_resolve = Path.resolve
+        for offset, advance in ((5, 5), (None, 15), (100, 15)):
+            saved_deadline = None if offset is None else self.now + offset
+            with self.subTest(offset=offset, advance=advance):
+                client.deadline = saved_deadline
+                answer({"result": {"thread": base | {"path": str(link), "status": {"type": "active"}}}})
+
+                def slow_resolve(path, strict=False):
+                    resolved = original_resolve(path, strict=strict)
+                    if path == link:
+                        self.now += advance
+                    return resolved
+
+                with patch.object(Path, "resolve", slow_resolve):
+                    self.assertIsNone(client.thread_activity("main", rollout))
+                self.assertEqual(client.deadline, saved_deadline)
+
+        # Unavailable server (EOF) gives None and leaves the connection owned by the caller.
+        client.deadline = None
+        self.chunks.clear()
+        self.assertIsNone(client.thread_activity("main", rollout))
+        self.assertNotEqual(client.socket.fileno(), -1)
+        client.close()
+        self.assertEqual(client.socket.fileno(), -1)
 
 
 if __name__ == "__main__":
