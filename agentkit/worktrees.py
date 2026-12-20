@@ -11,16 +11,14 @@ from . import config, gitcall, handback, retention, transitions
 from . import record as run_record
 
 
-_REFUSED = ContextVar("refused_checkouts", default=None)
+_REFUSED = ContextVar("refused_checkouts")
 
 
 @contextmanager
 def removal_pass():
     """A run ending, seat release or collection may try the same path several times.
     A refusal lasts through those steps, never into a later removal."""
-    refused = _REFUSED.get()
-    if refused is None:
-        refused = set()
+    refused = _REFUSED.get(set())
     token = _REFUSED.set(refused)
     try:
         yield refused
@@ -246,9 +244,9 @@ CLEANUP_LIMIT = 600
 
 def _checkout(wt, held):
     """The directory, registration and branch. None if uncertain, () if gone."""
-    def identity(path):
+    def identity(path, flags=0):
         # Holding the directories prevents inode reuse during cleanup.
-        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | flags)
         held.callback(os.close, fd)
         info = os.fstat(fd)
         return info.st_dev, info.st_ino
@@ -266,7 +264,7 @@ def _checkout(wt, held):
             branch = gitcall.git(wt, "branch", "--show-current", env=env, decode=bytes)
             checkout = private, common, branch
         try:
-            return identity(wt), checkout
+            return identity(wt, os.O_NOFOLLOW), checkout
         except FileNotFoundError:
             return ()
     except (OSError, ValueError, config.Error):
@@ -394,7 +392,7 @@ def stop_checkout(state, log, keep_branch=False):
         return True
     repo, worktree, branch = state.get("repo"), state.get("worktree"), state.get("branch")
     wt = Path(worktree)
-    refused = _REFUSED.get()
+    refused = _REFUSED.get(None)
     if refused is not None and wt in refused:
         return None
     if under_code(wt):

@@ -185,7 +185,9 @@ class CleanupExclusive(unittest.TestCase):
         self.assert_left(self.state["branch"])
         self.assertTrue(worktrees.drop_checkout(self.state, keep_branch=False))
 
-    def test_the_same_checkout_goes_with_its_branch(self):
+    def test_the_same_checkout_with_a_linked_git_directory_goes_with_its_branch(self):
+        (self.wt / ".git").unlink()
+        (self.wt / ".git").symlink_to(self.repo / ".git" / "worktrees" / NAME)
         self.assertTrue(self.drop('echo done > "$HOME/cleaned"'))
         self.assertTrue((self.root / "cleaned").exists())
         self.assertFalse(self.wt.exists())
