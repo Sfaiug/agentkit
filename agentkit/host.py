@@ -797,12 +797,12 @@ def _group_text(file, verify=False, *, identities=None, within=None):
                 expected == identities.get(root) == _cpu_identity(root, fd)):
             break
         if group == target:
-            text = _read_cgroup_file(fd, file.name)
+            # Delivery can start or end during the read. Check both sides of each sibling count.
             if within:
-                # Delivery can promote a sibling after the scan. Verify it alongside each count.
-                weight = _direct_weight(_read_cgroup_file(fd, "cpu.weight"))
-                if weight is None or weight == CPU_WEIGHT_MAX:
-                    return text, None
+                before = _still_yielding(fd)
+            text = _read_cgroup_file(fd, file.name)
+            if within and not (before and _still_yielding(fd)):
+                return text, None
             return text, _cpu_identity(group, fd)
     return _read_counter(file, "utf-8"), None
 
@@ -997,6 +997,11 @@ def _direct_weight(text):
     if 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
         return value
     return None
+
+
+def _still_yielding(fd):
+    weight = _direct_weight(_read_cgroup_file(fd, "cpu.weight"))
+    return weight is not None and weight < CPU_WEIGHT_MAX
 
 
 def _cpu_weight(cgroup, weights=None):
