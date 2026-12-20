@@ -1036,6 +1036,128 @@ class HistoryTests(unittest.TestCase):
         for text in (asked, missing_cite, unusable_cite):
             self.assertNotIn(text, stored_text)
 
+    def test_failing_excerpts(self):
+        # Pre-column database from after `base_comparison` and `citation_status`, before `same_failure_excerpt`.
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.SCHEMA)
+            db.execute(history.REVIEWS_SCHEMA)
+            db.execute(history.FINDINGS_SCHEMA)
+            for name, kind in (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
+                               ("citation_status", "TEXT")):
+                db.execute(f"ALTER TABLE findings ADD COLUMN {name} {kind}")
+            db.execute("INSERT INTO runs (run_id) VALUES ('r1')")
+            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'pre')")
+            db.execute("INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, "
+                       "proof, commit_exit, base_exit, base_comparison, citation_status, at) VALUES "
+                       "('r1', 'pre', 1, 'api.py', 1, 'finding', 'finding', 'old-both', 2, 2, "
+                       "'both_failed_same_exit', 'present', 1)")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
+        self.assertNotIn("same_failure_excerpt", columns)
+        before = history.path().read_bytes()
+        self.assertEqual(
+            [(row["proof"], row["base_comparison"], row["citation_status"], row["same_failure_excerpt"])
+             for row in history.run_findings("r1")],
+            [("old-both", "both_failed_same_exit", "present", None)])
+        self.assertEqual(history.path().read_bytes(), before)
+
+        omit = object()
+
+        def rec(cmd, cand_rc, base_rc, cand_out, base_out, *, kind="finding", handed=None,
+                cand_killed=False, base_killed=False, replayed=None, outcome=None):
+            base = {"sha": "base123", "returncode": base_rc, "killed": base_killed}
+            if base_out is not omit:
+                base["output"] = base_out
+            ev = {"run": cmd, "returncode": cand_rc, "killed": cand_killed, "base": base}
+            if cand_out is not omit:
+                ev["output"] = cand_out
+            row = {"kind": kind, "path": "api.py", "line": 2, "evidence": ev}
+            if handed is not None:
+                row["handed"] = handed
+            if replayed is not None:
+                row["replayed"] = replayed
+            if outcome is not None:
+                row["outcome"] = outcome
+            return row
+
+        same, cand, base_text, crlf, lf = (
+            "same-marker\n", "cand-marker\n", "base-marker\n", "line-marker\r\n", "line-marker\n")
+        records = [
+            rec("same-exact", 2, 2, same, same),
+            rec("same-diff", 2, 2, cand, base_text),
+            rec("same-crlf", 2, 2, crlf, lf),
+            rec("diff-exit-same", 3, 1, same, same),
+            rec("diff-exit-diff", 3, 1, cand, base_text),
+            rec("diff-exit-blank", 3, 1, cand, " \t\n"),
+            rec("down-followup", 2, 2, same, same, kind="follow-up", handed="finding"),
+            rec("down-note", 3, 1, cand, base_text, kind="note", handed="finding"),
+            rec("blank-cand", 2, 2, "", base_text),
+            rec("blank-both", 2, 2, " \n\t", " \n\t"),
+            rec("missing-cand", 2, 2, omit, base_text),
+            rec("missing-base", 2, 2, cand, omit),
+            rec("nontext-cand", 2, 2, b"same-marker\n", same),
+            rec("nontext-base", 2, 2, same, 123),
+            rec("base-pass", 2, 0, same, same),
+            rec("base-killed", 2, 2, same, same, base_killed=True),
+            rec("cand-killed", 2, 2, same, same, cand_killed=True),
+            rec("base-127", 2, 127, same, same),
+            {"kind": "note", "handed": "finding", "path": "api.py", "line": 2,
+             "evidence": {"quote": "unchanged = 1"}},
+            rec("replay-fail", 2, 2, same, same, replayed="still failing; it blocks until its proof passes"),
+            rec("followup-handed", 2, 2, same, same, kind="follow-up"),
+            rec("followup-promoted", 2, 2, same, same, kind="finding", handed="follow-up"),
+            rec("dispute-row", 2, 2, same, same, kind="dispute", outcome="conceded"),
+        ]
+        review = {"harness": "codex", "model": "crux", "effort": "medium"}
+        with patch.object(history, "_base_comparison", wraps=history._base_comparison) as checked:
+            history.record_review("r1", "rev-2", **review, blocking=6, followup=2, note=2,
+                                  round=2, verdict="FAIL", records=records)
+        # Existing eligibility check runs once per newly submitted finding, never for controls.
+        self.assertEqual(checked.call_count, 19)
+        # Duplicate receipt keeps the original counts, verdict, and finding rows.
+        history.record_review("r1", "rev-2", **review, blocking=99, followup=99, note=99,
+                              round=2, verdict="PASS",
+                              records=[rec("same-exact", 2, 2, cand, base_text)])
+
+        saved = {row["review_id"]: row for row in history.reviews()["r1"]}
+        self.assertEqual((saved["rev-2"]["blocking"], saved["rev-2"]["followup"],
+                          saved["rev-2"]["note"], saved["rev-2"]["verdict"]), (6, 2, 2, "FAIL"))
+        rows = history.run_findings("r1")
+        self.assertEqual(
+            [(row["review_id"], row["handed"], row["kind"], row["proof"],
+              row["base_comparison"], row["same_failure_excerpt"]) for row in rows],
+            [
+                ("pre", "finding", "finding", "old-both", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "same-exact", "both_failed_same_exit", 1),
+                ("rev-2", "finding", "finding", "same-diff", "both_failed_same_exit", 0),
+                ("rev-2", "finding", "finding", "same-crlf", "both_failed_same_exit", 0),
+                ("rev-2", "finding", "finding", "diff-exit-same", "both_failed_different_exit", 1),
+                ("rev-2", "finding", "finding", "diff-exit-diff", "both_failed_different_exit", 0),
+                ("rev-2", "finding", "finding", "diff-exit-blank", "both_failed_different_exit", None),
+                ("rev-2", "finding", "follow-up", "down-followup", "both_failed_same_exit", 1),
+                ("rev-2", "finding", "note", "down-note", "both_failed_different_exit", 0),
+                ("rev-2", "finding", "finding", "blank-cand", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "blank-both", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "missing-cand", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "missing-base", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "nontext-cand", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "nontext-base", "both_failed_same_exit", None),
+                ("rev-2", "finding", "finding", "base-pass", "base_exit_0", None),
+                ("rev-2", "finding", "finding", "base-killed", None, None),
+                ("rev-2", "finding", "finding", "cand-killed", None, None),
+                ("rev-2", "finding", "finding", "base-127", None, None),
+                ("rev-2", "finding", "note", "unchanged = 1", None, None),
+                ("rev-2", "finding", "finding", "replay-fail", None, None),
+                ("rev-2", "follow-up", "follow-up", "followup-handed", None, None),
+                ("rev-2", "follow-up", "finding", "followup-promoted", None, None),
+                ("rev-2", "dispute", "dispute", "dispute-row", None, None),
+            ])
+        for row in rows:
+            if row["same_failure_excerpt"] is not None:
+                self.assertIs(type(row["same_failure_excerpt"]), int)
+        stored_text = " ".join(str(value) for row in rows for value in row.values() if value is not None)
+        for marker in ("same-marker", "cand-marker", "base-marker", "line-marker"):
+            self.assertNotIn(marker, stored_text)
+
 
 if __name__ == "__main__":
     unittest.main()

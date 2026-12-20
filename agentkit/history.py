@@ -209,10 +209,13 @@ REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT
 # (handed as `finding` and not replayed, even when weighed down), `base_comparison` classifies
 # a demonstrably failing candidate command (`hand_in.proof_failed`) against base as
 # `base_exit_0`, `both_failed_same_exit` (which says nothing about cause), or
-# `both_failed_different_exit` (NULL when incomplete, killed, or unusable), and
-# `citation_status` independently keeps whether the existing checked citation (`prompts.cite`,
-# matching wording alone) was `present`, `unverified`, or `absent`; replays, unrelated kinds
-# and legacy rows keep both NULL.
+# `both_failed_different_exit` (NULL when incomplete, killed, or unusable), `citation_status`
+# independently keeps whether the existing checked citation (`prompts.cite`, matching wording
+# alone) was `present`, `unverified`, or `absent`, and when `base_comparison` says both failed,
+# `same_failure_excerpt` is `1` for identical nonblank captured output strings, `0` for
+# different nonblank strings (even in line endings alone), and NULL when either is blank,
+# missing, or not text (comparing captured excerpts only, potentially truncated); replays,
+# unrelated kinds, other comparisons and legacy rows keep NULL.
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS findings (
     run_id TEXT,
@@ -232,7 +235,7 @@ CREATE TABLE IF NOT EXISTS findings (
 )
 """
 FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
-                      ("citation_status", "TEXT"))
+                      ("citation_status", "TEXT"), ("same_failure_excerpt", "INTEGER"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1325,8 +1328,8 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
                 "commit_exit, base_exit, replayed, reason, outcome, inside_fix, "
-                "base_comparison, citation_status, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "base_comparison, citation_status, same_failure_excerpt, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
 
@@ -1350,6 +1353,20 @@ def _base_comparison(evidence):
             else "both_failed_different_exit")
 
 
+def _same_failure_excerpt(evidence, comparison):
+    """Whether two failing proofs kept identical nonblank captured output excerpts (`1` or `0`),
+    or `None` when either is blank, missing, not text, or not a both-failed comparison.
+    Compares captured excerpts only, which may be truncated (`hand_in.OUTPUT_CAP`)."""
+    if comparison not in ("both_failed_same_exit", "both_failed_different_exit"):
+        return None
+    candidate = evidence.get("output")
+    base = evidence["base"].get("output")
+    if (not isinstance(candidate, str) or not isinstance(base, str)
+            or not candidate.strip() or not base.strip()):
+        return None
+    return int(candidate == base)
+
+
 def _citation_status(row):
     """Whether a newly submitted finding's existing checked citation (`prompts.cite`) was
     `present`, `unverified`, or `absent`.  A match proves wording alone."""
@@ -1359,23 +1376,26 @@ def _citation_status(row):
 
 
 def _finding(row):
-    """A record's `findings` columns from `path` to `citation_status`.  Its exit on base is its
-    proof's `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in
-    from before the task (`before`) and proven with no base part (`prompts.weigh_review`), never
+    """A record's `findings` columns from `path` to `same_failure_excerpt`.  Its exit on base is
+    its proof's `base` part, or the proof itself where ak ran it on base alone: a follow-up handed
+    in from before the task (`before`) and proven with no base part (`prompts.weigh_review`), never
     one on a reviewed commit that is base's own.  A record whose kind weighing left alone was
     handed in as that kind.  Newly submitted findings (handed as `finding` and not replayed) also
-    keep `base_comparison` and `citation_status` independently."""
+    keep `base_comparison`, `citation_status`, and `same_failure_excerpt` (reusing the single
+    `base_comparison` check)."""
     evidence = row["evidence"]
     handed = row.get("handed", row["kind"])
     on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
     new_finding = handed == "finding" and not row.get("replayed")
+    comparison = _base_comparison(evidence) if new_finding else None
     return (row["path"], row["line"], handed, row["kind"],
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
             row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"),
             row.get("outcome"), row.get("inside_fix"),
-            _base_comparison(evidence) if new_finding else None,
-            _citation_status(row) if new_finding else None)
+            comparison,
+            _citation_status(row) if new_finding else None,
+            _same_failure_excerpt(evidence, comparison))
 
 
 def reviewed_runs(harness, model):
