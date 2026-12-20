@@ -1,12 +1,18 @@
 """A clean split accounts for every reported cost, even when pieces share a label."""
 
+import hashlib
+import json
+import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import suite_times
+from agentkit import (config, orch, record, suite_maintenance, suite_times, verification_delta,
+                      verification_patterns)
 
 
 class DeliveryPieceInventory(unittest.TestCase):
@@ -91,6 +97,79 @@ class DeliveryPieceInventory(unittest.TestCase):
             raise OSError
 
         self.assertIsNone(suite_times.inventory(paths()))
+
+    def observe(self, tree, report, command="acme suite"):
+        """The maintenance answer for `tree`, whose own suite is `acme suite`."""
+        with patch.object(config, "STATE", self.root), \
+                patch.object(suite_maintenance.gitcall, "declared_at", return_value="acme suite"), \
+                patch.object(suite_maintenance.gitcall, "repository_ids",
+                             return_value=("123456789abc", "0123456789ab")), \
+                patch.object(suite_maintenance, "expensive", return_value=[]):
+            return suite_maintenance.observation(self.root, tree, {command: report})
+
+    def snapshot(self):
+        return (self.root / "verification-times-0123456789ab.json").read_bytes()
+
+    def test_a_clean_split_replaces_its_repositorys_one_cost_snapshot(self):
+        cost = self.inventory("PASS  tests/café.py (5s)\nPASS  shared\x1b[31m (0.1s)\n",
+                              "PASS  shared\x1b[31m (3.4s)\nPASS  b (0s)\n")
+        self.assertEqual(self.observe("1" * 40, cost)["pieces"], 2)
+        raw = self.snapshot()
+        self.assertEqual(raw, json.dumps(
+            {"v": 1, "repository_id": "0123456789ab", "tree": "1" * 40,
+             "suite": hashlib.sha256(b"acme suite").hexdigest(), "pieces": 2,
+             "single": {"tests/café.py": 5.0, "b": 0.0}, "shared": {"shared\x1b[31m": [2, 3.5]}},
+            ensure_ascii=False, separators=(",", ":")).encode())
+        self.assertEqual(stat.S_IMODE((self.root / "verification-times-0123456789ab.json")
+                                      .stat().st_mode), 0o600)
+        self.assertIsNone(self.observe("2" * 40, cost, command="another suite"))
+        self.assertEqual(self.snapshot(), raw)
+        self.observe("3" * 40, self.inventory("PASS  c (1s)\n", "PASS  d (2s)\n"))
+        self.assertEqual(json.loads(self.snapshot())["tree"], "3" * 40)
+        self.assertEqual(json.loads(self.snapshot())["shared"], {})
+
+    def test_an_oversize_or_unusable_split_leaves_the_last_snapshot_whole(self):
+        self.observe("1" * 40, ({"x": 1.0}, {}, 1.0, 2))
+        # The longest label, escapes and wide characters included, whose snapshot is exactly
+        # LIMIT bytes.
+        room, unit = 1 + verification_delta.LIMIT - len(self.snapshot()), '"\\é∑😀x\x1b\n'
+        fits = unit * (room // 22) + "x" * (room % 22)
+        self.observe("2" * 40, ({fits: 1.0}, {}, 1.0, 2))
+        self.assertEqual(len(raw := self.snapshot()), verification_delta.LIMIT)
+        # With one shared label, as many labels as a pattern may name.
+        many = {str(n): 0.0 for n in range(verification_patterns.MAX_TESTS - 1)}
+        for label, report in (("bytes", ({fits + "x": 1.0}, {}, 1.0, 2)),
+                              ("characters", ({"x" * verification_delta.LIMIT: 1.0}, {}, 1.0, 2)),
+                              ("labels", ({"y": 1.0, **many}, {"x": (2, 1.0)}, 2.0, 2)),
+                              ("not UTF-8", ({"\ud800": 1.0}, {}, 1.0, 2)),
+                              ("NUL", ({}, {"a\x00": (2, 1.0)}, 1.0, 2)),
+                              ("U+FFFD", ({"a\ufffd": 1.0}, {}, 1.0, 2)),
+                              ("not a number", ({"x": float("nan")}, {}, 1.0, 2)),
+                              ("negative", ({}, {"x": (2, -2.0)}, 1.0, 2)),
+                              ("more than every piece", ({}, {"x": (3, 2.0)}, 2.0, 2)),
+                              ("no seconds", ({}, {"x": [2]}, 1.0, 2)),
+                              ("not a pair", ({}, {"x": {2: 1, 1: 2}}, 1.0, 2)),
+                              ("not text", ({1: 1.0}, {}, 1.0, 2)),
+                              ("single and shared", ({"x": 1.0}, {"x": (2, 1.0)}, 2.0, 2))):
+            with self.subTest(label), patch.object(json.JSONEncoder, "iterencode", autospec=True,
+                                                   side_effect=json.JSONEncoder.iterencode) as made:
+                self.assertEqual(self.observe("3" * 40, report)["pieces"], 2)
+                self.assertEqual(self.snapshot(), raw)
+                made.assert_not_called()
+        self.observe("4" * 40, (many, {"x": (2, 1.0)}, 1.0, 2))
+        self.assertEqual(json.loads(self.snapshot())["tree"], "4" * 40)
+
+    def test_a_failed_write_keeps_the_last_snapshot_but_a_stop_still_stops(self):
+        self.observe("1" * 40, ({"x": 1.0}, {}, 1.0, 2))
+        raw = self.snapshot()
+        with patch.object(os, "replace", side_effect=OSError):
+            self.assertEqual(self.observe("2" * 40, ({"y": 1.0}, {}, 1.0, 2))["pieces"], 2)
+        self.assertEqual(self.snapshot(), raw)
+        self.assertEqual([path.name for path in self.root.glob("verification-times-*")],
+                         ["verification-times-0123456789ab.json"])
+        with patch.object(orch, "replace_file", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            self.observe("2" * 40, ({"y": 1.0}, {}, 1.0, 2))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from fractions import Fraction
 import hashlib
 import json
+import math
 from pathlib import PurePosixPath
 import re
 import subprocess
@@ -10,6 +11,10 @@ import subprocess
 from . import config, delivery_latency, gitcall, local_objects, record
 
 _REGULAR = ("100644", "100755")
+# What no log the inventory reads can name: a NUL, U+FFFD, or a surrogate UTF-8 cannot hold.
+_UNREAD = re.compile(r"[\x00\ud800-\udfff\ufffd]")
+# Each code point past 7, 11 and 16 bits takes one more UTF-8 byte.
+_WIDER = tuple(map(re.compile, (r"[^\x00-\x7f]", r"[^\x00-\u07ff]", r"[^\x00-\uffff]")))
 
 
 def observation(cwd, tree, clean_timings):
@@ -25,12 +30,75 @@ def observation(cwd, tree, clean_timings):
         if not repository:
             return None
         _, _, total, pieces = report
-        return {"repository_id": repository, "suite": hashlib.sha256(command.encode()).hexdigest(),
+        suite = hashlib.sha256(command.encode()).hexdigest()
+        _keep(repository, tree, suite, report)
+        return {"repository_id": repository, "suite": suite,
                 "total": total, "pieces": pieces, "files": files}
     except record.StopRequested:
         raise
     except Exception:
         return None
+
+
+def _keep(repository, tree, suite, report):
+    """Replace the repository's one split cost snapshot, or leave the last one whole.
+
+    The per-file record keeps one piece's time of a label several pieces report, and can
+    mix trees. This keeps the split's own measured spend: a cost hint, not a complete list.
+    """
+    try:
+        from . import orch, verification_delta, verification_patterns
+
+        single, shared, _, pieces = report
+        if len(single) + len(shared) > verification_patterns.MAX_TESTS:
+            return
+        # A piece reports a label once at most, and a cost spent is never negative.
+        if not (type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
+                and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
+                and all(type(cost) in (int, float) and 0 <= cost < math.inf
+                        for cost in [*single.values(), *(cost for _, cost in shared.values())])):
+            return
+        body = {"v": 1, "repository_id": repository, "tree": tree, "suite": suite,
+                "pieces": pieces, "single": single, "shared": shared}
+        # Sized first, so nothing is encoded but a snapshot that fits: a cut one would
+        # understate the spend.
+        _size(body, verification_delta.LIMIT)
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        orch.replace_file(config.STATE / f"verification-times-{repository}.json", data)
+    except record.StopRequested:
+        raise
+    except Exception:
+        pass    # an optional hint: the maintenance record stands without it
+
+
+def _size(value, room):
+    """The UTF-8 bytes of `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`,
+    counted without encoding anything; ValueError as soon as they pass `room`, or for text
+    no log the inventory reads holds."""
+    if type(value) is str:
+        # A character takes a byte at least, so a string already too long is never read.
+        if len(value) + 2 > room:
+            raise ValueError("over")
+        if _UNREAD.search(value):
+            raise ValueError("unread")
+        escapes = json.encoder.ESCAPE.findall(value)
+        size = (len(value) + 2 + sum(len(wider.findall(value)) for wider in _WIDER)
+                + sum(len(json.encoder.ESCAPE_DCT[c]) - 1 for c in escapes))
+    elif type(value) in (int, float):
+        size = len(repr(value))
+    elif type(value) in (dict, list, tuple):
+        if type(value) is dict and not all(type(key) is str for key in value):
+            raise TypeError("JSON quotes every key")
+        # A colon follows each key, and a comma each value, the last the closing bracket instead.
+        size = 1
+        for item in (x for pair in value.items() for x in pair) if type(value) is dict else value:
+            size += _size(item, room - size) + 1
+        size = max(size, 2)
+    else:
+        raise TypeError(type(value))
+    if size > room:
+        raise ValueError("over")
+    return size
 
 
 def _file(name):
