@@ -123,10 +123,10 @@ class FourthFixerWaitingForItsRetry(Rows):
     # a 500 from the provider: its bad minute, which the run waits out before it resumes the turn
     claude = [WORK, DISPUTE, DISPUTE, "flaky", FIX]
     codex = [ONE]
-    wait_for = staticmethod(lambda state: state.get("transient_wait"))
+    wait_for = staticmethod(lambda state: state.get("transient_wait") and state.get("state") == "queued")
 
     def test_its_row_shows_round_4_of_3(self):
-        self.assertEqual((self.state["state"], self.state["step"]), ("running", "executor"))
+        self.assertEqual(self.state["step"], "executor")
         self.assertEqual(self.verdicts(), ["FAIL"] * 3)
         self.assertIn("round 4/3", self.row())
 

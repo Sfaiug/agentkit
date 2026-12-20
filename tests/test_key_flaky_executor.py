@@ -54,7 +54,7 @@ class FlakyExecutor(unittest.TestCase):
         while cls.waiting is None and proc.poll() is None and time.monotonic() < deadline:
             for run_dir in taskfile.runs(cls.home):
                 state = record(run_dir)
-                if state.get("transient_wait"):
+                if state.get("transient_wait") and state.get("state") == "queued":
                     cls.waiting, cls.seen = state, time.time()
             time.sleep(0.1)
         cls.code = proc.wait(timeout=300)
@@ -73,9 +73,9 @@ class FlakyExecutor(unittest.TestCase):
         self.assertEqual(claude[1]["argv"][5], "sid-flaky-1")
         self.assertEqual([call["role"] for call in claude], ["executor", "executor"])
 
-    def test_while_it_waits_the_record_says_until_when_and_whose_wait_it_is(self):
-        self.assertIsNotNone(self.waiting, "run.json never carried transient_wait")
-        self.assertEqual(self.waiting["state"], "running")
+    def test_retry_releases_the_slot_and_records_its_pid_and_deadline(self):
+        self.assertIsNotNone(self.waiting, "run never queued for its retry")
+        self.assertFalse(self.waiting["slot_waiting"])
         wait = self.waiting["transient_wait"]
         self.assertEqual(wait["pid"], self.waiting["pid"])
         # Written between the launch and the moment it was read, a minute ahead of either.
