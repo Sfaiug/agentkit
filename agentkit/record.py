@@ -467,57 +467,95 @@ def branches(repo):
     return taken
 
 
-_GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
+def _git_record(text):
+    """Keep JSON containers on a list when the writer check has too little stack to read them."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        pass
+
+    decoder = json.JSONDecoder()
+    space = json.decoder.WHITESPACE.match
+    pos = space(text).end()
+
+    def take(token):
+        nonlocal pos
+        if text.startswith(token, pos):
+            pos = space(text, pos + 1).end()
+            return True
+        return False
+
+    def member():
+        nonlocal pos
+        if not text.startswith('"', pos):
+            raise ValueError
+        key, end = decoder.raw_decode(text, pos)
+        pos = space(text, end).end()
+        if not take(":"):
+            raise ValueError
+        return key
+
+    parents = []
+    while True:
+        if take("{"):
+            value = {}
+            if not take("}"):
+                parents.append((value, member()))
+                continue
+        elif take("["):
+            value = []
+            if not take("]"):
+                parents.append((value, None))
+                continue
+        else:
+            value, end = decoder.raw_decode(text, pos)
+            pos = space(text, end).end()
+        while parents:
+            parent, key = parents.pop()
+            if key is None:
+                parent.append(value)
+            else:
+                parent[key] = value
+            if take(","):
+                parents.append((parent, None if key is None else member()))
+                break
+            if not take("]" if key is None else "}"):
+                raise ValueError
+            value = parent
+        else:
+            if pos != len(text):
+                raise ValueError
+            return value
 
 
-class _Unkept(Exception):
-    """A git user only the read that decoded it may use (`git_users`)."""
-
-
-def _beneath(text, frames):
-    """`text` decoded `frames` frames deeper than its caller would decode it."""
-    return _beneath(text, frames - 1) if frames > 1 else json.loads(text)
-
-
-def _git_user(state):
-    """A record's checkouts, their writer, and the line whose lander writes them too; None for
-    none."""
+def _git_user(text):
+    """A record's checkouts, their writer, and the line whose lander writes them too."""
+    try:
+        state = _git_record(text)
+    except ValueError:
+        return None
     if not isinstance(state, dict):
         return None
-    user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
-    if "waiting_on" in state:
-        wait = state["waiting_on"]
-        # Of a wait that is no mapping only its truth is kept, for its reader to refuse as it did.
-        user["waiting_on"] = {"line": wait.get("line")} if isinstance(wait, dict) else bool(wait)
+    user = {key: state[key] for key in ("pid", "process_identity", "started_at") if key in state}
+    for key in ("repo", "worktree"):
+        if isinstance(path := state.get(key), str) and path:
+            user[key] = path
+    wait = state.get("waiting_on")
+    line = wait.get("line") if isinstance(wait, dict) else bool(wait)
+    if line:
+        # A damaged wait can still mean a lander is writing these checkouts.
+        user["line"] = line if isinstance(line, str) else True
     return user
 
 
-def git_users(beneath=0):
+def git_users():
     """Every readable record's `_git_user`, in `run_dirs` order: the runs listed and each
-    record's stat asked now, its file parsed again only once it changed, and none kept whole.
-    A record is kept only if it decodes `beneath` frames deeper too, where a later call reads;
-    one that does not answers this call alone."""
-
-    def decoded(text):
-        # Decoded here, as `_parsed` decodes for `read_state`: `git_users`, `parsed.read` and
-        # its `_read` stand where the whole list's loop, `read_state` and `_state` stood, so a
-        # record nested near the recursion limit reads as it did.  Its policy, which `_parsed`
-        # renames, is not kept.
-        try:
-            state = _beneath(text, beneath) if beneath else json.loads(text)
-        except RecursionError:
-            raise _Unkept(_git_user(json.loads(text)))
-        except ValueError:
-            return None     # unlike RecursionError, the same for the same file: kept as none
-        return _git_user(state)
-
+    record's stat asked now, its file parsed again only once it changed, and none kept whole."""
     users = []
     for directory in _run_paths():
         try:
-            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=decoded)
-        except _Unkept as unkept:
-            user = unkept.args[0]
-        except (OSError, ValueError, RecursionError):
+            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=_git_user)
+        except (OSError, UnicodeDecodeError, RecursionError):
             continue
         if user is not None:
             users.append(user)
