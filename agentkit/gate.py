@@ -2240,7 +2240,7 @@ def suite_cost(command, cwd, run_dir):
     until a finished suite measured it."""
     state = run_record.read_state(run_dir) or {} if run_dir else {}
     repo = Path(state.get("repo") or gitcall.main_checkout(cwd)).resolve()
-    key = hashlib.sha256(f"{repo}\n{command}".encode()).hexdigest()
+    key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
     path = config.STATE / f"suite-{key}.json"
     cost = read_suite_cost(path)
     def measured(name, estimate):
