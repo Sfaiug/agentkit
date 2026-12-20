@@ -52,6 +52,7 @@ import threading
 import time
 import uuid
 from collections import Counter, deque
+from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
 from functools import partial
@@ -1404,6 +1405,46 @@ def one_reading():
         _PROCESSES.clear()
 
 
+class _ProcessTable(Mapping):
+    """Keep long commands whole until a search visits their PID."""
+
+    def __init__(self, output):
+        self._rows = {}
+        for line in output.splitlines():
+            parts = line.split(None, 2)
+            try:
+                pid, parent = int(parts[0]), int(parts[1])
+            except (IndexError, ValueError):
+                continue
+            self._rows[pid] = parent, parts[2] if len(parts) == 3 else ""
+        self.children = _children(self._rows)
+
+    def __getitem__(self, pid):
+        row = self._rows[pid]
+        parent, command = row
+        if isinstance(command, str):
+            self._rows[pid] = row = parent, command.split()
+        return row
+
+    def __contains__(self, pid):
+        return pid in self._rows
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def __len__(self):
+        return len(self._rows)
+
+
+def _children(table):
+    if isinstance(table, _ProcessTable):
+        return table.children
+    children = {}
+    for pid, (parent, _) in table.items():
+        children.setdefault(parent, []).append(pid)
+    return children
+
+
 def processes():
     """{pid: (ppid, the words of its command)} from one `ps`, or None where there is none.
 
@@ -1425,13 +1466,7 @@ def processes():
     except OSError:
         proc = None
     if proc is not None and proc.returncode == 0:
-        table = {}
-        for line in proc.stdout.splitlines():
-            words = line.split()
-            try:
-                table[int(words[0])] = (int(words[1]), words[2:])
-            except (IndexError, ValueError):
-                continue
+        table = _ProcessTable(proc.stdout)
     _PROCESSES.update(at=time.monotonic(), table=table, took=time.monotonic() - began)
     return table
 
@@ -1483,9 +1518,7 @@ def agent_in(pids, table):
     """The harness of the agent at or under those processes of that table (`processes`), by the
     names its program goes by (`agent_programs`), or None.  An ak worker and everything under
     it belong to a run, not an interactive seat."""
-    children = {}
-    for pid, (ppid, _) in table.items():
-        children.setdefault(ppid, []).append(pid)
+    children = _children(table)
     programs = agent_programs()
     stack, seen = [pid for pid in pids if pid in table], set()
     while stack:
@@ -1530,6 +1563,7 @@ def bind_pane(session):
     if rc or not out:
         return
     table, candidates = processes() or {}, []
+    children = _children(table)
     for line in out.splitlines():
         parts = line.split("\t")
         if (len(parts) != 3 or not re.fullmatch(r"%[0-9]+", parts[0])
@@ -1537,7 +1571,7 @@ def bind_pane(session):
             continue
         pane, root = parts[0], int(parts[1])
         root_words = table.get(root, (0, []))[1]
-        clients = ([words for parent, words in table.values() if parent == root]
+        clients = ((table[pid][1] for pid in children.get(root, ()))
                    if program(root_words) == "idle-compact.py" else [root_words])
         for words in clients:
             command = root_words + words
