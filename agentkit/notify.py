@@ -831,14 +831,16 @@ def ak_prompt(session, said, notice):
 
     The window starts at the question on purpose: ak types only at a quiet prompt, so its line
     is heard before the seat can ask, and every other way of matching typing receipts to prompts
-    met a new order of hooks or clocks in review.
+    met a new order of hooks or clocks in review.  A result queued into the conversation
+    directly is no line typed: its receipt's `message_id`, not its words, tells it from the
+    owner's identical prompt (`Harness.user_messages`).
     """
     since = (notice or {}).get("time")
     if not isinstance(since, (int, float)) or not said:
         return False
     # by its key: asked again in other spelling, a question keeps its first words (`_said`)
     asking = any(question_key(q).casefold() in question_key(said).casefold() for q in questions(notice))
-    return any(sent.get("text") == said and (asking or sent["at"] >= since)
+    return any(sent.get("text") == said and "message_id" not in sent and (asking or sent["at"] >= since)
                for sent in typed_since(session, 0))
 
 
