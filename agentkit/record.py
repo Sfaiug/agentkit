@@ -467,6 +467,37 @@ def branches(repo):
     return taken
 
 
+_GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
+
+
+def _git_user(state):
+    """What git housekeeping asks of a record (`git_users`), None for none: its checkouts, their
+    writer, and the line whose lander writes them too."""
+    if state is None:
+        return None
+    user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
+    if "waiting_on" in state:
+        wait = state["waiting_on"]
+        # A wait that is no mapping stays as found, for its reader to refuse as it did.
+        user["waiting_on"] = {"line": wait.get("line")} if isinstance(wait, dict) else wait
+    return user
+
+
+def git_users():
+    """Every readable record's `_git_user`, in `run_dirs` order: the runs listed and each
+    record's stat asked now, its file parsed again only once it changed, and none kept whole."""
+    users = []
+    for directory in _run_paths():
+        try:
+            user = parsed.read(os.path.join(directory, "run.json"), _git_user,
+                               from_text=lambda text: _git_user(_parsed_or_none(text)))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if user is not None:
+            users.append(user)
+    return users
+
+
 def process_owner(pid=None):
     pid = os.getpid() if pid is None else pid
     return {"pid": pid, "process_identity": host.process_identity(pid)}
