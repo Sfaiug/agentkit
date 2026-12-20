@@ -685,7 +685,7 @@ def cannot_run(code, text, stderr, out_dir=None, harness=None):
 def transient_wait(out_dir, delay):
     """Sleep out one transient wait of the turn writing into `out_dir` (`run_wait`)."""
     from . import retry_slot     # admission reaches turns
-    during = retry_slot.backoff if delay == TRANSIENT_HOURLY else None
+    during = retry_slot.backoff if delay in TRANSIENT_BACKOFF else None
     run_wait(Path(out_dir).parent.parent, delay, during=during)
 
 
