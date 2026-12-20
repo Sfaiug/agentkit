@@ -152,6 +152,25 @@ class PrioritySample(unittest.TestCase):
                 self.assertEqual(self.sample(restore)["slice_cpu_used"], 6)
             self.assertEqual(self.sample(move_parent, cpu_dir=self.slice)["slice_cpu_used"], 8)
 
+    def test_only_siblings_yielding_at_both_counter_reads_are_deducted(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        self.weigh(self.peer, 40)
+        self.rates.update({self.peer: 1, self.peer / "cpu.pressure": 0})
+        sample = host._cpu_rates
+
+        def promoted(*args, **kw):
+            self.weigh(self.run, MAX)
+            return sample(*args, **kw)
+
+        for snapshot in ("", '{"slice_cpu_used":6}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            with patch.object(host, "_cpu_rates", promoted):
+                readings = self.sample(lambda: self.weigh(self.run, 40))
+            self.assertEqual(readings["slice_cpu_used"], 5)
+            readings = self.sample(lambda: self.weigh(self.run, MAX))
+            self.assertEqual(readings["slice_cpu_used"], 5)
+            self.weigh(self.run, 40)
+
     def test_priority_survives_losing_access_after_the_last_read(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 

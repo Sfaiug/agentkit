@@ -797,7 +797,13 @@ def _group_text(file, verify=False, *, identities=None, within=None):
                 expected == identities.get(root) == _cpu_identity(root, fd)):
             break
         if group == target:
-            return _read_cgroup_file(fd, file.name), _cpu_identity(group, fd)
+            text = _read_cgroup_file(fd, file.name)
+            if within:
+                # Delivery can promote a sibling after the scan. Verify it alongside each count.
+                weight = _direct_weight(_read_cgroup_file(fd, "cpu.weight"))
+                if weight is None or weight == CPU_WEIGHT_MAX:
+                    return text, None
+            return text, _cpu_identity(group, fd)
     return _read_counter(file, "utf-8"), None
 
 
@@ -983,16 +989,26 @@ def command(pid):
 CPU_WEIGHT_MAX = 10000   # the kernel's top cpu.weight
 
 
+def _direct_weight(text):
+    try:
+        value = int(text or "")
+    except ValueError:
+        return None
+    if 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
+        return value
+    return None
+
+
 def _cpu_weight(cgroup, weights=None):
     try:
         if weights is None:
             return int(_read_counter(cgroup / "cpu.weight") or "")
         weights[cgroup] = None
         text, identity = _group_text(cgroup / "cpu.weight", True)
-        value = int(text or "")
-        if identity and 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
+        if identity and (value := _direct_weight(text)) is not None:
             weights[cgroup] = value, identity
-        return value     # keep int's permissive reading for existing fields
+            return value
+        return int(text or "")     # keep int's permissive reading for existing fields
     except (OSError, ValueError):
         return None
 
