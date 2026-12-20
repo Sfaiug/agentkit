@@ -2,7 +2,7 @@
 that command took (`gate.green_seconds`): its own last go, a wait for a turn aside, as one asked
 for again after its suite said busy.  One the lander finds red keeps the length as it was,
 though its suite passed: on a checkout it changed, or with a new test file over the piece
-target; so does a piece alone.
+target; so does a piece alone.  Each green price names the Git store that measured it when known.
 Black-box: test_key_a_line_waits_for_company_by_its_own_checks_length.
 
 In-process: `land._check` on a scratch checkout of test_landing_red_on_the_tip_pauses's
@@ -21,7 +21,7 @@ from fixtures.clock import Clock
 import test_lander as fixture
 import test_landing_red_on_the_tip_pauses as tip
 from test_suite_on_a_helper import Turn
-from agentkit import gate, land, record, worker
+from agentkit import gate, gitcall, land, record, verification_admission, worker
 
 KEPT = 40 * 60
 QUEUED = 3600       # a turn asked for again after the first
@@ -86,6 +86,49 @@ class ALandingCheckKeepsEachCommandsGreenLength(unittest.TestCase):
     def test_a_piece_alone_keeps_the_length(self):
         suite = ': "$AK_SHARD"; true'
         self.assertEqual(self.checked(suite, [suite], shard="1/2"), (True, {suite: KEPT}))
+
+    def kept(self, command=SUITE):
+        cost = gate.read_suite_cost(gate.suite_cost(command, self.repo, None)[0])
+        return cost["green_seconds"], cost["green_cpus"], cost["green_source"]
+
+    def test_a_linked_worktree_names_the_main_store_until_a_green_write_cannot(self):
+        with ExitStack() as opened:
+            linked = land._scratch(self.repo, self.base, opened)[0]
+            gate.checked_green(linked, {SUITE: (6, 12)})
+            seconds, cpus, source = self.kept()
+            self.assertEqual((seconds, cpus), (6, 2))
+            self.assertRegex(source, "^[0-9a-f]{64}$")
+            self.assertEqual(verification_admission.source(self.repo, SUITE, seconds, cpus),
+                             source)
+            gate.write_suite_cost(gate.suite_cost(ONCE, self.repo, None)[0], {"cpus": 7})
+            gate.inherit_suite_cost(SUITE, ONCE, self.repo)
+            self.assertEqual(self.kept(), (6, 2, source))
+            self.assertEqual(gate.suite_cost(SUITE, self.repo, None)[1], 7)
+            with patch.object(verification_admission, "source", return_value=None):
+                gate.checked_green(linked, {SUITE: (6, 12)})
+            self.assertEqual(self.kept(), (6, 2, None))
+
+    def test_a_failed_source_lookup_clears_the_marker_and_keeps_the_new_price(self):
+        for error in (OSError(), RuntimeError("symlink loop")):
+            with self.subTest(error=error):
+                gate.checked_green(self.repo, {SUITE: (6, 12)})
+                with patch.object(verification_admission, "source", side_effect=error):
+                    gate.checked_green(self.repo, {SUITE: (8, 4)})
+                self.assertEqual(self.kept(), (8, 0.5, None))
+
+    def test_a_git_stop_raises_after_saving_every_price(self):
+        gate.checked_green(self.repo, dict.fromkeys((SUITE, ONCE), (6, 12)))
+        stop = gitcall.Stopped("git timed out")
+        with patch.object(verification_admission, "source", side_effect=[stop, None]):
+            with self.assertRaises(gitcall.Stopped) as raised:
+                gate.checked_green(self.repo, {SUITE: (8, 4), ONCE: (5, 5)})
+        self.assertIs(raised.exception, stop)
+        self.assertEqual((self.kept(), self.kept(ONCE)), ((8, 0.5, None), (5, 1, None)))
+
+    def test_a_run_stop_during_source_lookup_propagates(self):
+        with patch.object(verification_admission, "source", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested):
+                gate.checked_green(self.repo, {SUITE: (6, 12)})
 
 
 if __name__ == "__main__":
