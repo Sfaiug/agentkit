@@ -1424,7 +1424,7 @@ class _GateHold:
 
 def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
                         job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=(), check=False,
-                        landing_since=None, seen=None):
+                        landing_since=None, seen=None, reserve=None):
     """Running suites plus how many more the live headroom fits; at least one.
 
     The runs slice's idle cores over one suite's 0.7, and free memory over 0.4 GB,
@@ -1445,6 +1445,7 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     (`_held_cost`), and the rest -- the caller's own and those saying nothing -- the caller's:
     two lines whose pieces cost 2.0 and 0.7 counted each other's at their own and put 25.9
     cores' worth on 18 (11 Nov 2026).  With no `running` given, every held turn is another's.
+    A `reserve` read already (`_reserve`) is not read again.
     """
     if running is None:
         others = _heavy_held()
@@ -1452,7 +1453,7 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     if readings is None:
         readings = _run_readings(check=unit or check)
     more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check,
-                 landing_since=landing_since, seen=seen)
+                 landing_since=landing_since, seen=seen, reserve=reserve)
     return 1 if more is None else max(1, running + more)
 
 
@@ -1570,14 +1571,21 @@ def _room_readings():
     return _run_readings(check=True, priority=True)
 
 
-def _shared_memory(readings, check, others):
-    """Room for new turns now and for all reservations at rest. The reserve belongs
-    to the host alone. Without a total, only an explicit minimum reduces check room."""
-    free, total = _free_mb(readings), _total_mb(readings)
+def _reserve(total):
+    """The memory a host of `total` MiB keeps free: without a total, only an explicit minimum;
+    none where the setting is invalid."""
     try:
-        reserve = config.min_free_mb(total, fallback=0)
+        return config.min_free_mb(total, fallback=0)
     except config.Error:
-        reserve = 0
+        return 0
+
+
+def _shared_memory(readings, check, others, reserve=None):
+    """Room for new turns now and for all reservations at rest. The reserve, read here unless
+    given, belongs to the host alone."""
+    free, total = _free_mb(readings), _total_mb(readings)
+    if reserve is None:
+        reserve = _reserve(total)
     room = free - reserve if run_record.finite_number(free) else None
     whole = total - reserve if total else None
     return room, whole, *_memory_ceilings(readings, check, others)
@@ -1710,7 +1718,7 @@ def _shared_cpu_free(readings, effective, landing_since):
 
 
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
-          landing_since=None, seen=None):
+          landing_since=None, seen=None, reserve=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers. Save only measured room for repricing in `seen`."""
     if _memory_pressure_reason(readings)[0]:
@@ -1731,7 +1739,7 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
         else:
             cpu_free = None
         cpu_whole = cpus
-    memory = memory or _shared_memory(readings, unit or check, others)
+    memory = memory or _shared_memory(readings, unit or check, others, reserve)
     more = functools.partial(_more_at, readings, running, unit, others, cpu_free, cpu_whole, memory)
     result = more(job_cpus, job_mem_mb)
     if seen is not None and result is not None:
@@ -1820,9 +1828,14 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             # ranks it by this marker, and must rank it by the same start.
             _seed_landing_wait(run_dir, me_since)
         waiting.enter_context(landing_wait(is_landing, me_since, self_id, line, False))
-        slots = []
+        # Only turns once granted stay open between looks, one handle each: probes left open filled
+        # the table the next look read the minimum in, and a look re-probes the very handle a
+        # shed overlapping it unlocks.
+        seen_slots, owned = 0, {}
+        files.callback(lambda: [fh.close() for fh in owned.values()])
         def admit(mine=(), idle=0, cost=cost, seen=None):
             """`idle` of `mine` run no piece: they are of those the headroom fits, not running."""
+            nonlocal seen_slots
             try:
                 pinned = None if pieces else config.max_gates()
             except config.Error as exc:
@@ -1833,9 +1846,18 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             # CPU sampling sleeps; locking free slots across it would count them as running.
             readings = _room_readings() if pinned is None else None
             with _place_costs():
-                total = max(1, _heavy_max_existing() + 1, len(slots))
-                while len(slots) < total:
-                    slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
+                total = max(1, _heavy_max_existing() + 1, seen_slots)
+                # Read before the turn files open: they can fill the descriptor table, and a
+                # minimum left unread for want of a descriptor spent the whole reserve.
+                reserve = (None if pinned is not None or _memory_pressure_reason(readings)[0]
+                           else _reserve(_total_mb(readings)))
+                opened = []
+
+                def open_slot(index):
+                    path = gate_lock(repo, index)
+                    if (fh := owned.get(str(path))) is None:
+                        opened.append(fh := path.open("a"))
+                    return fh
 
                 # Older suites do not take _place_costs, so keep probes locked through admission.
                 probes = set()
@@ -1849,6 +1871,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     return True
 
                 try:
+                    slots = [open_slot(index) for index in range(total)]
                     others = []
                     for fh in slots:
                         if fh not in mine and not probe(fh):
@@ -1856,9 +1879,10 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     held = len(slots) - len(probes)
                     new_limit = pinned if pinned is not None else derived_heavy_limit(
                         readings, held - idle, *cost, unit=pieces, others=others, check=True,
-                        seen=seen, landing_since=landing_since if line else None)
+                        seen=seen, landing_since=landing_since if line else None, reserve=reserve)
                     while len(slots) < new_limit:
-                        slots.append(files.enter_context(gate_lock(repo, len(slots)).open("a")))
+                        slots.append(open_slot(len(slots)))
+                    seen_slots = len(slots)
                     candidates = []
                     if held < new_limit:
                         wanted = new_limit - held if pieces else 1
@@ -1867,13 +1891,25 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                                 candidates.append(fh)
                             if len(candidates) == wanted:
                                 break
+                    # Kept, every file opened here leaves the table as full as now, and the next
+                    # look needs one more to read the minimum: a full one gives a surplus back.
+                    new = [fh for fh in candidates if fh in opened]
+                    if len(new) == len(opened) and new and new[-1] is not candidates[0]:
+                        try:
+                            os.close(os.dup(new[-1].fileno()))
+                        except OSError:
+                            candidates.remove(new[-1])
                     for fh in candidates:
                         _say_cost(fh, cost)
+                        owned[fh.name] = fh
                     probes.difference_update(candidates)
                     return candidates, new_limit, held
                 finally:
                     for fh in probes:
                         fcntl.flock(fh, fcntl.LOCK_UN)
+                    for fh in opened:
+                        if owned.get(fh.name) is not fh:
+                            fh.close()
         place = me_since
         slot, limit, held = admit(seen=seen)
         if not limit:
