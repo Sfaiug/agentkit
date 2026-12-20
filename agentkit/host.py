@@ -1003,7 +1003,7 @@ def _building(runs, observed=None):
     return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
 
 
-def _yielding(cgroup_file=None, cgroup_root=None, weights=None):
+def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None):
     """The cgroups that yield the CPU to this process, or None where it takes none from them.
 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
@@ -1011,7 +1011,7 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None):
     own weight share alike, and nothing outside its parent yields.  None at any lower own
     weight, or where the cgroups cannot be read.
     """
-    own = process_cgroup(cgroup_file=cgroup_file)
+    own = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
     if not own:
         return None
     path = cgroup_path(own, cgroup_root)
@@ -1019,9 +1019,13 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None):
     if read(path) != CPU_WEIGHT_MAX:
         return None
     try:
+        # A lower-weight sibling in another subtree never contributed to this total.
+        if within is not None and not path.parent.resolve(strict=True).is_relative_to(
+                Path(within).resolve(strict=True)):
+            return None
         siblings = [sibling for sibling in path.parent.iterdir()
                     if sibling.name != path.name and sibling.is_dir()]
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         return None
     return [sibling for sibling in siblings
             if (weight := read(sibling)) is not None and weight < CPU_WEIGHT_MAX]
@@ -1030,7 +1034,7 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None):
 def _priority_layout(cgroup_file, whole, slice_dir, runs):
     """Those yielding, and the layout in which they are exactly the builders, if known."""
     weights = {}
-    lower = _yielding(cgroup_file, whole, weights)
+    lower = _yielding(cgroup_file, whole, weights, within=runs)
     if lower is None or slice_dir is None or None in weights.values():
         return lower, None
     caller = next(iter(weights))     # _yielding checks this one before listing any siblings
@@ -1073,7 +1077,7 @@ def kept_cpu(slice_dir, delay=0.1):
         return None
     if callable(slice_dir):
         slice_dir = slice_dir()
-    lower = _yielding() if slice_dir is not None else None
+    lower = _yielding(within=slice_dir) if slice_dir is not None else None
     if lower is None:
         return None
     target = Path(slice_dir)
