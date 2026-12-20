@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, notify, open_runs, orch, record, watch
+from agentkit import config, menu, notify, open_runs, orch, parsed, record, watch
 
 LIVE = ["acme-api", "acme-cli", "acme-web"]
 GONE = [f"acme-past-{n:02}" for n in range(60)]
@@ -110,6 +110,23 @@ class AReadDecidesOnlyTheSeatsThatChanged(Sandbox):
         with patch.object(orch, "listing", side_effect=written_meanwhile):
             menu.rows(self.cfg, self.kept)
         self.assertIn(GONE[3], self.decided())
+
+    def test_a_records_words_moving_under_the_stat_it_had_show_on_the_next_read(self):
+        # a look's two writes in one tick of the filesystem's clock, the second on the inode the
+        # first freed, can leave all a stat says of the record as the read before saw it
+        seat, stat = LIVE[0], os.stat
+        path = os.fspath(config.seat_state_path(seat))
+        with patch.object(parsed, "FRESH", float("inf")):       # all within that tick
+            watch.seat_write(seat, word="working")
+            self.assertEqual(self.decided(), {seat})
+            before = stat(path)
+
+            def same(name, *args, **kw):
+                return before if name in (path, Path(path)) else stat(name, *args, **kw)
+
+            with patch.object(os, "stat", same):
+                watch.seat_write(seat, word="needs you")
+                self.assertEqual(self.decided(), {seat})
 
 
 if __name__ == "__main__":

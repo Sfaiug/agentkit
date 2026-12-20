@@ -1887,8 +1887,9 @@ def seat_file_stats():
 def stamps(cfg, found, mine, files):
     """Each listed seat's stamp of what its row is decided from (`v5o_groups`): its number and
     listing, its runs (`mine`), the config as it reads now and what the tick last found of logins
-    and of its stalls, and `files`' stats of its own under every name that leads to it
-    (`config.session_aliases`)."""
+    and of its stalls, `files`' stats of its own under every name that leads to it
+    (`config.session_aliases`), and its record as its row reads it (`watch.seat_read`): two
+    replaces in one tick of the filesystem's clock can leave the record's stat as it was."""
     from . import watch   # here, not at the top: watch imports this module
     leads, own = config.session_aliases(), {}
     for (name, entry), stat in files.items():
@@ -1898,7 +1899,8 @@ def stamps(cfg, found, mine, files):
     every = repr(cfg), saved.get("auth_out"), saved.get("gh_out"), saved.get("worker_tokens")
     return {session["name"]: (every, number, dict(session), saved["stalls"].get(session["name"]),
                               tuple(mine.get(session["name"], ())),
-                              tuple(own.get(session["name"], ())))
+                              tuple(own.get(session["name"], ())),
+                              watch.seat_read(session["name"]))
             for number, session in enumerate(found, 1)}
 
 
