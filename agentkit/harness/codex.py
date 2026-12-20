@@ -1142,11 +1142,11 @@ def _main_target(name, expected, deadline):
         return None
 
     def location(info):
-        raw = os.stat(path)
+        if not (os.path.samestat(info, os.stat(path)) and os.path.samestat(info, rollout.stat())):
+            return None
         endpoint = os.stat(sock)
-        if (stat.S_ISSOCK(endpoint.st_mode) and os.path.samestat(info, raw)
-                and Path(path).resolve(strict=True) == rollout and link.resolve(strict=True) == sessions
-                and os.path.samestat(info, rollout.stat())):
+        if (stat.S_ISSOCK(endpoint.st_mode) and Path(path).resolve(strict=True) == rollout
+                and link.resolve(strict=True) == sessions):
             return _stamp(endpoint)
 
     # Keep the first inode alive. A reopened file can still supply its old header
@@ -1154,22 +1154,25 @@ def _main_target(name, expected, deadline):
     _remaining(deadline)
     with config.open_regular(rollout) as first:
         info = os.fstat(first.fileno())
+        directory = sessions.stat()
         header = bounded(first, first=True)
         endpoint = location(info)
         if not endpoint or not header.endswith(b"\n") or not proven(thread, rollout, cwd, meta=decode(header)):
             return None
+        seen[sock] = endpoint
         _remaining(deadline)
         with config.open_regular(rollout) as second:
             if (not os.path.samestat(info, os.fstat(second.fileno())) or location(info) != endpoint
                     or bounded(second, first=True) != header or location(info) != endpoint):
                 return None
-        # A pinned file outlives its last link. Check that it is still linked and
-        # compare just the header again without using the reader's buffered bytes.
+        # An archived rollout still has a link and the same header. Verify the
+        # directory entries themselves, ignoring size and timestamps on append.
         _remaining(deadline)
-        if os.pread(first.fileno(), len(header), 0) != header or not os.fstat(first.fileno()).st_nlink:
+        if os.pread(first.fileno(), len(header), 0) != header:
             return None
         _remaining(deadline)
-        if all(current(p) == stamp for p, stamp in seen.items()):
+        if (os.path.samestat(info, os.lstat(rollout)) and os.path.samestat(directory, link.stat())
+                and all(current(p) == stamp for p, stamp in seen.items())):
             _remaining(deadline)
             return MainTarget(sock, rollout, receipt["launch"], remote, sessions,
                               endpoint, (info.st_dev, info.st_ino), header)

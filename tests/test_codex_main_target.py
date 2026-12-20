@@ -188,11 +188,30 @@ class MainTarget(Sandbox):
                 replacement.write_text(header)
                 with self.subTest(when=when.__name__, replacement=where):
                     self.assertIsNone(self.during_check(where, lambda: replacement.replace(self.path), when=when))
-            self.assertIsNone(self.during_check(str(self.path), self.link.unlink, when=when))
-            self.link.symlink_to(self.path.parent)
-            moved = self.sock + ".moved"
-            self.assertIsNone(self.during_check(str(self.path), lambda: os.rename(self.sock, moved), when=when))
-            os.rename(moved, self.sock)
+            for where in (str(self.path), self.path):
+                self.assertIsNone(self.during_check(where, self.link.unlink, when=when))
+                self.link.symlink_to(self.path.parent)
+                moved = self.sock + ".moved"
+                self.assertIsNone(self.during_check(where, lambda: os.rename(self.sock, moved), when=when))
+                os.rename(moved, self.sock)
+
+    def test_move_during_canonical_rollout_check(self):
+        self.direct_receipt()
+        displaced = self.root / "displaced"
+        displaced.symlink_to(self.root / ".codex/sessions")
+        self.assertIsNone(self.during_check(self.path, lambda: displaced.replace(self.link), when=self.during_reread))
+        self.link.unlink()
+        self.link.symlink_to(self.path.parent)
+        archive = self.path.with_name("archived")
+
+        def move():
+            self.path.rename(archive)
+            if replace:
+                self.path.write_bytes(archive.read_bytes())
+
+        for replace in (False, True):
+            self.assertIsNone(self.during_check(self.path, move, when=self.during_reread))
+            archive.replace(self.path)
 
     def test_missing_config_becomes_unreadable(self):
         home = config.HOME / config.CONFIG_NAME
