@@ -563,7 +563,8 @@ def _optional(db, writer, *args):
         return None
 
 
-def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forecast=None, names=None):
+def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forecast=None,
+           names=None, attempt=None):
     now = time.time()
 
     def write(db):
@@ -602,11 +603,14 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
                 if db.execute(f"SELECT 1 FROM landing_decisions {exact}", (*args, forecast)).fetchone():
                     return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
 
-            if stored and names:
+            if stored and names and attempt is not None:
                 sample = _optional(db, confirm)
-        return rowid, stack, now, seal, after, stored, sample
+        return (rowid, stack, now, seal, after, stored), sample
 
-    if inserted := history._write(write):
+    if saved := history._write(write):
+        inserted, sample = saved
+        if attempt is not None:
+            attempt.sample = sample
         if decision == "hold":
             row, stack, *_ = inserted
             # Even a full database on the extra write must leave the hold committed.
@@ -634,12 +638,12 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
             raise
         except Exception:
             pass
-    started = _start(line, directory.name, tree, batch, decision, head,
-                     shadow=payload, forecast=forecast, names=names)
-    row, stack, started_at, seal, lower, forecast, sample = started or (None,) * 7
-    after = _checks_mark() if collect and decision == "check" and started else None
     result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None,
-                             sample=sample)
+                             sample=None)
+    started = _start(line, directory.name, tree, batch, decision, head,
+                     shadow=payload, forecast=forecast, names=names, attempt=result)
+    row, stack, started_at, seal, lower, forecast = started or (None,) * 6
+    after = _checks_mark() if collect and decision == "check" and started else None
     normal = False
     try:
         yield result
