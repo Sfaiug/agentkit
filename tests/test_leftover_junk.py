@@ -249,6 +249,16 @@ class LeftoverJunk(unittest.TestCase):
                 run.git(original, "worktree", "add", "-q", "-b", "side", str(base / "linked"))
                 (copy / "app.py").write_text("value = 3\n")
                 untouched = (run.git(original, "rev-parse", "HEAD"), (storage / "index").read_bytes())
+                # a read of the owner that never answered decides nothing: no write follows it
+                answer = gitcall._git_stdout
+                for stopped in ((copy, "--show-toplevel"), (original, "--absolute-git-dir")):
+                    def read(repo, *args, env=None, stopped=stopped):
+                        if (Path(repo), args[-1]) == stopped:
+                            raise gitcall.Stopped("git rev-parse ran out of time")
+                        return answer(repo, *args, env=env)
+                    with patch.object(gitcall, "_git_stdout", read), \
+                            self.assertRaises(gitcall.Stopped):
+                        gitcall.commit_leftovers(copy, [].append, set(), {"title": "fix api"})
                 logs = []
                 with patch.dict(os.environ, {"GIT_WORK_TREE": str(copy)}):
                     gitcall.commit_leftovers(copy, logs.append, set(), {"title": "fix api"})

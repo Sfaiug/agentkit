@@ -1076,14 +1076,16 @@ def commit_leftovers(wt, log, artifacts, state):
                 if os.path.samefile(up / ".git", own):
                     raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
         if (Path(wt) / ".git").is_file():
-            owner = None
-            with suppress(OSError, config.Error):   # no such checkout, or no git directory there
+            try:
                 top = _git_dir(wt, "--show-toplevel", env=project_env(wt))
-                if (not os.path.samefile(top, wt)
-                        and os.path.samefile(git_dir(top, project_env(top)), own)):
-                    owner = top
-            if owner:
-                raise config.Error(f"{own} is the git directory of {owner}, its core.worktree")
+                shared = (not os.path.samefile(top, wt)
+                          and os.path.samefile(git_dir(top, project_env(top)), own))
+            except Stopped:
+                raise       # a read that never answered is no evidence either way
+            except (OSError, config.Error):     # no such checkout, or no git directory there
+                shared = False
+            if shared:
+                raise config.Error(f"{own} is the git directory of {top}, its core.worktree")
         real, sandbox = committable_paths(wt, artifacts, env)
         status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", "--",
                      check=False, env=env).split("\0")
