@@ -15,6 +15,7 @@ def _decision(db, line, head, tree, sample, asked):
     # The first trial adds its column. Read the schema and the open check in one snapshot.
     with db:
         db.execute("BEGIN")
+        upper = landing_history._check_bound(db)
         columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
         empty = "AND verification_trial IS NULL" if "verification_trial" in columns else ""
         found = db.execute(
@@ -28,7 +29,7 @@ def _decision(db, line, head, tree, sample, asked):
     run, members, size, after, raw = found
     if not (type(run) is str and run.strip() and type(members) is str
             and run in (batch_replay._batch(members, size) or ())
-            and type(after) is int and after >= 0 and type(raw) is str
+            and type(after) is int and 0 <= after <= upper and type(raw) is str
             and len(data := raw.encode()) <= landing_history._PAYLOAD_BYTES
             and hashlib.sha256(data).hexdigest() == digest):
         return
@@ -64,7 +65,7 @@ def _measurement(reply, pinned):
     return dict(pinned, outcome=outcome, reported=count, labels=labels, flaky=flaky, absent=absent, **costs)
 
 
-def _save(db, path, identity, trial):
+def _save(db, path, identity, trial, write_limit):
     where = (landing_history._CHECK + "AND after_check=? AND verification_shadow=? COLLATE BINARY "
              "AND verification_forecast=? COLLATE BINARY")
     # As in waiter.connect, this optional write must not run a checkpoint under the writer lock.
@@ -72,12 +73,23 @@ def _save(db, path, identity, trial):
     db.execute("PRAGMA wal_autocheckpoint=0")
     with waiter.writing(path, wait=False), db:
         db.execute("BEGIN IMMEDIATE")
-        decision = db.execute("SELECT finished_at FROM landing_decisions " + where, identity).fetchone()
+        decision = db.execute("SELECT started_at, finished_at, outcome, after_check, through_check "
+                              "FROM landing_decisions " + where, identity).fetchone()
         if not decision:
             return
-        trial["late"] = decision[0] is not None
+        started, finished, outcome, after, through = decision
+        upper = landing_history._check_bound(db)
+        if finished is None:
+            if outcome is not None or through is not None or after > upper:
+                return
+        elif not (batch_replay._in_order(started, finished) and outcome in (None, "pass", "fail", "short", "over")
+                  and type(through) is int and after <= through <= upper):
+            return
+        trial["late"] = finished is not None
         payload = json.dumps(trial, separators=(",", ":"), allow_nan=False)
         if len(payload) <= landing_history._PAYLOAD_BYTES:
+            # SQLite rewrites the entire row, including any large maintenance report added during the probe.
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, write_limit)
             landing_history._attach(db, "verification_trial", payload, where, identity)
 
 
@@ -98,7 +110,7 @@ def _measure(repo, base, head, line, tree, sample, probe):
                   command_sha256=json.loads(seal)["commands"])
     path = history.path()
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
-        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * landing_history._PAYLOAD_BYTES)
+        write_limit = db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * landing_history._PAYLOAD_BYTES)
         db.set_progress_handler(True.__bool__, 50_000)
         identity = _decision(db, line, head, tree, sample, request["asked"])
         if not identity:
@@ -110,8 +122,8 @@ def _measure(repo, base, head, line, tree, sample, probe):
         ended = time.time()
         result = _measurement(reply, pinned)
         if result and batch_replay._in_order(began, ended):
-            _save(db, path, identity, dict(v=1, forecast=digest, started_at=began, finished_at=ended,
-                                           result=result))
+            trial = dict(v=1, forecast=digest, started_at=began, finished_at=ended, result=result)
+            _save(db, path, identity, trial, write_limit)
 
 
 def observe(repo, base, head, line, tree, sample, probe):

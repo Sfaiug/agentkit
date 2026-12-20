@@ -420,9 +420,9 @@ class SelectionEvidence(LiveRuns):
             changed = row, at, seal, hashlib.sha256(raw.encode()).hexdigest(), names
             verification_trial.observe(*self.inputs, changed, probe)
         self._replace("verification_forecast", self.forecast)
-        for column, value in (("after_check", -1), ("through_check", 1), ("outcome", "pass"),
-                              ("finished_at", 1), ("decision", "probe"), ("verification_shadow", None),
-                              ("members", "[]")):
+        for column, value in (("after_check", -1), ("after_check", 1), ("through_check", 1),
+                              ("outcome", "pass"), ("finished_at", 1), ("decision", "probe"),
+                              ("verification_shadow", None), ("members", "[]")):
             old = self._replace(column, value)
             verification_trial.observe(*self.inputs, sample, probe)
             self._replace(column, old)
@@ -473,6 +473,22 @@ class SelectionEvidence(LiveRuns):
         columns = {c[1] for c in self.db.execute("PRAGMA table_info(landing_decisions)")}
         self.assertNotIn("verification_trial", columns)
 
+    def test_trial_abstains_on_partial_or_invalid_close(self):
+        sample = self._trial()
+        def finish(command, names):
+            self.db.execute("UPDATE landing_decisions SET finished_at=?, outcome=?, through_check=?", state)
+            return self.reply
+        at = sample[1]
+        for state in ((None, "pass", 0), ("bad", None, 0), (at - 1, "pass", 0), (at, "pass", None),
+                      (at, "pass", -1), (at, "pass", 1), (at, "bad", 0)):
+            with self.subTest(state=state):
+                verification_trial.observe(*self.inputs, sample, finish)
+                recorded = self.db.execute("SELECT finished_at, outcome, through_check FROM landing_decisions")
+                self.assertEqual(recorded.fetchone(), state)
+                self.db.execute("UPDATE landing_decisions SET finished_at=NULL, outcome=NULL, through_check=NULL")
+        columns = {c[1] for c in self.db.execute("PRAGMA table_info(landing_decisions)")}
+        self.assertNotIn("verification_trial", columns)
+
     def test_trial_releases_a_stopped_probe_and_keeps_late_unknown_separate(self):
         sample = self._trial()
         for exc in (record.StopRequested("stop"), gitcall.Stopped("stop"), KeyboardInterrupt()):
@@ -482,8 +498,11 @@ class SelectionEvidence(LiveRuns):
         overlap = Mock()
         def finish(command, names):
             verification_trial.observe(*self.inputs, (sample[0] + 1, *sample[1:]), overlap)
-            self.db.execute("UPDATE landing_decisions SET finished_at=?, outcome='pass', through_check=1 "
-                            "WHERE rowid=?", (at + 2, sample[0]))
+            self.db.execute("INSERT INTO checks(run_id) VALUES ('land')")
+            self.db.execute("ALTER TABLE landing_decisions ADD COLUMN maintenance TEXT")
+            report = json.dumps({"files": ["file.py"] * 30000})
+            self.db.execute("UPDATE landing_decisions SET finished_at=?, outcome='pass', through_check=1, "
+                            "maintenance=? WHERE rowid=?", (at + 2, report, sample[0]))
             return self.reply | verification_result.selected(names, [], [], [], names, None, True)
         with patch.object(verification_trial, "time") as clock:
             clock.time.side_effect = [at + 1, at + 3]
