@@ -1250,18 +1250,58 @@ def idle_reading():
 
 
 def _ready(cgroup):
-    """The threads of `cgroup` and every one under it on a CPU or ready for one."""
-    ready = 0
-    for directory, _, _ in os.walk(cgroup):
-        try:
-            threads = (Path(directory) / "cgroup.threads").read_text().split()
-        except OSError:
-            continue
-        for thread in threads:
-            # /proc/<id>/task holds the threads of that id's group, so <id>'s own entry is there
-            stat = proc_stat(thread, os.path.join(PROC, thread, "task"))
-            ready += stat is not None and stat.state == "R"
-    return ready
+    """Distinct runnable threads in `cgroup` and its real descendants; 0 if the walk breaks."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    ready, stack = set(), []
+    try:
+        target = os.fspath(cgroup)
+        target = target.rstrip(b"/" if isinstance(target, bytes) else "/") or target
+        stack.append((os.open(target, flags), None, None, None))
+        while stack:
+            fd, name, before, children = stack[-1]
+            if before is None:
+                before = os.fstat(fd)
+                parent = stack[-2][2] if len(stack) > 1 else None
+                if before.st_nlink == 0 or (parent is not None and (
+                        before.st_dev != parent.st_dev or before.st_ino != name[1])):
+                    return 0
+                has_threads, kids = False, []
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        if entry.name == "cgroup.threads":
+                            has_threads = True
+                        elif entry.is_dir(follow_symlinks=False):
+                            kids.append((entry.name, entry.inode()))
+                if has_threads:
+                    threads = _read_cgroup_file(fd, "cgroup.threads")
+                    if threads is None or not threads.isascii():
+                        return 0
+                    for thread in threads.split():
+                        if thread == "0":
+                            continue    # Linux emits 0 for threads outside this PID namespace
+                        if not thread.isdigit() or thread[0] == "0":
+                            return 0
+                        if thread not in ready:
+                            # /proc/<id>/task holds the threads of that id's group, so <id>'s own entry is there
+                            task = proc_stat(thread, os.path.join(PROC, thread, "task"))
+                            if task is not None and task.state == "R":
+                                ready.add(thread)
+                stack[-1] = (fd, name, before, children := iter(kids))
+            child = next(children, None)
+            if child is not None:
+                stack.append((os.open(child[0], flags, dir_fd=fd), child, None, None))
+            else:
+                parent_fd = stack[-2][0] if len(stack) > 1 else None
+                after = os.lstat(target) if parent_fd is None else os.lstat(name[0], dir_fd=parent_fd)
+                if not os.path.samestat(before, after):
+                    return 0
+                os.close(stack.pop()[0])
+        return len(ready)
+    except (OSError, RecursionError):
+        return 0
+    finally:
+        while stack:
+            os.close(stack.pop()[0])
 
 
 def _slice_memory(cgroup):
