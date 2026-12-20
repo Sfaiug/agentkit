@@ -413,7 +413,18 @@ def project_env(repo):
     none (git fails instead), not where an inherited GIT_DIR points.  The other variables git
     keeps for one repository are dropped, as git drops them entering a submodule."""
     code, out, _err = tool_run(["git", "rev-parse", "--local-env-vars"])
-    return {**dict.fromkeys(out.split() if code == 0 else []), **_worktree_env(repo)}
+    return {**dict.fromkeys([*LOCAL_ENV, *(out.split() if code == 0 else [])]),
+            **_worktree_env(repo)}
+
+
+# What `git rev-parse --local-env-vars` names, for a git that never answers: a kept
+# GIT_OBJECT_DIRECTORY would write the checkout's commits into another repository's store.
+# A newer git's answer adds to it.
+LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+             "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+             "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+             "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+             "GIT_COMMON_DIR")
 
 
 def agents_text(repo, ref):
