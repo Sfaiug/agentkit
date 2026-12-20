@@ -6,6 +6,7 @@ verdict in that record and wakes its owner to act.
 
 import copy
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -210,7 +211,7 @@ def round_shown(state):
     return max(done, begun) if state.get("rounds") and begun > state["rounds"] else done
 
 
-def run_paths(path, fd=None):
+def run_paths(path, fd=None, *, skipped=None):
     # Sorted as strings: comparing thousands of Paths was most of a tick's reads of the runs.
     paths = []
     with os.scandir(path if fd is None else fd) as entries:
@@ -219,7 +220,8 @@ def run_paths(path, fd=None):
                 if entry.is_dir():
                     paths.append(entry.path)
             except OSError:
-                continue
+                if skipped is not None:
+                    skipped.append(entry.name)
     if fd is not None:
         # Descriptor scans give bare names, always as text.
         prefix = os.path.join(os.fsdecode(path), "")
@@ -255,6 +257,10 @@ def runs():
 
 
 _NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at")
+_NAMED_HINT_FILE = "named-runs.json"
+_NAMED_LIMIT = 64 << 20   # A long repo name repeated through the archive can exceed 16 MiB.
+_PRIMED_NAMED = set()
+_PENDING_NAMED = {}       # stamps to compare at the first admission after priming
 
 
 def _named(state):
@@ -265,6 +271,54 @@ def _named(state):
     if isinstance(named.get("error_retry_at"), (str, list, dict)):
         del named["error_retry_at"]  # A malformed stamp could keep a whole history.
     return named
+
+
+def _read_named_hints(path, root):
+    with config.open_regular(path) as file:
+        size = os.fstat(file.fileno()).st_size
+        if size >= _NAMED_LIMIT:
+            return {}
+        raw = file.read(size + 1)
+    digest, sep, payload = raw.partition(b"\n")
+    if len(raw) != size or not sep or digest != hashlib.sha256(payload).hexdigest().encode():
+        return {}
+    data = json.loads(payload)
+    if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
+            or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
+            or not isinstance(entries := data.get("entries"), dict)):
+        return {}
+    for name, item in entries.items():
+        if (name in ("", ".", "..") or os.sep in name or "\0" in name or not os.fsencode(name)
+                or not isinstance(item, list) or len(item) != 2
+                or not isinstance(stamp := item[0], list) or len(stamp) != 5
+                or not all(type(n) is int for n in stamp)
+                or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
+                or value != _named(value)):
+            return {}
+    return entries
+
+
+def _prime_named():
+    try:
+        runs, tmp = os.fsdecode(config.RUNS), config.TMP
+        root = os.path.realpath(runs)
+        scope = runs, root, os.path.realpath(tmp), os.getpid()
+    except (OSError, RecursionError):
+        return
+    if scope in _PRIMED_NAMED:
+        return scope
+    _PRIMED_NAMED.add(scope)
+    path = os.path.join(tmp, _NAMED_HINT_FILE)
+    try:
+        entries = _read_named_hints(path, root)
+        previous = {}
+        for name, (stamp, value) in entries.items():
+            previous[name] = tuple(stamp)
+            parsed.keep(os.path.join(runs, name, "run.json"), _named, previous[name], value)
+    except (OSError, ValueError, RecursionError, MemoryError):
+        previous = {}
+    _PENDING_NAMED[scope] = path, root, previous
+    return scope
 
 
 def _parsed_or_none(text):
@@ -308,6 +362,7 @@ def _name(path):
 
 def matching(want, *, exclude=None):
     """Each (directory, record) from `read_matching` in `run_dirs` order, skipping `exclude`."""
+    _prime_named()
     excluded = _name(exclude) if exclude is not None else None
     for directory in _run_paths():
         if excluded is not None and _name(directory) == excluded:
@@ -323,9 +378,51 @@ def matching_or_snapshot(want):
     return matching(want)
 
 
+def _unended(state):
+    return state.get("state") not in ENDED
+
+
+def prewarm_unended():
+    """Only a complete prewarm listing can tell which names have gone."""
+    skipped = []
+    try:
+        directories = run_paths(config.RUNS, skipped=skipped)
+    except OSError:
+        return
+    scope = _prime_named()
+    for directory in directories:
+        read_matching(directory, _unended)
+    if skipped or (pending := _PENDING_NAMED.pop(scope, None)) is None:
+        return
+    target, root, previous = pending
+    try:
+        # A whole record already held can answer prewarm without confirming a compact hint.
+        compact, whole = parsed.confirmed(_named), parsed.confirmed(_state)
+        current = {}
+        for directory in directories:
+            path = os.path.join(directory, "run.json")
+            stamp, value = whole.get(path) or compact.get(path, (None, None))
+            if value and value.get("state") in ENDED:
+                current[os.path.basename(directory)] = stamp, _named(value) if path in whole else value
+        changed = len(previous.keys() - current.keys()) + sum(
+            previous.get(name) != stamp for name, (stamp, _) in current.items())
+        if not changed or changed * changed < len(current):
+            return
+        # ASCII escapes round-trip surrogateescaped bytes in root and run names.
+        payload = json.dumps({"v": 1, "runs": root, "fields": _NAMED_FIELDS, "entries": current},
+                             separators=(",", ":")).encode("ascii")
+        data = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
+        if len(data) < _NAMED_LIMIT:
+            from . import orch
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            orch.replace_file(target, data)
+    except (OSError, ValueError, TypeError, RecursionError, MemoryError):
+        pass
+
+
 def unended():
     """Every readable run outside ENDED, as it stands now even in a pass, in run_dirs order."""
-    return list(matching(lambda state: state.get("state") not in ENDED))
+    return list(matching(_unended))
 
 
 def unended_or_snapshot():
@@ -360,6 +457,7 @@ def branches(repo):
     changed since, stamped from the file opened.  A record that cannot be read is skipped, and read
     again by the next look.
     """
+    _prime_named()
     repo, taken = str(repo), set()
     for directory in _run_paths():
         held = _read_named(os.path.join(directory, "run.json"))

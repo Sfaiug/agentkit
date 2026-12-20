@@ -102,17 +102,18 @@ class ClaimOnce(Sandbox):
         lock = gate.slot_lock
 
         def arriving(run_dir):
-            census.assert_called_once_with()
+            prewarm.assert_called_once_with()
+            census.assert_not_called()
             active.assert_not_called()
             self.holders()
             return lock(run_dir)
 
-        with patch.object(record, "unended", wraps=record.unended) as census, \
+        with patch.object(record, "prewarm_unended", wraps=record.prewarm_unended) as prewarm, \
+                patch.object(record, "unended", wraps=record.unended) as census, \
                 patch.object(record, "process_active", wraps=record.process_active) as active, \
                 patch.object(gate, "slot_lock", arriving), gate.admission(), \
                 patch.object(record, "read_matching", wraps=record.read_matching) as reads, \
                 patch.object(gate, "slot_place", wraps=gate.slot_place) as places:
-            census.reset_mock()
             self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
             self.assertEqual(self.me["slot_wait_kind"], "load")
             self.assertEqual(gate.slot_queue()[1:3], (2, ["me", "wait"]))
