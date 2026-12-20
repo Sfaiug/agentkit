@@ -1,6 +1,6 @@
 """Recent peak RSS read also prices each well-sampled checkout in one pass."""
 
-from contextlib import ExitStack, closing
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from statistics import median
@@ -22,38 +22,36 @@ SUITE_PATH = "/home/fixture/.agentkit/tmp/suite-1/acme"
 
 class CapacityCheckoutPeaks(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix=".ak-test-checkout-peaks-", dir=REPO)
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
+        self.root = Path(self.enterContext(
+            tempfile.TemporaryDirectory(prefix=".ak-test-checkout-peaks-", dir=REPO)))
         for name in ("HOME", "RUNS"):
-            self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
-        config.HOME.mkdir()
-        config.RUNS.mkdir()
-        self.stack.enter_context(patch.object(history.time, "time", return_value=NOW))
+            target = self.root / name.lower()
+            target.mkdir()
+            self.enterContext(patch.object(config, name, target))
+        self.enterContext(patch.object(history.time, "time", return_value=NOW))
         with closing(history._connect()) as db:
             self.assertIn("finished_runs_by_repo", {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='index'")})
 
-    def add_run(self, run_id, *, peak=512.0, finished=NOW - 60, state="pass",
-                repo="acme", receipt_repo=None, raw_receipt=None):
+    def _sql(self, query, params=()):
         with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute(
-                "INSERT INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) "
-                "VALUES (?, ?, ?, ?, ?)", (run_id, repo, state, finished, peak))
-        if raw_receipt is not None:
-            run_dir = config.RUNS / run_id
-            run_dir.mkdir(parents=True, exist_ok=True)
-            (run_dir / "run.json").write_text(raw_receipt)
-        elif receipt_repo is not None:
-            self.write_receipt(run_id, receipt_repo)
-        return peak
+            db.execute(query, params)
 
-    def write_receipt(self, run_id, repo_path):
+    def write_receipt(self, run_id, repo_path=None, *, raw=None):
         run_dir = config.RUNS / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
-        record.save_state(run_dir, {"run_id": run_id, "repo": repo_path})
+        if raw is not None:
+            (run_dir / "run.json").write_text(raw)
+        else:
+            record.save_state(run_dir, {"run_id": run_id, "repo": repo_path})
+
+    def add_run(self, run_id, *, peak=512.0, finished=NOW - 60, state="pass",
+                repo="acme", receipt_repo=None, raw_receipt=None):
+        self._sql("INSERT INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) "
+                  "VALUES (?, ?, ?, ?, ?)", (run_id, repo, state, finished, peak))
+        if raw_receipt is not None or receipt_repo is not None:
+            self.write_receipt(run_id, receipt_repo, raw=raw_receipt)
+        return peak
 
     def check(self, expected_median, expected_prices):
         prices = {}
@@ -69,9 +67,8 @@ class CapacityCheckoutPeaks(unittest.TestCase):
                   for i, p in enumerate((700.0, 800.0, 900.0, 1000.0))]
         # Two checkouts sharing basename "beta", 2 runs each: never merged to reach k=4.
         for tag, path in (("c", "/home/fixture/team-c/beta"), ("d", "/home/fixture/team-d/beta")):
-            for i in range(2):
-                peaks.append(self.add_run(f"{tag}-{i}", peak=500.0 + i, finished=NOW - 50 + i,
-                                          repo="beta", receipt_repo=path))
+            peaks += [self.add_run(f"{tag}-{i}", peak=500.0 + i, finished=NOW - 50 + i,
+                                   repo="beta", receipt_repo=path) for i in range(2)]
         self.check(median(peaks), {TEAM_A: 300.0, TEAM_B: 900.0})
 
     def test_recent_window_tracks_changes_and_grows_with_sqrt_n(self):
@@ -145,14 +142,12 @@ class CapacityCheckoutPeaks(unittest.TestCase):
         for i in range(10):
             self.add_run(f"old-{i}", peak=9000 + i, finished=WINDOW_START - 3600 - i,
                          receipt_repo=TEAM_A)
-        for name, kw in (
-            ("old-edge", {"peak": 9500, "finished": WINDOW_START - 1}),
-            ("future-edge", {"peak": 9800, "finished": NOW + 1}),
-            ("running", {"peak": 9900, "finished": None, "state": "running"}),
-            ("text-fin", {"peak": 9950, "finished": "bad"}),
-            ("stopped", {"peak": 8000, "state": "stopped"}),
-            ("unknown", {"peak": 8100, "state": history.UNKNOWN}),
-        ):
+        for name, kw in (("old-edge", {"peak": 9500, "finished": WINDOW_START - 1}),
+                         ("future-edge", {"peak": 9800, "finished": NOW + 1}),
+                         ("running", {"peak": 9900, "finished": None, "state": "running"}),
+                         ("text-fin", {"peak": 9950, "finished": "bad"}),
+                         ("stopped", {"peak": 8000, "state": "stopped"}),
+                         ("unknown", {"peak": 8100, "state": history.UNKNOWN})):
             self.add_run(name, receipt_repo=TEAM_A, **kw)
         for name, peak in (("none", None), ("zero", 0), ("neg", -5.0), ("inf", float("inf")),
                            ("ninf", float("-inf")), ("nan", float("nan")),
@@ -168,15 +163,13 @@ class CapacityCheckoutPeaks(unittest.TestCase):
         self.add_run("a-null", peak=600.0, finished=NOW - 50, state=None, receipt_repo=TEAM_A)
         self.add_run("a-now", peak=800.0, finished=NOW, receipt_repo=TEAM_A)
         self.add_run("vanished", peak=1000.0, finished=NOW - 20)
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute("PRAGMA user_version = 0")
+        self._sql("PRAGMA user_version = 0")
 
         expected_opened = {f"legacy-suite-{i}" for i in range(5)} | {
             "a-start", "a-fail", "a-null", "a-now", "vanished"}
         for analyzed in (False, True):
             if analyzed:
-                with closing(sqlite3.connect(history.path())) as db, db:
-                    db.execute("ANALYZE")
+                self._sql("ANALYZE")
             with self.subTest(analyzed=analyzed):
                 before = history.path().read_bytes()
                 opened, connects, queries, locks = [], [], [], []
@@ -218,15 +211,12 @@ class CapacityCheckoutPeaks(unittest.TestCase):
 
         def other_table():
             history.path().unlink()
-            with closing(sqlite3.connect(history.path())) as db, db:
-                db.execute("CREATE TABLE other (x INTEGER)")
+            self._sql("CREATE TABLE other (x INTEGER)")
 
-        for label, prepare in (
-            ("excluded-only", lambda: None),
-            ("missing-db", lambda: history.path().unlink()),
-            ("malformed-db", lambda: history.path().write_text("not sqlite")),
-            ("missing-table", other_table),
-        ):
+        for label, prepare in (("excluded-only", lambda: None),
+                               ("missing-db", lambda: history.path().unlink()),
+                               ("malformed-db", lambda: history.path().write_text("not sqlite")),
+                               ("missing-table", other_table)):
             with self.subTest(case=label):
                 prepare()
                 prices, locks = {"stale": 1.0}, []
