@@ -151,8 +151,8 @@ def _drop_told(state, log, run_dir=None):
         # A merged run's leftovers go with its checkout; a staged deletion every other cleanup
         # refuses to undo holds the checkout instead.
         wt = state.get("worktree")
-        if (state.get("merged") and isinstance(wt, str) and wt and Path(wt, ".git").exists()
-                and checkout_removable(state)):
+        if (state.get("merged") and isinstance(wt, str) and checkout_removable(state)
+                and Path(wt, ".git").exists()):
             try:
                 gitcall.refuse_undone_deletions(wt, state.get("artifacts", ()))
             except config.Error as exc:
