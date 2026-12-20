@@ -41,6 +41,10 @@ SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file tree "HEAD^{tree}" >/dev/nu
 # That file, one the checkout's .git gains and loses with it. Named only in the box, so the Git
 # building the box never reports there in the box's place; more than TRACE_BYTES is no answer.
 TRACE, TRACE_BYTES = ".git/ak-trace2", 1 << 26
+# Selected-run report files under `.git`, read raw so `verification_result.selected` sees every
+# reported line unchanged instead of `worker.names`'s `splitlines` splitting CR or U+2028.
+REPORTS = (("AK_RAN", "ak-ran"), ("AK_FAILED", "ak-failed"),
+           ("AK_FLAKY", "ak-flaky"), ("AK_NOT_THERE", "ak-not-there"))
 # After a failure naming no test: whether Git in the box reads every object of the revision's
 # history. A shallow or partial source lacks some, and a suite reading them fails for the
 # checkout's sake, not its own; a test the suite names failed is its own.
@@ -79,12 +83,13 @@ def _run(repo, commit, target, env, only=None):
     tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN
-    ran = [] if only is not None else None
     failed, flaky, absent, used = [], [], [], {}
     with verification_checkout.opened(repo, commit, target) as wd:
         guard = wd and verification_inputs.freeze(wd)
         if not guard:
             return None
+        if only is not None:
+            env = {**env, **{key: str(wd / ".git" / name) for key, name in REPORTS}}
         with record.scratch(config.TMP) as folder, open(log := Path(folder, "log"), "wb") as output:
             boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
                             activity=log, output=output, stdin=subprocess.DEVNULL,
@@ -92,10 +97,20 @@ def _run(repo, commit, target, env, only=None):
             ceiling = min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
             try:
                 began = time.monotonic()
-                code, _, killed = boxed(["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)],
-                                        ceiling, only=only, ran=ran, failed=failed, flaky=flaky,
-                                        absent=absent, used=used)
+                code, _, killed = boxed(
+                    ["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)], ceiling, only=only,
+                    used=used, **({} if only is not None
+                                  else dict(failed=failed, flaky=flaky, absent=absent)))
                 seconds = time.monotonic() - began
+                if only is not None:
+                    git_fd = os.open(wd / ".git", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        loaded = [_names(git_fd, name) for _, name in REPORTS]
+                    finally:
+                        os.close(git_fd)
+                    if any(items is None for items in loaded):
+                        return None
+                    ran, failed, flaky, absent = loaded
                 # The trace is read only once the checkout shows its original entries. What a
                 # Git process stopped short never delivered could have been tests, so then only a
                 # failure the suite names stands.
@@ -121,6 +136,33 @@ def _run(repo, commit, target, env, only=None):
     result = verification_result.selected(only, ran, failed, flaky, absent, code,
                                           bool(killed or not ended))
     return None if result is None else {**meta, **result}
+
+
+def _names(git_fd, name):
+    """Raw LF-delimited UTF-8 names from one regular file under `.git`, each once and unchanged.
+
+    Splitting only on LF preserves CR and Unicode line separators inside a single entry so
+    `verification_result.selected` stays the sole judge of every reported name.  Missing or
+    empty files name nothing; symlinks, other types, bad UTF-8 or oversized files return None."""
+    try:
+        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                          dir_fd=git_fd), "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return None
+            data = file.read(TRACE_BYTES + 1)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    if len(data) > TRACE_BYTES:
+        return None
+    if not data:
+        return []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return list(dict.fromkeys(text.removesuffix("\n").split("\n")))
 
 
 def _cut(trace):

@@ -385,6 +385,14 @@ class LocalObjects(Sandbox):
             run_all + f"; {cut}")]
         slow = version(prefix + "sleep 30")
         flood = version(run_all + '; seq -f "dir/test::%g" 1 257 | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1')
+        # Non-LF line separators, bad UTF-8, blank lines and symlinked reports are never split or silently cleared.
+        bad_reports = [version(cmd) for cmd in (
+            prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(\"dir/test\\u2028[case]\\n\".encode())'",
+            prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(b\"dir/test\\r[case]\\n\")'",
+            prefix + "python3 -c 'import os; b=\"dir/test\\u2028[case]\\n\".encode(); open(os.environ[\"AK_RAN\"],\"wb\").write(b); open(os.environ[\"AK_FAILED\"],\"wb\").write(b)'; exit 1",
+            prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(b\"dir/test\\n[case]::\\xff\\n\")'",
+            run_all + '; printf "\\n" >> "$AK_RAN"',
+            run_all + '; ln -sf /dev/null "$AK_FAILED"')]
         whole, wrong_var = version("true"), version("FOO_AK_SHARD=1 true")
 
         passed = vw.selected(self.source, ok, "origin/main", inherited, files)
@@ -413,7 +421,8 @@ class LocalObjects(Sandbox):
             self.assertEqual((got["kind"], got["outcome"]), ("selected", "unknown"), oid)
         with patch.object(delivery_latency, "TARGETS", (1,)):
             self.assertEqual(vw.selected(self.source, slow, "origin/main", inherited, files)["outcome"], "unknown")
-        self.assertIsNone(vw.selected(self.source, flood, "origin/main", inherited, files))
+        for oid in (flood, *bad_reports):
+            self.assertIsNone(vw.selected(self.source, oid, "origin/main", inherited, files), oid)
 
         # Invalid requests and non-split suites are declined before opening a checkout or box.
         bad_only = ([], None, ("dir/test",), ["dir/test", "dir/test"], ["dir/test::case"], ["./dir/test"],
