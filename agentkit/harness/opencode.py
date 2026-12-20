@@ -334,31 +334,27 @@ def _same_file(a, b):
     except OSError:
         try: return a.resolve() == b.resolve()
         except (OSError, RuntimeError): return False
-def _path_identity(path):
-    try:
-        st = os.stat(path)
-        resolved = path.resolve(strict=True)
-        target = os.stat(resolved)
-    except (OSError, RuntimeError):
-        return None
-    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (target.st_dev, target.st_ino):
-        return None
-    return str(resolved), st.st_dev, st.st_ino
 def _part_inactive(part):
     kind, state = part.get("type"), part.get("state")
     if not isinstance(kind, str) or not kind:
         return False
+    if "status" in part and part.get("status") not in ("completed", "error"):
+        return False
     if kind == "tool":
         return isinstance(state, dict) and state.get("status") in ("completed", "error")
-    if "state" in part and (not isinstance(state, dict) or state.get("status") not in ("completed", "error")):
-        return False
-    return "status" not in part or part.get("status") in ("completed", "error")
+    if "state" in part:
+        return isinstance(state, dict) and ("status" not in state or state.get("status") in ("completed", "error"))
+    return True
 
 
-def _held(sql):
+def _held(sql, opened=None):
     """`sql` as the store it is asked of can answer it, looked at in the transaction it is read in
-    so neither sees a store changed after the other: one from before 2.4 has no `session_part`."""
+    so neither sees a store changed after the other: one from before 2.4 has no `session_part`.
+    When `opened` is given, record the canonical path SQLite itself opened for `main`."""
     def held(db):
+        if opened is not None:
+            opened.append(next((file for _, name, file in db.execute("PRAGMA database_list")
+                                if name == "main" and isinstance(file, str) and file), None))
         db.execute("BEGIN")
         kept = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone()
         return sql if kept else sql.replace(_PARTS, "LEFT JOIN (SELECT NULL AS data, NULL AS ordinal) p ON 0")
@@ -390,7 +386,7 @@ def _query(conversation, columns, where, order, joins="", *, pick=False, source=
     # couple readers to the adapter's database naming.
     from . import rows, unread
     named, extra, failed = database(), [], None
-    plain = _held(f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ?1 AND {where} ORDER BY {order}")
+    plain = f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ?1 AND {where} ORDER BY {order}"
     try:
         with os.scandir(_data_dir()) as entries:
             for entry in entries:
@@ -412,20 +408,17 @@ def _query(conversation, columns, where, order, joins="", *, pick=False, source=
         except OSError as err:
             failed = err
     def read(path, sql):
-        before = _path_identity(path) if source else None
-        found = rows(path, sql, conversation)
-        if not source:
-            return found, None
-        after = _path_identity(path) if found is not None and before is not None else None
-        return found, before[0] if after is not None and before == after else None
+        opened = [] if source else None
+        found = rows(path, _held(sql, opened), conversation)
+        return found, (opened[-1] if found is not None and opened else None)
 
     candidates = list(dict.fromkeys([named, *sorted(extra)]))
     if not pick and len(candidates) == 1 and failed is None:
         found, db = read(named, plain)
         return (found, db) if source else found
-    joined = _held(f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
-                   f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
-                   f" WHERE s.id = ?1 ORDER BY {order}")
+    joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
+              f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
+              f" WHERE s.id = ?1 ORDER BY {order}")
     best = None
     for path in candidates:
         if pick:
@@ -720,12 +713,16 @@ def _session_rows(conversation, query=_SESSION_QUERY, *, source=False):
         if not isinstance(message, dict):
             complete = False
             message = {}
-        inline = message.get("content") if kind == "assistant" else None
-        table = [row[4] for row in held if row[4] is not None] if kind == "assistant" else []
-        parts = (inline or [_part(raw) for raw in table]) if kind == "assistant" else None
-        kept = [part for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
-        if kind == "assistant" and (bool(inline and table) or not isinstance(parts, list) or len(kept) != len(parts)):
-            complete = False
+        if kind == "assistant":
+            inline, table = message.get("content"), [_part(row[4]) for row in held if row[4] is not None]
+            parts = inline or table
+            kept = [part for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
+            extra = table if inline else ()
+            if (not isinstance(parts, list) or len(kept) != len(parts)
+                    or any(not (isinstance(part, dict) and _part_inactive(part)) for part in extra)):
+                complete = False
+        else:
+            kept = []
         read.append((kind, created, message, kept))
     return (read, db, complete) if source else read
 

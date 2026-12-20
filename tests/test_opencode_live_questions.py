@@ -327,9 +327,11 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0),
                           self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
                          ("Which color?", [], [], [CARD]))
-        # Next assistant message has a distinct sole call on the same db and conversation, with no working poll.
+        # Next assistant message has a distinct sole call on the same db and conversation, with no working poll;
+        # non-running reasoning (with state.reasoningField) or text parts beside it still replace cleanly.
+        reasoning = {"type": "reasoning", "text": "Thinking.", "state": {"reasoningField": "reasoning_content"}}
         t_b = int((self.now + 1) * 1000)
-        msg_b = (SESSION, "assistant", t_b, {"content": []}, (tool_part("running", t_b, "Which size?", call_id="call_b"),))
+        msg_b = (SESSION, "assistant", t_b, {"content": []}, (reasoning, tool_part("running", t_b, "Which size?", call_id="call_b")))
         self.write_db([OPEN[0], done_a, msg_b])
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0),
                           self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
@@ -344,12 +346,14 @@ class OpencodeLiveQuestions(Sandbox):
         # Competing, indeterminate or overlapping parts and missing ids stay on old policy.
         bash = {"type": "tool", "id": "call_sh", "name": "bash", "state": {"status": "running", "input": {}}}
         unknown = {"type": "tool", "id": "call_sh", "name": "bash", "state": {"input": {}}}
+        conflict = {"type": "tool", "id": "call_sh", "name": "bash", "status": "running", "state": {"status": "completed"}}
         t_c = int((self.now + 1) * 1000)
         for content, parts in (
             ([], (tool_part("running", t_c, "Which shape?", call_id="call_c"),
                   tool_part("running", t_c + 100, "Which edge?", call_id="call_d"))),
             ([], (bash, tool_part("running", t_c, "Which shape?", call_id="call_c"))),
             ([], (unknown, tool_part("running", t_c, "Which shape?", call_id="call_c"))),
+            ([], (conflict, tool_part("running", t_c, "Which shape?", call_id="call_c"))),
             ([tool_part("running", t_c, "Which shape?", call_id="call_c")],
              (tool_part("running", t_c, "Which edge?", call_id="call_d"),)),
             ([], ({k: v for k, v in tool_part("running", t_c, "No id?").items() if k != "id"},)),
@@ -402,7 +406,7 @@ class OpencodeLiveQuestions(Sandbox):
                                      (tool_part("running", t2, "Which second?", call_id="call_f"),))])
             self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
                              ("Which second?", [CARD] * (before + 1), [CARD] * (before + 1)))
-        # A database symlink retargeted during the read cannot prove the same source.
+        # A database symlink retargeted around or during the read attributes to the file SQLite opened.
         self.write_db([OPEN[0], done_a])
         self.assertEqual(self.look(WORKING)["word"], "working")
         self.card_pass(advance=0)
@@ -413,18 +417,23 @@ class OpencodeLiveQuestions(Sandbox):
                                  (tool_part("running", t_s1, "Which swap?", call_id="call_g"),))], path=login_a)
         self.write_db([OPEN[0], (SESSION, "assistant", t_s2, {"content": []},
                                  (tool_part("running", t_s2, "Which next?", call_id="call_h"),))], path=login_b)
-        self.db.unlink()
-        self.db.symlink_to(login_a)
+        def link(target):
+            nxt = self.db.with_suffix(".next")
+            nxt.symlink_to(target)
+            os.replace(nxt, self.db)
+        link(login_a)
+        self.assertEqual(self.look(CLIPPED)["reason"], "Which swap?")
+        link(login_b)
         before, real_rows, swapped = len(self.posts), harness.rows, []
         def retarget(path, sql, *args):
-            found = real_rows(path, sql, *args)
-            if path == self.db and not swapped and found and "Which swap?" in repr(found):
-                nxt = self.db.with_suffix(".next")
-                nxt.symlink_to(login_b)
-                os.replace(nxt, self.db)
+            if path != self.db or swapped:
+                return real_rows(path, sql, *args)
+            link(login_a)
+            try:
                 swapped.append(True)
-            return found
-        self.assertEqual(self.look(CLIPPED)["reason"], "Which swap?")
+                return real_rows(path, sql, *args)
+            finally:
+                link(login_b)
         with patch.object(harness, "rows", side_effect=retarget):
             self.assertEqual(self.card_pass(), [CARD] * (before + 1))
         self.assertEqual((swapped, self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
