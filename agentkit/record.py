@@ -276,19 +276,18 @@ def seat_summary(state):
 
 
 def seat_runs(prefetch, select):
-    """`prefetch` predicts which runs to keep whole. `select` decides after the last receipt.
-    If a rename or symlink added a run, reread in order to avoid pairing a new stall with
-    a stale replacement. Each retry completes more of the same list of directories."""
+    """If `select` needs more than `prefetch` predicted, start the census afresh.
+    A new stall may already have a replacement in a new directory."""
     def summarize(text):
         nonlocal whole
         whole = _parsed(text)
         if whole is not None:
             return seat_summary(whole)
 
-    directories, needed = run_dirs(), set()
+    needed = set()
     while True:
         runs = []
-        for directory in directories:
+        for directory in run_dirs():
             whole = None
             try:
                 state = parsed.read(directory / "run.json", seat_summary, from_text=summarize)

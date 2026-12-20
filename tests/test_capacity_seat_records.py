@@ -77,7 +77,7 @@ class SeatRecords(Sandbox):
         path.unlink()
         self.same("new")
 
-    def test_smoke_paths_and_renames_are_decided_after_the_last_receipt(self):
+    def test_a_rename_during_the_scan_rechecks_smoke_paths_and_new_replacements(self):
         project = self.root / "project"
         project.symlink_to(config.TMP / "smoke-test")
         write(config.RUNS / "a-merge", task=str(project), title="Fix", merged=True, finished_at=30)
@@ -88,14 +88,15 @@ class SeatRecords(Sandbox):
 
         def advance(path, *args, **kwargs):
             if Path(path) == self.mine / "run.json" and project.is_symlink():
+                write(config.RUNS / "new", session="other", title="Fix", merged=True, finished_at=40)
                 project.unlink()
                 config.session_path("web").write_text('{"renamed":"api"}')
             return read(path, *args, **kwargs)
 
         with patch.object(parsed, "read", advance):
-            self.assertEqual(len(self.same()), 3)
+            self.assertEqual(len(self.same()), 4)
         project.symlink_to(config.TMP / "smoke-test")
-        self.assertEqual(len(self.same()), 1)
+        self.assertEqual(len(self.same()), 2)
 
     def test_fresh_bar_opens_and_holds_only_its_runs_even_beside_a_warm_full_census(self):
         for i in range(80):

@@ -3143,6 +3143,8 @@ def seat_records(name):
             return False
 
     def select(runs):
+        paths.clear()
+        seats.clear()
         shown = _SEAT_RECORDS.snapshot(runs)
         return shown, {d for d, _ in transitions.runs_by_seat(shown).get(name, [])}
 
