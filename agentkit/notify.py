@@ -1175,17 +1175,20 @@ def retry_pending(dry_run=False, log=print):
                 continue
             session = config.resolve_session(event["session"]) if event["session"] else None
             with (session_lock(session) if session else nullcontext(session) as session,
-                  ExitStack() as after, outbox_lock()):
-                event = _read_event(path.stem)
-                if not _retryable(event) or _dropped(event, session, log):
-                    continue
-                asked = _asked(session, event)
-                if asked is False or asked is None and (
-                        session and event.get("episode") and event["kind"] == "needs"
-                        and watch.session_state(session)["word"] != "needs you"):
-                    continue    # no longer needing you (working, or a result awaiting delivery)
-                _attempt(event, session=session, after=after.callback)
-                _remember_retry(event, session)
+                  ExitStack() as after):
+                # A sole SQLite question's card decision reads the database: off outbox_lock.
+                answer = watch.session_state(session, card=True) if _sole_question(event) else None
+                with outbox_lock():
+                    event = _read_event(path.stem)
+                    if not _retryable(event) or _dropped(event, session, log):
+                        continue
+                    asked = _asked(session, event, answer)
+                    if asked is False or asked is None and (
+                            session and event.get("episode") and event["kind"] == "needs"
+                            and watch.session_state(session)["word"] != "needs you"):
+                        continue    # no longer needing you (working, or a result awaiting delivery)
+                    _attempt(event, session=session, after=after.callback)
+                    _remember_retry(event, session)
         except (OSError, ValueError, config.Error) as exc:
             log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
 
@@ -1325,11 +1328,15 @@ def _queue_asked(session, event, *, retry=True):
     return bool(ids)
 
 
-def _asked(session, event):
+def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
+    A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
+    that lock, names that sole question too: not where it names another or none was read.
     Native forms (`form_ids`) while their conversation's list holds one: not while none is
     published, and OSError where it cannot be read, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
+    if sole := _sole_question(event):
+        return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
     seat = conversation_of(session)
@@ -1565,7 +1572,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False):
         _card_write(session, card)
         if fresh:
             terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
-        elif _asked(session, event) is False:
+        elif _asked(session, event, answer) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)
 
