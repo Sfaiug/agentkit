@@ -317,7 +317,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         def check(offered):
             with (patch.object(suite_times, "handed", return_value='{"one.zz":1}'),
                   landing_history.check(self.root / "first", state, identity, "check", None,
-                                        shadow=shadow, scratch=self.repo) as attempt):
+                                        collect=True, shadow=shadow, scratch=self.repo) as attempt):
                 if offered:
                     (row, start, seal, raw), = self.rows(
                         "SELECT rowid, started_at, verification_shadow, verification_forecast "
@@ -325,10 +325,12 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                     self.assertEqual(attempt.sample, (row, start, seal, digest(raw), ("one.zz",)))
                 else:
                     self.assertIsNone(attempt.sample)
-                attempt.outcome = "pass"
+                attempt.outcome, attempt.marks = "pass", [0]
+                attempt.evidence = ([], ["one.zz"], [[0]])
+                attempt.maintenance = {"pieces": 2}
 
         with closing(sqlite3.connect(history.path())) as db:
-            db.execute(landing_history.SCHEMA)
+            db.execute(landing_history.SCHEMA.replace("decision TEXT", "decision TEXT COLLATE NOCASE"))
             for column in ("verification_shadow", "verification_forecast"):
                 db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT COLLATE RTRIM")
             check(True)
@@ -337,18 +339,32 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                        "WHERE rowid<NEW.rowid; END")
             check(True)
             db.execute("DROP TRIGGER expire")
+
+            def rewrite(event, change):
+                db.execute(f"CREATE TRIGGER rewrite AFTER {event} ON landing_decisions "
+                           f"BEGIN UPDATE landing_decisions SET {change} WHERE rowid=NEW.rowid; END")
+                try:
+                    check(False)
+                finally:
+                    db.execute("DROP TRIGGER rewrite")
+
+            # Existing writes still accept these changes under the columns' collations.
+            for event, change in (
+                    ("INSERT", "decision=upper(decision)"),
+                    ("UPDATE OF verification_shadow", "verification_shadow=verification_shadow||' '")):
+                with self.subTest(event=event):
+                    rewrite(event, change)
+                    self.assertEqual(self.rows(
+                        "SELECT verification_shadow IS NOT NULL, verification_forecast IS NOT NULL, "
+                        "verification_alert IS NOT NULL, verification_comparison IS NOT NULL, "
+                        "maintenance IS NOT NULL FROM landing_decisions ORDER BY rowid DESC LIMIT 1"),
+                        [(1, 1, 1, 1, 1)])
             for change in ("verification_forecast=verification_forecast||' '",
                            "verification_shadow=verification_shadow||' '", "run_id='last'",
                            "started_at=0", "after_check=after_check+1", "through_check=after_check",
                            "outcome='pass'", "finished_at=started_at"):
                 with self.subTest(change=change):
-                    db.execute("CREATE TRIGGER rewrite AFTER UPDATE OF verification_forecast "
-                               f"ON landing_decisions BEGIN UPDATE landing_decisions SET {change} "
-                               "WHERE rowid=NEW.rowid; END")
-                    try:
-                        check(False)
-                    finally:
-                        db.execute("DROP TRIGGER rewrite")
+                    rewrite("UPDATE OF verification_forecast", change)
             db.execute("CREATE TRIGGER ignore BEFORE UPDATE OF verification_forecast ON landing_decisions "
                        "BEGIN SELECT RAISE(IGNORE); END")
             check(False)

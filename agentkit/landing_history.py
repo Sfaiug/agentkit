@@ -115,9 +115,8 @@ def _checks_mark():
     return row[0] if row and type(row[0]) is int else None
 
 
-_CHECK = ("WHERE rowid=? AND line IS ? COLLATE BINARY AND run_id IS ? COLLATE BINARY "
-          "AND tree_sha IS ? COLLATE BINARY AND members IS ? COLLATE BINARY AND batch_size IS ? "
-          "AND head_sha IS ? COLLATE BINARY AND decision='check' COLLATE BINARY AND started_at=? ")
+_CHECK = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND members IS ? "
+          "AND batch_size IS ? AND head_sha IS ? AND decision='check' AND started_at=? ")
 _OPEN = _CHECK + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
 _BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
@@ -592,14 +591,17 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
         if shadow is not None:
             seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow)
         if seal and forecast:
-            where = _OPEN + "AND verification_shadow=? COLLATE BINARY AND after_check=?"
+            where = _OPEN + "AND verification_shadow=? AND after_check=?"
             args = rowid, *stack, head, now, seal, after
             stored = _optional(db, _attach, "verification_forecast", forecast, where, args)
 
             def confirm(db):
-                # UPDATE counts the row even if a trigger then changes it.
-                if db.execute(f"SELECT 1 FROM landing_decisions {where} "
-                              "AND verification_forecast=? COLLATE BINARY", (*args, forecast)).fetchone():
+                # A trigger can change text that the column's collation still considers equal.
+                actual = db.execute(
+                    "SELECT line, run_id, tree_sha, members, batch_size, head_sha, decision, "
+                    f"verification_shadow, verification_forecast FROM landing_decisions {where}",
+                    args).fetchone()
+                if actual == (*stack, head, decision, seal, forecast):
                     return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
 
             if stored and names:
