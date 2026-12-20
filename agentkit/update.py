@@ -741,10 +741,14 @@ def update_agentkit(progress=None, pull=True):
             if cmd is swap:
                 # one named before this lock may have been put back since (back.py), or held:
                 # nothing moves, and whoever named it names one again
+                failed = _failed(strict=True)
+                if failed is None:
+                    say("update: agentkit: cannot tell which commits were put back here")
+                    return 1
                 hold = _hold()
                 if pull is True:
-                    target = live_target()      # never one put back or held
-                elif pull in _failed():
+                    target = _live_target(failed, hold)
+                elif pull in failed:
                     say(f"update: agentkit: {pull[:12]} was put back here, so it does not move")
                     return 0
                 else:
@@ -1133,8 +1137,12 @@ def live_target():
     put back (`failed`) is none of these, whatever its checks say, and while a put-back holds
     the moves (`_hold`) neither is one lacking its fix.
     """
-    tip, failed, hold = (_git("rev-parse", "--verify", "--quiet", "origin/main")[1], _failed(),
-                         _hold())
+    failed = _failed(strict=True)
+    return "" if failed is None else _live_target(failed, _hold())
+
+
+def _live_target(failed, hold):
+    tip = _git("rev-parse", "--verify", "--quiet", "origin/main")[1]
     passed = {commit for started, commit, check in live_checks() if commit not in failed
               and not _alive(check, started, time.time()) and _live_passed(check, started)
               and _holds(hold, commit)}

@@ -215,6 +215,20 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
             self.assertEqual(update.update_agentkit(), 0)
         self.assertEqual((self.head(), self.count("installs")), (new, 1))
 
+    def test_a_broken_put_back_ref_still_blocks_a_passed_commit(self):
+        new = self.merge("second")
+        self.tick()
+        self.finish(new)
+        self.assertEqual(update.live_target(), new)
+        ref = update.FAILED + new
+        git(self.clone, "update-ref", ref, new)
+        self.assertEqual(update.live_target(), "")
+        (self.clone / ".git" / ref).write_text("truncated\n")
+        self.assertEqual(update.live_target(), "")
+        with patch.object(versions, "switch") as switch, redirect_stdout(io.StringIO()):
+            self.assertEqual(update.update_agentkit(pull=new), 1)
+        switch.assert_not_called()
+
     def test_a_commit_without_the_script_moves_as_before(self):
         (self.seed / "tests" / "live.sh").unlink()
         plain = self.merge("second")
