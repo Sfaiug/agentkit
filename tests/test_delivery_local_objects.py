@@ -385,13 +385,19 @@ class LocalObjects(Sandbox):
             run_all + f"; {cut}")]
         slow = version(prefix + "sleep 30")
         flood = version(run_all + '; seq -f "dir/test::%g" 1 257 | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1')
-        # Non-LF line separators, bad UTF-8, blank lines and symlinked reports are never split or silently cleared.
+        # CRLF and blank separator lines match gate.check_suite_pieces; non-LF separators,
+        # duplicates, bad UTF-8 and symlinks are never split, deduplicated or silently cleared.
+        formatted = [
+            (version(prefix + 'printf "dir/test\\r\\n[case]\\r\\n" > "$AK_RAN"'), "pass", 2, []),
+            (version(prefix + 'printf "dir/test\\n  \\n[case]\\n\\n" > "$AK_RAN"; printf "dir/test\\r\\n" > "$AK_FAILED"; exit 1'),
+             "fail", 2, [sha("dir/test")])]
         bad_reports = [version(cmd) for cmd in (
             prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(\"dir/test\\u2028[case]\\n\".encode())'",
             prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(b\"dir/test\\r[case]\\n\")'",
             prefix + "python3 -c 'import os; b=\"dir/test\\u2028[case]\\n\".encode(); open(os.environ[\"AK_RAN\"],\"wb\").write(b); open(os.environ[\"AK_FAILED\"],\"wb\").write(b)'; exit 1",
             prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(b\"dir/test\\n[case]::\\xff\\n\")'",
-            run_all + '; printf "\\n" >> "$AK_RAN"',
+            run_all + '; echo dir/test >> "$AK_RAN"',
+            run_all + '; printf "dir/test\\ndir/test\\n" > "$AK_FAILED"; exit 1',
             run_all + '; ln -sf /dev/null "$AK_FAILED"')]
         whole, wrong_var = version("true"), version("FOO_AK_SHARD=1 true")
 
@@ -421,6 +427,10 @@ class LocalObjects(Sandbox):
             self.assertEqual((got["kind"], got["outcome"]), ("selected", "unknown"), oid)
         with patch.object(delivery_latency, "TARGETS", (1,)):
             self.assertEqual(vw.selected(self.source, slow, "origin/main", inherited, files)["outcome"], "unknown")
+        for oid, want, reported, labels in formatted:
+            got = vw.selected(self.source, oid, "origin/main", inherited, files)
+            self.assertEqual((got["kind"], got["outcome"], got["reported"], got["labels"]),
+                             ("selected", want, reported, labels), oid)
         for oid in (flood, *bad_reports):
             self.assertIsNone(vw.selected(self.source, oid, "origin/main", inherited, files), oid)
 

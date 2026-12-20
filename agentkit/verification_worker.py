@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -139,11 +140,11 @@ def _run(repo, commit, target, env, only=None):
 
 
 def _names(git_fd, name):
-    """Raw LF-delimited UTF-8 names from one regular file under `.git`, each once and unchanged.
+    """Raw LF/CRLF-delimited UTF-8 names from one regular file under `.git`, as often as written.
 
-    Splitting only on LF preserves CR and Unicode line separators inside a single entry so
-    `verification_result.selected` stays the sole judge of every reported name.  Missing or
-    empty files name nothing; symlinks, other types, bad UTF-8 or oversized files return None."""
+    Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare CR
+    or Unicode line separators, and keeping duplicates) so `verification_result.selected` stays
+    the sole judge of every reported name.  Symlinks, non-regular, bad UTF-8 or huge files: None."""
     try:
         with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                           dir_fd=git_fd), "rb") as file:
@@ -156,13 +157,11 @@ def _names(git_fd, name):
         return None
     if len(data) > TRACE_BYTES:
         return None
-    if not data:
-        return []
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    return list(dict.fromkeys(text.removesuffix("\n").split("\n")))
+    return [line for line in re.split(r"\r?\n", text) if line.strip(" \t")]
 
 
 def _cut(trace):
