@@ -256,6 +256,58 @@ def runs():
     return look.once("runs", runs_now)
 
 
+# A peer still counts for attendance and supersession. Only a whole record can carry
+# ownership into the view: a rename during use could otherwise promote a summary.
+_PEER_FIELDS = {"repo": (str,), "run_id": (str,), "title": (str,), "merged": (bool,), "from": (str,),
+                "finished_at": (int, float), "started_at": (int, float),
+                "task": (str,), "unattended": (bool,)}
+_SEAT_FIELDS = {**_PEER_FIELDS, "launched_session": (str,), "session": (str,)}
+
+
+def valid_seat_summary(state):
+    return state.keys() == _SEAT_FIELDS.keys() and all(
+        value is None or type(value) in _SEAT_FIELDS[key]
+        and (not isinstance(value, float) or math.isfinite(value))
+        for key, value in state.items())
+
+
+def seat_summary(state):
+    return {key: state.get(key) for key in _SEAT_FIELDS}
+
+
+def seat_runs(prefetch, select):
+    """If `select` needs more than `prefetch` predicted, start the census afresh.
+    A new stall may already have a replacement in a new directory."""
+    def summarize(text):
+        nonlocal whole
+        whole = _parsed(text)
+        if whole is not None:
+            return seat_summary(whole)
+
+    needed = set()
+    while True:
+        runs = []
+        for directory in run_dirs():
+            whole = None
+            try:
+                state = parsed.read(directory / "run.json", seat_summary, from_text=summarize)
+            except (OSError, ValueError, RecursionError):
+                continue
+            if state is None:
+                continue
+            if directory in needed or prefetch(state):
+                needed.add(directory)
+                state = whole if whole is not None else read_state(directory)
+                if state is None:
+                    continue
+            runs.append((directory, state))
+        shown, mine = select(runs)
+        if mine <= needed:
+            return [(d, s if d in mine else {key: s.get(key) for key in _PEER_FIELDS})
+                    for d, s in shown]
+        needed.update(mine)
+
+
 _NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at")
 _NAMED_HINT_FILE = "named-runs.json"
 _NAMED_LIMIT = 64 << 20   # A long repo name repeated through the archive can exceed 16 MiB.
