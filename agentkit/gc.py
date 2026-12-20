@@ -1071,7 +1071,7 @@ def own_process_dirs():
 
 def git_busy_paths():
     """A fresh reading of repository users, including writers reached through absolute paths."""
-    states = [record.read_state(directory) or {} for directory in record.run_dirs()]
+    users = record.git_users()
     seats = [seat for seat in orch.sessions() if not seat.get("exited")]
     # Only this user's processes can be ak's.
     processes, hidden = proc_snapshot.collect(own_process_dirs())
@@ -1084,11 +1084,11 @@ def git_busy_paths():
         if args is None:
             return None
         paths.update(arg for arg in args if arg.startswith("/"))
-    for state in states:
-        line = (state.get("waiting_on") or {}).get("line")
+    for user in users:
+        line = (user.get("waiting_on") or {}).get("line")
         lander = land.passes(config.RUNS / line) if line else {}
-        if retention.writer_active(state) or retention.writer_active(lander):
-            paths.update(state[key] for key in ("repo", "worktree") if state.get(key))
+        if retention.writer_active(user) or retention.writer_active(lander):
+            paths.update(user[key] for key in ("repo", "worktree") if user.get(key))
     paths.update(seat["path"] for seat in seats if seat.get("path"))
     return paths
 
@@ -1115,9 +1115,10 @@ def git_housekeeping(log):
         return
     # Marked before the work, so housekeeping that fails or is cut short waits its hour too.
     ran.write_text(f"{now}\n")
-    states = [record.read_state(directory) or {} for directory in record.run_dirs()]
+    # Each locked recheck (`git_busy_paths`) reads a frame beneath: what it reuses it could read.
+    users = record.git_users(beneath=1)
     seats = [seat for seat in orch.sessions() if not seat.get("exited")]
-    repos = {*orch.checkouts(), *(Path(state["repo"]) for state in states if state.get("repo")),
+    repos = {*orch.checkouts(), *(Path(user["repo"]) for user in users if user.get("repo")),
              *(Path(seat["path"]) for seat in seats if seat.get("path"))}
     seen = set()
     for repo in sorted(repos):
