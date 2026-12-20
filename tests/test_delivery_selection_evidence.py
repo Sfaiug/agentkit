@@ -1,17 +1,19 @@
 """Each proposed early test carries its selection reason and input cost for outcome comparison."""
 
+from contextlib import closing
 import hashlib
 import json
 import os
+import sqlite3
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_delivery_past_edits import BEFORE, NOW, SINCE, blame
 from fixtures.live_runs import LiveRuns
 from agentkit import (config, gitcall, history, land, landing_history, local_objects, record,
                       round_tests, suite_times, verification_history, verification_patterns,
-                      verification_service)
+                      verification_result, verification_service, verification_trial, waiter)
 
 LINE = "sh suite.sh --token=secret-value"
 SHARDED = ': "$AK_SHARD"; sh suite.sh'
@@ -372,6 +374,128 @@ class SelectionEvidence(LiveRuns):
             with patch.object(local_objects, "reader", side_effect=exc):
                 self.assertRaises(type(exc), verification_service.integrated,
                                   self.repo, base, head, "acme/main", tree, seal)
+
+    def _trial(self):
+        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "target")
+        base = self.head()
+        self._commit({"whole_edit.py": "changed"}, "integrated")
+        head = self.head()
+        tree, rule, command = verification_history.subject(self.wt, head)
+        shadow = verification_history.root(self.wt, base), tree, (command,)
+        seal = landing_history._shadow_payload("line", tree, head, shadow)
+        names = ["whole_edit.py", "part.py"]
+        result = verification_result.selected(names, names, names[:1], [], [], 1, False)
+        self.forecast = json.dumps(dict(v=1, sample=dict(files=result["asked"], known_seconds=2)))
+        self.inputs = self.wt, base, head, "line", tree
+        self.reply = dict(result, rules=rule, commit=head, tree=tree, command_sha256=json.loads(seal)["commands"],
+                          seconds=2, box_cpu_seconds=None, peak_mb=1.5)
+        history.start_run("land", repo=self.repo)
+        row, _, at, _, _, raw = landing_history._start(
+            "line", "land", tree, None, "check", head, shadow=seal, forecast=self.forecast)
+        self.db = self.enterContext(closing(sqlite3.connect(history.path(), timeout=0, isolation_level=None)))
+        return row, at, seal, hashlib.sha256(raw.encode()).hexdigest(), tuple(names)
+
+    def _replace(self, column, value):
+        old, = self.db.execute(f"SELECT {column} FROM landing_decisions").fetchone()
+        self.db.execute(f"UPDATE landing_decisions SET {column}=?", (value,))
+        return old
+
+    def test_trial_needs_the_open_check_and_exact_forecast(self):
+        row, at, seal, digest, names = sample = self._trial()
+        probe = Mock()
+        missing = self.root / "missing.db"
+        with patch.object(history, "path", return_value=missing):
+            verification_trial.observe(*self.inputs, sample, probe)
+        self.assertFalse(missing.exists())
+        for stale in ((row, at + 1, seal, digest, names), (row, at, seal, digest, names[:1]),
+                      (row, at, seal, digest, names * 2), (row, at, seal, digest, list(names)),
+                      (row, at, seal, digest, ("part.py::case",))):
+            verification_trial.observe(*self.inputs, stale, probe)
+        self._replace("verification_forecast", self.forecast + " ")
+        verification_trial.observe(*self.inputs, sample, probe)
+        for raw in ("{", self.forecast.replace('"v": 1', '"v": true'),
+                    self.forecast.replace('"v": 1', '"v": 2, "v": 1'),
+                    self.forecast.replace('"files"', '"other"'), self.forecast + " " * 65536):
+            self._replace("verification_forecast", raw)
+            changed = row, at, seal, hashlib.sha256(raw.encode()).hexdigest(), names
+            verification_trial.observe(*self.inputs, changed, probe)
+        self._replace("verification_forecast", self.forecast)
+        for column, value in (("after_check", -1), ("through_check", 1), ("outcome", "pass"),
+                              ("finished_at", 1), ("decision", "probe"), ("verification_shadow", None),
+                              ("members", "[]")):
+            old = self._replace(column, value)
+            verification_trial.observe(*self.inputs, sample, probe)
+            self._replace(column, old)
+        probe.assert_not_called()
+
+    def test_trial_keeps_only_the_selected_answer_once(self):
+        sample = self._trial()
+        for bad in (None, dict(kind="whole"), dict(rules="wrong"), dict(commit=self.base), dict(tree=""),
+                    dict(command_sha256=""), dict(asked=[]), dict(outcome="short"), dict(seconds=True),
+                    dict(box_cpu_seconds=-1), dict(peak_mb=float("inf")), dict(labels=["whole_edit.py"])):
+            reply = None if bad is None else self.reply | bad
+            probe = Mock(return_value=reply)
+            verification_trial.observe(*self.inputs, sample, probe)
+            probe.assert_called_once_with(SHARDED, list(sample[-1]))
+        probe = Mock(return_value=dict(self.reply, names=sample[-1], command=SHARDED))
+        verification_trial.observe(*self.inputs, sample, probe)
+        verification_trial.observe(*self.inputs, sample, probe)
+        probe.assert_called_once_with(SHARDED, list(sample[-1]))
+        raw, forecast, outcome, end = self.db.execute(
+            "SELECT verification_trial, verification_forecast, outcome, finished_at FROM landing_decisions").fetchone()
+        self.assertEqual((forecast, outcome, end), (self.forecast, None, None))
+        self.assertEqual(json.loads(raw)["result"], self.reply)
+        self.assertFalse(json.loads(raw)["late"])
+        self.assertIsNone(verification_result.reference(sample[0]))
+
+    def test_trial_rechecks_identity_after_dispatch_and_yields_to_writers(self):
+        sample = self._trial()
+        probe = Mock(return_value=self.reply)
+        with waiter.writing(history.path()):
+            verification_trial.observe(*self.inputs, sample, probe)
+        self.db.execute("BEGIN IMMEDIATE")
+        verification_trial.observe(*self.inputs, sample, probe)
+        self.db.rollback()
+        self.db.execute("CREATE TRIGGER full BEFORE UPDATE OF verification_trial ON landing_decisions "
+                        "BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+        verification_trial.observe(*self.inputs, sample, probe)
+        self.db.execute("DROP TRIGGER full")
+        for column, value in (("members", '["other"]'), ("run_id", "other"), ("batch_size", 2),
+                              ("after_check", 1), ("verification_shadow", None),
+                              ("verification_forecast", self.forecast + " ")):
+            previous = []
+            def replace(*_):
+                previous.append(self._replace(column, value))
+                return self.reply
+            verification_trial.observe(*self.inputs, sample, replace)
+            self.assertEqual(len(previous), 1)
+            self.assertEqual(self._replace(column, previous[0]), value)
+        columns = {c[1] for c in self.db.execute("PRAGMA table_info(landing_decisions)")}
+        self.assertNotIn("verification_trial", columns)
+
+    def test_trial_releases_a_stopped_probe_and_keeps_late_unknown_separate(self):
+        sample = self._trial()
+        for exc in (record.StopRequested("stop"), gitcall.Stopped("stop"), KeyboardInterrupt()):
+            self.assertRaises(type(exc), verification_trial.observe, *self.inputs, sample, Mock(side_effect=exc))
+        at = sample[1]
+        self.db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions")
+        overlap = Mock()
+        def finish(command, names):
+            verification_trial.observe(*self.inputs, (sample[0] + 1, *sample[1:]), overlap)
+            self.db.execute("UPDATE landing_decisions SET finished_at=?, outcome='pass', through_check=1 "
+                            "WHERE rowid=?", (at + 2, sample[0]))
+            return self.reply | verification_result.selected(names, [], [], [], names, None, True)
+        with patch.object(verification_trial, "time") as clock:
+            clock.time.side_effect = [at + 1, at + 3]
+            verification_trial.observe(*self.inputs, sample, finish)
+        overlap.assert_not_called()
+        (raw, outcome, end), other = self.db.execute(
+            "SELECT verification_trial, outcome, finished_at FROM landing_decisions ORDER BY rowid")
+        self.assertEqual(other, (None, None, None))
+        self.assertEqual((outcome, end), ("pass", at + 2))
+        self.assertEqual(json.loads(raw), dict(v=1, forecast=sample[3], started_at=at + 1, finished_at=at + 3,
+                                               late=True, result=dict(self.reply, reported=0, outcome="unknown",
+                                                                      labels=[], absent=self.reply["asked"])))
 
 
 if __name__ == "__main__":
