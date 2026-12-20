@@ -117,13 +117,16 @@ class MainTarget(Sandbox):
             self.connection.write_text(json.dumps({"socket": self.sock, **extra}))
             self.assertIsNone(target("acme", "main"))
 
-    def during_stat(self, where, change, repeat=False):
+    def during_stat(self, where, change, repeat=False, sample=1):
+        sockets = 0
         original, changed = os.stat, False
 
         def checking(path, *args, **kwargs):
-            nonlocal changed
+            nonlocal changed, sockets
             result = original(path, *args, **kwargs)
-            if path == where and (repeat or not changed):
+            if path == self.sock:
+                sockets += 1
+            if sockets >= sample and path == where and (repeat or not changed):
                 changed = True
                 change()
             return result
@@ -164,6 +167,26 @@ class MainTarget(Sandbox):
         replacement.write_text(" " + header)
         self.assertIsNone(self.during_stat(self.sock, lambda: replacement.replace(self.path)))
         self.assertIsNone(self.during_stat(self.sock, self.receipt.unlink))
+
+    def test_changes_during_second_sample(self):
+        with codex._locked_receipt(self.receipt) as receipt:
+            receipt["event"] = self.event | {"transcript_path": str(self.path)}
+        header = self.path.read_text()
+        subagent = header.replace('"user"', '"subagent"')
+        for where, text in ((self.sock, subagent), (self.sock, header.rstrip()), (str(self.path), subagent)):
+            with self.subTest(where=where, text=text):
+                self.assertIsNone(self.during_stat(where, lambda: self.path.write_text(text), sample=2))
+            self.path.write_text(header)
+        replacement = self.root / "replacement"
+        replacement.write_text(header)
+        with self.subTest("replacement"):
+            self.assertIsNone(self.during_stat(self.path, lambda: replacement.replace(self.path), sample=2))
+        self.assertIsNone(self.during_stat(str(self.path), lambda: os.unlink(self.sock), sample=2))
+
+    def test_missing_config_becomes_unreadable(self):
+        home = config.HOME / config.CONFIG_NAME
+        self.assertIsNotNone(target("acme", "main"))
+        self.assertIsNone(self.during_stat(self.sock, lambda: home.symlink_to(home.name)))
 
     def test_deadline(self):
         regular = config.open_regular

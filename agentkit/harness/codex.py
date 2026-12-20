@@ -29,7 +29,7 @@ from typing import NamedTuple
 import uuid
 
 from .. import config, host, waiter
-from ..parsed import _restat, _stamp
+from ..parsed import _stamp
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
 CAPTURE_ENV = "AGENTKIT_CODEX_CAPTURE"
@@ -1108,6 +1108,12 @@ def _main_target(name, expected, deadline):
         with config.open_regular(path) as fh:
             return bounded(fh)
 
+    def current(path):
+        try:
+            return _stamp(os.stat(path))
+        except FileNotFoundError:
+            return None
+
     def decode(raw):
         return json.loads(raw.decode("utf-8"), **STRICT_JSON)
 
@@ -1135,28 +1141,32 @@ def _main_target(name, expected, deadline):
             or not rollout.parent.is_relative_to(sessions)):
         return None
 
-    def observe(fh):
-        header = bounded(fh, first=True)
-        info = os.fstat(fh.fileno())
+    def location(info):
         endpoint = os.stat(sock)
-        if (header.endswith(b"\n") and stat.S_ISSOCK(endpoint.st_mode)
-                and os.path.samestat(info, os.stat(path)) and os.path.samestat(info, rollout.stat())
-                and Path(path).resolve(strict=True) == rollout and link.resolve(strict=True) == sessions):
-            return MainTarget(sock, rollout, receipt["launch"], remote, sessions,
-                              _stamp(endpoint), (info.st_dev, info.st_ino), header)
+        if (stat.S_ISSOCK(endpoint.st_mode) and os.path.samestat(info, os.stat(path))
+                and os.path.samestat(info, rollout.stat())):
+            return _stamp(endpoint)
 
-    # Keep the first inode alive through the second sample. Appends can change every
-    # rollout stamp while leaving its complete opening line untouched.
+    # Bracket the location checks with reads of the complete header. Keep the first
+    # inode alive throughout, ignoring changes to the tail even during the checks.
     _remaining(deadline)
     with config.open_regular(rollout) as first:
-        target = observe(first)
-        if not target or not proven(thread, rollout, cwd, meta=decode(target.header)):
+        info = os.fstat(first.fileno())
+        header = bounded(first, first=True)
+        endpoint = location(info)
+        if (not endpoint or not header.endswith(b"\n")
+                or not proven(thread, rollout, cwd, meta=decode(header)) or location(info) != endpoint):
             return None
         _remaining(deadline)
         with config.open_regular(rollout) as second:
-            if observe(second) == target and all(_restat(p) == stamp for p, stamp in seen.items()):
-                _remaining(deadline)
-                return target
+            if (not os.path.samestat(info, os.fstat(second.fileno())) or current(sock) != endpoint
+                    or Path(path).resolve(strict=True) != rollout or link.resolve(strict=True) != sessions
+                    or bounded(second, first=True) != header):
+                return None
+        if all(current(p) == stamp for p, stamp in seen.items()):
+            _remaining(deadline)
+            return MainTarget(sock, rollout, receipt["launch"], remote, sessions,
+                              endpoint, (info.st_dev, info.st_ino), header)
 
 
 class Client:
