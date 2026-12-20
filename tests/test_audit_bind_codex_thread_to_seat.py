@@ -35,6 +35,8 @@ class Ownership(unittest.TestCase):
             "AGENTKIT_RUN_DIR": "", "AGENTKIT_RUN": "", "AK_PARENT_RUN": "",
             "AK_RUN_LOG": "", "AK_RUN_ROLE": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
             "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"}))
+        for key in (codex_plugin.CAPTURE_ENV, codex_plugin.RECEIPT_ENV):
+            os.environ.pop(key, None)
         for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
         config.ensure_dirs()
@@ -311,6 +313,84 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
         seat = config.session_records()["acme"]
         self.assertEqual((codex_plugin.conversation(seat), seat["conversation"]), ("acme-b",) * 2)
         self.assertEqual([was["conversation"] for was in seat["left"]], ["acme-a"])
+
+    def test_old_launch_cannot_move_resumed_seat(self):
+        server = ["app-server", "--remote-control", "--listen", "unix:///acme/seat.sock"]
+        table = {100: (1, ["python3", "tools/codex-seat.py", "codex"]),
+                 101: (100, ["node", "/opt/acme/bin/codex", *server]),
+                 102: (101, ["/opt/acme/vendor/codex", *server]),
+                 103: (102, ["sh", "-c", "bash hooks/seat-state.sh"]),
+                 104: (102, ["/opt/acme/vendor/codex", *server]),
+                 105: (104, ["sh", "-c", "bash hooks/seat-state.sh"])}
+        state_alias = self.root / "state-alias"
+        state_alias.symlink_to(config.STATE)
+        for event_name in ("SessionStart", "UserPromptSubmit"):
+            for via_alias in (False, True):
+                with self.subTest(event=event_name, via_alias=via_alias):
+                    name = f"acme-{event_name.lower()}-{int(via_alias)}"
+                    config.save_session(self.cfg, name, "astra", ["opus"], {"cwd": str(self.cwd)})
+                    old_receipt = codex_plugin.prepare(name, self.cwd, None)
+                    remote = json.loads(old_receipt.read_text())["remote"]
+                    store = codex_plugin.seat_conversations(remote)
+                    store.mkdir(parents=True)
+                    def write_thread(thread, thread_source="user"):
+                        path = store / f"rollout-{thread}.jsonl"
+                        path.write_text(json.dumps({"type": "session_meta", "payload": {
+                            "id": thread, "cwd": str(self.cwd),
+                            "thread_source": thread_source}}) + "\n")
+                        return path
+                    def hook_payload(thread, kind=event_name):
+                        base = {"hook_event_name": kind, "session_id": thread,
+                                "transcript_path": str(store / f"rollout-{thread}.jsonl"),
+                                "cwd": str(self.cwd)}
+                        return {**base, "source": "startup"} if kind == "SessionStart" else base
+                    main, nxt, third, agent = (
+                        f"{name}-{tag}" for tag in ("main", "next", "third", "agent"))
+                    main_path = write_thread(main)
+                    next_path = write_thread(nxt)
+                    third_path = write_thread(third)
+                    write_thread(agent, thread_source="subagent")
+                    codex_plugin.capture(old_receipt, hook_payload(main, "SessionStart"))
+                    new_receipt = codex_plugin.prepare(name, self.cwd, main)
+                    self.assertNotEqual(old_receipt, new_receipt)
+                    self.assertEqual(json.loads(new_receipt.read_text())["remote"], remote)
+                    before = config.session_records()[name]
+                    self.assertEqual(before["conversation"], main)
+                    self.assertNotIn("left", before)
+                    stale_link = config.STATE / f"codex-launch-{'0' * 32}.json"
+                    stale_link.unlink(missing_ok=True)
+                    stale_link.symlink_to(new_receipt.name)
+                    current_path = (state_alias / new_receipt.name) if via_alias else new_receipt
+                    old_path = (state_alias / old_receipt.name) if via_alias else old_receipt
+                    with patch.multiple(orch, find=lambda s: {"name": s}, processes=lambda: table,
+                                        tmux_out=lambda *_a, **_k: (0, f"/acme/tmux\t{name}\t100\t%7")), \
+                            patch.dict(os.environ, {"TMUX": "/acme/tmux,1,0", "TMUX_PANE": "%7"}):
+                        # Late hooks from the superseded launch (or a stale symlink) leave the seat alone.
+                        for wrong in (old_path, stale_link):
+                            with patch.dict(os.environ, {codex_plugin.CAPTURE_ENV: str(wrong)}):
+                                codex_plugin.follow(name, hook_payload(nxt), 103)
+                            self.assertEqual(config.session_records()[name], before)
+                        # Existing process, seat and owner-thread checks stay enforced on the current launch.
+                        with patch.dict(os.environ, {codex_plugin.CAPTURE_ENV: str(current_path)}):
+                            codex_plugin.follow(name, hook_payload(nxt), 105)
+                            with patch.object(orch, "tmux_out",
+                                              return_value=(0, "/acme/tmux\tother-seat\t100\t%7")):
+                                codex_plugin.follow(name, hook_payload(nxt), 103)
+                            codex_plugin.follow(name, hook_payload(agent), 103)
+                            self.assertEqual(config.session_records()[name], before)
+                            # A genuine hook from the replacement selects next and leaves main behind.
+                            codex_plugin.follow(name, hook_payload(nxt), 103)
+                        seat = config.session_records()[name]
+                        self.assertEqual((codex_plugin.conversation(seat), seat["conversation"]), (nxt,) * 2)
+                        self.assertEqual(seat["transcript"], str(next_path.resolve()))
+                        self.assertEqual([was["conversation"] for was in seat["left"]], [main])
+                        # Legacy callers without CAPTURE_ENV keep following the seat's threads.
+                        codex_plugin.follow(name, hook_payload(third), 103)
+                        moved = config.session_records()[name]
+                        self.assertEqual((codex_plugin.conversation(moved), moved["conversation"]), (third,) * 2)
+                        self.assertEqual(moved["transcript"], str(third_path.resolve()))
+                        self.assertEqual([was["conversation"] for was in moved["left"]], [main, nxt])
+                        self.assertEqual(main_path.resolve(), Path(moved["left"][0]["transcript"]))
 
     def test_sweep_removes_receipt_but_keeps_the_transcript(self):
         record = self.create("swept", "saved")
