@@ -94,7 +94,7 @@ class ALandingCheckKeepsEachCommandsGreenLength(unittest.TestCase):
     def test_a_linked_worktree_names_the_main_store_until_a_green_write_cannot(self):
         with ExitStack() as opened:
             linked = land._scratch(self.repo, self.base, opened)[0]
-            gate.checked_green(linked, {SUITE: (6, 12)})
+            gate.checked_green(linked, dict.fromkeys((SUITE, ONCE), (6, 12)))
             seconds, cpus, source = self.kept()
             self.assertEqual((seconds, cpus), (6, 2))
             self.assertRegex(source, "^[0-9a-f]{64}$")
@@ -104,9 +104,11 @@ class ALandingCheckKeepsEachCommandsGreenLength(unittest.TestCase):
             gate.inherit_suite_cost(SUITE, ONCE, self.repo)
             self.assertEqual(self.kept(), (6, 2, source))
             self.assertEqual(gate.suite_cost(SUITE, self.repo, None)[1], 7)
+            self.assertEqual(self.kept(ONCE), (6, 2, verification_admission.source(
+                self.repo, ONCE, seconds, cpus)))
             with patch.object(verification_admission, "source", return_value=None):
-                gate.checked_green(linked, {SUITE: (6, 12)})
-            self.assertEqual(self.kept(), (6, 2, None))
+                gate.checked_green(linked, {SUITE: (8, 4), ONCE: (5, 5)})
+            self.assertEqual((self.kept(), self.kept(ONCE)), ((8, 0.5, None), (5, 1, None)))
 
     def test_a_failed_source_lookup_clears_the_marker_and_keeps_the_new_price(self):
         for error in (OSError(), RuntimeError("symlink loop")):
@@ -117,13 +119,15 @@ class ALandingCheckKeepsEachCommandsGreenLength(unittest.TestCase):
                 self.assertEqual(self.kept(), (8, 0.5, None))
 
     def test_a_git_stop_raises_after_saving_every_price(self):
-        gate.checked_green(self.repo, dict.fromkeys((SUITE, ONCE), (6, 12)))
-        stop = gitcall.Stopped("git timed out")
-        with patch.object(verification_admission, "source", side_effect=[stop, None]):
-            with self.assertRaises(gitcall.Stopped) as raised:
-                gate.checked_green(self.repo, {SUITE: (8, 4), ONCE: (5, 5)})
-        self.assertIs(raised.exception, stop)
-        self.assertEqual((self.kept(), self.kept(ONCE)), ((8, 0.5, None), (5, 1, None)))
+        for second in (None, gitcall.Stopped("second lookup stopped")):
+            with self.subTest(second=second):
+                gate.checked_green(self.repo, dict.fromkeys((SUITE, ONCE), (6, 12)))
+                first = gitcall.Stopped("first lookup stopped")
+                with (patch.object(verification_admission, "source", side_effect=[first, second]),
+                      self.assertRaises(gitcall.Stopped) as raised):
+                    gate.checked_green(self.repo, {SUITE: (8, 4), ONCE: (5, 5)})
+                self.assertIs(raised.exception, second or first)
+                self.assertEqual((self.kept(), self.kept(ONCE)), ((8, 0.5, None), (5, 1, None)))
 
     def test_a_run_stop_during_source_lookup_propagates(self):
         with patch.object(verification_admission, "source", side_effect=record.StopRequested):
