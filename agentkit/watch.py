@@ -3667,6 +3667,15 @@ def announce_state(session, cfg=None, look=False, **facts):
         # since (a typing preflight's), or an answer or skip, is a reading nobody has published yet
         # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
+        # A run can change between deciding the word and drawing its square.
+        if facts.get("records") is None and facts.get("mine") is None:
+            from . import menu
+            try:
+                facts["records"] = menu.seat_records(name)
+            except (config.Error, OSError, ValueError):
+                # An unavailable compact view must not cost the seat its bar.
+                with suppress(config.Error, OSError, ValueError):
+                    facts["records"] = menu.run_records()
         answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")

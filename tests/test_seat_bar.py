@@ -82,6 +82,37 @@ class SeatBar(Sandbox):
         last = menu._last_text(info, menu.v5o_column_widths([info], 100)["sent"])
         return info["word"], last, row, re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.TOP])
 
+    def test_one_reading_supplies_the_word_and_its_task_squares(self):
+        seat = self.seat("fix-api")
+        self.going("work", "fix-api")
+        directory = config.RUNS / "work"
+        state = dict(record.read_state(directory), step="executor", step_at=NOW - 10)
+        record.save_state(directory, state)
+        decide = watch.session_state
+
+        def turn(*args, **facts):
+            answer = decide(*args, **facts)
+            record.save_state(directory, dict(state, step="reviewer", step_at=NOW))
+            return answer
+
+        with patch.object(watch, "session_state", side_effect=turn), \
+                patch.object(menu, "seat_records", wraps=menu.seat_records) as view, \
+                patch.object(menu, "own_tasks", wraps=menu.own_tasks) as tasks:
+            watch.announce_state(seat, cfg=self.cfg)
+            self.assertEqual(tasks.call_args.args[0][0][1]["step"], "executor")
+            view.assert_called_once_with("fix-api")
+            watch.announce_state(seat, cfg=self.cfg)
+            self.assertEqual(tasks.call_args.args[0][0][1]["step"], "reviewer")
+
+    def test_a_failed_compact_lookup_still_draws_the_tasks(self):
+        seat = self.seat("fix-api")
+        self.going("work", "fix-api")
+        with patch.object(menu, "seat_records", side_effect=OSError), \
+                patch.object(menu, "own_tasks", wraps=menu.own_tasks) as tasks:
+            watch.announce_state(seat, cfg=self.cfg)
+            tasks.assert_called_once()
+            self.assertEqual(tasks.call_args.args[0][0][1]["run_id"], "work")
+
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")
         self.going("20260101-0900-going", "api-fix")
