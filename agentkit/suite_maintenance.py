@@ -54,7 +54,6 @@ def _keep(repository, tree, suite, report):
             return
         # A piece reports a label once at most, and a cost spent is never negative.
         if not (type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
-                and not any(map(_UNREAD.search, [*single, *shared]))
                 and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
                 and all(type(cost) in (int, float) and 0 <= cost < math.inf
                         for cost in [*single.values(), *(cost for _, cost in shared.values())])):
@@ -74,11 +73,14 @@ def _keep(repository, tree, suite, report):
 
 def _size(value, room):
     """The UTF-8 bytes of `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`,
-    counted without encoding anything; ValueError as soon as they pass `room`."""
+    counted without encoding anything; ValueError as soon as they pass `room`, or for text
+    no log the inventory reads holds."""
     if type(value) is str:
         # A character takes a byte at least, so a string already too long is never read.
         if len(value) + 2 > room:
             raise ValueError("over")
+        if _UNREAD.search(value):
+            raise ValueError("unread")
         escapes = json.encoder.ESCAPE.findall(value)
         size = (len(value) + 2 + sum(len(wider.findall(value)) for wider in _WIDER)
                 + sum(len(json.encoder.ESCAPE_DCT[c]) - 1 for c in escapes))
