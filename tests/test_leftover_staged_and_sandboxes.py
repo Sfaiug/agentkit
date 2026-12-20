@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, hand_in, run
+from agentkit import config, gitcall, hand_in, run, worktrees
 
 # the ways a test names the top of the checkout it runs in
 CHECKOUT = {"REPO", "str(REPO)", "config.REPO"}
@@ -205,6 +205,49 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
         self.assertEqual(self.committed(repo), ["app.py", "venv"])
         self.assertEqual(run.git(repo, "diff", "--cached", "--name-only", "HEAD", "--"), "")
+
+    def test_worker_deletion_survives(self):
+        # A deletion staged beside the file still on disk (a dangling link, a name that is not
+        # UTF-8), or of a done-when artifact, stops every cleanup before it writes; `git rm`
+        # of the file commits as before.
+        cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
+                 ("artifact", "out.csv"), ("removed", "notes.md"))
+        for case, name in cases:
+            with self.subTest(case):
+                repo = self.repo()
+                if case == "link":
+                    (repo / name).symlink_to("missing")
+                else:
+                    (repo / name).write_text("old\n")
+                run.git(repo, "add", "--", name)
+                run.git(repo, "commit", "-m", "track")
+                wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+                run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+                (wt / "app.py").write_text("value = 2\n")
+                kept = case in ("file", "link", "bytes")
+                run.git(wt, "rm", "-q", *["--cached"] * kept, "--", name)
+                artifacts = [name] if case == "artifact" else []
+                state = {"state": "stopped", "repo": str(repo), "worktree": str(wt),
+                         "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
+                if case == "removed":
+                    with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
+                    self.assertEqual(self.committed(wt), ["app.py", name])
+                    continue
+                before = (run.git(repo, "rev-parse", "ak/save"),
+                          gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
+                with self.assertRaises(config.Error):
+                    with gitcall.leftover_tree(wt, artifacts):
+                        pass
+                gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                self.assertFalse(worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+                with patch("agentkit.browser.close_owned"):
+                    worktrees.settle_run({**state, "state": "pass", "merged": True}, self.root,
+                                         self.logs.append)
+                self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
+                                  gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
+                self.assertEqual(os.path.lexists(wt / name), kept)
 
     def test_the_callers_pathspec_settings_commit_exactly_the_work(self):
         (self.root / "fold").touch()

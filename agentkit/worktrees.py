@@ -148,6 +148,16 @@ def _drop_told(state, log, run_dir=None):
     if not isinstance(state, dict):
         return
     if state.get("merged") or state.get("state") == "not_needed":
+        # A merged run's leftovers go with its checkout; a staged deletion every other cleanup
+        # refuses to undo holds the checkout instead.
+        wt = state.get("worktree")
+        if (state.get("merged") and isinstance(wt, str) and wt and Path(wt, ".git").exists()
+                and checkout_removable(state)):
+            try:
+                gitcall.refuse_undone_deletions(wt, state.get("artifacts", ()))
+            except config.Error as exc:
+                log(f"WARN left worktree {wt}: {exc}")
+                return
         drop_checkout(state, log, keep_branch=False)
         return
     if state.get("state") in (*run_record.FAILED, "stopped"):

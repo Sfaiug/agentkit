@@ -1180,7 +1180,9 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read; `check` raises on any of them git could not finish, as in `dirty_paths`."""
+    git read; `check` raises on any of them git could not finish, as in `dirty_paths`.
+    A staged deletion such a commit would undo refuses first (`refuse_undone_deletions`)."""
+    refuse_undone_deletions(wt, artifacts, env)
     real, sandbox = [], []
     for path in dirty_paths(wt, env, check):
         if path in artifacts:
@@ -1196,6 +1198,33 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
             raise config.Error(f"git check-ignore -q -- {path} failed in {wt}: {out}")
         (sandbox if code == 0 else real).append(path)
     return real, sandbox
+
+
+def refuse_undone_deletions(wt, artifacts=(), env=None):
+    """Refuse every staged deletion a cleanup would undo: of a name still on disk, a dangling
+    link too, which staging that name adds back, or of a done-when artifact, which is left out
+    as output.  Junk's deletions are committed as they are.  Git must list every deletion,
+    whatever a caller's `check`, and a name whose presence cannot be read counts as there."""
+    out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
+                   "-c", f"diff.orderFile={os.devnull}", "diff", "--cached",
+                   "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
+                   "-z", "HEAD", "--", check=True, env=env, decode=probe_decode)
+    undone = []
+    for path in filter(None, out.split("\0")):
+        # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
+        name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        try:
+            os.lstat(Path(wt, path))
+            present = True
+        except (FileNotFoundError, NotADirectoryError):
+            present = False
+        except OSError:
+            present = True
+        if (present or name in artifacts) and not leftover_junk(wt, path):
+            undone.append(name)
+    if undone:
+        raise config.Error(f"a cleanup would undo the staged deletion of {', '.join(undone[:3])}: "
+                           "still on disk or done-when output; commit the deletion")
 
 
 def ignored_sandbox_paths(wt, artifacts, env):
