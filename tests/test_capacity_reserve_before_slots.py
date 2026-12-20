@@ -1,6 +1,7 @@
 """A check keeps the host's memory reserve when its turn files fill the descriptor table."""
 
 from contextlib import contextmanager, suppress
+import errno
 from itertools import product
 import os
 from pathlib import Path
@@ -63,11 +64,13 @@ class ReserveBeforeSlots(unittest.TestCase):
                 self.assertEqual(len(hold.slots), places)
 
     def test_growing_to_full_then_shedding_leaves_room_to_read_the_reserve(self):
-        # .heavy-costs and the twelve turns 8,000 MiB free fits above its reserve, then one spare
-        for spare, width in ((0, 11), (1, 12)):
-            self.sample(**HOST)
-            with self.subTest(spare=spare), descriptors(13 + spare), self.request() as hold:
-                held = []
+        # .heavy-costs and the twelve turns 8,000 MiB free fits above its reserve, then one spare;
+        # from two turns, or from eleven, which grows by one alone
+        for (first, start), spare in product(((HOST["free"], 2), (7100, 11)), (0, 1)):
+            self.sample(HOST["total"], first)
+            with self.subTest(start=start, spare=spare), descriptors(13 + spare), \
+                    self.request() as hold:
+                held = [len(hold.slots)]
                 for free in (8000, HOST["free"]) * 5:
                     self.sample(HOST["total"], free)
                     freed = hold.more(hold.slots, 0, shared.COST)[0]
@@ -76,7 +79,13 @@ class ReserveBeforeSlots(unittest.TestCase):
                     held.append(len(hold.slots))
                     if free == 8000:
                         hold.shed()    # to the one turn a suite keeps
-                self.assertEqual(held, [width, 3] * 5)
+                self.assertEqual(held, [start] + [11 + spare, 3] * 5)
+
+    def test_only_a_full_table_gives_a_turn_back(self):
+        self.sample(**HOST)
+        with patch.object(gate.os, "dup", side_effect=PermissionError(errno.EPERM, "denied")), \
+                self.request() as hold:
+            self.assertEqual(len(hold.slots), 2)
 
     def test_a_later_poll_reads_the_reserve_changed_meanwhile(self):
         self.idle_files(16)

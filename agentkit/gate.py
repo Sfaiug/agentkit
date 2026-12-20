@@ -1,5 +1,6 @@
 """Run admission, check commands and the host-wide heavy-suite turn."""
 
+import errno
 import fcntl
 import functools
 import hashlib
@@ -1828,11 +1829,10 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             # ranks it by this marker, and must rank it by the same start.
             _seed_landing_wait(run_dir, me_since)
         waiting.enter_context(landing_wait(is_landing, me_since, self_id, line, False))
-        # Only turns once granted stay open between looks, one handle each: probes left open filled
-        # the table the next look read the minimum in, and a look re-probes the very handle a
-        # shed overlapping it unlocks.
+        # Only turns once granted stay open between looks, one handle each until release: probes
+        # left open filled the table the next look read the minimum in, and a look re-probes the
+        # very handle a shed overlapping it unlocks.
         seen_slots, owned = 0, {}
-        files.callback(lambda: [fh.close() for fh in owned.values()])
         def admit(mine=(), idle=0, cost=cost, seen=None):
             """`idle` of `mine` run no piece: they are of those the headroom fits, not running."""
             nonlocal seen_slots
@@ -1892,16 +1892,19 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             if len(candidates) == wanted:
                                 break
                     # Kept, every file opened here leaves the table as full as now, and the next
-                    # look needs one more to read the minimum: a full one gives a surplus back.
+                    # look needs one more to read the minimum: a full one gives back a turn beyond
+                    # the first a check holds.
                     new = [fh for fh in candidates if fh in opened]
-                    if len(new) == len(opened) and new and new[-1] is not candidates[0]:
+                    if new and len(new) == len(opened) and (mine or new[-1] is not candidates[0]):
                         try:
                             os.close(os.dup(new[-1].fileno()))
-                        except OSError:
-                            candidates.remove(new[-1])
+                        except OSError as exc:
+                            if exc.errno == errno.EMFILE:
+                                candidates.remove(new[-1])
                     for fh in candidates:
                         _say_cost(fh, cost)
-                        owned[fh.name] = fh
+                        if fh in opened:
+                            owned[fh.name] = files.enter_context(fh)
                     probes.difference_update(candidates)
                     return candidates, new_limit, held
                 finally:
