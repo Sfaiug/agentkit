@@ -286,6 +286,8 @@ class RuleProgress(unittest.TestCase):
 
         def run(cmd, **kwargs):     # origin/main is ahead and has no tests/live.sh
             ran.append(cmd[3] if cmd[0] == "git" else Path(cmd[0]).name)
+            if cmd[3:] == ["rev-parse", "--git-common-dir"]:
+                return subprocess.CompletedProcess(cmd, 0, home.name, "")
             return subprocess.CompletedProcess(cmd, int(cmd[3:4] == ["cat-file"]),
                                                "acme\n" if cmd[3:4] == ["rev-parse"] else "", "")
 
@@ -301,7 +303,7 @@ class RuleProgress(unittest.TestCase):
                 patch.object(update.versions, "switch", lambda *_: ran.append("switch") or ""), \
                 patch.object(update.subprocess, "run", run), redirect_stdout(io.StringIO()):
             update.update_agentkit(progress)
-        self.assertEqual(ran, ["fetch", "rev-parse", "for-each-ref", "cat-file", "switch",
+        self.assertEqual(ran, ["fetch", "rev-parse", "for-each-ref", "rev-parse", "cat-file", "switch",
                                "install.sh"])
         lines = out.getvalue().splitlines()
         frames = [(lines[n - 1], line) for n, line in enumerate(lines) if set(line) <= set("━─")
