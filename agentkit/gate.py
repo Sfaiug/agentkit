@@ -391,14 +391,21 @@ def _shows_nothing_yet(run):
     return at < (run.get("slot_started_at") or 0) or time.time() - at < STARTING
 
 
-def _starting(state, peak, holders=None):
-    """(MB, runs): what the runs holding a slot that show nothing yet may still grow by, a recent
-    run's median `peak` less each one's own peak so far, never below 0, and how many may still."""
+def _run_peak(run, default, forecasts=None):
+    """Exact checkout forecast for `run`, else `default`."""
+    repo = run.get("repo") if forecasts else None
+    return forecasts.get(repo, default) if type(repo) is str else default
+
+
+def _starting(state, peak, holders=None, forecasts=None):
+    """(MB, runs): what the runs holding a slot that show nothing yet may still grow by, each
+    run's projected peak less its own peak so far, never below 0, and how many may still."""
     if holders is None:
         holders = _holders(state)
-    starting = [other.get("run_id") for other in holders if _shows_nothing_yet(other)]
-    so_far = history.peaks_so_far(starting)
-    growth = [peak - (so_far.get(run_id) or 0) for run_id in starting]
+    starters = [other for other in holders if _shows_nothing_yet(other)]
+    so_far = history.peaks_so_far([other.get("run_id") for other in starters])
+    growth = [_run_peak(other, peak, forecasts) - (so_far.get(other.get("run_id")) or 0)
+              for other in starters]
     return sum(mb for mb in growth if mb > 0), sum(mb > 0 for mb in growth)
 
 
@@ -560,8 +567,10 @@ def _gates_admit(state, readings, is_first, holders):
     minimum, maximum = resource_limits(readings)
     if is_first:
         maximum = 0
-    peak = history.recent_peak_rss_mb()
-    starting = (0, 0) if peak is None else _starting(state, peak, holders)
+    forecasts = {}
+    global_peak = history.recent_peak_rss_mb(forecasts)
+    peak = None if global_peak is None else _run_peak(state, global_peak, forecasts)
+    starting = (0, 0) if global_peak is None else _starting(state, global_peak, holders, forecasts)
     pinned = config.max_load_is_set()
     if pinned:
         frozen = 0
