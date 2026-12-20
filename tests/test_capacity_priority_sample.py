@@ -152,6 +152,38 @@ class PrioritySample(unittest.TestCase):
                 self.assertEqual(self.sample(restore)["slice_cpu_used"], 6)
             self.assertEqual(self.sample(move_parent, cpu_dir=self.slice)["slice_cpu_used"], 8)
 
+    def test_only_siblings_yielding_at_both_counter_reads_are_deducted(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        self.weigh(self.peer, 40)
+        self.rates.update({self.peer: 1, self.peer / "cpu.pressure": 0})
+        sample, read = host._sample_cpu, host._read_cgroup_file
+        sibling = host._cpu_identity(self.run)
+
+        def promoted(*args, **kw):
+            self.weigh(self.run, MAX)
+            return sample(*args, **kw)
+
+        def start_delivery(fd, name):
+            if name == "cpu.stat" and host._cpu_identity(None, fd) == sibling:
+                self.weigh(self.run, MAX)
+            return read(fd, name)
+
+        def finish_delivery(fd, name):
+            text = read(fd, name)
+            if name == "cpu.stat" and host._cpu_identity(None, fd) == sibling:
+                self.weigh(self.run, 40)
+            return text
+
+        for snapshot in ("", '{"slice_cpu_used":6}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            with patch.object(host, "_read_cgroup_file", finish_delivery):
+                with patch.object(host, "_sample_cpu", promoted):
+                    self.assertEqual(self.sample()["slice_cpu_used"], 5)
+                self.assertEqual(self.sample(lambda: self.weigh(self.run, MAX))["slice_cpu_used"], 5)
+            with patch.object(host, "_read_cgroup_file", start_delivery):
+                self.assertEqual(self.sample(lambda: self.weigh(self.run, 40))["slice_cpu_used"], 5)
+            self.weigh(self.run, 40)
+
     def test_priority_survives_losing_access_after_the_last_read(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 
