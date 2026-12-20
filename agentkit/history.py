@@ -566,7 +566,11 @@ def suite_run(run_id, repo, saved=None):
     """
     if sandbox(repo):
         return True
-    checkout = record.saved_repo(config.RUNS / str(run_id))
+    # Ordinary IDs name one child. Avoid building a Path for each peak under the slot lock.
+    # Older compound spellings still need Path's normalisation to match the saved record.
+    name = str(run_id)
+    directory = os.path.join(config.RUNS, name) if name and name != "." and os.sep not in name else config.RUNS / name
+    checkout = record.saved_repo(directory)
     if sandbox(checkout):
         return True
     if saved is not None and checkout is not None:

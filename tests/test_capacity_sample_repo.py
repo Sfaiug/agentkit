@@ -29,6 +29,20 @@ class CapacitySampleRepo(Sandbox):
             self.assertEqual(history.recent_peak_rss_mb(), expected)
         self.assertCountEqual(names, opened)
 
+    def test_warm_samples_skip_run_directory_path_objects(self):
+        from test_capacity_select_paths import count_paths
+        from agentkit import config
+
+        self.measured("one", 200)
+        self.measured("two", 400, SUITE)
+        with gate.admission(), parses() as opened:
+            with count_paths() as made:
+                self.assertFalse(history.suite_run("one", "acme"))
+                self.assertTrue(history.suite_run("two", "acme"))
+            self.assertFalse(any(path.parent == config.RUNS for path in made))
+            self.assertTrue(history.suite_run("./two/", "acme"))
+            self.assertEqual(opened, [])
+
     def test_only_possible_suite_paths_need_parsing(self):
         self.measured("done", 200)
         self.measured("failed", 400, state="fail")
