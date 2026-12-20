@@ -212,8 +212,11 @@ class LeftoverJunk(unittest.TestCase):
         # storage; a nested clone, its storage kept apart as `git init --separate-git-dir`
         # keeps it, and a linked worktree registered inside have git directories of their
         # own, and commit their own edits
-        for layout in ("gitdir", "linked storage", "copied file", "clone", "separate", "worktree"):
-            with self.subTest(layout=layout):
+        shared = ("gitdir", "linked storage", "copied file")
+        cases = [*((layout, moved) for layout in shared for moved in (False, True)),
+                 ("clone", False), ("separate", False), ("worktree", False)]
+        for layout, moved in cases:
+            with self.subTest(layout=layout, moved=moved):
                 parent = self.repo()
                 storage = Path(tempfile.mkdtemp(dir=self.root)) / "storage.git"
                 child = parent / "child"
@@ -238,13 +241,12 @@ class LeftoverJunk(unittest.TestCase):
                 index = Path(run.git(parent, "rev-parse", "--absolute-git-dir"), "index")
                 head = (f"--work-tree={parent}", "rev-parse", "HEAD")
                 untouched = (run.git(parent, *head), index.read_bytes())
-                shared = layout in ("gitdir", "linked storage", "copied file")
-                if shared:     # relative, as git refuses a missing one only then
+                if moved:     # relative, as git refuses a missing one only then
                     run.git(parent, "config", "core.worktree", "../moved")
                 logs = []
                 gitcall.commit_leftovers(child, logs.append, set(), {"title": "fix api"})
                 self.assertEqual((run.git(parent, *head), index.read_bytes()), untouched)
-                if shared:
+                if layout in shared:
                     self.assertEqual([line.split(":")[0] for line in logs],
                                      ["WARN could not commit the executor's uncommitted changes"])
                 else:
