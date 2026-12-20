@@ -26,8 +26,7 @@ class RunnablePriority(unittest.TestCase):
             (task / "stat").write_text(f"{thread} (acme) R 1 " + "0 " * 26 + "0\n")
 
     def room(self, held=MANAGER, running=8, **changes):
-        """Fire changes once after each named read or before listing siblings.
-        The last_ hooks start with the fifth procs_running read."""
+        """Each hook fires once. The last_ hooks start with the fifth procs_running read."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.proc, self.cg = root / "proc", root / "cg"
         acme = self.cg / (held or "system.slice") / "acme.slice"
@@ -110,8 +109,9 @@ class RunnablePriority(unittest.TestCase):
         self.assertEqual(self.room(setup=at_root), 0)
 
     def test_only_the_hierarchy_root_can_be_a_link(self):
-        def link(path):
-            path.symlink_to(path.rename(self.cg.parent / "moved"))
+        def link(path, target=None):
+            moved = path.rename(self.cg.parent / "moved")
+            path.symlink_to(target or moved)
 
         def restore(path):
             path.unlink()
@@ -126,6 +126,9 @@ class RunnablePriority(unittest.TestCase):
         self.assertEqual(self.room(setup=link, run=restore), 0.8)
         restore_peer = lambda acme: restore(acme / "peer.scope")
         self.assertEqual(self.room(last_ready=peer_link, last_peer=restore_peer), 0.8)
+        for suffix in ("", "cpu.weight"):
+            redirect = lambda acme: link(acme / "run.scope" / suffix, acme / "peer.scope" / suffix)
+            self.assertEqual(self.room(last_ready=redirect), 0.8)
 
     def demote(self, acme):
         self.group(acme / "run.scope", 100)
@@ -144,9 +147,7 @@ class RunnablePriority(unittest.TestCase):
             for at, room in (("sleep", 0.2), ("last_count", 0.8), ("last_peer", 0.8)):
                 with self.subTest(held=held, at=at):
                     self.assertEqual(self.room(held=held, **{at: self.demote}), None if held else room)
-            # Siblings it cannot list may hold any it yields to.
             self.assertEqual(self.room(held=held, setup=hide), None if held else 0)
-        # So may a manager that holds it by the time it looks again.
         enter = lambda acme: self.member("run.scope", ROW)
         self.assertIsNone(self.room(held=False, setup=hide, last_list=enter))
 
@@ -161,18 +162,15 @@ class RunnablePriority(unittest.TestCase):
         stay = lambda acme: (self.member("run.scope", ROW), self.group(acme / "run.scope", 10000))
         for held in (*HELD, False):
             with self.subTest(held=held):
-                # The scope it left lowered is not its own weight; one read as it moves may be.
                 for change in ({"count": move}, {"peer": move}, {"peer": move, "count": back},
                                {"run": move, "peer": back}, {"last_peer": move}, {"last_run": move},
                                {"count": lambda acme: (move(acme), self.demote(acme))}):
                     self.assertEqual(self.room(held=held, **change), 0.8)
-                # Read just after a lowered weight, a manager may have held it on any row but the
-                # unified one naming where it went; `stay` is on top again when it looks next.
+                # Only a separate manager row can leave the old scope's demotion ambiguous.
                 for then, room in ((leave(10000), 0.8), (leave(10000, MANAGER), 0.8),
                                    (leave(10000, row=ROW), None), (stay, None)):
                     self.assertEqual(self.room(held=held, last_count=self.demote, last_run=then),
                                      None if held else room)
-                # Left for a lowered scope outside the manager before its weight is read.
                 self.assertEqual(self.room(held=held, member=leave(100)), 0)
 
 

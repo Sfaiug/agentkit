@@ -805,17 +805,22 @@ def _cpu_usec(path, stalled="full"):
 
 def _group_text(file, verify=False, *, identities=None, within=None, root=None):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
+    if root is not None:
+        for fd in _direct_group(file.parent, root):
+            return _read_cgroup_file(fd, file.name), _cpu_identity(file.parent, fd)
+        return None, None
     if not verify and identities is None:
         return _read_counter(file), None
     if file.is_symlink():
         return _read_counter(file, "utf-8"), None
     if within is None:
-        for fd in _direct_group(file.parent, root or file.parent):
-            return _read_cgroup_file(fd, file.name), _cpu_identity(file.parent, fd)
-        return _read_counter(file, "utf-8"), None
-    root, parts, sibling, expected, caller, cgroup_file, own = within
+        root, parts = file.parent, ()
+    else:
+        root, parts, sibling, expected, caller, cgroup_file, own = within
     parent = root.joinpath(*parts)
     for group, fd, _ in _cpu_path(root, parts):
+        if within is None:
+            return _read_cgroup_file(fd, file.name), _cpu_identity(group, fd)
         # A slice alias can change between listing siblings, reading the total and this walk.
         if group == root and not (expected == identities.get(root) == _cpu_identity(root, fd)):
             break
@@ -1203,14 +1208,11 @@ def cpu_room():
         steady = before.items() & after.items()
         ready = set().union(*(threads[scope] for scope, _ in steady))
         wanted.append(max(0, running - len(ready)))
-    # One division of whole numbers: the cores less a mean already rounded leave float dust.
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
 
 
 def _yielding_now():
-    """Map each yielding sibling to the caller and sibling identities at their weight reads.
-    An empty map counts every thread. A managed caller below top weight or unable to list
-    its siblings at top weight leaves the count unknown."""
+    """Map yielding siblings to caller and sibling identities, or None for unknown CPU room."""
     def caller():
         text, weights = _cgroup_text() or "", {}
         own = _usable_cgroup(_unified(text))
@@ -1307,7 +1309,9 @@ def _ready(cgroup, identity=None):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     ready, stack = set(), []
     try:
-        target = Path(os.fsdecode(cgroup))
+        if not (path := os.fsdecode(cgroup)):
+            return set()
+        target = Path(path)
         for fd in _direct_group(target, target.parent if identity is None else None):
             stack.append((os.open(".", flags, dir_fd=fd), None, None, None))
         while stack:

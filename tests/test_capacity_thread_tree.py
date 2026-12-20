@@ -4,6 +4,7 @@ Offline: temporary cgroup trees and a stand-in /proc (host.PROC), with hooks on 
 _read_cgroup_file and proc_stat to trigger concurrent tree and thread changes.
 """
 
+from contextlib import chdir
 import errno
 import json
 import os
@@ -161,6 +162,8 @@ class CapacityThreadTree(unittest.TestCase):
         reg.write_text("x\n")
         os.mkfifo(fifo)
         self.chmod_cleanup(locked, 0)
+        with chdir(real):
+            self.assertEqual([host._ready(p) for p in (".", "", b"")], [{"50"}, set(), set()])
         for bad_root in (link, f"{link}/", self.cg / "missing", reg, fifo, locked):
             with self.subTest(root=bad_root):
                 self.assertEqual(host._ready(bad_root), set())
