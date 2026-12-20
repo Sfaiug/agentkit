@@ -2655,7 +2655,10 @@ def _open_form(fact, seen, when):
 def _single_question(fact, when):
     ids = fact.get("question_ids")
     if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0]:
-        return {"current_question": [ids[0], when]}
+        sole = fact.get("sole_question")
+        extra = ({"sole_question": sole} if isinstance(sole, list) and len(sole) == 3
+                 and all(isinstance(part, str) and part for part in sole) else {})
+        return {"current_question": [ids[0], when], **extra}
     return {}
 
 

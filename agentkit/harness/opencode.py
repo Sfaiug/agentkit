@@ -334,25 +334,45 @@ def _same_file(a, b):
     except OSError:
         try: return a.resolve() == b.resolve()
         except (OSError, RuntimeError): return False
+def _part_inactive(part):
+    kind, state = part.get("type"), part.get("state")
+    if not isinstance(kind, str) or not kind:
+        return False
+    if "status" in part and part.get("status") not in ("completed", "error"):
+        return False
+    if kind == "tool":
+        return isinstance(state, dict) and state.get("status") in ("completed", "error")
+    if "state" in part:
+        return isinstance(state, dict) and ("status" not in state or state.get("status") in ("completed", "error"))
+    return True
 
 
-def _held(sql):
+def _held(sql, opened=None):
     """`sql` as the store it is asked of can answer it, looked at in the transaction it is read in
-    so neither sees a store changed after the other: one from before 2.4 has no `session_part`."""
+    so neither sees a store changed after the other: one from before 2.4 has no `session_part`.
+    When `opened` is given, record the canonical path SQLite itself opened for `main`."""
     def held(db):
+        if opened is not None:
+            try:
+                listed = db.execute("PRAGMA database_list").fetchall()
+            except (sqlite3.Error, UnicodeDecodeError):
+                listed = ()
+            opened.append(next((file for _, name, file in listed
+                                if name == "main" and isinstance(file, str) and file), None))
         db.execute("BEGIN")
         kept = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone()
         return sql if kept else sql.replace(_PARTS, "LEFT JOIN (SELECT NULL AS data, NULL AS ordinal) p ON 0")
     return held
 
 
-def _query(conversation, columns, where, order, joins="", *, pick=False):
+def _query(conversation, columns, where, order, joins="", *, pick=False, source=False):
     """Read `columns` of `conversation`'s `session_message` rows from the readable database holding
     its copy updated last (`session_v2.time_updated`), among every `*.db` file in OpenCode's data
     folder and the one `$OPENCODE_DB` names, in one query per database so no delete splits lookup
-    from read.  With `pick=True`, return that database's path (or None where none holds it)."""
+    from read.  With `pick=True`, return that database's path (or None where none holds it);
+    with `source=True`, return `(rows, path)` for the database that answered."""
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
-        return None
+        return (None, None) if source else None
     # A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should
     # switch if another has usage remaining. This should happen as fast as possible.", 19 Nov
     # 2026; "All should work the same way with ak.", 26 Nov 2026) is a database of its own.
@@ -370,7 +390,7 @@ def _query(conversation, columns, where, order, joins="", *, pick=False):
     # couple readers to the adapter's database naming.
     from . import rows, unread
     named, extra, failed = database(), [], None
-    plain = _held(f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ?1 AND {where} ORDER BY {order}")
+    plain = f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ?1 AND {where} ORDER BY {order}"
     try:
         with os.scandir(_data_dir()) as entries:
             for entry in entries:
@@ -391,12 +411,18 @@ def _query(conversation, columns, where, order, joins="", *, pick=False):
             unread(exc)
         except OSError as err:
             failed = err
+    def read(path, sql):
+        opened = [] if source else None
+        found = rows(path, _held(sql, opened), conversation)
+        return found, (opened[-1] if found is not None and opened else None)
+
     candidates = list(dict.fromkeys([named, *sorted(extra)]))
     if not pick and len(candidates) == 1 and failed is None:
-        return rows(named, plain, conversation)
-    joined = _held(f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
-                   f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
-                   f" WHERE s.id = ?1 ORDER BY {order}")
+        found, db = read(named, plain)
+        return (found, db) if source else found
+    joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
+              f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
+              f" WHERE s.id = ?1 ORDER BY {order}")
     best = None
     for path in candidates:
         if pick:
@@ -404,24 +430,24 @@ def _query(conversation, columns, where, order, joins="", *, pick=False):
             if _finite(updated) and (best is None or updated > best[0]): best = (updated, path, None)
             continue
         try:
-            found = rows(path, joined, conversation)
+            found, db = read(path, joined)
         except OSError as exc:
             failed = failed or exc
             continue
         if found:
             updated = found[0][0]
             if _finite(updated) and (best is None or updated > best[0]):
-                best = (updated, path, [row[2:] for row in found if row[1] is not None])
+                best = (updated, db, [row[2:] for row in found if row[1] is not None])
     if pick: return best[1] if best is not None else None
     if best is not None:
-        return best[2]
+        return (best[2], best[1]) if source else best[2]
     try:
-        found = rows(named, plain, conversation)
+        found, db = read(named, plain)
     except OSError as exc:
         raise failed or exc
     if not found and failed is not None:
         raise failed
-    return found
+    return (found, db) if source else found
 
 
 def _source(session):
@@ -671,26 +697,38 @@ def end_conversation(session, ends):
     return True
 
 
-def _session_rows(conversation, query=_SESSION_QUERY):
+def _session_rows(conversation, query=_SESSION_QUERY, *, source=False):
     """opencode.db keeps a session's messages as rows in order, a subagent's in its own session:
     each row `query` reads as (its type, when it was written in milliseconds, its data, and
     an assistant row's parts beside it -- text, reasoning, tool calls -- its `content` where that
     holds any, else its rows of `session_part`).  None where there is none."""
-    found = _query(conversation, *query)
+    found = _query(conversation, *query, source=source)
+    found, db = found if source else (found, None)
     if found is None:
-        return None
-    read = []
+        return (None, None, False) if source else None
+    read, complete = [], True
     for _, held in itertools.groupby(found, lambda row: row[0]):    # a row per part of a message
         _, kind, created, data, _ = (held := list(held))[0]
         try:
             message = _part(data) if kind == "compaction" else json.loads(data)
         except (TypeError, ValueError):
+            complete = False
             continue
-        message = message if isinstance(message, dict) else {}
-        parts = (message.get("content") or [_part(row[4]) for row in held]) if kind == "assistant" else None
-        read.append((kind, created, message, [part for part in parts if isinstance(part, dict)]
-                     if isinstance(parts, list) else []))
-    return read
+        if not isinstance(message, dict):
+            complete = False
+            message = {}
+        if kind == "assistant":
+            inline, table = message.get("content"), [_part(row[4]) for row in held if row[4] is not None]
+            parts = inline or table
+            kept = [part for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
+            extra = table if inline else ()
+            if (not isinstance(parts, list) or len(kept) != len(parts)
+                    or any(not (isinstance(part, dict) and _part_inactive(part)) for part in extra)):
+                complete = False
+        else:
+            kept = []
+        read.append((kind, created, message, kept))
+    return (read, db, complete) if source else read
 
 
 def _part(stored):
@@ -808,17 +846,29 @@ def card(record, cwd, conversation):
     (`forms`), so a question part opencode.db still shows running after an interrupt is none, and
     so is one in a session it has not read yet.  A launch that publishes no list reads that part,
     in the session's latest turn row (ignoring parts from before `launched`), keeping its native
-    call id scoped to the session when supplied."""
-    try:
-        if (listed := forms(record, cwd, conversation)) is not None:
-            return {"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
-                    "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None
-    except (AttributeError, TypeError, LookupError):
-        pass    # a list in no shape the plugin writes
+    call id scoped to the session when supplied, and its database source when it is the row's
+    sole running part."""
+    forms_path = path / "forms.json" if isinstance(record, dict) and (path := path_for(record)) else None
+    no_forms = forms_path is None
+    if forms_path is not None:
+        try:
+            raw = _plain(forms_path)
+        except FileNotFoundError:
+            no_forms = not os.path.lexists(forms_path)
+        else:
+            try:
+                listed = json.loads(raw).get(conversation) or []
+                if isinstance(listed, list):
+                    return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
+                             "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
+            except (AttributeError, TypeError, ValueError, LookupError):
+                pass    # a list in no shape the plugin writes
     from . import moment, seconds
     launched = moment(record.get("launched")) if isinstance(record, dict) else None
-    for _, written, _, parts in _session_rows(conversation, _CARD_QUERY) or ():
-        for part in reversed(parts):
+    rows, db, complete = _session_rows(conversation, _CARD_QUERY, source=True)
+    for _, written, _, parts in rows or ():
+        for idx in range(len(parts) - 1, -1, -1):
+            part = parts[idx]
             state = part.get("state")
             if (part.get("type") != "tool" or part.get("name") != "question"
                     or not isinstance(state, dict) or state.get("status") != "running"):
@@ -832,8 +882,12 @@ def card(record, cwd, conversation):
             text = next((q["question"] for q in (asked if isinstance(asked, list) else ())
                          if isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"].strip()), "")
             call = part.get("id")
-            return {"event": "Question", "kind": "", "text": text, "at": at,
-                    **({"question_ids": [json.dumps(["sqlite", conversation, call])]} if isinstance(call, str) and call else {})}
+            sole = (no_forms and complete and db is not None and len(rows) == 1
+                    and all(_part_inactive(other) for i, other in enumerate(parts) if i != idx))
+            extra = ({"question_ids": [json.dumps(["sqlite", conversation, call])],
+                      **({"sole_question": [db, conversation, call]} if sole else {})}
+                     if isinstance(call, str) and call else {})
+            return {"event": "Question", "kind": "", "text": text, "at": at, **extra}
     return None
 
 
