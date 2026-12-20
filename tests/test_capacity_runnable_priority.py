@@ -1,6 +1,4 @@
-"""Each of cpu_room's five counts deducts each runnable thread once across direct siblings
-yielding to the same caller before and after the count. Offline with temporary cgroups and /proc.
-"""
+"""cpu_room counts a migrating thread once across siblings yielding on both sides of a look."""
 
 import os, shutil, sys, tempfile, unittest
 from pathlib import Path
@@ -19,7 +17,6 @@ ROW = f"1:name=systemd:/{MANAGER}/acme.slice/run.scope\n"
 
 class RunnablePriority(unittest.TestCase):
     def group(self, path, weight, thread=None):
-        """The cgroup at `path` showing `weight`, with `thread` runnable in its child cgroup."""
         (path / "worker").mkdir(parents=True, exist_ok=True)
         (path / "cpu.weight").write_text(f"{weight}\n")
         if thread:
@@ -29,11 +26,8 @@ class RunnablePriority(unittest.TestCase):
             (task / "stat").write_text(f"{thread} (acme) R 1 " + "0 " * 26 + "0\n")
 
     def room(self, held=MANAGER, running=8, **changes):
-        """`cpu_room` on 8 cores from run.scope (10000) beside peer.scope (100, thread 4242) and
-        check.scope (10000, 4343), under a user manager as `held` says; each of `changes` fires
-        once at setup, sleep, count, member (after a membership read), list (before siblings are listed),
-        ready (after peer.scope's walk) or after a scope's weight is read, by its stem, with `last_`
-        from the fifth count on."""
+        """Fire changes once after each named read or before listing siblings.
+        The last_ hooks start with the fifth procs_running read."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.proc, self.cg = root / "proc", root / "cg"
         acme = self.cg / (held or "system.slice") / "acme.slice"
@@ -44,8 +38,8 @@ class RunnablePriority(unittest.TestCase):
         for name, weight, thread in (("run", 10000, None), ("peer", 100, 4242), ("check", 10000, 4343)):
             self.group(acme / f"{name}.scope", weight, thread)
         (self.proc / "stat").write_text(f"procs_running {running}\n")
-        real = {name: getattr(host, name)
-                for name in ("_procs_running", "_ready", "_cpu_weight", "_cgroup_text")}
+        count, ready = host._procs_running, host._ready
+        weight, member = host._cpu_weight, host._cgroup_text
         counts, sleeps, iterdir = 0, [], Path.iterdir
 
         def step(point, value=None):
@@ -60,13 +54,11 @@ class RunnablePriority(unittest.TestCase):
         env = {"AK_CGROUP_FILE": str(root / "cgroup"), "AK_CGROUP_ROOT": str(self.cg)}
         with patch.dict(os.environ, env), \
                 patch.object(host, "PROC", self.proc), patch.object(host, "cpu_count", return_value=8), \
-                patch.object(host, "_procs_running", lambda: step("count", real["_procs_running"]())), \
+                patch.object(host, "_procs_running", lambda: step("count", count())), \
                 patch.object(host, "_ready", lambda scope, *a: step(
-                    "ready" if scope.name == "peer.scope" else None, real["_ready"](scope, *a))), \
-                patch.object(host, "_cpu_weight", lambda group, *a, **kw: step(
-                    group.stem, real["_cpu_weight"](group, *a, **kw))), \
-                patch.object(host, "_cgroup_text", lambda *a, **kw: step(
-                    "member", real["_cgroup_text"](*a, **kw))), \
+                    "ready" if scope.name == "peer.scope" else None, ready(scope, *a))), \
+                patch.object(host, "_cpu_weight", lambda g, *a, **kw: step(g.stem, weight(g, *a, **kw))), \
+                patch.object(host, "_cgroup_text", lambda *a, **kw: step("member", member(*a, **kw))), \
                 patch.object(Path, "iterdir", lambda path: step("list") or iter(sorted(iterdir(path)))), \
                 patch.object(host, "time", Clock(lambda seconds: (sleeps.append(seconds), step("sleep")))):
             os.environ.pop("AK_HOST_READINGS", None)
@@ -125,11 +117,17 @@ class RunnablePriority(unittest.TestCase):
 
     def test_only_the_hierarchy_root_can_be_a_link(self):
         def link(path):
-            path.symlink_to(path.rename(path.with_name("moved")))
+            path.symlink_to(path.rename(self.cg.parent / "moved"))
+
+        def restore(path):
+            path.unlink()
+            (self.cg.parent / "moved").rename(path)
 
         self.assertEqual(self.room(count=lambda acme: link(self.cg)), 1)
         self.assertEqual(self.room(count=link), 0)
         self.assertEqual(self.room(last_ready=lambda acme: link(acme.parent)), 0.8)
+        self.assertEqual(self.room(count=link, ready=restore), 0.8)
+        self.assertEqual(self.room(ready=lambda acme: link(acme / "peer.scope")), 0)
 
     def demote(self, acme):
         self.group(acme / "run.scope", 100)

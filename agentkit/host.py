@@ -1079,11 +1079,10 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
     top weight gets nearly all the CPU its lower-weighted siblings would use; siblings at its
     own weight share alike, and nothing outside its parent yields.  None at any lower own
-    weight, or where the cgroups cannot be read.  `own` names this process's cgroup as a caller
-    has read it at the top weight.
+    weight, or where the cgroups cannot be read.
     """
     read = _cpu_weight if weights is None else functools.partial(_cpu_weight, weights=weights)
-    if own is None:
+    if own is None:    # otherwise already measured at top weight
         own = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
         if not own or read(cgroup_path(own, cgroup_root)) != CPU_WEIGHT_MAX:
             return None
@@ -1166,12 +1165,13 @@ def cpu_room():
     """The host's cores less the threads that want one now, or None where it shows no such count.
 
     The threads on a CPU or ready for one on the whole host (`/proc/stat`'s `procs_running`),
-    but those of the scopes yielding to this process on both sides of each look
-    (`_yielding_now`), the mean of five looks over a second: work waiting for a core costs more
-    CPU, and fails more, the more threads wait, while CPU used never passes the cores.  Injected
-    readings give the threads as `cpu_wanted`, with no look; without it, as their
-    `procs_running` where every thread counts for an injected membership (AK_CGROUP_FILE), as an
-    injected snapshot never reads the real machine's.
+    less those yielding on both sides of each look (`_yielding_now`), the mean of five looks
+    over a second: work waiting for a core costs more CPU, and fails more, the more threads
+    wait, while CPU used never passes the cores.  None below the top CPU weight, where this
+    process yields itself, or where the cgroups cannot be read, but where every thread counts
+    (`_counts_every_thread`).  Injected readings give the threads as `cpu_wanted`, with no look;
+    without it, as their `procs_running` where every thread counts for an injected membership
+    (AK_CGROUP_FILE), as an injected snapshot never reads the real machine's.
     """
     readings = _injected()
     if readings is not None:
@@ -1223,16 +1223,25 @@ def _yielding_now():
     last, now_held, now_below = caller()
     if (held and below) or (now_held and now_below):
         return None
-    if not scope or last != scope:
-        return {}
     # A linked ancestor can preserve both inodes without showing direct membership.
-    path = cgroup_path(scope[0])
-    if not any(group == path and _cpu_identity(group, fd) == scope[1]
-               for group, fd, _ in _cpu_path(cgroup_path(), Path(scope[0]).parts[1:])):
+    if not scope or last != scope or _direct_identity(cgroup_path(scope[0])) != scope[1]:
         return {}
     if lower is None:
         return None if held or now_held else {}
-    return {sibling: (scope, weights[sibling][1]) for sibling in lower if weights[sibling]}
+    return {sibling: (scope, weights[sibling][1]) for sibling in lower
+            if weights[sibling] and _direct_identity(sibling) == weights[sibling][1]}
+
+
+def _direct_group(path):
+    """Yield the open group only if every step below the hierarchy root is direct."""
+    root = cgroup_path()
+    for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
+        if group == path:
+            yield fd
+
+
+def _direct_identity(path):
+    return next((_cpu_identity(path, fd) for fd in _direct_group(path)), None)
 
 
 def _counts_every_thread():
@@ -1303,7 +1312,11 @@ def _ready(cgroup, identity=None):
     try:
         target = os.fspath(cgroup)
         target = target.rstrip(b"/" if isinstance(target, bytes) else "/") or target
-        stack.append((os.open(target, flags), None, None, None))
+        if identity is None:
+            stack.append((os.open(target, flags), None, None, None))
+        else:
+            for fd in _direct_group(cgroup):
+                stack.append((os.open(".", flags, dir_fd=fd), None, None, None))
         while stack:
             fd, name, before, children = stack[-1]
             if before is None:
@@ -1343,7 +1356,7 @@ def _ready(cgroup, identity=None):
                 if not os.path.samestat(before, after):
                     return set()
                 os.close(stack.pop()[0])
-        return ready
+        return ready if identity is None or _direct_identity(cgroup) == identity else set()
     except (OSError, RecursionError):
         return set()
     finally:
