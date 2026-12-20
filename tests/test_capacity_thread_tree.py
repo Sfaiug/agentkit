@@ -4,6 +4,7 @@ Offline: temporary cgroup trees and a stand-in /proc (host.PROC), with hooks on 
 _read_cgroup_file and proc_stat to trigger concurrent tree and thread changes.
 """
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -17,24 +18,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import host  # noqa: E402
 
 
-def stat_line(tid, state="R"):
-    fields = [state, "1", "0", "0"] + ["0"] * 15 + ["123"] + ["0"] * 10
-    return f"{tid} (worker) " + " ".join(fields) + "\n"
-
-
 class CapacityThreadTree(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="thread-tree-")))
-        self.proc, self.cg = self.root / "proc", self.root / "cg"
-        for d in (self.proc, self.cg):
-            d.mkdir()
+        self.proc, self.cg = self.group(self.root / "proc"), self.group(self.root / "cg")
         self.enterContext(patch.object(host, "PROC", self.proc))
 
     def task(self, *tids, state="R"):
         for tid in tids:
             path = self.proc / str(tid) / "task" / str(tid)
             path.mkdir(parents=True, exist_ok=True)
-            (path / "stat").write_text(stat_line(tid, state))
+            (path / "stat").write_text(
+                f"{tid} (worker) {state} 1 0 0 " + "0 " * 15 + "123 " + "0 " * 9 + "0\n")
 
     def fresh(self, tag):
         return self.root / f"{tag}-{os.urandom(3).hex()}"
@@ -58,10 +53,8 @@ class CapacityThreadTree(unittest.TestCase):
         sibling = self.group(self.cg / "sibling", [10, 11, 12, 13, 14, 15, 16])
         child = self.group(sibling / "child", [])
         leaf = self.group(sibling / "mid/leaf", [17, 17])     # mid has no cgroup.threads
-        for tid, state in ((10, "R"), (11, "S"), (12, "D"), (13, "T"),
-                           (14, "Z"), (15, "X"), (17, "R")):
+        for tid, state in zip(range(10, 18), "RSDTZXRR"):
             self.task(tid, state=state)
-        self.task(16)
         (self.proc / "16/task/16/stat").write_text("16 (cut) R 1\n")
         ro = self.group(self.cg / "ro/worker", [10])
         self.chmod_cleanup(ro, 0o555)
@@ -74,30 +67,26 @@ class CapacityThreadTree(unittest.TestCase):
             def hook(tid, proc_root=host.PROC):
                 res = real_stat(tid, proc_root)
                 if tid == str(tid_hit) and not (dst / "cgroup.threads").read_text():
-                    if wake:
-                        self.task(tid_hit, state="R")
+                    wake and self.task(tid_hit, state="R")
                     (src / "cgroup.threads").write_text("")
                     (dst / "cgroup.threads").write_text(f"{tid_hit}\n")
                 return res
             return hook
-
         with patch.object(host, "proc_stat", side_effect=migrate(sibling, child, 10)):
             self.assertEqual(host._ready(sibling), 2)
         for path, text in ((sibling, "11\n"), (child, ""), (leaf, "")):
             (path / "cgroup.threads").write_text(text)
-        with patch.object(host, "proc_stat", side_effect=migrate(sibling, child, 11, wake=True)):
-            self.assertEqual(host._ready(sibling), 1)
         c1, c2 = self.group(self.cg / "cross/a", [10]), self.group(self.cg / "cross/b", [])
-        with patch.object(host, "proc_stat", side_effect=migrate(c1, c2, 10)):
-            self.assertEqual(host._ready(c1.parent), 1)
+        for target, src, dst, tid, wake in ((sibling, sibling, child, 11, True), (c1.parent, c1, c2, 10, False)):
+            with patch.object(host, "proc_stat", side_effect=migrate(src, dst, tid, wake=wake)):
+                self.assertEqual(host._ready(target), 1)
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({"cpus": 4, "cpu_wanted": 1})}), \
                 patch.object(host, "_ready", side_effect=AssertionError("walked cgroups")):
             self.assertEqual(host.cpu_room(), 3)
 
     def test_permanent_directory_links_are_skipped(self):
         self.task(20, 21)
-        outside = self.group(self.cg / "outside", [21])
-        locked = self.group(self.cg / "locked", [21])
+        outside, locked = self.group(self.cg / "outside", [21]), self.group(self.cg / "locked", [21])
         self.chmod_cleanup(locked, 0)
         targets = (lambda s: s / "worker", lambda _: outside, lambda s: s,
                    lambda s: s.parent, lambda _: locked, lambda _: self.cg / "absent")
@@ -113,35 +102,25 @@ class CapacityThreadTree(unittest.TestCase):
         outside = self.group(self.cg / "outside", [31])
         real_read, real_open = host._read_cgroup_file, os.open
         mutations = {
-            "link-outside": lambda c: self.swap_link(c, outside),
+            "link-outside": lambda c: self.swap_link(c, outside), "removed": shutil.rmtree,
             "link-dangling": lambda c: self.swap_link(c, self.cg / "missing"),
             "new-dir": lambda c: (c.rename(self.fresh("old")), self.group(c, [31])),
             "file": lambda c: (shutil.rmtree(c), c.write_text("x\n")),
             "fifo": lambda c: (shutil.rmtree(c), os.mkfifo(c)),
-            "removed": shutil.rmtree,
         }
         for kind, mutate in mutations.items():
             with self.subTest(kind=kind):
                 sibling = self.group(self.cg / f"rep-{kind}", [30])
-                child, done = self.group(sibling / "child", [31]), False
-                def hook(fd, name, *, _c=child, _m=mutate):
-                    nonlocal done
-                    text = real_read(fd, name)
-                    if not done:
-                        done = True
-                        _m(_c)
-                    return text
-                with patch.object(host, "_read_cgroup_file", side_effect=hook):
+                child, once = self.group(sibling / "child", [31]), [mutate]
+                with patch.object(host, "_read_cgroup_file",
+                                  side_effect=lambda fd, n, _c=child, _o=once: (
+                                      real_read(fd, n), _o and _o.pop()(_c))[0]):
                     self.assertEqual(host._ready(sibling), 0)
 
         sibling = self.group(self.cg / "rep-unlinked", [30])
         child = self.group(sibling / "child")
-        def open_then_rmdir(path, *args, **kw):
-            fd = real_open(path, *args, **kw)
-            if path == "child":
-                child.rmdir()
-            return fd
-        with patch.object(host.os, "open", side_effect=open_then_rmdir):
+        with patch.object(host.os, "open", side_effect=lambda p, *a, **k: (
+                real_open(p, *a, **k), p == "child" and child.rmdir())[0]):
             self.assertEqual(host._ready(sibling), 0)
 
     def test_child_or_root_mutated_while_reading_last_thread(self):
@@ -150,9 +129,8 @@ class CapacityThreadTree(unittest.TestCase):
         cases = {
             "rename-inside": lambda s, c: c.rename(s / "moved"),
             "rename-outside": lambda _, c: c.rename(self.fresh("out")),
-            "swap-link": lambda _, c: self.swap_link(c),
+            "swap-link": lambda _, c: self.swap_link(c), "unlink-child": lambda _, c: shutil.rmtree(c),
             "swap-dir": lambda _, c: (c.rename(self.fresh("old")), self.group(c, [41])),
-            "unlink-child": lambda _, c: shutil.rmtree(c),
             "root-rename": lambda s, _: s.rename(self.fresh("rmv")),
             "root-link": lambda s, _: self.swap_link(s),
         }
@@ -161,12 +139,9 @@ class CapacityThreadTree(unittest.TestCase):
                 sibling = self.group(self.cg / f"mut-{kind}", [40])
                 child = self.group(sibling / "worker", [41])
                 target = "40" if kind.startswith("root-") else "41"
-                def hook(tid, proc_root=host.PROC, *, _s=sibling, _c=child, _t=target, _m=mutate):
-                    res = real_stat(tid, proc_root)
-                    if tid == _t:
-                        _m(_s, _c)
-                    return res
-                with patch.object(host, "proc_stat", side_effect=hook):
+                with patch.object(host, "proc_stat", side_effect=lambda tid, r=host.PROC,
+                                  _s=sibling, _c=child, _t=target, _m=mutate: (
+                                      real_stat(tid, r), tid == _t and _m(_s, _c))[0]):
                     self.assertEqual(host._ready(sibling), 0)
 
     def test_unreadable_child_invalid_root_and_broken_threads(self):
@@ -179,8 +154,7 @@ class CapacityThreadTree(unittest.TestCase):
                 self.chmod_cleanup(self.group(sibling / rel, [50]), mode)
                 self.assertEqual(host._ready(sibling), 0)
 
-        real = self.group(self.cg / "real", [50])
-        locked = self.group(self.cg / "root-locked", [50])
+        real, locked = self.group(self.cg / "real", [50]), self.group(self.cg / "root-locked", [50])
         link, reg, fifo = (self.cg / f"root-{n}" for n in ("link", "file", "fifo"))
         link.symlink_to(real)
         reg.write_text("x\n")
@@ -190,40 +164,46 @@ class CapacityThreadTree(unittest.TestCase):
             with self.subTest(root=bad_root):
                 self.assertEqual(host._ready(bad_root), 0)
 
+        real_open, seen = os.open, []
+        with self.subTest("open-flags"):
+            with patch.object(host.os, "open", side_effect=lambda p, f, *a, **k: (
+                    os.fspath(p) == "cgroup.threads" and seen.append((f, k.get("dir_fd"))),
+                    real_open(p, f, *a, **k))[1]):
+                self.assertEqual(host._ready(real), 1)
+            self.assertEqual([(f & (os.O_NONBLOCK | os.O_NOFOLLOW), fd is not None) for f, fd in seen],
+                             [(os.O_NONBLOCK | os.O_NOFOLLOW, True)])
+
         makers = {
-            "link": lambda f: f.symlink_to(real / "cgroup.threads"), "fifo": os.mkfifo,
-            "dir": Path.mkdir, "bad-utf8": lambda f: f.write_bytes(b"\xff\n"),
+            "link": lambda f: f.symlink_to(real / "cgroup.threads"), "dir": Path.mkdir,
+            "bad-utf8": lambda f: f.write_bytes(b"\xff\n"),
             "unreadable": lambda f: (f.write_text("50\n"), self.chmod_cleanup(f, 0, 0o600)),
-            **{k: (lambda f, b=v: f.write_text(b)) for k, v in (
-                ("alpha", "50\nbad\n"), ("traverse", "../50\n"), ("zero", "0\n"),
-                ("leading-zero", "050\n"), ("neg", "-50\n"), ("underscore", "5_0\n"),
-                ("nul", "50\x00\n"), ("unicode-digit", "\u00b2\n"), ("nbsp", "50\u00a050\n"))},
+            **{repr(b): (lambda f, b=b: f.write_text(b)) for b in (
+                "50\nbad\n", "../50\n", "0\n", "050\n", "-50\n",
+                "5_0\n", "50\x00\n", "\u00b2\n", "50\u00a050\n")},
         }
-        for label, make in makers.items():
+        for index, (label, make) in enumerate(makers.items()):
             with self.subTest(threads=label):
-                sibling = self.group(self.cg / f"thr-{label}")
+                sibling = self.group(self.cg / f"thr-{index}")
                 self.group(sibling / "good", [50])
                 make(sibling / "cgroup.threads")
                 self.assertEqual(host._ready(sibling), 0)
 
         sibling, real_read = self.group(self.cg / "thr-vanished", [50]), host._read_cgroup_file
         self.group(sibling / "good", [50])
-        with patch.object(host, "_read_cgroup_file",
-                          side_effect=lambda fd, n: ((sibling / "cgroup.threads").unlink(True),
-                                                     real_read(fd, n))[1]):
+        with patch.object(host, "_read_cgroup_file", side_effect=lambda fd, n: (
+                (sibling / "cgroup.threads").unlink(True), real_read(fd, n))[1]):
             self.assertEqual(host._ready(sibling), 0)
 
     def test_descriptors_bounded_by_depth_and_released(self):
         fds = lambda: len(os.listdir("/proc/self/fd"))
         wide = self.group(self.cg / "wide")
+        self.task(*range(100, 140))
         for i in range(40):
-            self.task(100 + i)
             self.group(wide / f"w{i}", [100 + i])
         baseline, peak, calls, real_stat = fds(), 0, 0, host.proc_stat
         def track(tid, proc_root=host.PROC):
             nonlocal peak, calls
-            calls += 1
-            peak = max(peak, fds() - baseline)
+            calls, peak = calls + 1, max(peak, fds() - baseline)
             return real_stat(tid, proc_root)
         with patch.object(host, "proc_stat", side_effect=track):
             self.assertEqual(host._ready(wide), 40)
@@ -231,12 +211,29 @@ class CapacityThreadTree(unittest.TestCase):
         self.assertLessEqual(peak, 4)
 
         deep = self.cg / "deep"
-        cur = self.group(deep / "d0/d1/d2/d3/d4/d5", [100])
-        for prep, want in ((lambda: None, 1), (lambda: cur.chmod(0), 0),
+        cur = self.group(deep.joinpath(*(f"d{i}" for i in range(35))), [100])
+        for prep, want in ((lambda: None, 1), (lambda: self.chmod_cleanup(cur, 0), 0),
                            (lambda: (cur.chmod(0o700), self.group(cur, "x\n")), 0)):
             prep()
             self.assertEqual((host._ready(deep), fds()), (want, baseline))
-        (cur / "cgroup.threads").write_text("100\n")
+        self.group(cur, [100])
+        depth, frame, old_limit = 0, sys._getframe(), sys.getrecursionlimit()
+        while frame:
+            depth, frame = depth + 1, frame.f_back
+        try:
+            sys.setrecursionlimit(depth + 20)
+            got = host._ready(deep)
+        finally:
+            sys.setrecursionlimit(old_limit)
+        self.assertEqual((got, fds()), (1, baseline))
+        real_open = os.open
+        for exc in (RecursionError("deep"), OSError(errno.EMFILE, "too many")):
+            def opener(path, *args, _e=exc, **kw):
+                if path == "d4":
+                    raise _e
+                return real_open(path, *args, **kw)
+            with patch.object(host.os, "open", side_effect=opener):
+                self.assertEqual((host._ready(deep), fds()), (0, baseline))
         with patch.object(host, "proc_stat", side_effect=RuntimeError("boom")), \
                 self.assertRaises(RuntimeError):
             host._ready(deep)
