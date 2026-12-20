@@ -152,13 +152,13 @@ def merge_config(git, cwd, env, timeout):
     return env
 
 
-def run_capped(cmd, timeout, **popen):
+def run_capped(cmd, timeout, *, data=None, **popen):
     """subprocess.run's captured call, except that one stopped -- past `timeout`, or interrupted
     -- gets SIGTERM, and SIGKILL only after TOOL_GRACE.  Both go through the Popen holding the
     child, so neither reaches its pid once it is reaped."""
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen) as proc:
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(input=data, timeout=timeout)
         except BaseException:
             proc.terminate()
             try:
@@ -178,10 +178,12 @@ def local_cap():
     return min(LOCAL_CEILING, round(TOOL_CAP * max(1, host.load_per_core())))
 
 
-def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, before_retry=None):
+def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, before_retry=None,
+             data=None):
     """(exit code, stdout, stderr) for every git and gh call this module makes, in `tool_env`
     as `env` changes it (None drops a variable), with `merge_config` for a git that merges.
     Pass `decode` to read stdout directly from bytes without newline translation.
+    `data` supplies stdin, bytes with `decode`, text otherwise.
 
     Git's fetch, push and ls-remote, and gh get one timeout retry, unless `once`. Other calls
     stop so their callers can recover any unfinished checkout edits. The code is None on timeout;
@@ -203,7 +205,8 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
             call = {name: value for name, value in {**tool_env(), **(env or {})}.items()
                     if value is not None}
             proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
-                              stdin=subprocess.DEVNULL, **text,
+                              stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                              data=data, **text,
                               env=merge_config(cmd[:start], cwd, call, timeout) if merges else call)
             break
         except subprocess.TimeoutExpired:
@@ -234,14 +237,14 @@ STAMP = {"GIT_AUTHOR_NAME": "ak", "GIT_AUTHOR_EMAIL": "ak@localhost",
          "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
 
 
-def git(repo, *args, check=True, env=None, decode=None):
+def git(repo, *args, check=True, env=None, decode=None, data=None):
     """The command's stdout, trimmed by default or exactly as `decode` reads it from bytes.
 
     `check=False` tolerates a git that said no, never one that never answered: a timeout, or a
     prompt it was refused, is not an empty result, and reading it as one is how a run loses the
     thing it was about to do.
     """
-    code, out, err = tool_run(["git", "-C", str(repo), *args], env=env, decode=decode)
+    code, out, err = tool_run(["git", "-C", str(repo), *args], env=env, decode=decode, data=data)
     halted = stopped(code, err)
     if (check or halted) and code != 0:
         raise (Stopped if halted else config.Error)(
@@ -1000,21 +1003,32 @@ def go_build_cache(wt, path):
     return False
 
 
+# Global pathspec settings can read `:(literal)` as name text, match another case or refuse it.
+EXACT_PATHS = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+                            "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"))
+
+
+def _edit_index(wt, *args, paths, env):
+    """Keep one index update even when the literal pathspecs would overflow argv."""
+    specs = "".join(f":(literal){path}\0" for path in paths)
+    if specs:
+        git(wt, *args, "--pathspec-from-file=-", "--pathspec-file-nul",
+            env={**(env or {}), **EXACT_PATHS}, decode=bytes, data=os.fsencode(specs))
+
+
 def add_paths(wt, paths, env=None):
     """Stage selected work that still has a file or an entry in this index.
 
     A staged rename already removed its old entry, so add cannot match that path.
     An index read from HEAD still has it and must stage its deletion.
     """
-    indexed = set(git(wt, "ls-files", "-z", env=env).split("\0"))
-    selected = [f":(literal){path}" for path in paths
-                if path in indexed or os.path.lexists(Path(wt) / path)]
-    if selected:
-        # The caller's global pathspec settings would read `:(literal)` as name text, match
-        # another case, or refuse the specs, so this add reads each as exactly its path.
-        exact = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
-                               "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"))
-        git(wt, "add", "--", *selected, env={**(env or {}), **exact})
+    raw = git(wt, "ls-files", "-z", env=env, decode=bytes)
+    # A caller may name the text-mode spelling, with undecodable bytes replaced and CR read
+    # as LF: selecting it too lets git refuse the add, rather than stage the rest without it.
+    legacy = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    indexed = {*os.fsdecode(raw).split("\0"), *legacy.split("\0")}
+    _edit_index(wt, "add", paths=[path for path in paths
+                                  if path in indexed or os.path.lexists(Path(wt) / path)], env=env)
 
 
 @contextmanager
@@ -1028,8 +1042,7 @@ def leftover_tree(wt, artifacts=(), directory=None):
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "read-tree", "HEAD", env=index)
         add_paths(wt, real, env=index)
-        if gone:
-            git(wt, "rm", "-q", "--cached", "--", *gone, env=index)
+        _edit_index(wt, "rm", "-q", "--cached", paths=gone, env=index)
         tree = git(wt, "write-tree", env=index)
         # The loop keeps other staged entries, which Git reads when attributes are absent on disk.
         source = Path(wt) / git(wt, "rev-parse", "--git-path", "index")
@@ -1037,8 +1050,7 @@ def leftover_tree(wt, artifacts=(), directory=None):
             shutil.copyfile(source, index["GIT_INDEX_FILE"])
         else:
             git(wt, "read-tree", "--empty", env=index)
-        if unstage := sorted(set(sandbox) - set(gone)):
-            git(wt, "reset", "-q", "HEAD", "--", *unstage, env=index)
+        _edit_index(wt, "reset", "-q", paths=sorted(set(sandbox) - set(gone)), env=index)
         add_paths(wt, real, env=index)
         yield tree, index
 
@@ -1122,7 +1134,7 @@ def commit_leftovers(wt, log, artifacts, state):
             log(f"left {len(sandbox)} untracked sandbox files uncommitted: "
                 f"{', '.join(sandbox[:3])}")
         if unstage:
-            git(wt, "reset", "-q", "--", *unstage, env=env)
+            _edit_index(wt, "reset", "-q", paths=unstage, env=env)
             log(f"unstaged {len(unstage)} sandbox files the executor staged: "
                 f"{', '.join(unstage[:3])}")
         if not real and not gone:
@@ -1134,8 +1146,7 @@ def commit_leftovers(wt, log, artifacts, state):
             git(wt, "read-tree", "HEAD", env=index)
             if real:
                 add_paths(wt, real, env=index)
-            if gone:
-                git(wt, "rm", "-q", "--cached", "--", *gone, env=index)
+            _edit_index(wt, "rm", "-q", "--cached", paths=gone, env=index)
             git(wt, "commit", "-m", state["title"], env=index)
     except Stopped:
         # a git that stopped verifies nothing: the round ends on the stop, never on a review

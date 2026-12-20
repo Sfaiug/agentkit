@@ -36,7 +36,7 @@ class GitStoppedGently(unittest.TestCase):
             (fake / "git").chmod(0o755)
             env = {"PATH": f"{fake}:{os.environ['PATH']}", "FAKE_DIR": str(fake)}
 
-            def interrupted(proc, timeout=None):
+            def interrupted(proc, **_kw):
                 # Ctrl-C reaches ak once the fake holds its lock
                 while not (fake / "index.lock").exists():
                     time.sleep(.01)
