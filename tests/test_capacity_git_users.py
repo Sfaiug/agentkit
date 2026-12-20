@@ -19,9 +19,9 @@ class GitUsers(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(parsed._KEPT, clear=True))
-        self.ahead = parsed.FRESH   # every file written is old enough to vouch for its parse
+        self.ns = 1 << 62           # long after every file written: each vouches for its parse
         clock = Clock(time.sleep)
-        clock.time_ns = lambda: time.time_ns() + self.ahead
+        clock.time_ns = lambda: self.ns
         self.stack.enter_context(patch.object(parsed, "time", clock))
         self.table = {}             # pid: its identity, None where it cannot be read
         for name, fake in (("alive", self.table.__contains__), ("proc_stat", lambda pid: None),
@@ -82,11 +82,25 @@ class GitUsers(Sandbox):
         self.assertEqual(self.look(), (self.checkouts("unknown", "reused", "gone"), ["gone", "malformed"]))
 
         # A record changed within the second vouches for no parse until it is a second old.
-        self.user("gone", state="pass", pid=101, process_identity=LIVE)
-        for ahead, opened in ((0, ["gone"]), (0, ["gone"]), (parsed.FRESH, ["gone"]), (parsed.FRESH, [])):
-            self.ahead = ahead
+        changed = self.user("gone", state="pass", pid=101, process_identity=LIVE).stat().st_ctime_ns
+        for at, opened in ((changed, ["gone"]), (changed, ["gone"]),
+                           (changed + parsed.FRESH, ["gone"]), (changed + parsed.FRESH, [])):
+            self.ns = at
             self.assertEqual(self.look(), (self.checkouts("unknown", "reused", "gone"), opened))
         self.assertEqual({reader for _, reader in parsed._KEPT}, {record._git_user})
+
+    def test_a_record_too_deep_for_the_cached_parse_is_read_as_read_state_reads_it(self):
+        self.table[101] = LIVE
+        path = self.user("deep", pid=101, process_identity=LIVE)
+        with patch.object(record, "_parsed_or_none", side_effect=RecursionError):
+            self.assertEqual(gc.git_busy_paths(), self.checkouts("deep"))
+        self.assertIsNone(parsed.kept(path, record._git_user))
+
+    def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
+        path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])
+        with self.assertRaises(AttributeError):
+            gc.git_busy_paths()
+        self.assertIs(parsed.kept(path, record._git_user)[1]["waiting_on"], True)
 
     def test_housekeeping_rechecks_each_repository_opening_each_unchanged_record_once(self):
         self.table[101] = LIVE

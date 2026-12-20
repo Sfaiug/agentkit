@@ -478,8 +478,8 @@ def _git_user(state):
     user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
     if "waiting_on" in state:
         wait = state["waiting_on"]
-        # A wait that is no mapping stays as found, for its reader to refuse as it did.
-        user["waiting_on"] = {"line": wait.get("line")} if isinstance(wait, dict) else wait
+        # Of a wait that is no mapping only its truth is kept, for its reader to refuse as it did.
+        user["waiting_on"] = {"line": wait.get("line")} if isinstance(wait, dict) else bool(wait)
     return user
 
 
@@ -491,7 +491,11 @@ def git_users():
         try:
             user = parsed.read(os.path.join(directory, "run.json"), _git_user,
                                from_text=lambda text: _git_user(_parsed_or_none(text)))
-        except (OSError, ValueError, RecursionError):
+        except RecursionError:
+            # The cache's frames sit above its parse: a record nested near the limit is read as
+            # `read_state` always read it, from where the whole list's loop called it.
+            user = _git_user(read_state(Path(directory)))
+        except (OSError, ValueError):
             continue
         if user is not None:
             users.append(user)
