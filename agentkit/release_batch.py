@@ -11,7 +11,7 @@ import os
 import re
 import stat
 
-from . import land, record, waiter
+from . import config, deliver, gitcall, land, record, verification_history, waiter
 
 LIMIT = 8 << 20     # bytes per snapshot
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
@@ -30,6 +30,35 @@ def _run(value):
 
 def _time(value):
     return record.finite_number(value) and value > 0
+
+
+def wait_budget(checkout, upstream, tip, duration, interval, now):
+    """Return a test of whether another poll fits after `elapsed` seconds, or None.
+    The last member can move as soon as we look, so charge everyone and credit only
+    the later members."""
+    if not (_time(duration) and _time(interval)):
+        return None
+    try:
+        tree = verification_history.root(checkout, tip)
+        if not tree:
+            return None
+        url = gitcall.git(checkout, "remote", "get-url", "origin")
+        if not url:
+            return None
+        hint = pending(tree, deliver.merge_lock_path(url, upstream), now)
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError, ValueError):
+        return None
+    if not hint:
+        return None
+    i, n, at = hint
+
+    def fits(elapsed):
+        age = now - at + elapsed
+        return 0 <= age * n < duration and (age + interval) * n < (n - i) * duration
+
+    return fits
 
 
 def _stamp(info):

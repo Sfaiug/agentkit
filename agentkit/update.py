@@ -32,6 +32,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,7 @@ VERSION = re.compile(r"\d+\.\d+\.\d+[^\s()]*")
 PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0"}
 STEP_CAP = 30 * 60          # an upgrade that is not done in half an hour is not going to be
 LIVE_CAP = 2 * 60 * 60      # the gate makes real model calls and waits out two retry backoffs
+WATCH_INTERVAL = 3 * 60     # install.sh's */3 cron line
 E2E_CAP = 90 * 60           # a fresh account, three harness installs and one real merged run
 FETCH_CAP = 60              # the tick's look at origin, a client's at its home: one not back
                             # by then is offline
@@ -623,16 +625,19 @@ def behind(timeout=START_WAIT):
                 and _git("merge-base", "--is-ancestor", head[0], "HEAD")[0])
 
 
-def _git(*args, timeout=60, env=None):
+def _git(*args, timeout=60, env=None, strict=False):
     """One git command in that checkout, `env` set over its environment: its exit code and
-    output, 1 when it could not run."""
+    output, 1 when it could not run or a successful command wrote to stderr under `strict`."""
     try:
         proc = subprocess.run(["git", "-C", str(agentkit_dir()), *args], capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout,
                               env={**config.child_env(), **PINS, **(env or {})})
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
-    return proc.returncode, proc.stdout.strip()
+    code = proc.returncode
+    if strict and not code and proc.stderr:
+        code = 1
+    return code, proc.stdout.strip()
 
 
 def left_as_is():
@@ -1143,9 +1148,11 @@ def live_target():
     return next((commit for commit in newer if commit in passed), "")
 
 
-def _failed():
+def _failed(*, strict=False):
     """Each commit put back (back.py), which no move goes to again: a ref under `FAILED`."""
-    return set(_git("for-each-ref", "--format=%(objectname)", FAILED)[1].split())
+    # Git can omit a broken ref with only a warning. A batch needs a complete answer.
+    code, refs = _git("for-each-ref", "--format=%(objectname)", FAILED, strict=strict)
+    return None if strict and code else set(refs.split())
 
 
 def _hold():
@@ -1231,6 +1238,33 @@ def may_push():
     return last == "true"
 
 
+def _batch_duration(now):
+    """Only a measured pass can buy a poll, never the login margin or its fallback."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
+    try:
+        if ((config.STATE / "live-check-held").exists() or (config.STATE / PENDING).exists()
+                or (config.TMP / PUT_BACK).exists() or versions.keep_link().is_symlink()):
+            return None
+        with ExitStack() as opened:
+            state = os.open(config.STATE, flags | os.O_DIRECTORY)
+            opened.callback(os.close, state)
+            fd = os.open("live-check-passed", flags, dir_fd=state)
+            opened.callback(os.close, fd)
+            info = os.fstat(fd)
+            if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 256):
+                return None
+            raw = os.read(fd, info.st_size + 1)
+            if len(raw) != info.st_size:
+                return None
+        ended, took = json.loads(raw.decode())
+    except (OSError, TypeError, ValueError):
+        return None
+    if not (run_record.finite_number(ended) and 0 < ended <= now
+            and run_record.finite_number(took) and 0 < took <= LIVE_CAP):
+        return None
+    return took
+
+
 def live_tick(log, now, fetched):
     """The tick's half of tests/live.sh: it starts the checks and ends them at their cap.
 
@@ -1240,8 +1274,8 @@ def live_tick(log, now, fetched):
     worktree and all, only once nothing of it runs.  One the cap ends, or that ended with no
     exit code in time, is `stopped` before anything is signalled: red from then on, whatever
     it says later.  While origin/main has a `tests/live.sh` and no check of it passed, one is
-    started, detached, as soon as none runs; a red one is started again on
-    `watch.RETRY_BACKOFF` from its end.  The newest red
+    started, detached, once none runs, unless a delivering batch can afford another poll.
+    A red one is started again on `watch.RETRY_BACKOFF` from its end.  The newest red
     check no later check passed is handed back (`live_hand_back`), wherever main went since,
     once it is the second red in a row (a first red is only logged and waits for its retry),
     unless an older one's notice was typed or told already.
@@ -1255,7 +1289,8 @@ def live_tick(log, now, fetched):
     for origin/main throughout and checks with no model turn: only a host that may push moves
     `live` (`go_live`), so it takes what passed where the turns were paid.
     """
-    from . import watch     # here, not at the top: watch imports this module
+    from . import release_batch, watch     # both reach this module
+    began = time.monotonic()
     pushes = may_push()
     if not pushes:
         fetched = fetched and not _git("fetch", "--quiet", "origin",
@@ -1350,8 +1385,25 @@ def live_tick(log, now, fetched):
         if tip != head and now < ended + watch.RETRY_BACKOFF[
                 min(len(mine), len(watch.RETRY_BACKOFF)) - 1]:
             return
+    # Finish the batch lookup before probing logins. Recovery, rollback refs or a new pass
+    # can land during the probe, so recheck them before deferring and re-probe logins if that
+    # lookup intervened before a launch.
+    can_wait = None
+    took = _batch_duration(now) if pushes and not done else None
+    if took:
+        failed = _failed(strict=True)
+        if failed is not None and tip not in failed:
+            can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, took,
+                                                 WATCH_INTERVAL, now)
     if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
         return
+    if can_wait and _batch_duration(now) == took and can_wait(time.monotonic() - began):
+        failed = _failed(strict=True)
+        if (failed is not None and tip not in failed
+                and _batch_duration(now) == took and can_wait(time.monotonic() - began)):
+            return
+        if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
+            return
     gitcall.no_auto_gc(agentkit_dir())
     log(f"checking agentkit at {tip[:12]} with tests/live.sh before it goes live")
     check = config.STATE / LIVE / f"{tip}-{int(now)}"

@@ -9,11 +9,12 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, config, gate, land, record, run
-from agentkit import release_batch, status
+from agentkit import release_batch, status, update
 
 
 class QueuedCheck(Future):
@@ -667,6 +668,195 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 "members": [member.name for member in batch], "trees": batch_trees})
         self.assertEqual(json.loads(cache.read_text())["passed"]["older-code"]["at"], 1_000_050)
         self.assert_cleaned()
+
+    def live_batch(self):
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/live.sh").write_text("exit 0\n")
+        self.commit("release gate")
+        members = self.members(count=4)
+        with patch.object(land, "_code", return_value="d" * 40):
+            land.check_line(self.turn)
+        trees = [self.wait(member)["land"] for member in members]
+        self.green = land.passed(self.turn, trees[-1])["at"]
+        self.tips = [run.git(self.repo, "commit-tree", tree, "-p", "HEAD", "-m", "delivered")
+                     for tree in trees]
+        self.measurement = config.STATE / "live-check-passed"
+        changed = self.stack.enter_context
+        changed(patch.object(update, "agentkit_dir", return_value=self.repo))
+        changed(patch.object(update, "may_push", return_value=True))
+        self.lapse = changed(patch.object(update.lend, "first_lapse", return_value=None))
+        self.launch = changed(patch.object(update.orch, "start_in_slice"))
+        self.clock = changed(patch.object(update, "time", wraps=time)).monotonic
+        self.clock.return_value = 0
+        update.time.time.return_value = self.green
+
+    def starts_live(self, position=1, age=15):
+        tip = self.tips[position - 1]
+        run.git(self.repo, "update-ref", "refs/remotes/origin/main", tip)
+        self.launch.reset_mock()
+        self.logs = []
+        update.live_tick(self.logs.append, self.green + age, fetched=True)
+        if not self.launch.called:
+            return False
+        argv = self.launch.call_args.args[0]
+        self.assertEqual(argv[5], tip)
+        os.rmdir(argv[3])
+        return True
+
+    def test_a_new_live_check_can_wait_only_within_both_budgets_from_the_same_green(self):
+        self.live_batch()
+        self.measurement.write_text(json.dumps([self.green - 1, 360]))
+        self.assertFalse(self.starts_live(1))
+        self.assertTrue(self.starts_live(4))
+        self.assertTrue(self.starts_live(3))
+        self.assertTrue(self.starts_live(1, age=-1))
+        self.assertFalse(self.starts_live(1, age=89))
+        self.assertTrue(self.starts_live(1, age=90))
+        self.measurement.write_text(json.dumps([self.green, 480]))
+        # Two later members could save 960 seconds. A poll at age 60 costs exactly that.
+        self.assertFalse(self.starts_live(2, age=59))
+        self.assertTrue(self.starts_live(2, age=60))
+
+        def renew():
+            self.clock.return_value += 1
+
+        with patch.object(update.lend, "first_lapse", side_effect=renew):
+            self.assertTrue(self.starts_live(2, age=59))
+
+    def test_only_a_measured_live_pass_can_buy_another_poll(self):
+        self.live_batch()
+        self.assertTrue(self.starts_live())
+        for ended, took in ((0, 360), (True, 360), (self.green + 16, 360), (1, "360"),
+                            (1, float("inf")), (1, update.LIVE_CAP + 1), (1, 200)):
+            with self.subTest(ended=ended, took=took):
+                self.measurement.write_text(json.dumps([ended, took]))
+                self.assertTrue(self.starts_live())
+        valid = json.dumps([self.green, update.LIVE_CAP])
+        self.measurement.write_text(valid.ljust(4096))
+        self.assertTrue(self.starts_live())
+        other = self.root / "other"
+        other.write_text(valid)
+        self.measurement.unlink()
+        self.measurement.symlink_to(other)
+        self.assertTrue(self.starts_live())
+        self.measurement.unlink()
+        other.rename(self.measurement)
+        self.assertFalse(self.starts_live())
+        # A concurrent gate can publish a faster pass while the login probe runs.
+        self.lapse.side_effect = lambda: update._note_pass("live", self.green - 119, self.green + 1)
+        self.assertTrue(self.starts_live())
+
+    def test_the_batch_is_looked_up_for_the_exact_tip_and_line(self):
+        self.live_batch()
+        run.git(self.repo, "update-ref", "refs/remotes/origin/main", self.tips[-1])
+
+        def waits(tip, upstream="origin/main"):
+            fits = release_batch.wait_budget(self.repo, upstream, tip, 360, 180, self.green + 15)
+            return fits and fits(0)
+
+        self.assertTrue(waits(self.tips[0]))
+        self.assertFalse(waits(self.tips[0], "origin/other"))
+        self.assertFalse(waits("origin/main"))
+        with patch.object(release_batch, "pending", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested):
+                waits(self.tips[0])
+        run.git(self.repo, "remote", "remove", "origin")
+        self.assertFalse(waits(self.tips[0]))
+
+    def test_a_batch_still_reports_a_login_hold_and_starts_on_renewal(self):
+        self.live_batch()
+        pending = release_batch.pending
+        held = config.STATE / "live-check-held"
+        now = self.green + 59
+
+        def changed(*args):
+            hint = pending(*args)
+            self.clock.return_value += 1
+            update.time.time.return_value = now + 1
+            self.lapse.return_value = now + lifetime, "acme"
+            update._note_pass("live", now - 1 - took, now - 1)
+            return hint
+
+        # The lookup can exhaust the poll budget, replace a login or change its margin.
+        for position, before, lifetime, took, starts in (
+                (2, 60, 3600, 480, True), (2, 960, 960, 480, False),
+                (1, 3600, 60, 480, False), (1, 1000, 1000, 1200, False)):
+            self.measurement.write_text(json.dumps([self.green, 480]))
+            update.time.time.return_value = now
+            self.lapse.return_value = now + before, "acme"
+            with patch.object(release_batch, "pending", side_effect=changed):
+                self.assertEqual(self.starts_live(position, age=59), starts)
+            if not starts:
+                self.assertEqual(self.logs, [held.read_text()])
+                self.assertIn("acme", self.logs[0])
+                self.lapse.return_value = None
+                self.assertTrue(self.starts_live(age=60))
+                self.assertFalse(held.exists())
+
+    def test_a_batch_never_delays_recovery_or_a_check_with_an_earlier_result(self):
+        self.live_batch()
+        self.measurement.write_text(json.dumps([self.green, 480]))
+        for path in (config.STATE / update.PENDING, config.TMP / update.PUT_BACK):
+            with patch.object(update.lend, "first_lapse", side_effect=path.touch):
+                self.assertTrue(self.starts_live())
+            path.unlink()
+        git = update._git
+
+        def unreadable(command, *args, **kw):
+            return (1, "") if command == "for-each-ref" else git(command, *args, **kw)
+
+        ref = update.FAILED + self.tips[0]
+        path = self.repo / ".git" / ref
+        for during_probe in (False, True):
+            with self.subTest(during_probe=during_probe):
+                def mark():
+                    run.git(self.repo, "update-ref", ref, self.tips[0])
+
+                def corrupt():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("truncated\n")
+
+                for mutate in (mark, corrupt):
+                    if during_probe:
+                        with patch.object(update.lend, "first_lapse", side_effect=mutate):
+                            self.assertTrue(self.starts_live())
+                    else:
+                        mutate()
+                        self.assertTrue(self.starts_live())
+                    path.unlink(missing_ok=True)
+        with patch.object(update, "_git", side_effect=unreadable):
+            self.assertTrue(self.starts_live())
+        # A slow post-probe rollback recheck must re-evaluate login margin before launching.
+        now = self.green + 89
+        self.measurement.write_text(json.dumps([self.green - 1, 360]))
+        update.time.time.return_value = now
+        self.lapse.return_value = now + 721, "acme"
+        scans = 0
+
+        def slow_recheck(command, *args, **kw):
+            nonlocal scans
+            if command == "for-each-ref":
+                scans += 1
+                if scans == 2:
+                    self.clock.return_value += 2
+                    update.time.time.return_value = now + 2
+            return git(command, *args, **kw)
+
+        with patch.object(update, "_git", side_effect=slow_recheck):
+            self.assertFalse(self.starts_live(age=89))
+        self.assertEqual(scans, 2)
+        held = config.STATE / "live-check-held"
+        self.assertEqual(self.logs, [held.read_text()])
+        held.unlink()
+        self.lapse.return_value = None
+        self.clock.return_value = 0
+        self.measurement.write_text(json.dumps([self.green, 480]))
+        check = config.STATE / update.LIVE / f"{self.tips[0]}-{int(self.green) - 100}"
+        check.mkdir()
+        (check / "exit").write_text("0")
+        os.utime(check / "exit", (self.green - 1, self.green - 1))
+        with patch.object(update, "_alive", return_value=False):
+            self.assertTrue(self.starts_live(2))
 
     def delivery_records(self):
         members = self.members(count=3)
