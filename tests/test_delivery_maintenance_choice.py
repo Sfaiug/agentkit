@@ -13,8 +13,27 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from test_delivery_slow_evidence import A, B, CMD, COLUMN, REPO, T1, T2, T3, T4, UNICODE, head, slow
-from agentkit import batch_replay, care_claim, delivery_latency, landing_history, suite_maintenance
+import test_delivery_scoreboard_proof as proof
+from test_delivery_slow_evidence import A, B, C, CMD, COLUMN, D, REPO, T1, T2, T3, T4, UNICODE, head, slow
+from agentkit import (batch_replay, care_claim, deliver, delivery_latency, history, landing_history,
+                      record, suite_care, suite_maintenance)
+
+DONE = {"state": "pass", "verdict": "PASS", "target": "main", "repo": "/tmp/acme", "run_id": "done",
+        "started_at": 12.0, "finished_at": 23.0, "merged": True, "live_at": 26.0,
+        "pr": "https://github.com/acme/acme/pull/1", "branch": "fix", "delivery_sha": A,
+        "delivery_origin": "https://github.com/acme/acme", "merge_sha": C, "reviewed_sha": D,
+        "policy": {"review_rounds": 3}, "reviewers": ["bee"], "executor": "ant", "reviewer": "bee",
+        "review": {"executor": "ant", "reviewer": "bee", "verdict": "PASS", "head_sha": A,
+                   "passed_head_sha": D, "tree_sha": T2, "done_when": True, "returncode": 0,
+                   "reviewer_provider": "lab", "executor_provider": "other"},
+        "final_check": {"outcome": "passed", "where": "landing", "sha": A, "tree_sha": T2,
+                        "tested": T2, "suite": CMD}}
+
+
+def probes(*rows):
+    return ("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) VALUES "
+            + ", ".join(f"('done', {row})" for row in rows)
+            + "; UPDATE checks SET command='deploy' WHERE kind='deployed'")
 
 
 def key(path=UNICODE, blob=A):
@@ -351,6 +370,186 @@ class MaintenanceChoice(unittest.TestCase):
         self.assertIsNone(self.choice(T2))
         self.add(T4, files)
         self.assertIsNone(self.choice(T4))
+
+    def nominate(self, now=27, asked=(), line="main", **fields):
+        return suite_care.nominate({**DONE, **fields}, {"models": {"unused": {}}}, now, line, REPO, asked)
+
+    def delivered(self):
+        proof.Proof.setUp(self)
+        # started 12, finished 23, live 26: red at 24 while it deployed, then green 24-25
+        proof.Proof.delivered(self, "done", 22, 4, C, [(1.5, 2, 1), (2, 3)])
+        self.db = self.enterContext(closing(history._connect()))
+        self.db.execute("UPDATE runs SET verdict='PASS', kind='task', no_review=0")
+        self.db.executescript(landing_history.SCHEMA + ";" + COLUMN)
+        self.at = 15
+        self.passes(T1, T2)
+        self.db.execute("UPDATE landing_decisions SET members='[\"done\"]', batch_size=1, run_id='done'")
+        self.db.execute("INSERT INTO landing_decisions (line, decision) VALUES ('side', 'hold')")
+        old = [(f"old-{n}", C) for n in range(5000)]
+        self.db.executemany("INSERT INTO runs (run_id, repo, kind, verdict, merge_sha, finished_at, "
+                            "live_at) VALUES (?, 'acme', 'task', 'PASS', ?, 23, 26)", old)
+        self.db.executemany("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                            "VALUES (?, 'health', ?, 0, 24, 25)", old)
+        self.db.executescript("ANALYZE")
+        self.connect = history._connect
+
+    def bounded(self, limit=1000, **kw):
+        db = self.connect(**kw)
+        db.set_progress_handler(lambda: 1, limit)
+        return db
+
+    def test_only_the_latest_close_that_history_proves_live_nominates(self):
+        self.delivered()
+        with patch.object(history, "_connect", self.bounded):
+            self.assertEqual(self.nominate(), (UNICODE, A, 2, Fraction(1), key()))
+        self.assertEqual(self.nominate(started_at=13.0)[:3], (UNICODE, A, 2))
+        for now in (25, float("inf")):
+            self.assertIsNone(self.nominate(now))
+        for fields in ({"verdict": "FAIL"}, {"run_id": "Done"}, {"run_id": None}, {"repo": "/tmp/other"},
+                       {"repo": "acme"}, {"repo": "/tmp/\0/acme"}, {"started_at": 11.0},
+                       {"started_at": 24.0}, {"finished_at": 24.0}, {"live_at": 27.0},
+                       {"live_at": True}, {"merge_sha": "e" * 40}, {"health": {"command": []}},
+                       {"health": {"command": "curl", "output": "502"}}, {"health_failures": 1},
+                       {"health_failures": False}, {"health_failures": None}, {"deployed": "deploy"},
+                       {"deployed_passed": False}, {"deployed": None, "deployed_passed": False},
+                       {"deployed": "deploy", "deployed_passed": False},
+                       {"deployed": [], "deployed_passed": False},
+                       {"deployed": " ", "deployed_passed": True}):
+            with self.subTest(fields=fields):
+                self.assertIsNone(self.nominate(**fields))
+        self.assertIsNone(self.nominate(asked=[key()]))
+        self.assertEqual(self.nominate(asked=[key(blob=B)])[:3], (UNICODE, A, 2))
+
+        deploys = {"health": {"command": "curl acme.example"}, "deployed": "deploy", "deployed_passed": True}
+        self.db.executescript(probes(f"'deployed', '{C}', 0, 24, 25"))
+        self.assertEqual(self.nominate(**deploys)[:3], (UNICODE, A, 2))
+        self.assertIsNone(self.nominate())
+        self.db.backup(pristine := self.enterContext(closing(sqlite3.connect(":memory:"))))
+        red, green = f"'deployed', '{C}', 1, 26, 26", f"'deployed', '{C}', 0, 26.5, 27"
+        # after the clock moves back, starts in order or tied across kinds recover, whatever came before
+        recovery = lambda first, kind, at=24.7: probes(*(f"'{name}', '{C}', {row}" for name, row in zip(
+            (first, kind, kind, first, kind),
+            ("0, 26.5, 26.6", "1, 24.2, 24.4", "0, 24.5, 25.5", f"0, {at}, 24.8", "1, 25, 25.2"))))
+        # which projects still nominate: one that deploys, and one only its health proves live
+        for keeps, now, changes in (((), 27, (
+                "UPDATE runs SET verdict='FAIL'", "UPDATE runs SET kind='seat PR'",
+                "UPDATE runs SET no_review=NULL", "UPDATE runs SET broke_after_merge='health'",
+                "UPDATE runs SET broke_after_merge=NULL", "UPDATE runs SET started_at=13",
+                "UPDATE runs SET started_at=0", "UPDATE runs SET repo='other'",
+                "UPDATE runs SET merge_sha=upper(merge_sha)", "ALTER TABLE runs DROP COLUMN kind",
+                "DELETE FROM checks WHERE run_id='done'", "UPDATE checks SET exit=1",
+                "UPDATE checks SET finished_at=28", f"UPDATE checks SET tree='{B}'",
+                "UPDATE checks SET narrow=1 WHERE kind='health'",
+                *(f"UPDATE checks SET requested_at={at} WHERE kind='health'"
+                  for at in ("started_at + 0.5", "28", "'unknown'", "-1")),
+                "UPDATE landing_decisions SET members='[\"done\", \"next\"]', batch_size=2",
+                "INSERT INTO landing_decisions (line, decision) VALUES ('main', 'hold')",
+                "UPDATE landing_decisions SET run_id='next' WHERE rowid=2",
+                "UPDATE landing_decisions SET started_at=started_at-6, finished_at=finished_at-6",
+                "UPDATE landing_decisions SET finished_at=23.1 WHERE rowid=2",
+                "DROP INDEX ak_landing_batch_replay; CREATE INDEX ak_landing_batch_replay "
+                "ON landing_decisions(started_at) WHERE " + landing_history.REPLAY,
+                "INSERT INTO landing_decisions (line, tree_sha, head_sha, decision, outcome, started_at, "
+                "finished_at, after_check, through_check, maintenance, run_id, members, batch_size) "
+                "SELECT line, tree_sha, head_sha, decision, outcome, 17, 18, after_check, through_check, "
+                "maintenance, 'next', '[\"next\"]', 1 FROM landing_decisions WHERE rowid = 2",
+                probes(f"'health', '{C}', 1, 26, 26"), probes(f"'deployed', '{C}', NULL, 26, NULL"),
+                *(probes(f"'{kind}', '{C}', 1, {times}") for kind in ("health", "deployed")
+                  for times in ("26.5, 24.9", "22, 22.5", "24, 24.5")),
+                probes(f"'health', '{C}', 1, 24, 24.5", f"'health', '{C}', 0, 23, 24"),
+                # a start before the previous one, of either kind, shows the clock moved back
+                *(probes(*(f"'{kind}', '{C}', {row}" for kind, row in zip((one, other, one), rows)))
+                  for one, other in (("health", "deployed"), ("deployed", "health")) for rows in (
+                      ("0, 25.2, 25.6", "1, 24.2, 24.4"), ("0, 25, 26.7", "0, 24.9, 25.1", "1, 25.2, 25.3"))),
+                "UPDATE checks SET requested_at=26.4 WHERE exit=1",
+                probes(red), probes(red, f"'deployed', '{C}', 0, 26.5, 28"),
+                probes(red, f"'health', '{C}', 0, 26.5, 27"),
+                probes(f"'health', '{C}', 1, 25, 26.5", f"'health', '{C}', 0, 25.5, 26"),
+                probes(red, f"'deployed', '{C}', 0, 25.5, 26"),
+                probes(red, green) + "; UPDATE checks SET command='exec deploy' WHERE finished_at=27",
+                *(probes(f"'deployed', '{C}', 0, {timed}") for timed in ("NULL, 26", "26, NULL",
+                                                                         "26, 25.5", "22, 26")),
+                *(f"DROP INDEX checks_run_id; CREATE INDEX checks_run_id ON checks({key})"
+                  for key in ("kind", "run_id COLLATE NOCASE")), "DROP INDEX checks_run_id")),
+                # however old, a watcher still pending after one pass outlasts any later pass
+                ((), 97, (probes(f"'health', '{C}', NULL, 26, NULL", f"'health', '{C}', 0, 94, 95"),)),
+                (("health",), 27, ("UPDATE checks SET started_at=22, finished_at=22 WHERE kind='deployed'",
+                                   "UPDATE checks SET command='curl' WHERE kind='deployed'",
+                                   "DELETE FROM checks WHERE kind='deployed'")),
+                (("deploys", "health"), 27, (probes(f"'health', '{B}', 1, 26, 26"),
+                                             probes(f"'health', '{C}', 1, 24.2, 24.5"),
+                                             recovery("health", "health"),
+                                             *(probes(f"'health', '{C}', {rc}, 22, 22.5",
+                                                      f"'health', '{C}', 0, 24, 25") for rc in (0, 1)),
+                                             "UPDATE checks SET requested_at=started_at, narrow=0",
+                                             "UPDATE checks SET requested_at=started_at - 5")),
+                (("deploys",), 27, (*(probes(f"'deployed', '{C}', {rc}, 22, 22.5", green) for rc in (0, 1)),
+                                    probes(f"'deployed', '{C}', 1, 24.2, 24.5"),
+                                    *(recovery(first, kind, at) for at in (24.5, 24.7)
+                                      for first, kind in (("health", "deployed"), ("deployed", "health"))),
+                                    recovery("deployed", "deployed"), probes(red, green), probes(red, green)
+                                    + "; UPDATE checks SET command='exec' WHERE finished_at=26")),
+                (("deploys", "health"), 97, (
+                    probes(f"'health', '{C}', 1, 26, 26", f"'health', '{C}', 0, 94, 95")
+                    + "; UPDATE checks SET command='exec' WHERE finished_at=26",))):
+            for change in changes:
+                for project, fields, before in (("deploys", deploys, ""),
+                                                ("health", {}, "DELETE FROM checks WHERE kind='deployed'; ")):
+                    with self.subTest(change=change, now=now, project=project):
+                        self.db.executescript(before + change)
+                        chosen = self.nominate(now, **fields)
+                        pristine.backup(self.db)
+                        self.assertEqual(chosen,
+                                         (UNICODE, A, 2, Fraction(1), key()) if project in keeps else None)
+        with patch.object(history, "_connect", side_effect=record.StopRequested):
+            self.assertRaises(record.StopRequested, self.nominate)
+        with patch.object(history.config, "HOME", history.config.HOME / "gone"):
+            self.assertIsNone(self.nominate(**deploys))
+
+    def test_candidate_uses_the_latest_decision_on_the_line_deliver_joined(self):
+        self.delivered()
+        candidate = lambda **fields: suite_care.candidate({**DONE, **fields}, {"models": {"unused": {}}}, 27)
+        line, short = (deliver.merge_lock_path(DONE["delivery_origin"], to).name
+                       for to in ("origin/main", "main"))
+        self.db.executescript(f"UPDATE landing_decisions SET line='{short}' WHERE line='main'")
+        self.assertIsNotNone(alternate := self.nominate(line=short))
+        self.assertEqual(candidate(), alternate)
+        self.passes(T1, T2)
+        self.db.executescript(f"""UPDATE landing_decisions SET line='{line}', members='["done"]',
+                                  batch_size=1, run_id='done' WHERE line='main'""")
+        self.assertEqual((chosen := self.nominate(line=line))[:3], (UNICODE, A, 2))
+        with patch.object(history, "_connect", self.bounded):
+            self.assertEqual(candidate(), chosen)
+        self.assertEqual(candidate(target="origin/main"), chosen)
+
+        def next_hold(db, name, ticket=care_claim.ticket):
+            row = ticket(db, name)
+            self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone(), (0,))
+            self.db.executescript(f"INSERT INTO landing_decisions (line, run_id, decision) "
+                                  f"VALUES ('{line}', 'next', 'hold')")
+            return row
+        with patch.object(care_claim, "ticket", next_hold):
+            self.assertEqual(candidate(), chosen)     # the hold came after this snapshot
+        self.assertIsNone(candidate())
+        self.db.executescript("DELETE FROM landing_decisions WHERE run_id='next'")
+        # a slow start's reds, each read once: the pass after them all still proves it live
+        self.db.executescript("DELETE FROM checks WHERE run_id='done'; " + probes(
+            *[f"'health', '{C}', 1, 24, 24.5"] * 500, f"'health', '{C}', 0, 24.5, 25"))
+        with patch.object(history, "_connect", lambda **kw: self.bounded(250_000, **kw)):
+            self.assertEqual(candidate(), chosen)
+        for fields in ({"target": "dev"}, {"delivery_origin": None}, {"repo": None}, {"review": None}):
+            self.assertIsNone(candidate(**fields))
+        self.assertIsNone(suite_care.candidate(DONE, {}, 27))
+        for error in (sqlite3.Error, sqlite3.OperationalError, RuntimeError):
+            with patch.object(care_claim, "ticket", side_effect=error):
+                self.assertIsNone(candidate())
+        with patch.object(care_claim, "ticket", side_effect=record.StopRequested):
+            self.assertRaises(record.StopRequested, candidate)
+        latest = care_claim.ticket(self.db, line)
+        for change in ("started_at=16", f"started_at={latest[8]}, run_id='next'",
+                       "run_id='done', maintenance='[]'", "maintenance='{'"):
+            self.db.executescript(f"UPDATE landing_decisions SET {change} WHERE rowid={latest[0]}")
+            self.assertIsNone(candidate())
 
 
 if __name__ == "__main__":
