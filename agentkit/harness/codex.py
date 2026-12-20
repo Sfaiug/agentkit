@@ -244,13 +244,14 @@ def saved_transcript(record):
     return path
 
 
-def claimed(record):
+def claimed(record, receipt=None):
     """(The thread, its rollout, the directory it was opened in) as the record names them where
     it names the rollout, else as the launch receipt names them where the receipt and the record
     agree on them, None where they do not: what `conversation` proves by the rollout's first
     line.  The receipt names only its launch's first start (`capture`), and a seat may have
     followed another since (`follow`) and been reopened in that one (`prepare`)."""
-    receipt = read(record)
+    if receipt is None:
+        receipt = read(record)
     if path := saved_transcript(record):
         return record.get("conversation"), path, receipt.get("cwd")
     event = receipt.get("event")
@@ -886,11 +887,12 @@ def opened(cwd, thread, account=None):
 def prepare(name, cwd, owned):
     """Save a unique launch receipt before starting the TUI. Preserve previous evidence."""
     record = config.session_records().get(name, {})
-    held = bool(owned) and conversation(record) == owned
+    previous = read(record)
+    found = claimed(record, previous) if owned and previous.get("cwd") else None
+    held = found and proven(*found) == owned
     reopened = _left_thread([record], cwd, owned) if owned and not held else None
     if owned and not (held or reopened):
         raise config.Error("Codex ownership changed before launch; reopen the seat to start fresh")
-    previous = read(record)
     history = list(record.get("codex_history", []))
     if not owned and (record.get("conversation") or record.get("codex_launch")):
         history.append({key: record[key] for key in
@@ -907,12 +909,11 @@ def prepare(name, cwd, owned):
         # the previous receipt intact until `orch.launch` retires it once the new pane starts
         # (`tests/test_refused_respawn_keeps_receipt.py`), and the saved transcript on the record
         # keeps ownership, history and accounting intact while waiting.
-        receipt = {"launch": token, "cwd": (previous.get("cwd") or str(Path(cwd).resolve()))
-                   if held else str(Path(cwd).resolve()), "expected": owned,
-                   "remote": previous.get("remote") or uuid.uuid4().hex}
+        receipt = {"launch": token, "cwd": found[2] if held else str(Path(cwd).resolve()),
+                   "expected": owned, "remote": previous.get("remote") or uuid.uuid4().hex}
         if held and previous.get("home"):
             receipt["home"] = previous["home"]
-        saved = transcript(record, cwd, owned) if held else None
+        saved = str(Path(found[1]).resolve()) if held else None
     with path.open("x", encoding="utf-8") as fh:
         os.chmod(path, 0o600)
         json.dump(receipt, fh)
