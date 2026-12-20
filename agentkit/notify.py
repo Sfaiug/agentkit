@@ -1728,7 +1728,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
     from . import watch
     if _history(card) or watch.seat_closed_by_owner(session):
         return 0
-    hold = wait > 0 and "replaced_at" in displayed and now - displayed["replaced_at"] < wait
+    hold = wait > 0 and (answer.get("unconfirmed")
+                         or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)
     return _send_card(session, "needs", card, answer, hold=hold)
 
 

@@ -2664,7 +2664,8 @@ def _single_question(fact, when):
 
 def _current_question(name, harness, found, asked):
     """Card identity, and text for forms, of a visible current hook question confirmed by one fresh
-    `seat_fact` read; None where every form the look saw has closed since."""
+    `seat_fact` read; None where every form the look saw has closed since, `unconfirmed` where
+    that read no longer finds the SQLite question the look saw."""
     decision, hooked_at = found.get("hooked_event"), _stamp(found.get("hooked_at"))
     if not decision or found.get("rule") != decision or hooked_at is None or decision not in marked_events(harness, "current"):
         return {}
@@ -2679,8 +2680,12 @@ def _current_question(name, harness, found, asked):
     if (seen := _question_ids(found.get("form_ids"))) and (forms or not asking):
         form = _open_form(fact, seen, when) if asking else None
         return form and {"reason": form[0], **form[2]}
-    if not asking or forms or found.get("form_ids") is not None or (text, when) != (asked, hooked_at):
+    if found.get("form_ids") is not None:
         return {}
+    if not asking or forms or (text, when) != (asked, hooked_at):
+        # Closed or replaced since, or hidden by a read that failed: only a look tells which, so
+        # the look's word and its minute stand, but no card goes out on it (`needs_transition`).
+        return {"unconfirmed": True}
     return _single_question(fact, when)
 
 
