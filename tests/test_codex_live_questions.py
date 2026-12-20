@@ -312,10 +312,15 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], [a])
         self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
         stale(1)
-        # Blank without A pending, and A vanishing during capture, both defer without an event.
+        # Blank without A pending, and A vanishing or replaced during capture (even on parser
+        # error), defer without an event.
         start(a2), notify.answered(SEAT, self.now, replies=[a2]), tick(["\x1b[48;5;235m"]), stale(1)
         start(a3)
         tick(lambda _t: (watch.seat_write(SEAT, unasked=None), "\n".join(PANES["counting"]) + "\n")[1])
+        stale(1)
+        start(a3)
+        with patch.object(watch, "screen_state", side_effect=config.Error("bad manifest")):
+            tick(lambda _t: (keep(b), "\n".join(PANES["counting"]) + "\n")[1])
         stale(1)
         # Unsent B replacing A at A's deadline with controls drawn defers, then gets a full minute
         # from the next writing look before one identified alert; partial overlap still delivers.
