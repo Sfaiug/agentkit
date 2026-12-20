@@ -45,14 +45,14 @@ class Findings(Sandbox):
         self.steps(3)
         sandbox = {"repo": "/home/acme/.agentkit/tmp/shop"}
         saved = {}
-        with patch.object(history.record, "saved", side_effect=lambda d: saved.get(d.name)) as read:
+        with patch.object(history.record, "saved", side_effect=lambda d: saved.get(Path(d).name)) as read:
             for hidden in ("fix-api-0", "fix-api-1"):
                 saved.clear()
                 saved[hidden] = sandbox
                 rows = history.findings(500, 2000)
                 self.assertEqual(len(rows), 10)
                 self.assertFalse(any(row["run_id"] == hidden for row in rows))
-                self.assertCountEqual([call.args[0].name for call in read.call_args_list],
+                self.assertCountEqual([Path(call.args[0]).name for call in read.call_args_list],
                                       ["fix-api-0", "fix-api-1", "fix-api-2"])
                 read.reset_mock()
 
