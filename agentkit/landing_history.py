@@ -9,7 +9,9 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 from collections.abc import Mapping, Set
 from contextlib import closing, contextmanager, suppress
 from decimal import Decimal
+from fractions import Fraction
 import hashlib
+from itertools import chain, zip_longest
 import json
 import math
 import re
@@ -17,8 +19,8 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import (batch_replay, gitcall, history, record, suite_maintenance, suite_times,
-               verification_delta, verification_patterns)
+from . import (batch_replay, delivery_latency, gitcall, history, record, suite_maintenance,
+               suite_times, verification_delta, verification_patterns)
 
 REPLAY = "decision IN ('hold','check')"
 _REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
@@ -113,8 +115,9 @@ def _checks_mark():
     return row[0] if row and type(row[0]) is int else None
 
 
-_CHECK = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND members IS ? "
-          "AND batch_size IS ? AND head_sha IS ? AND decision='check' AND started_at=? ")
+_CHECK = ("WHERE rowid=? AND line IS ? COLLATE BINARY AND run_id IS ? COLLATE BINARY "
+          "AND tree_sha IS ? COLLATE BINARY AND members IS ? COLLATE BINARY AND batch_size IS ? "
+          "AND head_sha IS ? COLLATE BINARY AND decision='check' COLLATE BINARY AND started_at=? ")
 _OPEN = _CHECK + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
 _BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
@@ -418,35 +421,68 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _forecast(scratch, base, tree):
+def _sample(delta, impact, prices):
+    """Keep every direct and unpriced file, then alternate related and pattern matches."""
+    # Even a tiny excess over the target must survive summing the decimal prices.
+    budget = Fraction(str(min(delivery_latency.TARGETS)))
+    chosen = dict.fromkeys((*delta["names"], *delta["unpriced"]))
+    if len(chosen) > verification_patterns.MAX_OUTPUT:
+        return None
+    known = sum((Fraction(str(prices[name])) for name in chosen if name in prices), Fraction(0))
+    if known > budget:
+        return None
+    for name in chain.from_iterable(zip_longest(impact["related"], impact["patterns"])):
+        if len(chosen) == verification_patterns.MAX_OUTPUT:
+            break
+        if name is None or name in chosen:
+            continue
+        cost = Fraction(str(prices[name]))
+        if known + cost <= budget:
+            chosen[name] = None
+            known += cost
+    if not chosen or any(not name.strip() or not suite_maintenance._file(name)
+                         or name.splitlines() != [name] for name in chosen):
+        return None
+    return tuple(chosen), {"files": _digests(chosen), "known_seconds": float(known)}
+
+
+def _forecast(scratch, base, tree, *, with_names=False):
     """Price independent comparisons before any command can change the timing record."""
     started = time.monotonic()
+    none = (None, None) if with_names else None
     raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
     if not raw:
-        return
+        return none
     prices = suite_times.read(raw)
     # read discards invalid entries. A partial record could turn a priced addition into an unpriced one.
     if (not prices or len(prices) > verification_patterns.MAX_TESTS
             or len(prices) != len(json.loads(raw, object_pairs_hook=_unique))
             or any(not suite_maintenance._file(name) or len(name.encode()) > _TEST_BYTES
                    or not record.finite_number(cost) for name, cost in prices.items())):
-        return
+        return none
     delta = verification_delta.direct(scratch, base, tree, prices)
     if not delta or delta["removed"] or not all(map(suite_maintenance._file, delta["unpriced"])):
-        return
+        return none
     impact = verification_patterns.impact(scratch, base, tree, prices, delta["paths"], require_files=True)
     if not impact:
-        return
+        return none
     groups = {"direct": delta["names"], "patterns": impact["patterns"]}
     for budget in (10, 30, 60):
         groups[f"related{budget}"] = _related(impact["related"], prices, budget)
     data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
+    sample = _sample(delta, impact, prices)
     data["elapsed"] = time.monotonic() - started
+    if sample is not None:
+        names, panel = sample
+        payload = json.dumps({**data, "sample": panel}, separators=(",", ":"), allow_nan=False)
+        if len(payload) <= _PAYLOAD_BYTES:
+            return (payload, names) if with_names else payload
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
     if len(payload) <= _PAYLOAD_BYTES:
-        return payload
+        return (payload, None) if with_names else payload
+    return none
 
 
 def _record_comparison(db, forecast, alert, labels, flaky, where, args):
@@ -527,7 +563,7 @@ def _optional(db, writer, *args):
         return None
 
 
-def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forecast=None):
+def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forecast=None, names=None):
     now = time.time()
 
     def write(db):
@@ -549,15 +585,26 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
             "SELECT ?1, run_id, ?3, ?4, ?5, ?6, ?7, ?8, "
             "CASE WHEN ?6='hold' THEN ?8 END, ?9 "
             "FROM runs WHERE run_id=?2", (*stack, decision, head, now, after))
-        if row.rowcount:
-            seal = stored = None
-            if shadow is not None:
-                seal = _optional(db, _record_verification_shadow, row.lastrowid, stack, head, now, shadow)
-                if seal and forecast:
-                    stored = _optional(db, _attach, "verification_forecast", forecast,
-                                       _OPEN + "AND verification_shadow=? AND after_check=?",
-                                       (row.lastrowid, *stack, head, now, seal, after))
-            return row.lastrowid, stack, now, seal, after, stored
+        if not row.rowcount:
+            return
+        rowid = row.lastrowid
+        seal = stored = sample = None
+        if shadow is not None:
+            seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow)
+        if seal and forecast:
+            where = _OPEN + "AND verification_shadow=? COLLATE BINARY AND after_check=?"
+            args = rowid, *stack, head, now, seal, after
+            stored = _optional(db, _attach, "verification_forecast", forecast, where, args)
+
+            def confirm(db):
+                # UPDATE counts the row even if a trigger then changes it.
+                if db.execute(f"SELECT 1 FROM landing_decisions {where} "
+                              "AND verification_forecast=? COLLATE BINARY", (*args, forecast)).fetchone():
+                    return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
+
+            if stored and names:
+                sample = _optional(db, confirm)
+        return rowid, stack, now, seal, after, stored, sample
 
     if inserted := history._write(write):
         if decision == "hold":
@@ -577,20 +624,22 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     """Keep the start even if killed. An interrupted check has no returned outcome."""
     from . import gate
     line, tree, head = state["waiting_on"]["line"], identity["tree_sha"], identity["head_sha"]
-    payload = forecast = None
+    payload = forecast = names = None
     if type(decision) is str and decision == "check" and shadow is not None:
         try:
             payload = _shadow_payload(line, tree, head, shadow)
             if payload and scratch is not None:
-                forecast = _forecast(scratch, shadow[0], tree)
+                forecast, names = _forecast(scratch, shadow[0], tree, with_names=True)
         except (gitcall.Stopped, record.StopRequested):
             raise
         except Exception:
             pass
-    started = _start(line, directory.name, tree, batch, decision, head, shadow=payload, forecast=forecast)
-    row, stack, started_at, seal, lower, forecast = started or (None,) * 6
+    started = _start(line, directory.name, tree, batch, decision, head,
+                     shadow=payload, forecast=forecast, names=names)
+    row, stack, started_at, seal, lower, forecast, sample = started or (None,) * 7
     after = _checks_mark() if collect and decision == "check" and started else None
-    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None)
+    result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None,
+                             sample=sample)
     normal = False
     try:
         yield result

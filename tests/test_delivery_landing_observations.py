@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (config, gitcall, history, landing_history, suite_times, verification_delta,
-                      verification_patterns)
+from agentkit import (config, delivery_latency, gitcall, history, landing_history, suite_times,
+                      verification_delta, verification_patterns)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -193,7 +193,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.advance(**{"ref.zz": "print('*.zz')"})
         target_tree = run.git(self.remote, "rev-parse", "main^{tree}")
         member_base = run.git(self.repo, "rev-parse", f"{self.base}^{{tree}}")
-        digest = hashlib.sha256(json.dumps([ONCE, SUITE], separators=(",", ":")).encode()).hexdigest()
+        commands = digest(json.dumps([ONCE, SUITE], separators=(",", ":")))
 
         def interrupt(*_args, **_kw):
             (decision, outcome, finished, tree, raw, forecast), = self.rows(
@@ -201,18 +201,20 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                 "FROM landing_decisions")
             self.assertEqual((decision, outcome, finished), ("check", None, None))
             self.assertEqual(raw, json.dumps(
-                {"v": 1, "base": target_tree, "tree": tree, "commands": digest}, separators=(",", ":")))
+                {"v": 1, "base": target_tree, "tree": tree, "commands": commands}, separators=(",", ":")))
             self.assertNotEqual(target_tree, member_base)
             self.assertNotIn(ONCE, raw)
             self.assertNotIn(SUITE, raw)
+            self.assertNotIn(".zz", forecast)
             data = json.loads(forecast)
             self.assertIsInstance(data.pop("elapsed"), float)
             self.assertEqual(data, {
-                "v": 1, "direct": [hashlib.sha256(b"old.zz").hexdigest()],
-                "unpriced": [hashlib.sha256("café.zz".encode()).hexdigest()],
-                "patterns": [hashlib.sha256(b"ref.zz").hexdigest()],
+                "v": 1, "direct": [digest("old.zz")], "unpriced": [digest("café.zz")],
+                "patterns": [digest("ref.zz")],
                 "related10": [], "related30": [], "related60": [],
-                "seconds": {"direct": 2, "patterns": 3, "related10": 0, "related30": 0, "related60": 0}})
+                "seconds": {"direct": 2, "patterns": 3, "related10": 0, "related30": 0, "related60": 0},
+                "sample": {"files": sorted(map(digest, ("old.zz", "café.zz", "ref.zz"))),
+                           "known_seconds": 5}})
             raise RuntimeError("interrupted")
 
         with (patch.object(suite_times, "handed", return_value='{"old.zz":2,"ref.zz":3}'),
@@ -265,12 +267,92 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         analyze.assert_called_once()
         (raw,), = self.rows("SELECT verification_forecast FROM landing_decisions")
         data = json.loads(raw)
+        chosen = ["large", "small", "tiny", *free][:verification_patterns.MAX_OUTPUT]
+        self.assertEqual(data["sample"], {"files": sorted(map(digest, chosen)), "known_seconds": 48})
         for key, names, seconds in (("related10", ["small", "tiny"], 10),
                                     ("related30", ["medium", "tiny"], 21.1),
                                     ("related60", ["large", "medium", "tiny"], 59.1)):
             expected = (names + free)[:64]
             self.assertEqual(data[key], sorted(hashlib.sha256(n.encode()).hexdigest() for n in expected))
             self.assertEqual(data["seconds"][key], seconds)
+
+    def test_sample_keeps_mandatory_files_and_never_rounds_down_an_excess(self):
+        prices = {"direct": 2, "near": 17.6, "rule": 10.4, "large": 20, "tiny": 1e-28, "free": 0}
+        impact = {"related": ["near", "large", "rule"], "patterns": ["rule", "tiny", "free"]}
+        with patch.object(delivery_latency, "TARGETS", (300, 30)):
+            delta = {"names": ["direct"], "unpriced": ["new"]}
+            names, panel = landing_history._sample(delta, impact, prices)
+            self.assertEqual(names, ("direct", "new", "near", "rule", "free"))
+            self.assertEqual(panel, {"files": sorted(map(digest, names)), "known_seconds": 30})
+            empty = {"related": [], "patterns": []}
+            many = list(map(str, range(verification_patterns.MAX_OUTPUT)))
+            for direct, unpriced in (([], []), (["direct", "near", "rule", "tiny"], []),
+                                     ([], ["bad\u2028name"]), (["direct"], many)):
+                with self.subTest(direct=direct, unpriced=unpriced):
+                    delta = {"names": direct, "unpriced": unpriced}
+                    self.assertIsNone(landing_history._sample(delta, empty, prices))
+
+    def test_a_sample_that_does_not_fit_leaves_the_original_forecast(self):
+        tree = run.git(self.repo, "write-tree")
+        impact = {"related": ["base.txt"], "patterns": []}
+        with (patch.object(landing_history.time, "monotonic", return_value=1.0),
+              patch.object(suite_times, "handed", return_value='{"base.txt":1}'),
+              patch.object(verification_patterns, "impact", return_value=impact)):
+            data = json.loads(landing_history._forecast(self.repo, tree, tree))
+            data.pop("sample")
+            bare = json.dumps(data, separators=(",", ":"))
+            for limit, expected in ((len(bare), bare), (len(bare) - 1, None)):
+                with self.subTest(limit=limit), patch.object(landing_history, "_PAYLOAD_BYTES", limit):
+                    self.assertEqual(landing_history._forecast(self.repo, tree, tree, with_names=True),
+                                     (expected, None))
+
+    def test_sample_requires_the_original_open_check_after_triggers(self):
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "one.zz").write_text("new")
+        self.commit("add one test")
+        identity = run.commit_identity(self.repo)
+        shadow = base, identity["tree_sha"], (SUITE,)
+        state = {"waiting_on": {"line": "main"}}
+
+        def check(offered):
+            with (patch.object(suite_times, "handed", return_value='{"one.zz":1}'),
+                  landing_history.check(self.root / "first", state, identity, "check", None,
+                                        shadow=shadow, scratch=self.repo) as attempt):
+                if offered:
+                    (row, start, seal, raw), = self.rows(
+                        "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                        "FROM landing_decisions WHERE finished_at IS NULL")
+                    self.assertEqual(attempt.sample, (row, start, seal, digest(raw), ("one.zz",)))
+                else:
+                    self.assertIsNone(attempt.sample)
+                attempt.outcome = "pass"
+
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute(landing_history.SCHEMA)
+            for column in ("verification_shadow", "verification_forecast"):
+                db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT COLLATE RTRIM")
+            check(True)
+            db.execute("CREATE TRIGGER expire AFTER UPDATE OF verification_forecast ON landing_decisions "
+                       "BEGIN UPDATE landing_decisions SET verification_forecast=NULL "
+                       "WHERE rowid<NEW.rowid; END")
+            check(True)
+            db.execute("DROP TRIGGER expire")
+            for change in ("verification_forecast=verification_forecast||' '",
+                           "verification_shadow=verification_shadow||' '", "run_id='last'",
+                           "started_at=0", "after_check=after_check+1", "through_check=after_check",
+                           "outcome='pass'", "finished_at=started_at"):
+                with self.subTest(change=change):
+                    db.execute("CREATE TRIGGER rewrite AFTER UPDATE OF verification_forecast "
+                               f"ON landing_decisions BEGIN UPDATE landing_decisions SET {change} "
+                               "WHERE rowid=NEW.rowid; END")
+                    try:
+                        check(False)
+                    finally:
+                        db.execute("DROP TRIGGER rewrite")
+            db.execute("CREATE TRIGGER ignore BEFORE UPDATE OF verification_forecast ON landing_decisions "
+                       "BEGIN SELECT RAISE(IGNORE); END")
+            check(False)
+        self.assertEqual(self.rows("SELECT DISTINCT outcome FROM landing_decisions"), [("pass",)])
 
     def test_comparison_groups_flaky_cases_by_file_and_keeps_misses(self):
         self.member("first", **{"old.zz": "x", "café.zz": "needle"})
