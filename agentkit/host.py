@@ -1250,18 +1250,58 @@ def idle_reading():
 
 
 def _ready(cgroup):
-    """The threads of `cgroup` and every one under it on a CPU or ready for one."""
-    ready = 0
-    for directory, _, _ in os.walk(cgroup):
-        try:
-            threads = (Path(directory) / "cgroup.threads").read_text().split()
-        except OSError:
-            continue
-        for thread in threads:
-            # /proc/<id>/task holds the threads of that id's group, so <id>'s own entry is there
-            stat = proc_stat(thread, os.path.join(PROC, thread, "task"))
-            ready += stat is not None and stat.state == "R"
-    return ready
+    """Distinct runnable threads in `cgroup` and its real descendants; 0 if the walk breaks."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    target = os.fspath(cgroup)
+    target = target.rstrip(b"/" if isinstance(target, bytes) else "/") or target
+    ready = set()
+
+    def visit(fd, parent_stat=None, expected_ino=None):
+        before = os.fstat(fd)
+        if before.st_nlink == 0 or (parent_stat is not None and (
+                before.st_dev != parent_stat.st_dev or before.st_ino != expected_ino)):
+            return None
+        has_threads, children = False, []
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if entry.name == "cgroup.threads":
+                    has_threads = True
+                elif entry.is_dir(follow_symlinks=False):
+                    children.append((entry.name, entry.inode()))
+        if has_threads:
+            threads = _read_cgroup_file(fd, "cgroup.threads")
+            if threads is None or not threads.isascii():
+                return None
+            for thread in threads.split():
+                if not thread.isdigit() or thread[0] == "0":
+                    return None
+                if thread not in ready:
+                    # /proc/<id>/task holds the threads of that id's group, so <id>'s own entry is there
+                    task = proc_stat(thread, os.path.join(PROC, thread, "task"))
+                    if task is not None and task.state == "R":
+                        ready.add(thread)
+        for name, inode in children:
+            child_fd = os.open(name, flags, dir_fd=fd)
+            try:
+                child_before = visit(child_fd, before, inode)
+                if child_before is None or not os.path.samestat(
+                        child_before, os.lstat(name, dir_fd=fd)):
+                    return None
+            finally:
+                os.close(child_fd)
+        return before
+
+    try:
+        fd = os.open(target, flags)
+    except OSError:
+        return 0
+    try:
+        before = visit(fd)
+        return len(ready) if before is not None and os.path.samestat(before, os.lstat(target)) else 0
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
 
 
 def _slice_memory(cgroup):
