@@ -1317,7 +1317,7 @@ def _queue_asked(session, event, *, retry=True):
             or not event.get("question_ids")):
         return None
     from . import watch
-    seat = config._read_json(config.seat_state_path(session), shared=True)
+    seat = config._read_json(config.seat_state_path(session))     # read whole (`watch.seat_read`)
     unasked = seat.get("unasked") if isinstance(seat, dict) else None
     notice = config._read_json(config.notify_path(session), shared=True)
     ids = set(event["question_ids"])

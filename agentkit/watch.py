@@ -2904,10 +2904,11 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
 
 
 def seat_read(name):
-    """The seat's persisted live state, or {} where it has none yet: every reader's
-    (`config._read_json`), so only read, and written as a copy (`_seat_put`)."""
+    """The seat's persisted live state, or {} where it has none yet, read whole each time: never a
+    parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
+    of the filesystem's clock can leave its stat as it was, whatever the clocks say after."""
     try:
-        data = config._read_json(config.seat_state_path(name), shared=True)
+        data = config._read_json(config.seat_state_path(name))
     except config.Error:
         return {}
     return data if isinstance(data, dict) else {}
