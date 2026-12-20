@@ -1,0 +1,138 @@
+"""Measure one sealed selection independently of the landing check it predicts."""
+
+from contextlib import closing
+import hashlib
+import json
+import sqlite3
+import time
+
+from . import (batch_replay, config, gitcall, history, landing_history, record, verification_patterns,
+               verification_result, verification_service, waiter)
+
+
+def _decision(db, line, head, tree, sample, asked):
+    row, started, seal, digest, _ = sample
+    # The first trial adds its column. Read the schema and the open check in one snapshot.
+    with db:
+        db.execute("BEGIN")
+        upper = landing_history._check_bound(db)
+        columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
+        empty = "AND verification_trial IS NULL" if "verification_trial" in columns else ""
+        found = db.execute(
+            "SELECT run_id, members, batch_size, after_check, verification_forecast "
+            "FROM landing_decisions WHERE rowid=? AND decision='check' AND line=? AND tree_sha=? "
+            "AND head_sha=? AND started_at=? AND verification_shadow=? COLLATE BINARY "
+            f"AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL {empty}",
+            (row, line, tree, head, started, seal)).fetchone()
+    if not found:
+        return
+    run, members, size, after, raw = found
+    if not (type(run) is str and run.strip() and type(members) is str
+            and run in (batch_replay._batch(members, size) or ())
+            and type(after) is int and 0 <= after <= upper and type(raw) is str
+            and len(data := raw.encode()) <= landing_history._PAYLOAD_BYTES
+            and hashlib.sha256(data).hexdigest() == digest):
+        return
+    forecast = json.loads(raw, object_pairs_hook=landing_history._unique, parse_constant=int)
+    if type(forecast["v"]) is int and forecast["v"] == 1 and forecast["sample"]["files"] == asked:
+        return row, line, run, tree, members, size, head, started, after, seal, raw
+
+
+def _measurement(reply, pinned):
+    if type(reply) is not dict or any(reply.get(key) != value for key, value in pinned.items()):
+        return
+    outcome, count = reply["outcome"], reply["reported"]
+    if not (type(outcome) is str and outcome in ("pass", "fail", "unknown")
+            and type(count) is int and 0 <= count <= verification_patterns.MAX_TESTS):
+        return
+    costs = {key: reply[key] for key in ("seconds", "box_cpu_seconds", "peak_mb")}
+    for key, value in costs.items():
+        if value is None and key != "seconds":
+            continue
+        if not record.finite_number(value) or value < 0:
+            return
+    groups = reply["labels"], reply["flaky"], reply["absent"]
+    if not all(type(items) is list for items in groups) or sum(map(len, groups)) > 256:
+        return
+    for items in groups:
+        if (not all(type(h) is str and verification_service._SHA256.fullmatch(h) for h in items)
+                or items != sorted(set(items))):
+            return
+    labels, flaky, absent = groups
+    if outcome != "unknown" and (flaky or absent or bool(labels) != (outcome == "fail")
+                                 or count < len(set(pinned["asked"]).union(labels))):
+        return
+    return dict(pinned, outcome=outcome, reported=count, labels=labels, flaky=flaky, absent=absent, **costs)
+
+
+def _save(db, path, identity, trial, write_limit):
+    where = (landing_history._CHECK + "AND after_check=? AND verification_shadow=? COLLATE BINARY "
+             "AND verification_forecast=? COLLATE BINARY")
+    # As in waiter.connect, this optional write must not run a checkpoint under the writer lock.
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA wal_autocheckpoint=0")
+    with waiter.writing(path, wait=False), db:
+        db.execute("BEGIN IMMEDIATE")
+        decision = db.execute("SELECT started_at, finished_at, outcome, after_check, through_check "
+                              "FROM landing_decisions " + where, identity).fetchone()
+        if not decision:
+            return
+        started, finished, outcome, after, through = decision
+        upper = landing_history._check_bound(db)
+        if finished is None:
+            if outcome is not None or through is not None or after > upper:
+                return
+        elif not (batch_replay._in_order(started, finished) and outcome in (None, "pass", "fail", "short", "over")
+                  and type(through) is int and after <= through <= upper):
+            return
+        trial["late"] = finished is not None
+        payload = json.dumps(trial, separators=(",", ":"), allow_nan=False)
+        if len(payload) <= landing_history._PAYLOAD_BYTES:
+            # SQLite rewrites the entire row, including any large maintenance report added during the probe.
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, write_limit)
+            landing_history._attach(db, "verification_trial", payload, where, identity)
+
+
+def _measure(repo, base, head, line, tree, sample, probe):
+    if type(sample) is not tuple or len(sample) != 5:
+        return
+    row, started, seal, digest, files = sample
+    if not (type(row) is int and row > 0 and verification_result._moment(started)
+            and type(digest) is str and type(files) is tuple and len(files) <= verification_patterns.MAX_OUTPUT):
+        return
+    names = list(files)
+    request = verification_result.selected(names, [], [], [], [], None, False)
+    subject = request and verification_service.integrated(repo, base, head, line, tree, seal)
+    if not subject:
+        return
+    _, rules, command = subject
+    pinned = dict(kind="selected", asked=request["asked"], rules=rules, commit=head, tree=tree,
+                  command_sha256=json.loads(seal)["commands"])
+    path = history.path()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+        write_limit = db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * landing_history._PAYLOAD_BYTES)
+        db.set_progress_handler(True.__bool__, 50_000)
+        identity = _decision(db, line, head, tree, sample, request["asked"])
+        if not identity:
+            return
+        began = time.time()
+        if not batch_replay._in_order(started, began):
+            return
+        reply = probe(command, names)
+        ended = time.time()
+        result = _measurement(reply, pinned)
+        if result and batch_replay._in_order(began, ended):
+            trial = dict(v=1, forecast=digest, started_at=began, finished_at=ended, result=result)
+            _save(db, path, identity, trial, write_limit)
+
+
+def observe(repo, base, head, line, tree, sample, probe):
+    """Offer the exact forecast's files once while its check is open. A deferred probe leaves no trial."""
+    try:
+        with config.seat_file_lock(config.STATE / "verification-trial.lock", wait=False) as held:
+            if held:
+                _measure(repo, base, head, line, tree, sample, probe)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        pass
