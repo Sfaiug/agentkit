@@ -1238,7 +1238,7 @@ class Client:
                 raise config.Error("Codex app server closed its socket")
             self.buffer += chunk
 
-    def send(self, value, opcode=1):
+    def send(self, value, opcode=1, *, before_write=None):
         _remaining(self.deadline)
         data = json.dumps(value).encode() if opcode == 1 else value
         size, mask = len(data), os.urandom(4)
@@ -1246,6 +1246,8 @@ class Client:
             bytes([128 | opcode, 254]) + struct.pack("!H", size))
         frame = header + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data))
         with self._exchange():
+            if before_write:
+                before_write()
             self.socket.sendall(frame)
 
     def receive(self):
@@ -1300,10 +1302,10 @@ class Client:
         finally:
             self.deadline = previous
 
-    def call(self, method, params=None):
+    def call(self, method, params=None, *, before_write=None):
         with self._budget():
             self.serial += 1
-            self.send({"id": self.serial, "method": method, "params": params})
+            self.send({"id": self.serial, "method": method, "params": params}, before_write=before_write)
             while True:
                 message = self.receive()
                 if (isinstance(message.get("method"), str)
@@ -1474,13 +1476,15 @@ def prove_connection(conn, sock, home, capture_path=None):
         return False
 
 
-def _with_main(name, expected, deadline, use):
+def _with_main(name, expected, deadline, on_idle=None):
     """Use the main thread's own server while the seat still owns that rollout."""
-    def observe():
-        return Client.main_target(name, expected, deadline=deadline)
+    def verify(limit=deadline):
+        if Client.main_target(name, expected, deadline=limit) != target:
+            raise config.Error("Codex main thread changed")
+        _remaining(limit)
 
     try:
-        target = observe()
+        target = Client.main_target(name, expected, deadline=deadline)
         if target is None:
             return None
         # Keep the inode in use even if Codex removes the rollout during the call.
@@ -1490,21 +1494,20 @@ def _with_main(name, expected, deadline, use):
                 return None
             _remaining(deadline)
             with contextlib.closing(Client(target.socket, deadline=deadline)) as client:
-                if observe() != target:
-                    return None
+                verify()
                 status = client.thread_activity(expected, target.rollout)
-                if observe() != target:
-                    return None
-                _remaining(deadline)
-                result = use(client, status)
+                if on_idle and status == "idle":
+                    verify()
+                    return on_idle(client, verify)
+            verify()
         _remaining(deadline)
-        return result
+        return status
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, struct.error, MemoryError, config.Error):
         return None
 
 
 def read_thread_status(name, expected, deadline=None):
-    return _with_main(name, expected, deadline, lambda client, status: status)
+    return _with_main(name, expected, deadline)
 
 
 def queue_submission(name, expected, line, message_id, allow, deadline=None):
@@ -1512,15 +1515,19 @@ def queue_submission(name, expected, line, message_id, allow, deadline=None):
     item = {"type": "text", "text": line}
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": [item]}
 
-    def offer(client, status):
+    def offer(client, verify):
         nonlocal outcome
-        if status != "idle" or allow() is not True:
+
+        def before_write():
+            nonlocal outcome
+            verify(client.deadline)
+            # Even the same clientUserMessageId can enqueue twice after a lost reply.
+            outcome = "uncertain"
+
+        if allow() is not True:
             return
         _remaining(deadline)
-        # A queue entry stays separate if the owner went first. Even the same
-        # clientUserMessageId can enqueue twice if the acknowledgement is lost.
-        outcome = "uncertain"
-        reply = client.call("thread/queue/add", params)
+        reply = client.call("thread/queue/add", params, before_write=before_write)
         submission = reply.get("queuedSubmission")
         if (isinstance(submission, dict) and isinstance(submission.get("id"), str)
                 and submission["id"].strip() and submission.get("clientUserMessageId") == message_id

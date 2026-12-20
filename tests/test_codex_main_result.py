@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from test_codex_client_deadline import LocalPeer, frame, unframe
 from test_codex_main_target import FreshStart
-from agentkit import harness
+from agentkit import config, harness
 from agentkit.harness import codex
 
 LINE = 'AK result for "fix-api" — done'
@@ -75,6 +75,15 @@ class MainResult(LocalPeer, FreshStart):
             self.check("unsent")
             self.allow.assert_called_once_with()
 
+    def test_switch_during_permission(self):
+        def switch():
+            config.update_session("acme", conversation="side")
+            return True
+
+        self.allow.side_effect = switch
+        self.check("unsent", ack(SUBMISSION))
+        self.allow.assert_called_once_with()
+
     def test_expired_during_permission(self):
         def expire():
             self.now = 112
@@ -93,6 +102,27 @@ class MainResult(LocalPeer, FreshStart):
 
         self.allow.side_effect = owner
         self.check("accepted", ack(SUBMISSION | {"input": [ITEM | {"text_elements": []}]}))
+
+    def test_expired_encoding_offer(self):
+        def encode(packet):
+            data = json.dumps(packet)
+            if packet == ADD:
+                self.now = 112
+            return data
+
+        with patch.object(codex, "json", loads=json.loads, dumps=encode):
+            self.check("unsent")
+        self.assertEqual(self.now, 112)
+
+    def test_expired_during_write(self):
+        def last_second():
+            self.now = 111
+            self.tick = 1
+            return True
+
+        self.allow.side_effect = last_second
+        self.check("uncertain")
+        self.assertEqual(self.exchanges[-1], ("send", 1))
 
     def test_shared_budget(self):
         def last_two_seconds():
