@@ -25,12 +25,43 @@ def observation(cwd, tree, clean_timings):
         if not repository:
             return None
         _, _, total, pieces = report
-        return {"repository_id": repository, "suite": hashlib.sha256(command.encode()).hexdigest(),
+        suite = hashlib.sha256(command.encode()).hexdigest()
+        _keep(repository, tree, suite, report)
+        return {"repository_id": repository, "suite": suite,
                 "total": total, "pieces": pieces, "files": files}
     except record.StopRequested:
         raise
     except Exception:
         return None
+
+
+def _keep(repository, tree, suite, report):
+    """Replace the repository's one split cost snapshot, or leave the last one whole.
+
+    The per-file record keeps one piece's time of a label several pieces report, and can
+    mix trees. This keeps the split's own measured spend: a cost hint, not a complete list.
+    """
+    try:
+        from . import orch, verification_delta, verification_patterns
+
+        single, shared, _, pieces = report
+        if len(single) + len(shared) > verification_patterns.MAX_TESTS:
+            return
+        body = {"v": 1, "repository_id": repository, "tree": tree, "suite": suite,
+                "pieces": pieces, "single": single, "shared": shared}
+        encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        data, size = [], 0
+        # Stop encoding once it is too long: a cut snapshot would understate the spend.
+        for chunk in encoder.iterencode(body):
+            data.append(chunk.encode())
+            size += len(data[-1])
+            if size > verification_delta.LIMIT:
+                return
+        orch.replace_file(config.STATE / f"verification-times-{repository}.json", b"".join(data))
+    except record.StopRequested:
+        raise
+    except Exception:
+        pass    # an optional hint: the maintenance record stands without it
 
 
 def _file(name):
