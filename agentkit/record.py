@@ -275,34 +275,38 @@ def seat_summary(state):
     return {key: state.get(key) for key in _SEAT_FIELDS}
 
 
-def seat_runs(want):
-    """Read each run in census order, completing a wanted record before looking at later
-    replacements. On a cache miss the same read gives both the summary and the whole."""
+def seat_runs(prefetch, select):
+    """`prefetch` predicts which runs to keep whole. `select` decides after the last receipt.
+    If a rename or symlink added a run, reread in order to avoid pairing a new stall with
+    a stale replacement. Each retry completes more of the same list of directories."""
     def summarize(text):
         nonlocal whole
         whole = _parsed(text)
         if whole is not None:
             return seat_summary(whole)
 
-    runs = []
-    for directory in run_dirs():
-        whole = None
-        try:
-            summary = parsed.read(directory / "run.json", seat_summary, from_text=summarize)
-        except (OSError, ValueError, RecursionError):
-            continue
-        if summary is None:
-            continue
-        if whole is None and want(summary):
-            whole = read_state(directory)
-            if whole is None:
+    directories, needed = run_dirs(), set()
+    while True:
+        runs = []
+        for directory in directories:
+            whole = None
+            try:
+                state = parsed.read(directory / "run.json", seat_summary, from_text=summarize)
+            except (OSError, ValueError, RecursionError):
                 continue
-        if whole is not None and want(whole):
-            runs.append((directory, whole))
-        else:
-            peer = summary if whole is None else whole
-            runs.append((directory, {key: peer.get(key) for key in _PEER_FIELDS}))
-    return runs
+            if state is None:
+                continue
+            if directory in needed or prefetch(state):
+                needed.add(directory)
+                state = whole if whole is not None else read_state(directory)
+                if state is None:
+                    continue
+            runs.append((directory, state))
+        shown, mine = select(runs)
+        if mine <= needed:
+            return [(d, s if d in mine else {key: s.get(key) for key in _PEER_FIELDS})
+                    for d, s in shown]
+        needed.update(mine)
 
 
 _NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at")

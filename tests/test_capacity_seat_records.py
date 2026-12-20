@@ -77,16 +77,25 @@ class SeatRecords(Sandbox):
         path.unlink()
         self.same("new")
 
-    def test_smoke_paths_are_resolved_again_without_a_receipt_change(self):
-        link = self.root / "project"
-        write(config.RUNS / "peer", task=str(link), merged=True, title="Fix")
-        write(self.mine, repo=str(link), session="api", state="running")
-        link.symlink_to(config.TMP / "smoke-test")
-        self.assertEqual(self.same(), [])
-        link.unlink()
-        self.assertEqual(len(self.same()), 2)
-        link.symlink_to(config.TMP / "smoke-test")
-        self.assertEqual(self.same(), [])
+    def test_smoke_paths_and_renames_are_decided_after_the_last_receipt(self):
+        project = self.root / "project"
+        project.symlink_to(config.TMP / "smoke-test")
+        write(config.RUNS / "a-merge", task=str(project), title="Fix", merged=True, finished_at=30)
+        write(config.RUNS / "a-legacy", session="web", state="running")
+        write(self.mine, launched_session="api", repo=str(project), state="running")
+        self.assertEqual(len(self.same()), 1)
+        read = parsed.read
+
+        def advance(path, *args, **kwargs):
+            if Path(path) == self.mine / "run.json" and project.is_symlink():
+                project.unlink()
+                config.session_path("web").write_text('{"renamed":"api"}')
+            return read(path, *args, **kwargs)
+
+        with patch.object(parsed, "read", advance):
+            self.assertEqual(len(self.same()), 3)
+        project.symlink_to(config.TMP / "smoke-test")
+        self.assertEqual(len(self.same()), 1)
 
     def test_fresh_bar_opens_and_holds_only_its_runs_even_beside_a_warm_full_census(self):
         for i in range(80):

@@ -3055,6 +3055,11 @@ class _RunRecords:
             self.db.close()
             self.db = None
 
+    def snapshot(self, runs):
+        self.save(directory for directory, _ in runs)
+        resolved = {}
+        return [(directory, state) for directory, state in runs if attended(state, resolved)]
+
     def save(self, run_dirs, went=None):
         """Write down what `parsed` keeps of those runs that the census does not hold.  A run gone
         takes its record out of both, since nothing reads its path again for `parsed` to forget
@@ -3119,9 +3124,7 @@ def run_records(*, cache=True, rest_may_lag=False):
         _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
         if rest_may_lag:
             return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
-        runs, resolved = record.runs(), {}
-        _RUN_RECORDS.save(run_dir for run_dir, _ in runs)
-        return [(run_dir, state) for run_dir, state in runs if attended(state, resolved)]
+        return _RUN_RECORDS.snapshot(record.runs())
 
 
 def seat_records(name):
@@ -3130,7 +3133,7 @@ def seat_records(name):
         return run_records()
     paths, seats = {}, {}
 
-    def mine(state):
+    def prefetch(state):
         if not attended(state, paths):
             return False
         try:
@@ -3139,12 +3142,14 @@ def seat_records(name):
             seats[transitions.launched_name(state)] = None
             return False
 
+    def select(runs):
+        shown = _SEAT_RECORDS.snapshot(runs)
+        return shown, {d for d, _ in transitions.runs_by_seat(shown).get(name, [])}
+
     global _SEAT_RECORDS
     with parsed.CENSUS_LOCK:
         _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-        runs = record.seat_runs(mine)
-        _SEAT_RECORDS.save(directory for directory, _ in runs)
-    return [(directory, state) for directory, state in runs if attended(state, paths)]
+        return record.seat_runs(prefetch, select)
 
 
 def unread(prov, weekly, readable, now):
