@@ -1410,6 +1410,7 @@ class _ProcessTable(Mapping):
 
     def __init__(self, output):
         self._rows = {}
+        self._lock = threading.Lock()
         for line in output.splitlines():
             parts = line.split(None, 2)
             try:
@@ -1421,10 +1422,13 @@ class _ProcessTable(Mapping):
 
     def __getitem__(self, pid):
         row = self._rows[pid]
-        parent, command = row
-        if isinstance(command, str):
-            self._rows[pid] = row = parent, command.split()
-        return row
+        if isinstance(row[1], list):
+            return row
+        with self._lock:
+            parent, command = self._rows[pid]
+            if isinstance(command, str):
+                self._rows[pid] = parent, command.split()
+            return self._rows[pid]
 
     def __contains__(self, pid):
         return pid in self._rows
