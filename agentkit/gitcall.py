@@ -1059,10 +1059,14 @@ def commit_leftovers(wt, log, artifacts, state):
     Every git here works on `wt` alone, whatever an inherited variable or `wt`'s core.worktree
     names (`project_env`), and only on a `.git` git finds there itself (`own_git_dir`) that is
     no physically enclosing directory's `.git`, a link's target included: a `gitdir: ../.git`
-    there would commit onto the enclosing checkout's branch and index.  The caller's config
-    and choice of replacement objects name no repository, so they stay.
+    there would commit onto the enclosing checkout's branch and index.  Nor is it the `.git`
+    of another checkout a `.git` file's core.worktree names, as git reads it with no variable
+    inherited: a copy of a `git init --separate-git-dir` checkout whose storage names the
+    original would rewrite the original's HEAD and index.  The caller's config and choice of
+    replacement objects name no repository, so they stay.
     """
-    env = {name: value for name, value in project_env(wt).items() if name not in (
+    alone = project_env(wt)     # asked once: every read below drops the same variables
+    env = {name: value for name, value in alone.items() if name not in (
         "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_REPLACE_OBJECTS",
         "GIT_REPLACE_REF_BASE")}
     env["GIT_WORK_TREE"] = str(Path(wt).absolute())
@@ -1072,6 +1076,18 @@ def commit_leftovers(wt, log, artifacts, state):
             with suppress(OSError):     # no `.git` there
                 if os.path.samefile(up / ".git", own):
                     raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
+        if (Path(wt) / ".git").is_file():
+            try:
+                top = _git_dir(wt, "--show-toplevel", env=alone)
+                # read from `wt`, as every write is: a variable naming a path reads the same
+                shared = (not os.path.samefile(top, wt)
+                          and os.path.samefile(git_dir(wt, {**alone, **_worktree_env(top)}), own))
+            except Stopped:
+                raise       # a read that never answered is no evidence either way
+            except (OSError, config.Error):     # no such checkout, or no git directory there
+                shared = False
+            if shared:
+                raise config.Error(f"{own} is the git directory of {top}, its core.worktree")
         real, sandbox = committable_paths(wt, artifacts, env)
         status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", "--",
                      check=False, env=env).split("\0")
