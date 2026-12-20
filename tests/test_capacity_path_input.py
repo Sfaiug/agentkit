@@ -1,0 +1,114 @@
+"""A worker stages the whole selection in one index update even when it cannot fit in argv."""
+
+import errno
+import os
+from pathlib import Path
+import resource
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agentkit import config, gitcall
+
+LONG = [f"{i:04}-" + "x" * 190 for i in range(795)]
+
+
+class PathInput(unittest.TestCase):
+    def setUp(self):
+        # Linux sizes argv from the stack limit. Keep the fixture small.
+        stack = resource.getrlimit(resource.RLIMIT_STACK)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_STACK, stack)
+        resource.setrlimit(resource.RLIMIT_STACK, (512 * 1024, stack[1]))
+        with self.assertRaises(OSError) as too_big:
+            subprocess.run(["true", *LONG])
+        self.assertEqual(too_big.exception.errno, errno.E2BIG)
+
+    def repo(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {"HOME": home.name, "PATH": os.environ["PATH"],
+                                      "GIT_CONFIG_NOSYSTEM": "1"}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        repo = Path(home.name) / "acme"
+        repo.mkdir()
+        gitcall.git(repo, "init", "-b", "main")
+        gitcall.git(repo, "config", "user.name", "fixture")
+        gitcall.git(repo, "config", "user.email", "fixture@localhost")
+        return repo
+
+    def test_one_add_beyond_the_argument_limit(self):
+        names = LONG + ["line\nbreak", "--all", ":(exclude)keep", "file*", "case", os.fsdecode(b"raw-\xff")]
+        deleted = os.fsdecode(b"deleted\r\n-\xfe\r")
+        # the spelling a text-mode listing gave: no file has it, so git must refuse the whole add
+        legacy = "deleted\n-\ufffd\n"
+
+        for index in ("normal", "split", "private"):
+            with self.subTest(index=index):
+                repo = self.repo()
+                (repo / deleted).touch()
+                gitcall.git(repo, "add", deleted)
+                gitcall.git(repo, "commit", "-m", "baseline", env=gitcall.STAMP)
+                (repo / deleted).unlink()
+                for name in names + ["file1", "CASE", "keep"]:
+                    (repo / name).touch()
+
+                env = {"GIT_ICASE_PATHSPECS": "1"}
+                if index == "split":
+                    gitcall.git(repo, "update-index", "--split-index")
+                if index == "private":
+                    env["GIT_INDEX_FILE"] = str(repo.parent / "index")
+                    gitcall.git(repo, "read-tree", "HEAD", env=env)
+                    gitcall.git(repo, "add", deleted, "keep")
+                    before = (repo / ".git/index").read_bytes()
+
+                hook = repo / ".git/hooks/post-index-change"
+                hook.write_text("#!/bin/sh\necho changed >> .git/updates\n")
+                hook.chmod(0o755)
+                listed = gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env)
+                with self.assertRaises(config.Error):
+                    gitcall.add_paths(repo, [*names, legacy], env=env)
+                self.assertEqual(gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env), listed)
+                self.assertFalse((repo / ".git/updates").exists())
+
+                gitcall.add_paths(repo, [*names, deleted, "missing"], env=env)
+                staged = gitcall.git_bytes(repo, "diff", "--cached", "--no-renames",
+                                           "--name-only", "-z", env=env)
+                self.assertEqual(set(staged.split("\0")[:-1]), {*names, deleted})
+                self.assertEqual((repo / ".git/updates").read_text(), "changed\n")
+                if index == "private":
+                    self.assertEqual((repo / ".git/index").read_bytes(), before)
+
+    def test_one_unstage_and_one_removal_beyond_the_argument_limit(self):
+        for change in ("added", "deleted", "both"):
+            with self.subTest(change=change):
+                repo = self.repo()
+                (repo / "app.py").write_text("value = 1\n")
+                old = [f"node_modules/old/{name}" for name in LONG] * (change != "added")
+                new = [f"node_modules/new/{name}" for name in LONG] * (change != "deleted")
+                for name in old + new:
+                    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / name).touch()
+                gitcall.git(repo, "add", "app.py", *["node_modules/old"] * bool(old))
+                gitcall.git(repo, "commit", "-m", "baseline")
+                if old:
+                    gitcall.git(repo, "rm", "-r", "-q", "--cached", "node_modules/old")
+                if new:
+                    gitcall.git(repo, "add", "node_modules/new")
+                (repo / "app.py").write_text("value = 2\n")
+
+                with gitcall.leftover_tree(repo) as (tree, index):
+                    self.assertEqual(gitcall.git(repo, "ls-tree", "-r", "--name-only", tree), "app.py")
+                    self.assertEqual(gitcall.git(repo, "ls-files", env=index), "app.py")
+                logs = []
+                gitcall.commit_leftovers(repo, logs.append, set(), {"title": "fix api"})
+                self.assertEqual(gitcall.git(repo, "rev-parse", "HEAD^{tree}"), tree, logs)
+                self.assertEqual(gitcall.git(repo, "ls-files"), "app.py")
+                self.assertEqual(any(f"unstaged {len(new)} " in line for line in logs), bool(new), logs)
+
+
+if __name__ == "__main__":
+    unittest.main()
