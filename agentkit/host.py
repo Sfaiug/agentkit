@@ -1584,10 +1584,17 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
         if scopes and all(path in rates for path in (*scopes, *stalls)):
             building = (_combine_rates(rates, scopes), _combine_rates(rates, stalls))
+        same_layout = False
+        if layout is not None and set(targets) <= getattr(rates, "steady", set()):
+            _, final = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
+            same_layout = layout == final
+            if final is not None and not same_layout:
+                # Only a confirmed promotion cancels a deduction, even across a rename.
+                top = {identity for weight, identity in final[-1].values() if weight == CPU_WEIGHT_MAX}
+                lower = [scope for scope in lower if identities[scope] not in top]
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
-        if (layout is not None and set(targets) <= getattr(rates, "steady", set())
-                and layout == _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)[1]):
+        if same_layout:
             shared = cpu_used, _combine_rates(rates, (slice_dir,), (cpu_dir,), clamp=True)
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()

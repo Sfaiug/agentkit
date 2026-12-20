@@ -220,6 +220,31 @@ class PrioritySample(unittest.TestCase):
                     places = gate.derived_heavy_limit(readings, 0, job_cpus=0.5, job_mem_mb=1)
                     self.assertEqual((readings["slice_cpu_used"], places), expected)
 
+    def test_final_observed_promotion_also_counts_in_usage(self):
+        self.enterContext(patch.object(host, "cpu_count", lambda: 2))
+        sample = host._sample_cpu
+
+        def after_counters(*args, **kw):
+            result = sample(*args, **kw)
+            scope = self.run
+            if rename:
+                scope = self.run.rename(self.runs / "renamed.scope")
+                self.peer.rename(self.run)     # a different top-weight scope takes the old name
+            self.weigh(scope, weight)
+            return result
+
+        self.enterContext(patch.object(host, "_sample_cpu", after_counters))
+        for weight, rename, expected in ((MAX, False, (1.5, 1)), (MAX, True, (1.5, 1)),
+                                         (40, True, (0.5, 3)), (50, False, (0.5, 3))):
+            with self.subTest(weight=weight, rename=rename):
+                self.tree()
+                self.rates.update({self.cg: 1.5, self.slice: 1.5, self.runs: 1.5, self.run: 1})
+                readings = self.sample()
+                places = gate.derived_heavy_limit(readings, 0, job_cpus=0.5, job_mem_mb=1)
+                self.assertEqual((readings["slice_cpu_used"], places), expected)
+                self.assertEqual(self.older(readings)[1:], (0, 1, 1))
+                self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
+
     def test_priority_survives_losing_access_after_the_last_read(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 
