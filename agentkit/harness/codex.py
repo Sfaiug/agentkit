@@ -1489,7 +1489,7 @@ def prove_connection(conn, sock, home, capture_path=None):
         return False
 
 
-def _with_main(name, expected, deadline, on_idle=None):
+def _with_main(name, expected, deadline, on_idle=None, on_known=None):
     """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
         return Client.main_target(name, expected, deadline=deadline)
@@ -1510,10 +1510,16 @@ def _with_main(name, expected, deadline, on_idle=None):
                 status = client.thread_activity(expected, target.rollout)
                 if on_idle and status == "idle":
                     return on_idle(client, target)
+                if on_known:
+                    if status not in ("active", "idle") or observe() != target:
+                        return None
+                    result = on_known(client, target)
+                else:
+                    result = status
             if observe() != target:
                 return None
         _remaining(deadline)
-        return status
+        return result
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, struct.error, MemoryError, config.Error):
         return None
 
@@ -1522,10 +1528,15 @@ def read_thread_status(name, expected, deadline=None):
     return _with_main(name, expected, deadline)
 
 
+def _result_content(line):
+    item = {"type": "text", "text": line}
+    return [item], [item | {"text_elements": []}]
+
+
 def queue_submission(name, expected, line, message_id, allow, deadline=None):
     outcome = "unsent"
-    item = {"type": "text", "text": line}
-    params = {"threadId": expected, "clientUserMessageId": message_id, "input": [item]}
+    accepted = _result_content(line)
+    params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target):
         nonlocal outcome
@@ -1547,12 +1558,35 @@ def queue_submission(name, expected, line, message_id, allow, deadline=None):
         submission = reply.get("queuedSubmission")
         if (isinstance(submission, dict) and isinstance(submission.get("id"), str)
                 and submission["id"].strip() and submission.get("clientUserMessageId") == message_id
-                and submission.get("input") in ([item], [item | {"text_elements": []}])):
+                and submission.get("input") in accepted):
             _remaining(deadline)
             outcome = "accepted"
 
     _with_main(name, expected, deadline, offer)
     return outcome
+
+
+def read_result_seen(name, expected, line, message_id, deadline=None):
+    """True only when a recent turn's userMessage matches `message_id` and `line`."""
+    if not isinstance(line, str) or not line.strip() or not isinstance(message_id, str) or not message_id.strip():
+        return None
+    accepted = _result_content(line)
+    params = {"threadId": expected, "limit": 2, "deferImages": True}
+
+    def read(client, target):
+        turns = client.call("thread/turns/list", params).get("data")
+        if isinstance(turns, list) and any(
+                isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"].strip()
+                and isinstance(turn.get("items"), list)
+                and any(isinstance(entry, dict) and entry.get("type") == "userMessage"
+                        and entry.get("clientId") == message_id
+                        and entry.get("content") in accepted
+                        for entry in turn["items"])
+                for turn in turns):
+            return True
+        return None
+
+    return _with_main(name, expected, deadline, on_known=read)
 
 
 def holds(record):
