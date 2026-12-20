@@ -210,18 +210,18 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         # A deletion staged beside the file still on disk (a dangling link, a name that is not
         # UTF-8, one added back only with intent), or of a done-when artifact even in a
         # dependency tree, stops every cleanup before it writes, whatever index it inherits;
-        # `git rm`, a move into a directory of the old name or below a link there, and a new
-        # file added with intent commit and settle as before.
+        # `git rm`, a move into a directory of the old name or below a link there (one that
+        # cannot be followed too), and a new file added with intent commit and settle as before.
         cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
                  ("intent", "notes.md"), ("artifact", "venv/out.csv"), ("removed", "notes.md"),
-                 ("moved", "guide"), ("linked", "guide/doc"))
+                 ("moved", "guide"), ("linked", "guide/api/doc"))
         # what each control commits beside app.py and todo.md; staging below a link fails
         # in `add_paths` either way, so that one only settles
         controls = {"removed": [], "moved": ["guide/README.md"], "linked": None}
         for case, name in cases:
             with self.subTest(case):
                 repo = self.repo()
-                (repo / name).parent.mkdir(exist_ok=True)
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 if case == "link":
                     (repo / name).symlink_to("missing")
                 else:
@@ -238,7 +238,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     run.git(wt, "mv", "draft", f"{name}/README.md")
                 elif case == "linked":
                     run.git(wt, "mv", "guide", "manual")
-                    (wt / "guide").symlink_to("manual")
+                    (wt / "guide").symlink_to("guide")
                     run.git(wt, "add", "guide")
                 else:
                     run.git(wt, "rm", "-q", *["--cached"] * kept, "--", name)

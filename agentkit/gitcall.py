@@ -1232,7 +1232,9 @@ def _restaged(wt, path):
     may be there."""
     place = Path(wt, path)
     try:
-        if any(stat.S_ISLNK(os.lstat(Path(wt, up)).st_mode) for up in Path(path).parents[:-1]):
+        # from the top down, so no lookup passes through a link before that link is seen
+        ups = reversed(Path(path).parents[:-1])
+        if any(stat.S_ISLNK(os.lstat(Path(wt, up)).st_mode) for up in ups):
             return False
         if stat.S_ISDIR(os.lstat(place).st_mode):
             os.lstat(place / ".git")
