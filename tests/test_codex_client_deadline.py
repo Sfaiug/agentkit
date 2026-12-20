@@ -34,14 +34,13 @@ READY = frame({"id": 1, "result": {}})
 ANSWER = frame({"id": 2, "result": {"thread": {}}})
 
 
-class Deadline(unittest.TestCase):
+class LocalPeer:
     def setUp(self):
+        super().setUp()
         self.now = 100
         self.enterContext(patch.object(codex, "time")).monotonic.side_effect = lambda: self.now
-        server = self.enterContext(socket.socket(socket.AF_UNIX))
-        self.path = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "acme")
-        server.bind(self.path)
-        server.listen()
+
+    def serve(self, server):
         self.sent, self.chunks, self.exchanges = [], [READY], []
         self.tick = 0
 
@@ -77,9 +76,20 @@ class Deadline(unittest.TestCase):
                     raise TimeoutError
                 return super().recv(size)
 
-        self.sock = self.enterContext(Local(socket.AF_UNIX))
+        sock = self.enterContext(Local(socket.AF_UNIX))
         self.enterContext(patch.object(codex, "socket", AF_UNIX=socket.AF_UNIX,
-                                       socket=lambda family: self.sock))
+                                       socket=lambda family: sock))
+        return sock
+
+
+class Deadline(LocalPeer, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        server = self.enterContext(socket.socket(socket.AF_UNIX))
+        self.path = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "acme")
+        server.bind(self.path)
+        server.listen()
+        self.sock = self.serve(server)
 
     def test_setup_calls_and_control_frames_share_one_budget(self):
         self.tick = 1

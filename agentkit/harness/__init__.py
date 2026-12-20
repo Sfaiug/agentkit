@@ -1093,6 +1093,11 @@ class Harness:
         hook = self._hook("refused_at")
         return hook(record, cwd, conversation) if hook else None
 
+    def main_activity(self, name, expected, deadline=None):
+        """'idle' or 'active' for the seat's expected main conversation, None if unknown."""
+        hook = self._hook("read_thread_status")
+        return hook(name, expected, deadline=deadline) if hook else None
+
     def holds(self, record):
         """The type of each piece of background work that seat's harness says it runs now, in
         `held_work`'s terms, or None where it cannot be asked: its last Stop's list stands."""
