@@ -501,6 +501,7 @@ class MaintenanceChoice(unittest.TestCase):
                         pristine.backup(self.db)
                         self.assertEqual(chosen,
                                          (UNICODE, A, 2, Fraction(1), key()) if project in keeps else None)
+        self.assertEqual(self.nominate(**deploys)[:3], (UNICODE, A, 2))
         with patch.object(history, "_connect", side_effect=record.StopRequested):
             self.assertRaises(record.StopRequested, self.nominate)
         with patch.object(history.config, "HOME", history.config.HOME / "gone"):
