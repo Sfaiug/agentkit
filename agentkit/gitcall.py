@@ -1057,15 +1057,21 @@ def commit_leftovers(wt, log, artifacts, state):
     from the worktree, and the real index keeps whatever else the executor staged.
 
     Every git here works on `wt` alone, whatever an inherited variable or `wt`'s core.worktree
-    names (`project_env`), and only on a `.git` git finds there itself (`own_git_dir`).  The
-    caller's config and choice of replacement objects name no repository, so they stay.
+    names (`project_env`), and only on a `.git` git finds there itself (`own_git_dir`) that is
+    no physically enclosing directory's `.git`, a link's target included: a `gitdir: ../.git`
+    there would commit onto the enclosing checkout's branch and index.  The caller's config
+    and choice of replacement objects name no repository, so they stay.
     """
     env = {name: value for name, value in project_env(wt).items() if name not in (
         "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_REPLACE_OBJECTS",
         "GIT_REPLACE_REF_BASE")}
     env["GIT_WORK_TREE"] = str(Path(wt).absolute())
     try:
-        own_git_dir(wt, env)
+        own = own_git_dir(wt, env)
+        for up in Path(os.path.realpath(wt)).parents:
+            with suppress(OSError):     # no `.git` there
+                if os.path.samefile(up / ".git", own):
+                    raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
         real, sandbox = committable_paths(wt, artifacts, env)
         status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", "--",
                      check=False, env=env).split("\0")
