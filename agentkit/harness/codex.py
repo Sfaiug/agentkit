@@ -1180,11 +1180,18 @@ class Client:
             if not fragments:
                 self.buffer, at = self.buffer[at:], 0
 
-    def call(self, method, params=None):
+    @contextlib.contextmanager
+    def _budget(self):
         previous = self.deadline
         end = time.monotonic() + 15
         self.deadline = end if previous is None else min(end, previous)
         try:
+            yield
+        finally:
+            self.deadline = previous
+
+    def call(self, method, params=None):
+        with self._budget():
             self.serial += 1
             self.send({"id": self.serial, "method": method, "params": params})
             while True:
@@ -1203,8 +1210,38 @@ class Client:
                 raise config.Error("Invalid Codex app server reply")
             _remaining(self.deadline)
             return message["result"]
-        finally:
-            self.deadline = previous
+
+    def thread_activity(self, thread, rollout):
+        """Activity of `thread` on its canonical regular `rollout`, or None when unknown."""
+        try:
+            with self._budget():
+                _remaining(self.deadline)
+                if (not isinstance(thread, str) or not thread or "\x00" in thread
+                        or not isinstance(rollout, Path) or not rollout.is_absolute()
+                        or rollout.resolve(strict=True) != rollout
+                        or not stat.S_ISREG(rollout.lstat().st_mode)):
+                    return None
+                reply = self.call("thread/read", {"threadId": thread, "includeTurns": False})
+                _remaining(self.deadline)
+                info = reply.get("thread") if isinstance(reply, dict) else None
+                status = info.get("status") if isinstance(info, dict) else None
+                kind = status.get("type") if isinstance(status, dict) else None
+                path = info.get("path") if isinstance(info, dict) else None
+                if (not isinstance(info, dict) or info.get("id") != thread
+                        or info.get("ephemeral") is not False or kind not in ("idle", "active")
+                        or not isinstance(path, str) or not os.path.isabs(path)):
+                    return None
+                # Stat the raw string before Path() normalizes trailing `/` or `/.` away.
+                raw = os.stat(path)
+                resolved = Path(path).resolve(strict=True)
+                target = resolved.lstat()
+                if (not stat.S_ISREG(raw.st_mode) or resolved != rollout
+                        or not stat.S_ISREG(target.st_mode) or not os.path.samestat(raw, target)):
+                    return None
+                _remaining(self.deadline)
+                return kind
+        except (OSError, ValueError, RuntimeError, struct.error, config.Error):
+            return None
 
     def close(self):
         self.socket.close()
