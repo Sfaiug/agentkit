@@ -25,9 +25,11 @@ import subprocess
 import sys
 import time
 import tomllib
+from typing import NamedTuple
 import uuid
 
 from .. import config, host, waiter
+from ..parsed import _stamp
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
 CAPTURE_ENV = "AGENTKIT_CODEX_CAPTURE"
@@ -162,7 +164,7 @@ def path_for(record):
     return None
 
 
-def read(record, *, blocking=True):
+def read(record, *, blocking=True, load=json.load):
     from . import unread
     path = path_for(record)
     if path:
@@ -172,7 +174,7 @@ def read(record, *, blocking=True):
                 if not blocking and not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                     return {}
                 fcntl.flock(fh, fcntl.LOCK_SH | (0 if blocking else fcntl.LOCK_NB))
-                data = json.load(fh)
+                data = load(fh)
             if isinstance(data, dict) and data.get("launch") == record["codex_launch"]:
                 return data
         except (OSError, ValueError, RecursionError) as exc:
@@ -212,7 +214,7 @@ def conversation(record, cwd=None):
     return found and proven(*found)
 
 
-def proven(sid, transcript, cwd, followed=False):
+def proven(sid, transcript, cwd, followed=False, *, meta=...):
     """`sid` where its rollout opens on its `session_meta` in `cwd` as a thread of the owner's.
     Codex 0.167 says whose there, before the start's hook runs: `"thread_source": "user"` for
     one the owner opened, `"subagent"` for a subagent's.  A launch's first start may resume a
@@ -220,8 +222,9 @@ def proven(sid, transcript, cwd, followed=False):
     either; nothing but `"user"` proves a later start's, one the seat would follow (`own`)."""
     from . import unread
     try:
-        with Path(transcript).open(encoding="utf-8") as fh:
-            meta = json.loads(fh.readline())
+        if meta is ...:
+            with Path(transcript).open(encoding="utf-8") as fh:
+                meta = json.loads(fh.readline())
         header = meta["payload"] if meta.get("type") == "session_meta" else {}
         source = header.get("source")
         if (header.get("id") == sid and header.get("cwd") == cwd
@@ -1076,8 +1079,115 @@ def _remaining(deadline, timeout=None):
     return left if timeout is None else min(left, timeout)
 
 
+class MainTarget(NamedTuple):
+    socket: str
+    rollout: Path
+    launch: str
+    remote: str
+    sessions: Path
+    endpoint: tuple
+    inode: tuple
+    header: bytes
+
+
+def _main_target(name, expected, deadline):
+    def bounded(fh, first=False):
+        if not first:
+            seen[Path(fh.name)] = _stamp(os.fstat(fh.fileno()))
+        limit = 1 << 20
+        _remaining(deadline)
+        raw = (fh.readline if first else fh.read)(limit + 1)
+        _remaining(deadline)
+        if len(raw) > limit:
+            raise ValueError("oversized record")
+        return raw
+
+    def local(path):
+        _remaining(deadline)
+        seen[path] = None  # The home config may be absent.
+        with config.open_regular(path) as fh:
+            return bounded(fh)
+
+    def current(path):
+        try:
+            return _stamp(os.stat(path))
+        except FileNotFoundError:
+            return None
+
+    def decode(raw):
+        return json.loads(raw.decode("utf-8"), **STRICT_JSON)
+
+    seen = {}
+    record = config.session_record(name, read=lambda path: decode(local(path)))
+    if (not record or record.get("transcript") is not None
+            or record.get("conversation") not in (None, expected)
+            or record.get("id_source") not in (None, SOURCE)
+            or config.current_model(record.get("orchestrator"), read=local)[0] != "codex"):
+        return None
+    _remaining(deadline)
+    receipt = read(record, blocking=False, load=lambda fh: decode(bounded(fh.buffer)))
+    found = claimed(record, receipt)
+    if (not found or found[0] != expected or receipt.get("expected", ...) is not None
+            or receipt["event"]["source"] != "startup"):
+        return None
+    sock = _launch_socket(receipt, read=local)
+    if not sock or receipt.get("socket", sock) != sock:
+        return None
+    thread, path, cwd = found
+    remote = receipt["remote"]
+    link = remote_home(remote) / "sessions"
+    sessions, rollout = link.resolve(strict=True), Path(path).resolve(strict=True)
+    if ("\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
+            or not rollout.parent.is_relative_to(sessions)):
+        return None
+
+    def location(info):
+        if not (os.path.samestat(info, os.stat(path)) and os.path.samestat(info, rollout.stat())):
+            return None
+        endpoint = os.stat(sock)
+        if (stat.S_ISSOCK(endpoint.st_mode) and Path(path).resolve(strict=True) == rollout
+                and link.resolve(strict=True) == sessions):
+            return _stamp(endpoint)
+
+    # Keep the first inode alive. A reopened file can still supply its old header
+    # after replacement, so check the location on both sides of the reread.
+    _remaining(deadline)
+    with config.open_regular(rollout) as first:
+        info = os.fstat(first.fileno())
+        directory = sessions.stat()
+        header = bounded(first, first=True)
+        endpoint = location(info)
+        if not endpoint or not header.endswith(b"\n") or not proven(thread, rollout, cwd, meta=decode(header)):
+            return None
+        seen[sock] = endpoint
+        _remaining(deadline)
+        with config.open_regular(rollout) as second:
+            if (not os.path.samestat(info, os.fstat(second.fileno())) or location(info) != endpoint
+                    or bounded(second, first=True) != header or location(info) != endpoint):
+                return None
+        # An archived rollout still has a link and the same header. Verify the
+        # directory entries themselves, ignoring size and timestamps on append.
+        _remaining(deadline)
+        if os.pread(first.fileno(), len(header), 0) != header:
+            return None
+        _remaining(deadline)
+        if (os.path.samestat(info, os.lstat(rollout)) and os.path.samestat(directory, link.stat())
+                and all(current(p) == stamp for p, stamp in seen.items())):
+            _remaining(deadline)
+            return MainTarget(sock, rollout, receipt["launch"], remote, sessions,
+                              endpoint, (info.st_dev, info.st_ino), header)
+
+
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
+    @staticmethod
+    def main_target(name, expected, deadline=None):
+        """Local evidence for a fresh launch's first startup, without connecting."""
+        try:
+            return _main_target(name, expected, deadline)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):
+            return None
+
     def __init__(self, path, deadline=None):
         self.deadline = deadline
         self.socket = socket.socket(socket.AF_UNIX)
@@ -1281,12 +1391,15 @@ def connection_socket(record, *, allow_untagged=False):
     Tagged connections remain authoritative."""
     if not isinstance(record, dict):
         return None
-    receipt = read(record)
+    return _launch_socket(read(record), allow_untagged)
+
+
+def _launch_socket(receipt, allow_untagged=False, *, read=Path.read_bytes):
     remote, expected = receipt.get("remote"), receipt.get("launch")
     if not (isinstance(remote, str) and remote and "/" not in remote and "\x00" not in remote
             and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{32}", expected)):
         return None
-    data = connection_file(remote_home(remote))
+    data = connection_file(remote_home(remote), read=read)
     if not data:
         return None
     sock = data["socket"]
@@ -1299,11 +1412,10 @@ def connection_socket(record, *, allow_untagged=False):
     return sock if data["launch"] == expected else None
 
 
-def connection_file(home):
+def connection_file(home, *, read=Path.read_bytes):
     """Parsed strict `connection.json` in `home` with a usable `socket`, or None."""
     try:
-        with (Path(home) / "connection.json").open() as fh:
-            data = json.load(fh, **STRICT_JSON)
+        data = json.loads(read(Path(home) / "connection.json").decode("utf-8"), **STRICT_JSON)
     except (OSError, ValueError, RecursionError):
         return None
     sock = data.get("socket") if isinstance(data, dict) else None

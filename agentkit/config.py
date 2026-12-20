@@ -510,10 +510,10 @@ def in_power10(value, power):
     return mag < power or (mag == power and coeff == 1)
 
 
-def _read_toml(path):
+def _read_toml(path, read=None):
     """Parse one TOML file, or None when there is no such file."""
     try:
-        raw = path.read_bytes().decode("utf-8")
+        raw = (read(path) if read else path.read_bytes()).decode("utf-8")
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -729,12 +729,12 @@ def in_force(text, table=None):
                                           s="" if rounds == 1 else "s")
 
 
-def _with_models(home):
+def _with_models(home, read=None):
     """The path and tables supplying the models, before validation."""
     if home and any(table in home for table in ("defaults", "tiers", "models", "providers")):
         return HOME / CONFIG_NAME, home
     path = REPO / DEFAULT_CONFIG_NAME
-    cfg = _read_toml(path)
+    cfg = _read_toml(path, read)
     if cfg is None:
         raise Error(f"missing {path}")
     cfg.update(home or {})
@@ -1794,13 +1794,13 @@ def launched_model(record, name):
     return _word(entry.get("harness")), _text(model_id(entry))
 
 
-def current_model(name):
+def current_model(name, *, read=None):
     """What a launch now would record for `name`, even if another entry, or another key of its
     own, cannot be validated or written to a receipt."""
     if not name:
         return None, None
     try:
-        _, cfg = _with_models(_read_toml(HOME / CONFIG_NAME))
+        _, cfg = _with_models(_read_toml(HOME / CONFIG_NAME, read), read)
         entry = cfg["models"][name]
         if isinstance(entry, dict):     # the keys launched_model reads
             entry = {key: entry[key] for key in ("harness", "model") if key in entry}
@@ -2544,11 +2544,11 @@ def keep_efforts(cfg, name):
             keep_efforts(cfg, moved)
 
 
-def _session_file(path, record):
+def _session_file(path, record, read=_session_json):
     """What a session file holds where it is a record (`record`) or else a rename pointer, None
     for no file, the other kind or neither; shared (`_session_json`): only read."""
     try:
-        data = _session_json(path)
+        data = read(path)
     except Error:
         return None
     return data if isinstance(data, dict) and ("renamed" not in data) == record else None
@@ -2584,13 +2584,13 @@ def every_session_record():
             if (data := _strict_session_json(path)) is not None and "renamed" not in data}
 
 
-def session_record(name):
+def session_record(name, *, read=_session_json):
     """`session_records().get(name)`, read from that seat's file alone."""
     try:
         path = session_path(name)
     except Error:
         return None             # a name no session file has
-    return _session_file(path, record=True)
+    return _session_file(path, record=True, read=read)
 
 
 def session_aliases():
