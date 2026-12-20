@@ -471,32 +471,17 @@ _GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
 
 
 class _Unkept(Exception):
-    """A git user only the read that decoded it may use (`_git_user`)."""
+    """A git user only the read that decoded it may use (`git_users`)."""
 
 
-def _beneath(text):
-    return json.loads(text)
+def _beneath(text, frames):
+    """`text` decoded `frames` frames deeper than its caller would decode it."""
+    return _beneath(text, frames - 1) if frames > 1 else json.loads(text)
 
 
-def _git_user(text):
-    """What git housekeeping keeps of a record's text (`git_users`), None for none."""
-    # Decoded here, as `_parsed` decodes for `read_state`: `git_users`, `parsed.read` and its
-    # `_read` stand where the whole list's loop, `read_state` and `_state` stood, so a record
-    # nested near the recursion limit reads as it did.  Its policy, which `_parsed` renames,
-    # is not kept.
-    try:
-        # Kept only if it also decodes a frame beneath, where housekeeping's locked recheck
-        # (`gc.git_busy_paths`) reads.
-        state = _beneath(text)
-    except RecursionError:
-        raise _Unkept(_git_user_of(json.loads(text)))
-    except ValueError:
-        return None     # unlike RecursionError, the same for the same file: kept as none
-    return _git_user_of(state)
-
-
-def _git_user_of(state):
-    """A record's checkouts, their writer, and the line whose lander writes them too."""
+def _git_user(state):
+    """A record's checkouts, their writer, and the line whose lander writes them too; None for
+    none."""
     if not isinstance(state, dict):
         return None
     user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
@@ -507,14 +492,29 @@ def _git_user_of(state):
     return user
 
 
-def git_users():
+def git_users(beneath=0):
     """Every readable record's `_git_user`, in `run_dirs` order: the runs listed and each
-    record's stat asked now, its file parsed again only once it changed (or at every look, one
-    `_Unkept`), and none kept whole."""
+    record's stat asked now, its file parsed again only once it changed, and none kept whole.
+    A record is kept only if it decodes `beneath` frames deeper too, where a later call reads;
+    one that does not answers this call alone."""
+
+    def decoded(text):
+        # Decoded here, as `_parsed` decodes for `read_state`: `git_users`, `parsed.read` and
+        # its `_read` stand where the whole list's loop, `read_state` and `_state` stood, so a
+        # record nested near the recursion limit reads as it did.  Its policy, which `_parsed`
+        # renames, is not kept.
+        try:
+            state = _beneath(text, beneath) if beneath else json.loads(text)
+        except RecursionError:
+            raise _Unkept(_git_user(json.loads(text)))
+        except ValueError:
+            return None     # unlike RecursionError, the same for the same file: kept as none
+        return _git_user(state)
+
     users = []
     for directory in _run_paths():
         try:
-            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=_git_user)
+            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=decoded)
         except _Unkept as unkept:
             user = unkept.args[0]
         except (OSError, ValueError, RecursionError):

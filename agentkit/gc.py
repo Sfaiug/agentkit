@@ -1115,7 +1115,8 @@ def git_housekeeping(log):
         return
     # Marked before the work, so housekeeping that fails or is cut short waits its hour too.
     ran.write_text(f"{now}\n")
-    users = record.git_users()
+    # Each locked recheck (`git_busy_paths`) reads a frame beneath: what it reuses it could read.
+    users = record.git_users(beneath=1)
     seats = [seat for seat in orch.sessions() if not seat.get("exited")]
     repos = {*orch.checkouts(), *(Path(user["repo"]) for user in users if user.get("repo")),
              *(Path(seat["path"]) for seat in seats if seat.get("path"))}

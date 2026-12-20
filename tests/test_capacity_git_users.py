@@ -97,29 +97,33 @@ class GitUsers(Sandbox):
             path.write_text(text.replace('"nested": 0', '"nested": ' + "[" * depth + "0" + "]" * depth))
             parsed._KEPT.clear()
 
-        def whole():    # as housekeeping's list read a record
+        def whole(beneath=0):   # as housekeeping's lists read a record
             return [record.read_state(run) for run in record.run_dirs()] != [None]
 
-        def compact():  # from the same depth
-            return record.git_users() != []
+        def compact(beneath=0):  # from the same depth
+            return record.git_users(beneath) != []
 
-        def recheck(read):  # as git_busy_paths' list, a frame beneath
+        def recheck(read):  # as git_busy_paths, a frame beneath, once the record is a second old
+            self.ns = 1 << 62
             return read()
 
-        def reads(read):    # discovery, then two locked rechecks
-            return [read(), recheck(read), recheck(read)]
+        def reads(read):    # discovery as housekeeping asks it, then two locked rechecks
+            return [read(beneath=1), recheck(read), recheck(read)]
 
         low, high = 1, 1 << 16
         while low + 1 < high:   # low, the deepest discovery's whole read takes
             middle = (low + high) // 2
             nested(middle)
             low, high = (middle, high) if reads(whole)[0] else (low, middle)
-        for depth in (high, low, low - 1):
+        opens = []
+        for depth, discovered in ((high, 1 << 62), (low, 1 << 62), (low - 1, 1 << 62), (low - 1, None)):
             nested(depth)
             expected = reads(whole)
+            self.ns = discovered or path.stat().st_ctime_ns   # None: too fresh to keep at discovery
             with parses() as opened:
                 self.assertEqual(reads(compact), expected, depth)
-        self.assertEqual(opened, ["deep"])  # a frame further from the limit, it is kept
+            opens.append(len(opened))
+        self.assertEqual(opens[2:], [1, 2])     # kept by the first read that could keep it
 
     def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
         path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])
