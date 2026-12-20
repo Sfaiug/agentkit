@@ -520,12 +520,9 @@ class ObjectProof(Sandbox):
                                                                     "seconds": 2, "outcome": outcome, "coverage": coverage, "invoked": True, "passed": [*passed], **more}
         clean = report(a, "pass", cover(), [a])
 
-        # Cold, every published pair stays owed and tip alone is checked; a failure keeps its cost, no other worker data.
         self.assertEqual([visit(row(b, a, b)), calls],
                          [report(b, "fail", cover(a, b, failed=b, incomplete=True), **costs), [(repo, b[0], "origin/main", "turn")]])
 
-        # A pair passed whole on this target stays paid however often publish lists it or the walk meets it; every other published pair is owed
-        # in publication order, even one before the checkpoint or between two publications of it, and the failure stays.
         failing = visit(row(b, a, b), at(a, clean))
         self.assertEqual(failing, report(b, "fail", cover(b, failed=b), [a], **costs))
         repaired = visit(row(e, a, b, c, d, e), at(b, failing))
@@ -537,8 +534,7 @@ class ObjectProof(Sandbox):
         # An unpaid tip keeps its first place in publication order, before a sibling published after it.
         self.assertEqual(visit(row(b, a, b, other), at(a, clean))["coverage"], cover(b, other, failed=b))
 
-        # An unfinished attempt never pays: the history turns incomplete and its tip stays owed while Git reads it. Back at the
-        # reported commit after one, tip is checked again alone; one on another target clears credit, not where the walk starts.
+        # An interrupted retarget clears credit but keeps the restored target's checkpoint.
         for prior, owed in ((at(d, failing, False), [b, c, d]), (at(other, failing, False), [b, c, d, other]), (at(["f" * 40], failing, False), [b, c, d]),
                             (at(c, None, False), [a, b, c, d]), (at(other, repaired, False), [b, c, d, other]),
                             (dict(at(other, repaired, False), target="origin/trunk"), [b, c, d, a, other])):
@@ -546,14 +542,15 @@ class ObjectProof(Sandbox):
                 self.assertEqual(visit(row(e, a, b, c, d, e), prior)["coverage"], cover(*owed, failed=prior["report"] and b, incomplete=True))
 
         self.assertEqual(visit(row(e), dict(at(other, failing, False), target="origin/trunk"))["coverage"], cover(b, other, c, d, failed=b, incomplete=True))
-        # Another target checkpoints and credits nothing, yet keeps earlier debt and failure with every published pair.
         retargeted = visit(row(e, a, b, c, d, e, target="origin/trunk"), at(b, failing))
         self.assertEqual([*map(retargeted.get, ("target", "coverage", "passed")), calls[-1][2]],
                          ["origin/trunk", cover(b, a, c, d, failed=b, incomplete=True), [e], "origin/trunk"])
-        # A passed tip met again that fails is owed and no longer credited.
+        # A whole failure revokes a pass. An inconclusive retry leaves it usable on the next visit.
+        retry = visit(row(a, a), at(b, failing), kind="selected")
+        self.assertEqual(retry, report(a, "unknown", cover(b, failed=b, incomplete=True), [a], command_sha256=None, seconds=None, **costs))
+        self.assertEqual(visit(row(c, a, b, c), at(a, retry))["coverage"], retry["coverage"])
         self.assertEqual(visit(row(a, a), at(b, failing), outcome="fail"), report(a, "fail", cover(b, a, failed=b, incomplete=True), **costs))
         with patch.object(verification, "MAX_PENDING", 3):
-            # A pass stays credited while publish lists it, however many passes come after; one it no longer lists retires first.
             last = visit(row(e, a), at(d, visit(row(d, a), at(c, visit(row(c, a), at(a, clean))))))
             self.assertEqual([last["coverage"], last["passed"]], [cover(b), [a, d, e]])
         with patch.object(verification, "MAX_PENDING", 2):
@@ -566,7 +563,6 @@ class ObjectProof(Sandbox):
             # Only a selected answer met b, so republished it is owed again once tip's pass makes room.
             crowded = report(b, "unknown", cover(a, c, incomplete=True), command_sha256=None, seconds=None)
             self.assertEqual(visit(row(c, b, b), at(b, crowded))["coverage"], cover(a, b, incomplete=True))
-        # The bound applies once tip is paid, and keeps the oldest debt.
         with patch.object(verification, "MAX_PENDING", 1):
             self.assertEqual([visit(row(b, other, target="origin/trunk"), at(b, dict(failing, passed=[])), outcome="pass")["coverage"],
                               visit(row(b, a, b, other), at(a, clean))["coverage"]], [cover(other, failed=b, incomplete=True), cover(b, failed=b, incomplete=True)])
@@ -578,7 +574,6 @@ class ObjectProof(Sandbox):
         with patch.object(verification, "REPORT_BYTES", 100):
             self.assertIsNone(visit(row(a)))
 
-        # A selected, mismatched or missing answer pays nothing though the worker ran; only valid costs stay.
         unknown = report(b, "unknown", cover(b), [a], command_sha256=None, seconds=None)
         for diff in ({"kind": "selected"}, {"commit": a[0]}, {"tree": a[1]}, {"command_sha256": "0" * 64}, {"outcome": "PASS"}):
             with self.subTest(diff=diff):
@@ -591,7 +586,8 @@ class ObjectProof(Sandbox):
 
         # Whether the worker ran was decided then: a reported rule blob Git no longer reads, or reads only now, refuses nothing.
         spaced, after = put("spaced", "bin/check "), put("after")
-        stored, hidden = repo / ".git/objects" / (blob := run("rev-parse", f"{spaced[0]}:AGENTS.md"))[:2] / blob[2:], self.root / "hidden"
+        loose = lambda oid: repo / ".git/objects" / oid[:2] / oid[2:]
+        stored, hidden = loose(run("rev-parse", f"{spaced[0]}:AGENTS.md")), self.root / "hidden"
         passed, _ = visit(row(spaced, spaced)), stored.rename(hidden)
         self.assertEqual([passed["invoked"], bare := visit(row(spaced, spaced))],
                          [True, report(spaced, "unknown", cover(spaced, incomplete=True), command_sha256=None, seconds=None, invoked=False)])
@@ -599,8 +595,6 @@ class ObjectProof(Sandbox):
         hidden.rename(stored)
         self.assertEqual(visit(row(after, spaced, after), at(spaced, bare))["coverage"], cover(spaced, incomplete=True))
 
-        # A malformed row or prior, a target Git refuses, a pair Git or other evidence contradicts, an unchanged window or an
-        # unreadable tip observes nothing and runs no worker.
         calls.clear()
         good, prior = row(e, a, b, c, d, e), at(b, failing)
         names = ("", None, "main", "origin/", "origin//main", "origin/main ", "origin/main~1")
@@ -628,14 +622,25 @@ class ObjectProof(Sandbox):
         for bad_row, bad_prior in cases:
             with self.subTest(row=bad_row, prior=bad_prior):
                 self.assertIsNone(visit(bad_row, bad_prior))
-        self.assertEqual(calls, [])
 
-        # Credit must agree with the walk even if the object was absent during recorded().
+        # An absent commit can return after recorded(), even the checkpoint omitted from the walk.
         with patch.object(verification_history, "recorded", return_value={}):
             self.assertIsNone(visit(row(e), at(b, dict(failing, passed=[[c[0], a[1]]]))))
+        checkpoint = loose(a[0])
+        checkpoint.rename(hidden)
+        def restore(*args, read=verification_history.recorded):
+            known = read(*args)
+            hidden.rename(checkpoint)
+            return known
+        with patch.object(verification_history, "recorded", restore):
+            self.assertIsNone(visit(row(e), at(a, dict(clean, tree=b[1], passed=[[a[0], b[1]]]))))
+        # The walk can name a missing tree that no publication lists.
+        tree = loose(c[1])
+        tree.rename(hidden)
+        self.assertIsNone(visit(row(e), prior))
+        hidden.rename(tree)
         self.assertEqual(calls, [])
 
-        # Pairs published after the checkpoint stay owed when history is rewritten without it; a stop propagates.
         run("checkout", "-q", a[0])
         rewritten = put("rewritten")
         self.assertEqual(visit(row(rewritten, a, b, c, d, e), prior)["coverage"], cover(b, c, d, e, failed=b, incomplete=True))
