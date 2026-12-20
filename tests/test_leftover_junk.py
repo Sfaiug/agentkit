@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -251,16 +252,28 @@ class LeftoverJunk(unittest.TestCase):
                 untouched = (run.git(original, "rev-parse", "HEAD"), (storage / "index").read_bytes())
                 # a read of the owner that never answered decides nothing: no write follows it
                 answer = gitcall._git_stdout
-                for stopped in ((copy, "--show-toplevel"), (original, "--absolute-git-dir")):
+                for stopped in (("--show-toplevel", copy), ("--absolute-git-dir", original)):
                     def read(repo, *args, env=None, stopped=stopped):
-                        if (Path(repo), args[-1]) == stopped:
+                        if (args[-1], env["GIT_DIR"]) == (stopped[0], str(stopped[1] / ".git")):
                             raise gitcall.Stopped("git rev-parse ran out of time")
                         return answer(repo, *args, env=env)
                     with patch.object(gitcall, "_git_stdout", read), \
                             self.assertRaises(gitcall.Stopped):
                         gitcall.commit_leftovers(copy, [].append, set(), {"title": "fix api"})
+                # nor does a later ask for git's own variables that never answered: the
+                # inherited object directory it would keep refuses the owner reads
+                asked = []
+
+                def ask_once(cmd, *args, run_capped=gitcall.run_capped, **kw):
+                    if cmd[1:] == ["rev-parse", "--local-env-vars"]:
+                        asked.append(cmd)
+                        if len(asked) > 1:
+                            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                    return run_capped(cmd, *args, **kw)
                 logs = []
-                with patch.dict(os.environ, {"GIT_WORK_TREE": str(copy)}):
+                with patch.dict(os.environ, {"GIT_WORK_TREE": str(copy),
+                                             "GIT_OBJECT_DIRECTORY": ".git/objects"}), \
+                        patch.object(gitcall, "run_capped", ask_once):
                     gitcall.commit_leftovers(copy, logs.append, set(), {"title": "fix api"})
                 self.assertEqual((run.git(original, "rev-parse", "HEAD"),
                                   (storage / "index").read_bytes()), untouched)

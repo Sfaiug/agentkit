@@ -1065,7 +1065,8 @@ def commit_leftovers(wt, log, artifacts, state):
     original would rewrite the original's HEAD and index.  The caller's config and choice of
     replacement objects name no repository, so they stay.
     """
-    env = {name: value for name, value in project_env(wt).items() if name not in (
+    alone = project_env(wt)     # asked once: every read below drops the same variables
+    env = {name: value for name, value in alone.items() if name not in (
         "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_REPLACE_OBJECTS",
         "GIT_REPLACE_REF_BASE")}
     env["GIT_WORK_TREE"] = str(Path(wt).absolute())
@@ -1077,9 +1078,10 @@ def commit_leftovers(wt, log, artifacts, state):
                     raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
         if (Path(wt) / ".git").is_file():
             try:
-                top = _git_dir(wt, "--show-toplevel", env=project_env(wt))
+                top = _git_dir(wt, "--show-toplevel", env=alone)
+                # read from `wt`, as every write is: a variable naming a path reads the same
                 shared = (not os.path.samefile(top, wt)
-                          and os.path.samefile(git_dir(top, project_env(top)), own))
+                          and os.path.samefile(git_dir(wt, {**alone, **_worktree_env(top)}), own))
             except Stopped:
                 raise       # a read that never answered is no evidence either way
             except (OSError, config.Error):     # no such checkout, or no git directory there
