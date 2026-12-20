@@ -1475,13 +1475,25 @@ def _form_ids(answer):
     return [] if "question_source" in answer else answer.get("question_ids") or []
 
 
+def _sole_question(data):
+    """[db, conversation, call_id] for a sole running legacy SQLite question, else None."""
+    if not isinstance(data, dict) or "question_source" in data:
+        return None
+    sole = data.get("sole_question")
+    return (sole if isinstance(sole, list) and len(sole) == 3
+            and all(isinstance(part, str) and part for part in sole) else None)
+
+
 def _replaced(session, card, answer):
-    """Do the forms or queue asking now share no question with those `card` was queued for?
+    """Do the forms, sole legacy SQLite question or queue asking now share no question with
+    those `card` was queued for?
 
     Forms count by the ids their event recorded (`form_ids`), whatever became of it: a card not
     out yet goes out only while one of them is asked (`_asked`), and one retired or dropped
     while the card kept pointing at it, or an enqueue cut short before the card was marked
     sent, must not hold back the next forms' own.
+    A delivered sole legacy SQLite question (`sole_question`) gives way only to a different
+    sole native call id on the same database and conversation.
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
@@ -1489,6 +1501,9 @@ def _replaced(session, card, answer):
     event = _read_event(_card_key(card["episode"])) or {}
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
+    if (event.get("status") == "delivered"
+            and (prev := _sole_question(event)) and (cur := _sole_question(answer))):
+        return prev[:2] == cur[:2] and prev[2] != cur[2]
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False
@@ -1538,6 +1553,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False):
                     event["question_rule"] = answer["question_rule"]
             if forms := _form_ids(answer):     # apart: `question_ids` drive a queue's retries
                 event["form_ids"] = forms
+            if sole := _sole_question(answer):
+                event["sole_question"] = sole
             for field in ("wait_origin", "current_question"):
                 if field in answer:
                     event[field] = answer[field]
@@ -1673,8 +1690,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
                     answered_at, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
     elif _replaced(session, card, answer):
-        # The old forms or queue were answered and others drawn between two looks: an episode
-        # of its own from this look on, held below as any other is.
+        # The old forms, sole question or queue were answered and others drawn between two looks:
+        # an episode of its own from this look on, held below as any other is.
         card = {"word": "needs you", "since": now, "began": now,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):

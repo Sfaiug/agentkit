@@ -27,12 +27,12 @@ PARTS = ("CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT N
          " data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));")
 
 
-def tool_part(status="running", at_ms=10_005_000, question="Which color?", **extra):
+def tool_part(status="running", at_ms=10_005_000, question="Which color?", *, call_id="call_acme", **extra):
     state = {"status": status, "input": {"questions": [{"header": "color", "question": question, "multiple": False,
         "options": [{"label": "Red", "description": "Choose Red"}, {"label": "Blue", "description": "Choose Blue"}]}]},
         "metadata": {}, **extra}
     timing = {"created": at_ms - 13, "ran": at_ms, **({"completed": at_ms + 500} if status != "running" else {})}
-    return {"type": "tool", "id": "call_acme", "name": "question", "executed": status != "running", "state": state, "time": timing}
+    return {"type": "tool", "id": call_id, "name": "question", "executed": status != "running", "state": state, "time": timing}
 
 
 OPEN = [(SESSION, "user", 10_000_000, {"text": "Pick."}, ()),
@@ -105,9 +105,10 @@ class OpencodeLiveQuestions(Sandbox):
             path.write_text(json.dumps({"session": SEAT, "event": event, "kind": kind,
                                         "text": "", "at": self.now if at is None else at}))
 
-    def write_db(self, rows, *, with_parts=True):
-        self.db.unlink(missing_ok=True)
-        with closing(sqlite3.connect(self.db)) as conn, conn:
+    def write_db(self, rows, *, with_parts=True, path=None):
+        target = self.db if path is None else path
+        target.unlink(missing_ok=True)
+        with closing(sqlite3.connect(target)) as conn, conn:
             conn.executescript(SCHEMA + (PARTS if with_parts else ""))
             for seq, (sid, kind, at_ms, data, parts) in enumerate(rows):
                 conn.execute("INSERT OR REPLACE INTO session_v2 VALUES (?, NULL, ?)", (sid, at_ms))
@@ -115,8 +116,8 @@ class OpencodeLiveQuestions(Sandbox):
                 conn.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
                              (mid, sid, kind, seq, at_ms, at_ms, json.dumps(data)))
                 for ordinal, part in enumerate(parts):
-                    conn.execute("INSERT INTO session_part VALUES (?, ?, ?, 'tool', 'call_acme', ?, ?, ?)",
-                                 (mid, sid, ordinal, at_ms, at_ms, json.dumps(part)))
+                    conn.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                 (mid, sid, ordinal, part.get("type", "tool"), part.get("id"), at_ms, at_ms, json.dumps(part)))
 
     def look(self, pane, *, attached=False, advance=1.0, looked=False):
         self.now += advance
@@ -312,6 +313,80 @@ class OpencodeLiveQuestions(Sandbox):
         forms.unlink()
         self.write_db(OPEN)
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), ("Which color?", [CARD] * 2))
+
+    def test_execution_replacement(self):
+        """A distinct sole SQLite call on the same database and conversation gets its own minute
+        after a delivered receipt; ambiguous, overlapping, cross-source or undelivered inputs do not."""
+        opencode.launched(SEAT, self.root, SESSION)
+        self.status = "delivered"
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        msg_a = (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part("running", 10_001_000, "Which color?", call_id="call_a"),))
+        done_a = (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part("completed", 10_001_000, "Which color?", call_id="call_a", metadata={"answers": [["Red"]]}),))
+        self.write_db([OPEN[0], msg_a])
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0),
+                          self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
+                         ("Which color?", [], [], [CARD]))
+        # Next assistant message has a distinct sole call on the same db and conversation, with no working poll.
+        t_b = int((self.now + 1) * 1000)
+        msg_b = (SESSION, "assistant", t_b, {"content": []}, (tool_part("running", t_b, "Which size?", call_id="call_b"),))
+        self.write_db([OPEN[0], done_a, msg_b])
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0),
+                          self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
+                         ("Which size?", [CARD], [CARD], [CARD, CARD]))
+        # Same call id never pages again, even with a changing timestamp.
+        self.assertEqual(self.card_pass(), [CARD, CARD])
+        t_b2 = int((self.now + 1) * 1000)
+        self.write_db([OPEN[0], done_a, (SESSION, "assistant", t_b2, {"content": []},
+                                         (tool_part("running", t_b2, "Which size?", call_id="call_b"),))])
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                         ("Which size?", [CARD, CARD], [CARD, CARD]))
+        # Competing running parts (another question or another tool) and missing ids stay on old policy.
+        bash = {"type": "tool", "id": "call_sh", "name": "bash", "state": {"status": "running", "input": {}}}
+        t_c = int((self.now + 1) * 1000)
+        for parts in (
+            (tool_part("running", t_c, "Which shape?", call_id="call_c"),
+             tool_part("running", t_c + 100, "Which edge?", call_id="call_d")),
+            (bash, tool_part("running", t_c, "Which shape?", call_id="call_c")),
+            ({k: v for k, v in tool_part("running", t_c, "No id?").items() if k != "id"},),
+        ):
+            self.write_db([OPEN[0], (SESSION, "assistant", t_c, {"content": []}, parts)])
+            self.assertEqual((self.look(CLIPPED)["word"], self.card_pass(advance=0), self.card_pass()),
+                             ("needs you", [CARD, CARD], [CARD, CARD]))
+        # A different database source (e.g. login copy) or different conversation never replaces.
+        alt_db = self.db.with_name("opencode-alt.db")
+        t_alt = int((self.now + 1) * 1000)
+        self.write_db([(SESSION, "user", t_alt - 500, {"text": "Pick."}, ()),
+                       (SESSION, "assistant", t_alt, {"content": []},
+                        (tool_part("running", t_alt, "Which login?", call_id="call_alt"),))], path=alt_db)
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                         ("Which login?", [CARD, CARD], [CARD, CARD]))
+        alt_db.unlink()
+        t_other = int((self.now + 1) * 1000)
+        config.update_session(SEAT, conversation=OTHER)
+        self.write_db([(OTHER, "user", t_other - 500, {"text": "Pick."}, ()),
+                       (OTHER, "assistant", t_other, {"content": []},
+                        (tool_part("running", t_other, "Which chat?", call_id="call_other"),))])
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                         ("Which chat?", [CARD, CARD], [CARD, CARD]))
+        config.update_session(SEAT, conversation=SESSION)
+        # Only a delivered receipt from a sole active question can be replaced.
+        for status, first_parts in (("disabled", (tool_part("running", 1, "Which first?", call_id="call_e"),)),
+                                    ("pending", (tool_part("running", 1, "Which first?", call_id="call_e"),)),
+                                    ("delivered", (bash, tool_part("running", 1, "Which first?", call_id="call_e")))):
+            self.write_db([OPEN[0], done_a])
+            self.assertEqual(self.look(WORKING)["word"], "working")
+            self.card_pass(advance=0)
+            self.status = status
+            t1 = int((self.now + 1) * 1000)
+            parts1 = tuple({**p, "time": {"created": t1 - 13, "ran": t1}} if p.get("name") == "question" else p for p in first_parts)
+            self.write_db([OPEN[0], (SESSION, "assistant", t1, {"content": []}, parts1)])
+            before = len(self.posts)
+            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), ("Which first?", [CARD] * (before + 1)))
+            t2 = int((self.now + 1) * 1000)
+            self.write_db([OPEN[0], (SESSION, "assistant", t2, {"content": []},
+                                     (tool_part("running", t2, "Which second?", call_id="call_f"),))])
+            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                             ("Which second?", [CARD] * (before + 1), [CARD] * (before + 1)))
 
     def test_form_retry(self):
         """A form card Discord has not taken goes out late only while one of its forms is listed:
