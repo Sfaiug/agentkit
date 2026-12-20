@@ -1404,8 +1404,9 @@ class _GateHold:
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
-                self.slots.remove(slot)
+                # Once absent from slots, a concurrent admission can give it back and close it.
                 fcntl.flock(slot, fcntl.LOCK_UN)
+                self.slots.remove(slot)
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -1841,8 +1842,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
         files.callback(close_owned)
 
         def give_back(turns):
-            """Turns no hold has yet, so no shed unlocks them: closed, a waiting look leaves the
-            table as it found it."""
+            """Close turns lost on rank so the next look can read the reserve."""
             for fh in turns:
                 fcntl.flock(fh, fcntl.LOCK_UN)
                 with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
@@ -2006,9 +2006,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     def beyond(freed):
         """Of `freed`, turns past this check's first, those it ranks first for as it holds one."""
         if freed and _gate_waiter_before(repo, self_id, place, is_landing, line, True):
-            for fh in freed:
-                fcntl.flock(fh, fcntl.LOCK_UN)
-            return []
+            return give_back(freed)
         return freed
 
     def more(mine, idle, cost):

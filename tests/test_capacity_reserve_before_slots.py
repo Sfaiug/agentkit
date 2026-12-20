@@ -82,6 +82,22 @@ class ReserveBeforeSlots(unittest.TestCase):
                         hold.shed()    # to the one turn a suite keeps
                 self.assertEqual(held, [start] + [11 + spare, 3] * 5)
 
+    def test_denied_growth_leaves_room_to_read_the_reserve_with_worker_output_open(self):
+        self.idle_files(12)
+        self.settings.write_text("min_free_mb = 1930\n")
+        self.sample(**HOST)
+        # Twelve turns, the wait marker, .heavy-costs and one spare the worker takes.
+        with descriptors(15), self.request() as hold, \
+                gate.landing_wait(True, 1, "older-check", True, False):
+            self.assertEqual(len(hold.slots), 1)
+            self.sample(HOST["total"], 8000)
+            self.assertEqual(hold.more(hold.slots, 0, shared.COST), ([], 12))
+            next(gate.config.RUNS.glob(".landing-wait-*")).unlink()
+            self.sample(**HOST)
+            with (self.root / "worker-output.log").open("a"):
+                hold.slots += hold.more(hold.slots, 0, shared.COST)[0]
+            self.assertEqual(len(hold.slots), 2)
+
     def test_only_a_full_table_gives_a_turn_back(self):
         self.sample(**HOST)
         with patch.object(gate.os, "dup", side_effect=PermissionError(errno.EPERM, "denied")), \
