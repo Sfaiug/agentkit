@@ -11,6 +11,7 @@ stands still but for each command's box and each turn asked for again.
 """
 
 from contextlib import ExitStack
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -133,6 +134,17 @@ class ALandingCheckKeepsEachCommandsGreenLength(unittest.TestCase):
         with patch.object(verification_admission, "source", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 gate.checked_green(self.repo, {SUITE: (6, 12)})
+
+    def test_a_non_utf8_checkout_keeps_its_green_price_and_store_marker(self):
+        repo = self.repo.parent / os.fsdecode(b"acme-\xff")
+        gitcall.git(self.repo.parent, "init", "-q", str(repo))
+        gitcall.git(repo, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
+        expected = verification_admission.source(repo, SUITE, 6, 2)
+        self.assertIsNotNone(expected)
+        gate.checked_green(repo, {SUITE: (6, 12)})
+        self.assertEqual((gate.green_seconds(SUITE, repo), gate.green_cpus(SUITE, repo)), (6, 2))
+        cost = gate.read_suite_cost(gate.suite_cost(SUITE, repo, None)[0])
+        self.assertEqual(cost["green_source"], expected)
 
 
 if __name__ == "__main__":
