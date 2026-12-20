@@ -1260,6 +1260,9 @@ def _card_key(episode):
     return hashlib.sha256(json.dumps(["card", episode, sink() is not None]).encode()).hexdigest()
 
 
+RETIRED_ERROR = "the question it asked is over"
+
+
 def _retire(card):
     """A question's episode ends: its card, if Discord has not taken it yet, never goes out, and
     one it took stays as it went.  Called under the seat's lock, which a retry takes too, so a
@@ -1271,7 +1274,7 @@ def _retire(card):
     with outbox_lock():
         event = _read_event(_card_key(card["episode"]))
         if event and event["status"] not in ("delivered", "disabled"):
-            event.update(status="disabled", error="the question it asked is over", next_attempt=None)
+            event.update(status="disabled", error=RETIRED_ERROR, next_attempt=None)
             _write_event(event)
     return event if event and event["status"] == "delivered" else {}
 
@@ -1496,6 +1499,14 @@ def _sole_question(data):
             and all(isinstance(part, str) and part for part in sole) else None)
 
 
+def _question_at(data):
+    """Finite timestamp from `current_question[1]`, or None."""
+    current = data.get("current_question") if isinstance(data, dict) else None
+    when = current[1] if isinstance(current, list) and len(current) == 2 else None
+    return (when if isinstance(when, (int, float)) and not isinstance(when, bool)
+            and math.isfinite(when) else None)
+
+
 def _replaced(session, card, answer):
     """Do the forms, sole legacy SQLite question or queue asking now share no question with
     those `card` was queued for?
@@ -1504,8 +1515,10 @@ def _replaced(session, card, answer):
     out yet goes out only while one of them is asked (`_asked`), and one retired or dropped
     while the card kept pointing at it, or an enqueue cut short before the card was marked
     sent, must not hold back the next forms' own.
-    A delivered sole legacy SQLite question (`sole_question`) gives way only to a different
-    sole native call id on the same database and conversation.
+    A sole legacy SQLite question (`sole_question`) gives way only to a different sole native
+    call id on the same database and conversation: unconditionally once delivered, and for a
+    question begun in the current installation (`current_question[1] >= installed_at()`) when
+    the previous event is pending, blocked or already disabled for its episode ending.
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
@@ -1513,9 +1526,16 @@ def _replaced(session, card, answer):
     event = _read_event(_card_key(card["episode"])) or {}
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
-    if (event.get("status") == "delivered"
-            and (prev := _sole_question(event)) and (cur := _sole_question(answer))):
-        return prev[:2] == cur[:2] and prev[2] != cur[2]
+    if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
+        if prev[:2] != cur[:2] or prev[2] == cur[2]:
+            return False
+        status = event.get("status")
+        if status == "delivered":
+            return True
+        if status in ("pending", "blocked") or status == "disabled" and event.get("error") == RETIRED_ERROR:
+            when = _question_at(answer)
+            return when is not None and when >= installed_at()
+        return False
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False

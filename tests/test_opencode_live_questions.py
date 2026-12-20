@@ -343,7 +343,7 @@ class OpencodeLiveQuestions(Sandbox):
 
     def test_execution_replacement(self):
         """A distinct sole SQLite call on the same database and conversation gets its own minute
-        after a delivered receipt; ambiguous, overlapping, cross-source or undelivered inputs do not."""
+        after a delivered receipt; ambiguous, overlapping, cross-source or disabled inputs do not."""
         opencode.launched(SEAT, self.root, SESSION)
         self.status = "delivered"
         self.write_hook("UserPromptSubmit", at=10_000.0)
@@ -414,9 +414,8 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
                          ("Which chat?", [CARD, CARD], [CARD, CARD]))
         config.update_session(SEAT, conversation=SESSION)
-        # Only a delivered receipt from a sole active question can be replaced.
+        # A disabled no-webhook receipt or a non-sole question cannot be replaced.
         for status, first_parts in (("disabled", (tool_part("running", 1, "Which first?", call_id="call_e"),)),
-                                    ("pending", (tool_part("running", 1, "Which first?", call_id="call_e"),)),
                                     ("delivered", (bash, tool_part("running", 1, "Which first?", call_id="call_e")))):
             self.write_db([OPEN[0], done_a])
             self.assertEqual(self.look(WORKING)["word"], "working")
@@ -544,7 +543,13 @@ class OpencodeLiveQuestions(Sandbox):
         self.status = "pending"
         self.write_hook("UserPromptSubmit", at=10_000.0)
         self.assertEqual((ask("size"), self.card_pass(advance=0), self.card_pass()), ("Which size?", [], [CARD]))
-        self.assertEqual((ask("color"), retry(), resend()), ("Which color?", [CARD], [CARD]))
+        self.assertEqual((ask("color"), retry()), ("Which color?", [CARD]))
+        # Another question on a different database does not replace Size, so resend hits _asked directly.
+        alt_db = self.db.with_name("opencode-alt.db")
+        self.write_db([OPEN[0], (SESSION, "assistant", 10_002_000, {"content": []},
+                                 (tool_part("running", 10_002_000, "Which shade?", call_id="call_shade"),))], path=alt_db)
+        self.assertEqual((self.look(CLIPPED)["reason"], retry(), resend()), ("Which shade?", [CARD], [CARD]))
+        alt_db.unlink()
         self.assertEqual(ask("size"), "Which size?")
         with patch.object(sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0)), \
                 closing(sqlite3.connect(self.db, isolation_level=None)) as lock:
@@ -559,6 +564,91 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual(retry(), [CARD] * 3)
         event = notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
         self.assertEqual((event["status"], event.get("error")), ("disabled", "queued before the agentkit running now was installed"))
+
+    def test_sole_pending_replaced(self):
+        """A new sole SQLite call in the current install replaces a pending, blocked or retired
+        prior sole episode, retiring it and giving the new call its own wait and one page."""
+        opencode.launched(SEAT, self.root, SESSION)
+        seat = {"name": SEAT, "attached": False}
+
+        def ask(key, at=None):
+            t_ms = int((self.now + 1 if at is None else at) * 1000)
+            self.write_db([OPEN[0], (SESSION, "assistant", t_ms, {"content": []},
+                                     (tool_part("running", t_ms, f"Which {key}?", call_id="call_" + key),))])
+            return self.look(CLIPPED)["reason"]
+
+        def retry():
+            self.now += notify.RETRY_BACKOFF[-1]
+            with patch.object(watch.time, "time", return_value=self.now), patch.object(orch, "listing", return_value=[seat]):
+                notify.retry_pending(log=lambda _: None)
+            return list(self.posts)
+
+        self.status = "pending"
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        self.assertEqual((ask("size", 10_001.0), self.card_pass(advance=0), self.card_pass()), ("Which size?", [], [CARD]))
+        size_key = notify._card_key(notify._card_read(SEAT)["episode"])
+        # Same call id is never a replacement, even with a newer timestamp.
+        self.assertEqual((ask("size", self.now + 1), self.card_pass(advance=0), self.card_pass()),
+                         ("Which size?", [CARD], [CARD]))
+        self.assertEqual(notify._read_event(size_key)["status"], "pending")
+        # Distinct sole call on the same DB and conversation retires Size and gets its own wait.
+        self.assertEqual((ask("color"), retry()), ("Which color?", [CARD]))
+        self.assertEqual(self.card_pass(advance=0), [CARD])
+        self.assertEqual((notify._read_event(size_key)["status"], notify._read_event(size_key).get("error")),
+                         ("disabled", notify.RETIRED_ERROR))
+        self.assertEqual((self.card_pass(advance=notify.CARD_WAIT - 1), retry()), ([CARD], [CARD]))
+        self.status = "delivered"
+        self.assertEqual((self.card_pass(advance=1), self.card_pass(), retry()),
+                         ([CARD, CARD], [CARD, CARD], [CARD, CARD]))
+        # Blocked, interrupted-unsent and interrupted-after-retire episodes all replace cleanly.
+        for key, status, sent, retired in (("shape", "blocked", True, False),
+                                           ("edge", "pending", False, False),
+                                           ("trim", "pending", True, True)):
+            self.status = status
+            had = len(self.posts)
+            self.assertEqual((ask("pre_" + key), self.card_pass(advance=0), self.card_pass()),
+                             (f"Which pre_{key}?", [CARD] * had, [CARD] * (had + 1)))
+            card = notify._card_read(SEAT)
+            prev_key = notify._card_key(card["episode"])
+            if not sent:
+                notify._card_write(SEAT, {**card, "sent": False})
+            if retired:
+                notify._retire(card)
+            self.status = "delivered"
+            self.assertEqual((ask(key), self.card_pass(advance=0),
+                              self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1), self.card_pass()),
+                             (f"Which {key}?", [CARD] * (had + 1), [CARD] * (had + 1),
+                              [CARD] * (had + 2), [CARD] * (had + 2)))
+            self.assertEqual((notify._read_event(prev_key)["status"], notify._read_event(prev_key).get("error")),
+                             ("disabled", notify.RETIRED_ERROR))
+        # A question already standing before the current install is not new; one at/after it is.
+        self.status = "pending"
+        had = len(self.posts)
+        self.assertEqual((ask("old_first"), self.card_pass(advance=0), self.card_pass()),
+                         ("Which old_first?", [CARD] * had, [CARD] * (had + 1)))
+        old_key = notify._card_key(notify._card_read(SEAT)["episode"])
+        boundary = self.now + 10
+        with patch.object(notify, "installed_at", return_value=boundary):
+            self.assertEqual((ask("pre_install", boundary - 1), self.card_pass(advance=0), self.card_pass()),
+                             ("Which pre_install?", [CARD] * (had + 1), [CARD] * (had + 1)))
+            self.assertEqual(notify._read_event(old_key)["status"], "pending")
+            self.status = "delivered"
+            self.assertEqual((ask("post_install", boundary), self.card_pass(advance=0),
+                              self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
+                             ("Which post_install?", [CARD] * (had + 1), [CARD] * (had + 1), [CARD] * (had + 2)))
+            self.assertEqual((notify._read_event(old_key)["status"], notify._read_event(old_key).get("error")),
+                             ("disabled", notify.RETIRED_ERROR))
+        # An upgrade-dropped event keeps its policy and is not replaced.
+        self.status = "pending"
+        had = len(self.posts)
+        self.assertEqual((ask("pre_drop"), self.card_pass(advance=0), self.card_pass()),
+                         ("Which pre_drop?", [CARD] * had, [CARD] * (had + 1)))
+        drop_boundary = self.now + 10
+        with patch.object(notify, "installed_at", return_value=drop_boundary):
+            self.assertEqual(retry(), [CARD] * (had + 1))
+            self.status = "delivered"
+            self.assertEqual((ask("after_drop", drop_boundary + 1), self.card_pass(advance=0), self.card_pass()),
+                             ("Which after_drop?", [CARD] * (had + 1), [CARD] * (had + 1)))
 
     def test_form_text(self):
         """Forms closing between the look and a due card pass leave the card to the first still open."""
