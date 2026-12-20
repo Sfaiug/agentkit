@@ -38,7 +38,7 @@ class SharedReserve(unittest.TestCase):
 
     @contextmanager
     def request(self, command=SUITE, wait=False, **extra):
-        hold = gate._acquire_gate_turn(None, None, None, command, self.root,
+        hold = gate._acquire_gate_turn(None, self.root / "gate.log", None, command, self.root,
                                        context={"repo": str(self.root)}, wait=wait, **extra)
         try:
             yield hold
