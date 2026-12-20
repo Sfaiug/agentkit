@@ -2680,11 +2680,11 @@ def _current_question(name, harness, found, asked):
     if (seen := _question_ids(found.get("form_ids"))) and (forms or not asking):
         form = _open_form(fact, seen, when) if asking else None
         return form and {"reason": form[0], **form[2]}
-    if forms or found.get("form_ids") is not None:
+    if found.get("form_ids") is not None:
         return {}
-    if not asking or (text, when) != (asked, hooked_at):
-        # Closed since, or hidden by a read that failed: only a look tells which, so the look's
-        # word and its minute stand, but no card goes out on it (`needs_transition`).
+    if not asking or forms or (text, when) != (asked, hooked_at):
+        # Closed or replaced since, or hidden by a read that failed: only a look tells which, so
+        # the look's word and its minute stand, but no card goes out on it (`needs_transition`).
         return {"unconfirmed": True}
     return _single_question(fact, when)
 

@@ -283,8 +283,8 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual(("current_question" in state(True), reads.call_count), (False, 0))
 
     def test_execution_first_page(self):
-        """A SQLite question closed between a look and a card pass pages nobody before a look
-        releases it; one a card pass cannot read keeps its minute and pages once it is read again."""
+        """A SQLite question closed or replaced between a look and a card pass pages nobody before a
+        look releases it; one a card pass cannot read keeps its minute and pages once it is read again."""
         opencode.launched(SEAT, self.root, SESSION)
         self.write_hook("UserPromptSubmit", at=10_000.0)
         self.write_db(OPEN)
@@ -292,6 +292,11 @@ class OpencodeLiveQuestions(Sandbox):
         self.write_db([OPEN[0], (SESSION, "assistant", 10_001_000, {"content": []},
                                  (tool_part("completed", metadata={"answers": [["Red"]]}),))])
         self.assertEqual(self.card_pass(advance=61), [])
+        # Nor does a native form drawn since, which no look has seen yet.
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        forms.write_text(json.dumps({SESSION: [{"id": "frm_shape", "text": "Which shape?", "at": self.now}]}))
+        self.assertEqual(self.card_pass(advance=61), [])
+        forms.unlink()
         self.assertEqual((self.look(WORKING)["word"], self.card_pass()), ("working", []))
         t_ms = int((self.now + 1) * 1000)
         self.write_db([OPEN[0], (SESSION, "assistant", t_ms, {"content": []},
