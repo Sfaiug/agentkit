@@ -1060,7 +1060,10 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
 def _kept_from_rates(rates, slice_dir, lower):
     if slice_dir not in rates:
         return None
-    return _combine_rates(rates, (slice_dir,), [s for s in lower if s in rates], clamp=True)
+    # A linked scope or counter can report CPU use the slice never included.
+    direct = [scope for scope in lower if scope in rates
+              and not scope.is_symlink() and not (scope / "cpu.stat").is_symlink()]
+    return _combine_rates(rates, (slice_dir,), direct, clamp=True)
 
 
 def kept_cpu(slice_dir, delay=0.1):

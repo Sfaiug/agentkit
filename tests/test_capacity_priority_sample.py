@@ -75,18 +75,32 @@ class PrioritySample(unittest.TestCase):
         return readings["kept_cpu"], readings["seats_cpu_used"]
 
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+
+        def check(used):
+            self.assertEqual(self.sample()["slice_cpu_used"], used)
+            with patch.dict(os.environ, AK_HOST_READINGS='{"slice_cpu_used":6}'), \
+                    patch.object(host, "_cpu_rates", return_value=self.rates):
+                injected = host.host_readings(cpu_dir=self.runs, priority=True)
+                self.assertEqual(injected["slice_cpu_used"], used)
+
         other = self.cg / "another.slice"
+        busy = other / "busy.scope"
         self.weigh(other / "check.scope", MAX)
-        self.weigh(other / "busy.scope", 50)
+        self.weigh(busy, 50)
         self.join(other / "check.scope")
-        self.rates[other / "busy.scope"] = 2
-        self.assertEqual(self.sample()["slice_cpu_used"], 6)
-        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership),
-                          AK_HOST_READINGS='{"slice_cpu_used":6}')
-        with patch.object(host, "_cpu_rates", return_value=self.rates):
-            self.assertEqual(host.host_readings(cpu_dir=self.runs, priority=True)["slice_cpu_used"], 6)
-            self.join(self.check)
-            self.assertEqual(host.host_readings(cpu_dir=self.runs, priority=True)["slice_cpu_used"], 4)
+        self.rates[busy] = 2
+        check(6)
+
+        self.join(self.check)
+        link = self.runs / busy.name
+        link.symlink_to(busy)
+        self.rates[link] = self.rates[busy]
+        check(4)
+        link.unlink()
+        self.weigh(link, 50)
+        (link / "cpu.stat").symlink_to(busy / "cpu.stat")
+        check(4)
 
     def test_one_window_with_or_without_pressure(self):
         for runs, weight, window in (("runs.slice", 40, None), ("mid.slice/runs.slice", 0, 0.25)):
