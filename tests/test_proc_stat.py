@@ -4,6 +4,7 @@ The stat fields are counted after the command name's last `)`, since the name ma
 anything. Offline: a fixture /proc tree under a temporary directory, and this process.
 """
 
+import io
 import os
 from pathlib import Path
 import sys
@@ -52,20 +53,33 @@ class ProcStat(unittest.TestCase):
             self.assertEqual(host._ready(group), {"10", "12", "14", "16"})
             self.assertEqual(paths.call_count, first)
 
-    def test_count_workers_without_wrapping_every_stat_in_text(self):
+    def test_ready_opens_each_thread_stat_once_without_a_file_object(self):
         group = self.root / "group"
         group.mkdir()
-        (group / "cgroup.threads").write_text("8\n9\n10\n")
+        (group / "cgroup.threads").touch()
+        stats = []
         for tid, state in ((8, "R"), (9, "S"), (10, "R")):
             task = self.root / str(tid) / "task" / str(tid)
             task.mkdir(parents=True)
+            stat = task / "stat"
+            stats.append(stat)
             line = stat_line(tid, "name", state, 7, 123, 6).encode()
-            (task / "stat").write_bytes(line.replace(b"name", b"api) S 9 (\xc3"))
+            stat.write_bytes(line.replace(b"name", b"api) S 9 (\xc3"))
             self.assertEqual(host.proc_stat(tid, task.parent), host.ProcStat(state, 7, 123, 6))
 
+        # The group reader itself uses fdopen.
         with patch.object(host, "PROC", self.root), \
-                patch.object(host, "open", side_effect=AssertionError("one file object per thread"), create=True):
+                patch.object(host, "_read_cgroup_file", return_value="8\n9\n10\n"), \
+                patch.object(os, "open", wraps=os.open) as opened, \
+                patch.object(os, "fdopen", wraps=os.fdopen) as fdopen, \
+                patch.object(io, "FileIO", wraps=io.FileIO) as file_io, \
+                patch("builtins.open", wraps=open) as streams:
             self.assertEqual(host._ready(group), {"8", "10"})
+        streams.assert_not_called()
+        fdopen.assert_not_called()
+        file_io.assert_not_called()
+        paths = [Path(call.args[0]) for call in opened.call_args_list]
+        self.assertCountEqual([path for path in paths if path.name == "stat"], stats)
 
     def test_stats_survive_short_reads_and_close_on_error(self):
         self.write(42, "stat", stat_line(42, "task ) S 1", "R", 7, 123, 6))
