@@ -89,12 +89,28 @@ class GitUsers(Sandbox):
             self.assertEqual(self.look(), (self.checkouts("unknown", "reused", "gone"), opened))
         self.assertEqual({reader for _, reader in parsed._KEPT}, {record._git_user})
 
-    def test_a_record_too_deep_for_the_cached_parse_is_read_as_read_state_reads_it(self):
-        self.table[101] = LIVE
-        path = self.user("deep", pid=101, process_identity=LIVE)
-        with patch.object(record, "_parsed_or_none", side_effect=RecursionError):
-            self.assertEqual(gc.git_busy_paths(), self.checkouts("deep"))
-        self.assertIsNone(parsed.kept(path, record._git_user))
+    def test_a_record_nested_near_the_recursion_limit_reads_as_the_whole_list_read_it(self):
+        path = self.user("deep", nested=0)
+        text = path.read_text()
+
+        def nested(depth):
+            path.write_text(text.replace('"nested": 0', '"nested": ' + "[" * depth + "0" + "]" * depth))
+            parsed._KEPT.clear()
+
+        def whole():    # as each list git housekeeping built read a record
+            return [record.read_state(run) for run in record.run_dirs()] != [None]
+
+        def compact():  # from the same depth
+            return record.git_users() != []
+
+        low, high = 1, 1 << 16
+        while low + 1 < high:   # low, the deepest the whole read takes from here
+            middle = (low + high) // 2
+            nested(middle)
+            low, high = (middle, high) if whole() else (low, middle)
+        for depth, readable in ((low, True), (high, False)):
+            nested(depth)
+            self.assertEqual((compact(), whole()), (readable, readable), depth)
 
     def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
         path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])

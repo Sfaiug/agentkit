@@ -470,10 +470,18 @@ def branches(repo):
 _GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
 
 
-def _git_user(state):
-    """What git housekeeping asks of a record (`git_users`), None for none: its checkouts, their
-    writer, and the line whose lander writes them too."""
-    if state is None:
+def _git_user(text):
+    """What git housekeeping keeps of a record's text (`git_users`), None for none: its
+    checkouts, their writer, and the line whose lander writes them too."""
+    # Decoded here, as `_parsed` decodes for `read_state`: `git_users`, `parsed.read` and its
+    # `_read` stand where the whole list's loop, `read_state` and `_state` stood, so a record
+    # nested near the recursion limit reads as it did.  Its policy, which `_parsed` renames,
+    # is not kept.
+    try:
+        state = json.loads(text)
+    except ValueError:
+        return None     # unlike RecursionError, the same for the same file: kept as none
+    if not isinstance(state, dict):
         return None
     user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
     if "waiting_on" in state:
@@ -489,13 +497,8 @@ def git_users():
     users = []
     for directory in _run_paths():
         try:
-            user = parsed.read(os.path.join(directory, "run.json"), _git_user,
-                               from_text=lambda text: _git_user(_parsed_or_none(text)))
-        except RecursionError:
-            # The cache's frames sit above its parse: a record nested near the limit is read as
-            # `read_state` always read it, from where the whole list's loop called it.
-            user = _git_user(read_state(Path(directory)))
-        except (OSError, ValueError):
+            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=_git_user)
+        except (OSError, ValueError, RecursionError):
             continue
         if user is not None:
             users.append(user)
