@@ -1179,7 +1179,7 @@ def retry_pending(dry_run=False, log=print):
                 event = _read_event(path.stem)
                 if not _retryable(event) or _dropped(event, session, log):
                     continue
-                asked = _queue_asked(session, event)
+                asked = _asked(session, event)
                 if asked is False or asked is None and (
                         session and event.get("episode") and event["kind"] == "needs"
                         and watch.session_state(session)["word"] != "needs you"):
@@ -1325,6 +1325,18 @@ def _queue_asked(session, event, *, retry=True):
     return bool(ids)
 
 
+def _asked(session, event):
+    """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
+    Native forms (`form_ids`) while their conversation's list holds one: not while none is
+    published, and OSError where it cannot be read, so a later retry reads it again.
+    A queue's as `_queue_asked` reads it."""
+    if not event.get("form_ids"):
+        return _queue_asked(session, event)
+    seat = conversation_of(session)
+    return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
+               for form in (seat and seat[0].forms(*seat[1:])) or ())
+
+
 def _queue_event_ids(card, statuses):
     if card.get("word") != "needs you" or not isinstance(card.get("episode"), str) or not card["episode"]:
         return []
@@ -1464,17 +1476,20 @@ def _form_ids(answer):
 
 
 def _replaced(session, card, answer):
-    """Do the forms or queue asking now share no question with those `card` was delivered for?
+    """Do the forms or queue asking now share no question with those `card` was queued for?
 
-    Forms count once delivered, by the ids recorded then (`form_ids`).
-    A queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
+    Forms count by the ids their event recorded (`form_ids`), whatever became of it: a card not
+    out yet goes out only while one of them is asked (`_asked`), and one retired or dropped
+    while the card kept pointing at it, or an enqueue cut short before the card was marked
+    sent, must not hold back the next forms' own.
+    A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
     """
     event = _read_event(_card_key(card["episode"])) or {}
     if event.get("form_ids") and (forms := _form_ids(answer)):
-        return event["status"] == "delivered" and set(event["form_ids"]).isdisjoint(forms)
-    if (not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
+        return set(event["form_ids"]).isdisjoint(forms)
+    if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False
     delivered = set(event["question_ids"])
@@ -1533,7 +1548,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False):
         _card_write(session, card)
         if fresh:
             terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
-        elif _queue_asked(session, event) is False:
+        elif _asked(session, event) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)
 
@@ -1657,13 +1672,13 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
                     now, declared.get("time", 0) if asked else 0), "began": max(
                     answered_at, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
-    elif card.get("sent"):
-        if not _replaced(session, card, answer):
-            return 0
+    elif _replaced(session, card, answer):
         # The old forms or queue were answered and others drawn between two looks: an episode
         # of its own from this look on, held below as any other is.
         card = {"word": "needs you", "since": now, "began": now,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+    elif card.get("sent"):
+        return 0
     # Only a wholly new group starts another minute. A look without ids proves no
     # change, and the episode's own start still decides which replies answer it.
     displayed = card.get("displayed", {})

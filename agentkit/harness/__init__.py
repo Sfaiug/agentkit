@@ -1051,6 +1051,13 @@ class Harness:
         hook = self._hook("card")
         return hook(record, cwd, self.conversation(record, cwd)) if hook else None
 
+    def forms(self, record, cwd, conversation):
+        """The native question forms its launch lists open in that conversation, each with its
+        `id`: [] for none, or None where it publishes no list, as by default.  OSError where
+        its list exists and cannot be read."""
+        hook = self._hook("forms")
+        return hook(record, cwd, conversation) if hook else None
+
     def unanswered(self, record, cwd, conversation):
         """The owner's prompt that is that conversation's last message, as {at, text}, or None:
         one nothing has answered or interrupted yet.  OSError where a record exists and cannot

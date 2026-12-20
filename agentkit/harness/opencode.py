@@ -43,6 +43,15 @@ def path_for(record):
     return None
 
 
+def _plain(path):
+    """That receipt file's bytes; OSError, never a wait, where it is no plain file: what the
+    plugin and ak replace whole cannot be a pipe or device a read would hang on."""
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(f"{path}: not a plain file")
+        return fh.read()
+
+
 def conversation(record, cwd=None):
     """The session the seat followed to (`follow`), else the one its launch's receipt names
     while no other seat's record names it, or None where neither names one yet.  A receipt the
@@ -53,7 +62,7 @@ def conversation(record, cwd=None):
         return record["conversation"]
     path = path_for(record)
     try:
-        sid = (path / "session").read_text(encoding="utf-8").strip() if path else ""
+        sid = _plain(path / "session").decode("utf-8").strip() if path else ""
     except OSError as exc:
         unread(exc)
         return None
@@ -780,20 +789,32 @@ def answers(record, cwd, conversation):
                 continue
 
 
+def forms(record, cwd, conversation):
+    """The question forms the launch's plugin lists open in that session, as it last replaced its
+    whole list (hooks/opencode-seat `publishForms`): [] for none, None where it publishes no list
+    -- no receipt, an OpenCode or plugin from before forms, or one in no shape it writes -- and
+    OSError where the list there cannot be read."""
+    try:
+        listed = json.loads(_plain(path_for(record) / "forms.json")).get(conversation) or []
+    except (FileNotFoundError, AttributeError, TypeError, ValueError):
+        return None
+    return listed if isinstance(listed, list) else None
+
+
 def card(record, cwd, conversation):
     """The question forms open in that session, as the current asking fact adapters/opencode.toml
     declares: the first one's question, when the plugin first saw it, and every open form's id in
     OpenCode's order; or None.  The launch's plugin publishes OpenCode's own list per session
-    (hooks/opencode-seat `publishForms`), so a question part opencode.db still shows running
-    after an interrupt is none, and so is one in a session it has not read yet.  A launch that
-    publishes no list reads that part, in the session's latest turn row (ignoring parts from
-    before `launched`), keeping its native call id scoped to the session when supplied."""
+    (`forms`), so a question part opencode.db still shows running after an interrupt is none, and
+    so is one in a session it has not read yet.  A launch that publishes no list reads that part,
+    in the session's latest turn row (ignoring parts from before `launched`), keeping its native
+    call id scoped to the session when supplied."""
     try:
-        forms = json.loads((path_for(record) / "forms.json").read_bytes()).get(conversation)
-        return {"event": "Question", "kind": "", "text": forms[0]["text"], "at": forms[0]["at"],
-                "question_ids": [form["id"] for form in forms], "forms": forms} if forms else None
-    except (FileNotFoundError, AttributeError, TypeError, ValueError, LookupError):
-        pass    # no receipt, or no list in it: an OpenCode or plugin from before forms
+        if (listed := forms(record, cwd, conversation)) is not None:
+            return {"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
+                    "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None
+    except (AttributeError, TypeError, LookupError):
+        pass    # a list in no shape the plugin writes
     from . import moment, seconds
     launched = moment(record.get("launched")) if isinstance(record, dict) else None
     for _, written, _, parts in _session_rows(conversation, _CARD_QUERY) or ():
