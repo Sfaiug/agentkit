@@ -28,6 +28,7 @@ import ctypes
 from contextlib import contextmanager
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -47,6 +48,7 @@ RENAME_SWAP = 2                 # renamex_np's flag on macOS
 LOCKED = "a version of ak's"   # why each version's record is locked, kept from any prune
 NOT_RUN = (":!tests", ":!docs", ":!*.md")   # what no running process holds
 CODE_ENV = "AK_RUN_CODE"        # the checkout a run's processes run: `enter`'s
+GRANTED_ENV = "AK_SLOT_GRANTED"  # one exec's: the slot a resume holds, for the version it enters (`granted`)
 KEEP = "keep/ak"                # under config.TMP: a link to the bin/ak the last move swapped out
 
 
@@ -157,14 +159,32 @@ def final(ended, completed=True):
             pass        # no ~/agentkit: nothing of it ran
 
 
-def enter(path):
-    """All imports and child commands come from the same checkout after this exec."""
+def enter(path, granted=None):
+    """All imports and child commands come from the same checkout after this exec.  `granted`, the
+    slot a resume holds (`run.grant`), goes with that exec alone, for the version entered to
+    confirm before it acts (`granted`)."""
     os.environ[CODE_ENV] = str(path)
     os.environ["PATH"] = os.pathsep.join((str(path / "bin"), os.environ.get("PATH", os.defpath)))
     if path != config.REPO:
         sys.stdout.flush()
         sys.stderr.flush()
+        if granted is not None:
+            os.environ[GRANTED_ENV] = json.dumps([os.getpid(), str(path), granted])
         os.execv(sys.executable, [sys.executable, str(path / "bin" / "ak"), *sys.argv[1:]])
+
+
+def granted(pop=False):
+    """What `enter` took along for this very process into this checkout, else None.  A version
+    predating it passes it on, to what that version starts and wherever this process goes next:
+    only this pid in this checkout takes it, and not back from a waiter (`waiter.SLOT_WAIT_ENV`)."""
+    from . import waiter
+    raw = os.environ.pop(GRANTED_ENV, None) if pop else os.environ.get(GRANTED_ENV)
+    try:
+        pid, path, held = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    mine = [pid, path] == [os.getpid(), str(config.REPO)] and isinstance(held, dict)
+    return held if mine and not os.environ.get(waiter.SLOT_WAIT_ENV, "").strip() else None
 
 
 def live():
@@ -216,7 +236,9 @@ def dispatch(argv):
     elif (argv[:1] == ["hand-in"] and os.environ.get(worker.RUN_MARKER)
             and (path := os.environ.get(CODE_ENV))):
         enter(Path(path))
-    elif argv[:2] in (["run", "resume"], ["run", "merge"]):
+    # a resume entering the version its slot was won for stays whatever a replacement pinned since:
+    # there it tells its own slot from one taken since (`granted`)
+    elif argv[:2] in (["run", "resume"], ["run", "merge"]) and not granted():
         args = [arg for arg in argv[2:] if arg != "--bg"] if argv[1] == "resume" else argv[2:]
         run_dir = (config.RUNS / args[0]
                    if args and Path(args[0]).name == args[0] and args[0] not in (".", "..") else None)

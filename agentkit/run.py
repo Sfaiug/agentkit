@@ -892,14 +892,23 @@ GRANTED = ("run_id", "state", "pid", "process_identity", "slot_started_at", "slo
            "ak_checkout", "worktree", "scratch", "repo", "review_pr", "branch", "base", "base_sha", "target")
 
 
+# Old and unstarted runs can lack fields read by the loop or its error report. Keep each one the grant had.
+HELD = ("rounds", "round_summaries", "executor", "reviewer", "verdict", "findings")
+
+
+def grant(state):
+    """All `_check_grant` reads of `state`, small enough to go along with an exec (`versions.enter`):
+    the `GRANTED` fields as they are, and which of `HELD` it has."""
+    return {**{key: state[key] for key in GRANTED if key in state}, **{key: True for key in HELD if key in state}}
+
+
 def _check_grant(run_dir, state, current):
-    """A broken or displaced grant gives this launch no receipt to pin or finish."""
+    """A broken or displaced grant gives this launch no receipt to pin or finish: `state` as it won
+    it, or as `grant` took it into the version it entered."""
     # Compare as saved so 0 differs from False and a float from an integer, even inside process_identity.
     granted = lambda s: json.dumps({key: s[key] for key in GRANTED if key in s}, sort_keys=True)
-    # Old and unstarted runs can lack fields read by the loop or its error report. Keep each one the grant had.
-    fields = ("rounds", "round_summaries", "executor", "reviewer", "verdict", "findings")
     if (granted(current) != granted(state) or not _valid_resume_receipt(current, reporting=False)
-            or any(key in state and key not in current for key in fields)):
+            or any(key in state and key not in current for key in HELD)):
         raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
 
 
@@ -921,7 +930,8 @@ def run_slot(run_dir, prior=None, validate=None):
             current["ak_checkout"] = state["ak_checkout"] = str(path)
             current.flush()
             os.environ[config.RUN_DIR_ENV] = str(run_dir)
-            versions.enter(path)
+            # a resume entering another version confirms there that this slot is still its own
+            versions.enter(path, granted=grant(state) if sys.argv[1:3] == ["run", "resume"] else None)
     if prior is not None:
         prior.update({key: state[key] for key in (
             "ak_checkout", "state", "run_depth", "parent_run", "queued_at", "slot_waiting", "slot_started_at")
@@ -2121,6 +2131,16 @@ def _owns_queued_resume(run_dir, state, seen, *, for_error=True):
     return _born_as(run_dir, state, seen)
 
 
+def _owns_granted(run_dir, state, seen, held):
+    """Whether `state` is still the slot this process `held` as it entered this version (`run_slot`),
+    the birth it held then proved again (`_born_as`)."""
+    try:
+        _check_grant(run_dir, held, state or {})
+    except run_record.StopRequested:
+        return False
+    return _born_as(run_dir, state, seen)
+
+
 def _observed(seen, key, read):
     """What `read` says of this process, kept in `seen` for its resume once said, a miss read again
     once: what proved a launch goes on proving it, and a failed read never falls back to PID liveness."""
@@ -2190,7 +2210,10 @@ def cmd_resume(argv):
                 pass  # Collection took the run before we could lock it. Keep the resume error.
             else:
                 state = None if (directory / "run.json").is_symlink() else run_record.read_state(directory)
-                if _owns_queued_resume(directory, state, seen):
+                if granted := seen.get("granted"):
+                    if not _owns_granted(directory, state, seen, granted):
+                        return 1    # its stderr is the log of a slot taken since it entered: it says nothing there
+                elif _owns_queued_resume(directory, state, seen):
                     # Narrow any real scope on the single error transition so cleanup and reap never expand it.
                     state = mark_state(directory, "error", str(exc), narrow_scope=True)
                     record_result(directory, state, logger(directory))
@@ -2215,8 +2238,11 @@ def resume_args(argv):
 
 def resume_run(argv, seen=None):
     seen = {} if seen is None else seen     # this process as this resume reads it (`_observed`)
-    # back from a lightweight waiter or a head pickup (`pickup_while_queued`)
-    returning = bool(os.environ.get(waiter.SLOT_WAIT_ENV, "").strip())
+    # back from a lightweight waiter or a head pickup (`pickup_while_queued`), or entering the version
+    # its slot was won for (`run_slot`), its word gone before any worker could inherit it: either
+    # carries on only its own receipt
+    entering = seen["granted"] = versions.granted(pop=True)
+    returning = bool(entering or os.environ.get(waiter.SLOT_WAIT_ENV, "").strip())
     ids = [arg for arg in argv if not arg.startswith("-") and arg != "--bg"]
     if not returning and ids and jobs.receipt_path(config.JOBS / ids[0]).exists():
         result = jobs.cmd_job_resume(argv)
@@ -2230,7 +2256,15 @@ def resume_run(argv, seen=None):
     run_id, n_rounds = parsed
     config.ensure_dirs()
     run_dir, gone = config.RUNS / run_id, f"no resumable run: {run_id} (looked in {config.RUNS})"
-    owns = lambda cur: _resume_child_dir(argv) == run_dir and _owns_queued_resume(run_dir, cur, seen, for_error=False)
+    owns = lambda cur: _resume_child_dir(argv) == run_dir and (
+        _owns_granted(run_dir, cur, seen, entering) if entering else _owns_queued_resume(run_dir, cur, seen, for_error=False))
+
+    # A continuation must never take up a successor as a direct launch.
+    def validate(current):
+        if not owns(current):
+            raise run_record.StopRequested
+
+    launch = functools.partial(drive, validate=validate) if returning else drive
     if returning and _resume_child_dir(argv) != run_dir:
         return 1
     state = run_record.read_state(run_dir) if (run_dir / "run.json").exists() else None
@@ -2307,19 +2341,22 @@ def resume_run(argv, seen=None):
             opts.update(state.get("launch_opts") or {"--no-merge": True})
             if n_rounds is not None:
                 opts["--rounds"] = str(n_rounds)
-        cfg, log = config.as_launched(config.load(), state), logger(run_dir)
+        cfg, log, job = config.as_launched(config.load(), state), logger(run_dir), None
         if state.get("review_pr"):
-            return drive(cfg, run_dir, opts, log,
-                         job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
-        expected = dict(state)
-        if leaves_line(state, cfg):
-            # Let in as a delivery, it holds no PASS that stands: it asks again, as work.
+            job = lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log)
+        elif leaves_line(dict(state), cfg):
+            # Let in as a delivery, it holds no PASS that stands: it asks again, as work, as its own
+            # queued launch: one that entered with its slot holds it through a note left since (`owns`)
             with gate.slot_lock(run_dir):
-                if run_record.read_state(run_dir) != expected:
+                current = run_record.read_state(run_dir)
+                if not (owns(current) if entering else current == state) or not leaves_line(current, cfg):
                     raise config.Error("the run changed while choosing recovery; select it again")
+                state = current
                 state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
                 run_record.save_state(run_dir, state)
-        return drive(cfg, run_dir, opts, log, prior=state if wt else None)
+            launch = functools.partial(drive, validate=functools.partial(_check_grant, run_dir, grant(state)))
+        seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
+        return launch(cfg, run_dir, opts, log, prior=state if wt and not job else None, job=job)
     active = not child and state.get("state") in run_record.ACTIVE
     # A receipt naming this pid is judged by this birth, read again where the first reading missed: unread, it is
     # left alone; another, it is dead whatever /proc says later; this very one, ordinary liveness judges.
@@ -2593,12 +2630,6 @@ def resume_run(argv, seen=None):
     if unstarted and judge_queued(run_dir, opts, log, cfg):
         return 2
 
-    # A returning waiter must never take up a successor as a direct launch.
-    def validate(current):
-        if not owns(current):
-            raise run_record.StopRequested
-
-    launch = functools.partial(drive, validate=validate) if returning else drive
     if state.get("review_pr"):
         return launch(cfg, run_dir, opts, log,
                       job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
@@ -2612,16 +2643,22 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
         started_on()
     except Exception:
         pass
-    existing = run_record.read_state(run_dir)
-    if existing is not None and existing.get("state") == "stopped":
-        return 1  # a stop landed before this attempt started; the record stands as left
-    if unit := own_unit(existing or {}):
-        if landing.green_delivery((existing or {}).get("waiting_on") or {}):
-            # a delivery from its first step (`deliver.landing_weight`): idle, one took 128 s
-            # from its wake to its merge beside a line's check, 38 s beside none (14 Nov 2026)
-            set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, log)
-        else:
-            yield_cpu(unit, log)
+    # one that must prove the receipt still its own (`validate`) weighs its unit on that receipt: none taken between
+    with run_record.recovery_lock(run_dir) if validate else nullcontext():
+        existing = run_record.read_state(run_dir)
+        if existing is not None and existing.get("state") == "stopped":
+            return 1  # a stop landed before this attempt started; the record stands as left
+        try:
+            validate and validate(existing or {})
+        except run_record.StopRequested:
+            return 1  # so did a successor, before this attempt touched its unit
+        if unit := own_unit(existing or {}):
+            if landing.green_delivery((existing or {}).get("waiting_on") or {}):
+                # a delivery from its first step (`deliver.landing_weight`): idle, one took 128 s
+                # from its wake to its merge beside a line's check, 38 s beside none (14 Nov 2026)
+                set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, log)
+            else:
+                yield_cpu(unit, log)
     already_checked = (
         bool(existing and existing.get("state") == "running"
              and existing.get("pid") == os.getpid())
