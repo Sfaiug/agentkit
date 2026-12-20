@@ -1229,10 +1229,14 @@ class Client:
                 path = info.get("path") if isinstance(info, dict) else None
                 if (not isinstance(info, dict) or info.get("id") != thread
                         or info.get("ephemeral") is not False or kind not in ("idle", "active")
-                        or not isinstance(path, str) or not Path(path).is_absolute()):
+                        or not isinstance(path, str) or not os.path.isabs(path)):
                     return None
+                # Stat the raw string before Path() normalizes trailing `/` or `/.` away.
+                raw = os.stat(path)
                 resolved = Path(path).resolve(strict=True)
-                if resolved != rollout or not stat.S_ISREG(resolved.lstat().st_mode):
+                target = resolved.lstat()
+                if (not stat.S_ISREG(raw.st_mode) or resolved != rollout
+                        or not stat.S_ISREG(target.st_mode) or not os.path.samestat(raw, target)):
                     return None
                 _remaining(self.deadline)
                 return kind

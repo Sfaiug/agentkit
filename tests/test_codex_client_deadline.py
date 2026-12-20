@@ -291,7 +291,11 @@ class Deadline(unittest.TestCase):
             {"status": {"type": "notLoaded"}}, {"status": {"type": "systemError"}},
             {"path": os.path.relpath(rollout)}, {"path": ""}, {"path": None}, {"path": 1},
             {"path": str(root / "missing.jsonl")}, {"path": str(broken)}, {"path": str(loop)},
-            {"path": str(rollout) + "\x00"}, {"path": str(root)}, {"path": str(fifo)}))
+            {"path": str(rollout) + "\x00"}, {"path": str(root)}, {"path": str(fifo)},
+            {"path": f"{rollout}/"}, {"path": f"{rollout}/."},
+            {"path": f"{link}/"}, {"path": f"{link}/."},
+            {"path": f"{rollout}/./../{rollout.name}"},
+            {"path": f"{root}/missing/../{rollout.name}"}))
         bad_replies = [
             {}, {"result": {}}, {"result": {"thread": None}}, {"result": {"thread": []}},
             {"result": []}, {"error": {"message": "not found"}},
