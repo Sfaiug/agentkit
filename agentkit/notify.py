@@ -1507,7 +1507,7 @@ def _question_at(data):
             and math.isfinite(when) else None)
 
 
-def _replaced(session, card, answer):
+def _replaced(session, card, answer, *, pending_sole=True):
     """Do the forms, sole legacy SQLite question or queue asking now share no question with
     those `card` was queued for?
 
@@ -1516,9 +1516,10 @@ def _replaced(session, card, answer):
     while the card kept pointing at it, or an enqueue cut short before the card was marked
     sent, must not hold back the next forms' own.
     A sole legacy SQLite question (`sole_question`) gives way only to a different sole native
-    call id on the same database and conversation: unconditionally once delivered, and for a
-    question begun in the current installation (`current_question[1] >= installed_at()`) when
-    the previous event is pending, blocked or already disabled for its episode ending.
+    call id on the same database and conversation: unconditionally once delivered, and during
+    a normal card poll (`pending_sole`) for a question begun in the current installation
+    (`current_question[1] >= installed_at()`) when the previous event is pending, blocked or
+    already disabled for its episode ending.
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
@@ -1532,7 +1533,9 @@ def _replaced(session, card, answer):
         status = event.get("status")
         if status == "delivered":
             return True
-        if status in ("pending", "blocked") or status == "disabled" and event.get("error") == RETIRED_ERROR:
+        if pending_sole and (
+                status in ("pending", "blocked")
+                or status == "disabled" and event.get("error") == RETIRED_ERROR):
             when = _question_at(answer)
             return when is not None and when >= installed_at()
         return False
@@ -1688,7 +1691,7 @@ def _carded(session, completion):
                  if event.get("completion") == completion), None)
 
 
-def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
+def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, poll=True):
     """One amber card once needs you has stood `wait`, the owner has typed nothing into the seat
     for as long and, for a question, been out of it a minute, which stays `Needs you` for as
     long as the seat does.
@@ -1721,7 +1724,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
                     now, declared.get("time", 0) if asked else 0), "began": max(
                     answered_at, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
-    elif _replaced(session, card, answer):
+    elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # The old forms, sole question or queue were answered and others drawn between two looks:
         # an episode of its own from this look on, held below as any other is.
         card = {"word": "needs you", "since": now, "began": now,
@@ -1865,7 +1868,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                 card["began"] = began
                 _card_write(name, card)
             if word == "needs you":
-                return needs_transition(name, card, answer, at, seat, wait)
+                return needs_transition(name, card, answer, at, seat, wait, poll=poll)
             if word == "done":
                 return done_transition(name, card, answer, at, completion)
         return 0

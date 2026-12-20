@@ -536,20 +536,17 @@ class OpencodeLiveQuestions(Sandbox):
                 notify.retry_pending(log=lambda _: None)
             return list(self.posts)
 
-        def resend():       # an enqueue cut short before the card was marked sent
+        def resend(wait=notify.CARD_WAIT):       # an enqueue cut short before the card was marked sent
             notify._card_write(SEAT, {**notify._card_read(SEAT), "sent": False})
-            return self.card_pass(advance=notify.RETRY_BACKOFF[-1])
+            self.now += notify.RETRY_BACKOFF[-1]
+            with patch.object(watch.time, "time", return_value=self.now):
+                notify.transition(SEAT, now=self.now, seat=seat, wait=wait)
+            return list(self.posts)
 
         self.status = "pending"
         self.write_hook("UserPromptSubmit", at=10_000.0)
         self.assertEqual((ask("size"), self.card_pass(advance=0), self.card_pass()), ("Which size?", [], [CARD]))
-        self.assertEqual((ask("color"), retry()), ("Which color?", [CARD]))
-        # Another question on a different database does not replace Size, so resend hits _asked directly.
-        alt_db = self.db.with_name("opencode-alt.db")
-        self.write_db([OPEN[0], (SESSION, "assistant", 10_002_000, {"content": []},
-                                 (tool_part("running", 10_002_000, "Which shade?", call_id="call_shade"),))], path=alt_db)
-        self.assertEqual((self.look(CLIPPED)["reason"], retry(), resend()), ("Which shade?", [CARD], [CARD]))
-        alt_db.unlink()
+        self.assertEqual((ask("color"), retry(), resend(wait=0)), ("Which color?", [CARD], [CARD]))
         self.assertEqual(ask("size"), "Which size?")
         with patch.object(sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0)), \
                 closing(sqlite3.connect(self.db, isolation_level=None)) as lock:
@@ -649,6 +646,33 @@ class OpencodeLiveQuestions(Sandbox):
             self.status = "delivered"
             self.assertEqual((ask("after_drop", drop_boundary + 1), self.card_pass(advance=0), self.card_pass()),
                              ("Which after_drop?", [CARD] * (had + 1), [CARD] * (had + 1)))
+        # An explicit notify command leaves a pending sole episode alone and never pages early with wait=0.
+        self.write_db([OPEN[0], (SESSION, "assistant", int((self.now + 1) * 1000), {"content": []},
+                                 (tool_part("completed", int((self.now + 1) * 1000), "Done?", call_id="call_done",
+                                            metadata={"answers": [["Red"]]}),))])
+        self.assertEqual(self.look(WORKING)["word"], "working")
+        self.card_pass(advance=0)
+        self.status = "pending"
+        had = len(self.posts)
+        self.assertEqual((ask("cmd_old"), self.card_pass(advance=0), self.card_pass()),
+                         ("Which cmd_old?", [CARD] * had, [CARD] * (had + 1)))
+        old_card = notify._card_read(SEAT)
+        old_key = notify._card_key(old_card["episode"])
+        self.assertEqual(ask("cmd_new"), "Which cmd_new?")
+        self.status = "delivered"
+        with patch.object(watch.time, "time", return_value=self.now), \
+                patch.object(orch, "listing", return_value=[seat]), \
+                patch.object(orch, "find", return_value=seat), \
+                patch.object(watch, "pane_text", return_value=CLIPPED):
+            self.assertEqual(notify.main(["needs", "Can you check this?", "--session", SEAT]), 0)
+        self.assertEqual((len(self.posts), notify._card_read(SEAT)["episode"],
+                          notify._read_event(old_key)["status"]),
+                         (had + 1, old_card["episode"], "pending"))
+        self.assertEqual((self.card_pass(advance=0), self.card_pass(advance=notify.CARD_WAIT - 1),
+                          self.card_pass(advance=1)),
+                         ([CARD] * (had + 1), [CARD] * (had + 1), [CARD] * (had + 2)))
+        self.assertEqual((notify._read_event(old_key)["status"], notify._read_event(old_key).get("error")),
+                         ("disabled", notify.RETIRED_ERROR))
 
     def test_form_text(self):
         """Forms closing between the look and a due card pass leave the card to the first still open."""
