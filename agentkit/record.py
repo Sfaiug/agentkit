@@ -286,12 +286,24 @@ class _SeatSummary(dict):
 def seat_runs(prefetch, select, recover):
     """If `select` needs more than `prefetch` predicted, start the census afresh.
     A new stall may already have a replacement in a new directory."""
-    def summarize(text):
-        whole = _parsed(text)
+    def summarize(whole):
         if whole is not None:
             if directory in needed or prefetch(whole):
                 return _SeatSummary(whole)
             return seat_summary(whole)
+
+    def parse(text):
+        return summarize(_parsed(text))
+
+    def read(reader, from_text):
+        try:
+            return parsed.read(path, reader, from_text=from_text)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            return None
+        except OSError:
+            if (whole := recover(directory)) is not None:
+                return summarize(whole)
+            return parsed.read(path, reader, from_text=from_text)
 
     needed = set()
     while True:
@@ -299,18 +311,16 @@ def seat_runs(prefetch, select, recover):
         for directory in run_dirs():
             path = directory / "run.json"
             try:
-                state = parsed.read(path, seat_summary, from_text=summarize)
-                if isinstance(state, _SeatSummary):
+                state = read(seat_summary, parse)
+                if (state is not None and not isinstance(state, _SeatSummary)
+                        and (directory in needed or prefetch(state))):
                     needed.add(directory)
-                    state = state.whole
-                elif state is not None and (directory in needed or prefetch(state)):
-                    needed.add(directory)
-                    state = parsed.read(path, _state, from_text=_parsed)
-            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError, RecursionError):
+                    state = read(_state, _parsed)
+            except (OSError, ValueError, RecursionError):
                 continue
-            except OSError:
-                state = recover(directory)
+            if isinstance(state, _SeatSummary):
                 needed.add(directory)
+                state = state.whole
             if state is not None:
                 runs.append((directory, state))
         shown, mine = select(runs)

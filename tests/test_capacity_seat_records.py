@@ -122,6 +122,15 @@ class SeatRecords(Sandbox):
         with patch.object(Path, "open", denied):
             self.assertEqual([task.run for task in menu.seat_tasks("api")], ["build"])
 
+        menu.run_records()
+        parsed._KEPT.clear()
+        with patch.object(Path, "open", denied):
+            view = dict(menu.seat_records("api"))
+        self.assertEqual(view[self.mine]["state"], "running")
+        self.assertEqual(view[peer]["run_id"], "peer")
+        self.assertNotIn("detail", view[peer])
+        self.assertNotIn("peer", retained())
+
     def test_without_sqlite_peers_stay_compact_and_the_full_read_stays_whole(self):
         peer = config.RUNS / "peer"
         write(peer, session="web", merged=True, title="Fix")

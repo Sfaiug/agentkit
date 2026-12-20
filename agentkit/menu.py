@@ -3035,15 +3035,16 @@ class _RunRecords:
             self.db = sqlite3.connect(config.STATE / RUN_RECORDS, timeout=0,
                                       check_same_thread=False)
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (name TEXT PRIMARY KEY, value TEXT)")
-            self.saved = self._prime(self.db)
+            for name, stamp, state in self._rows(self.db):
+                self.saved[name] = stamp
+                parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
         except sqlite3.Error:
             self.close()       # the run files remain authoritative, even with no writable cache
 
     @classmethod
-    def _prime(cls, db, only=None):
+    def _rows(cls, db, only=None):
         query = f"SELECT name, value FROM {cls.table}"
         rows = db.execute(query) if only is None else db.execute(query + " WHERE name = ?", (only,))
-        saved = {}
         for name, value in rows:
             try:
                 stamp, state = json.loads(value)
@@ -3052,11 +3053,9 @@ class _RunRecords:
                         or not all(type(n) is int for n in stamp) or not isinstance(state, dict)
                         or cls.validate is not None and not cls.validate(state)):
                     continue
-                saved[name] = stamp = tuple(stamp)
-                parsed.keep(config.RUNS / name / "run.json", cls.parse, stamp, state)
+                yield name, tuple(stamp), state
             except (ValueError, TypeError, RecursionError):
                 continue
-        return saved
 
     def close(self):
         if self.db is not None:
@@ -3103,11 +3102,20 @@ class _SeatRecords(_RunRecords):
     validate = staticmethod(record.valid_seat_summary)
 
     def recover(self, directory):
-        # A failed reopen can still match a whole record saved by another process.
-        if self.db is not None:
-            with suppress(sqlite3.Error, UnicodeError):
-                _RunRecords._prime(self.db, directory.name)
-        return record.read_state(directory, shared=True)
+        path = directory / "run.json"
+        if (state := parsed.current(path, record._state)) is not None:
+            return state
+        # A writer can prevent creating the compact table while full rows remain readable.
+        with suppress(sqlite3.Error, UnicodeError):
+            if self.db is None:
+                uri = (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro"
+                source = closing(sqlite3.connect(uri, uri=True, timeout=0))
+            else:
+                source = nullcontext(self.db)
+            with source as db:
+                for _, stamp, state in _RunRecords._rows(db, directory.name):
+                    if stamp == parsed._restat(path):
+                        return state
 
 
 def attended(state, resolved=None):

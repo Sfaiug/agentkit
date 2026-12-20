@@ -6,10 +6,12 @@ tasks of its unfinished jobs, else nothing at all. Offline: a temporary HOME, fa
 run records and rename pointers, `orch.tmux_out` patched; no tmux seat is ever started.
 """
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -175,6 +177,24 @@ class SeatBar(Sandbox):
                 parsed.forget(receipt, record.seat_summary)
                 with self.subTest(error=error), self.unreadable_runs(error):
                     self.assertIn("■■□", self.working_bar(seat))
+
+    def test_a_writer_blocking_compact_table_creation_leaves_matching_full_rows_readable(self):
+        seat = self.seat("fix-api")
+        self.going("work", "fix-api")
+        directory = config.RUNS / "work"
+        with patch.object(parsed, "FRESH", 0):
+            menu.run_records()
+            menu._RUN_RECORDS.close()
+            menu._RUN_RECORDS = None
+            parsed.forget(directory / "run.json", record._state)
+            with closing(sqlite3.connect(config.STATE / menu.RUN_RECORDS)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                with self.unreadable_runs():
+                    self.assertIn("■□□", self.working_bar(seat))
+                record.save_state(directory, dict(record.read_state(directory), state="pass",
+                                                  verdict="PASS", finished_at=NOW))
+                with self.unreadable_runs():
+                    self.assertEqual(menu.seat_tasks("fix-api"), [])
 
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")
