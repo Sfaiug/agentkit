@@ -400,6 +400,16 @@ class CheckCpuCeiling(unittest.TestCase):
         with patch.object(os, "sched_getaffinity", return_value=set(range(8))):
             self.assertEqual((host._slice_cpu_quota(self.runs_dir), host._caller_cpu_limit()), (6.0, 6.0))
 
+    def test_injected_priority_needs_no_live_cgroup(self):
+        os.environ.pop("AK_CGROUP_ROOT", None)
+        os.environ.pop("AK_CGROUP_FILE", None)
+        snap = {"cpus": 8, "free_mb": 32000, "check_cpu_limit": 1.5}
+        os.environ["AK_HOST_READINGS"] = json.dumps(snap)
+        with patch.object(orch, "run_slice_cgroup", side_effect=AssertionError("live runs")), \
+                patch.object(orch, "slice_cgroup", side_effect=AssertionError("live slice")):
+            self.assertEqual(gate.places(*COST), 3)
+            self.assertEqual(host.host_readings(priority=True, slice_dir=orch.slice_cgroup), snap)
+
     def test_missing_invalid_symlink_and_real_affinity(self):
         self.set_host(load=None, mem=False)
         self.assertEqual(self.derived(), 4)

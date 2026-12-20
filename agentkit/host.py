@@ -1070,6 +1070,8 @@ def kept_cpu(slice_dir, delay=0.1):
     """
     if os.environ.get("AK_HOST_READINGS") and not os.environ.get("AK_CGROUP_ROOT"):
         return None
+    if callable(slice_dir):
+        slice_dir = slice_dir()
     lower = _yielding() if slice_dir is not None else None
     if lower is None:
         return None
@@ -1378,9 +1380,13 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     injected = _injected()
     if injected is not None:
         if priority and not memory_only:
-            target = cpu_dir() if callable(cpu_dir) else cpu_dir
-            if target is None:
-                target = slice_dir() if callable(slice_dir) else slice_dir
+            def target():
+                # Locating the group can itself read live process membership.
+                child = cpu_dir() if callable(cpu_dir) else cpu_dir
+                if child is None:
+                    return slice_dir() if callable(slice_dir) else slice_dir
+                return child
+
             kept = kept_cpu(target)
             if kept is not None:
                 return {**injected, "slice_cpu_used": kept}
