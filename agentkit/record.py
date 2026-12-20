@@ -256,6 +256,29 @@ def runs():
     return look.once("runs", runs_now)
 
 
+REPLACEMENT_FIELDS = ("repo", "run_id", "title", "merged", "from", "finished_at", "started_at")
+SEAT_FIELDS = (*REPLACEMENT_FIELDS, "task", "unattended", "launched_session", "session")
+
+
+def seat_summary(text):
+    """Keep the inputs to attendance, ownership and supersession. Paths and seats can move
+    without a write to the run, so neither decision belongs in the cache."""
+    if (state := _parsed(text)) is not None:
+        return {key: state.get(key) for key in SEAT_FIELDS}
+
+
+def seat_summaries():
+    runs = []
+    for directory in run_dirs():
+        try:
+            summary = parsed.read(directory / "run.json", seat_summary, from_text=seat_summary)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if summary is not None:
+            runs.append((directory, summary))
+    return runs
+
+
 _NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at")
 _NAMED_HINT_FILE = "named-runs.json"
 _NAMED_LIMIT = 64 << 20   # A long repo name repeated through the archive can exceed 16 MiB.

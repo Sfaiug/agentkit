@@ -192,6 +192,7 @@ USAGE = ("usage: ak [--client] [--overlay] [--dry-run]   "
          "(the menu; `ak attach` is the same)")
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
+_SEAT_RECORDS = None
 # The code `found` and `groups` are made and read in: a read crosses a restart only to the same.
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes()
                                for name in ("menu.py", "orch.py"))).hexdigest()
@@ -1410,7 +1411,7 @@ class Task(tuple):
 
 def seat_tasks(name, records=None, now=None):
     """`own_tasks` of the runs among `records` that seat launched."""
-    records = run_records() if records is None else records
+    records = seat_records(name) if records is None else records
     return own_tasks(transitions.runs_by_seat(records).get(name, []), now)
 
 
@@ -3006,6 +3007,19 @@ class _RunRecords:
     """The census a starting screen reads in place of every run.json: what `parsed` keeps of
     each run's record, a row per run under the stat it keeps it by."""
 
+    table = "records"
+    parse = staticmethod(record._state)
+    fields = None
+
+    @classmethod
+    def current(cls, held, *, cache=True):
+        root = config.RUNS, config.STATE, os.getpid(), cache
+        if held is not None:
+            if held.root == root:
+                return held
+            held.close()
+        return cls(root, cache=cache)
+
     def __init__(self, root, *, cache=True):
         self.root, self.saved, self.db, self.reader = root, {}, None, open_runs.Reader()
         if not cache:
@@ -3020,13 +3034,16 @@ class _RunRecords:
         try:
             self.db = sqlite3.connect(config.STATE / RUN_RECORDS, timeout=0,
                                       check_same_thread=False)
-            self.db.execute("CREATE TABLE IF NOT EXISTS records (name TEXT PRIMARY KEY, value TEXT)")
-            for name, value in self.db.execute("SELECT name, value FROM records"):
+            self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (name TEXT PRIMARY KEY, value TEXT)")
+            for name, value in self.db.execute(f"SELECT name, value FROM {self.table}"):
                 try:
                     stamp, state = json.loads(value)
-                    if isinstance(stamp, list) and isinstance(state, dict):
-                        self.saved[name] = stamp = tuple(stamp)
-                        parsed.keep(config.RUNS / name / "run.json", record._state, stamp, state)
+                    if (not isinstance(name, str) or name in ("", ".", "..") or os.sep in name
+                            or not isinstance(stamp, list) or not isinstance(state, dict)
+                            or self.fields is not None and state.keys() != self.fields):
+                        continue
+                    self.saved[name] = stamp = tuple(stamp)
+                    parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
                 except (ValueError, TypeError, RecursionError):
                     continue
         except sqlite3.Error:
@@ -3043,7 +3060,7 @@ class _RunRecords:
         it: those `went` names, or with None every one the census holds that is not among them."""
         names, changed = set(), []
         for run_dir in run_dirs:
-            stamp, state = parsed.kept(run_dir / "run.json", record._state) or (None, None)
+            stamp, state = parsed.kept(run_dir / "run.json", self.parse) or (None, None)
             if state is None:
                 continue
             names.add(run_dir.name)
@@ -3053,17 +3070,23 @@ class _RunRecords:
                     changed.append((run_dir.name, json.dumps([stamp, state])))
         removed = self.saved.keys() - names if went is None else went
         for name in removed:
-            parsed.forget(config.RUNS / name / "run.json", record._state)
+            parsed.forget(config.RUNS / name / "run.json", self.parse)
             self.saved.pop(name, None)
         if self.db is not None and (changed or removed):
             try:
                 with self.db:
-                    self.db.executemany("INSERT INTO records VALUES (?, ?) ON CONFLICT(name) "
+                    self.db.executemany(f"INSERT INTO {self.table} VALUES (?, ?) ON CONFLICT(name) "
                                         "DO UPDATE SET value = excluded.value", changed)
-                    self.db.executemany("DELETE FROM records WHERE name = ?",
+                    self.db.executemany(f"DELETE FROM {self.table} WHERE name = ?",
                                         ((name,) for name in removed))
-            except sqlite3.Error:
+            except (sqlite3.Error, UnicodeError):
                 pass           # another process can fill the cache; this one keeps its reads
+
+
+class _SeatRecords(_RunRecords):
+    table = "seat_records"
+    parse = staticmethod(record.seat_summary)
+    fields = set(record.SEAT_FIELDS)
 
 
 def attended(state, resolved=None):
@@ -3092,16 +3115,36 @@ def run_records(*, cache=True, rest_may_lag=False):
     """
     global _RUN_RECORDS
     with parsed.CENSUS_LOCK:
-        root = config.RUNS, config.STATE, os.getpid(), cache
-        if _RUN_RECORDS is None or _RUN_RECORDS.root != root:
-            if _RUN_RECORDS is not None:
-                _RUN_RECORDS.close()
-            _RUN_RECORDS = _RunRecords(root, cache=cache)
+        _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
         if rest_may_lag:
             return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
         runs, resolved = record.runs(), {}
         _RUN_RECORDS.save(run_dir for run_dir, _ in runs)
         return [(run_dir, state) for run_dir, state in runs if attended(state, resolved)]
+
+
+def seat_records(name):
+    """Whole runs for one seat and every peer's part in `supersession_index`."""
+    if look.passing():
+        return run_records()
+    global _SEAT_RECORDS
+    with parsed.CENSUS_LOCK:
+        _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
+        runs = record.seat_summaries()
+        _SEAT_RECORDS.save(directory for directory, _ in runs)
+    resolved = {}
+    runs = [(directory, state) for directory, state in runs if attended(state, resolved)]
+    mine = {directory for directory, _ in transitions.runs_by_seat(runs).get(name, [])}
+    view = []
+    for directory, summary in runs:
+        if directory in mine:
+            state = record.read_state(directory)
+            if state is not None and attended(state, resolved):
+                view.append((directory, state))
+        else:
+            # A rename before the decision must never make a summary one of the seat's runs.
+            view.append((directory, {key: summary[key] for key in record.REPLACEMENT_FIELDS}))
+    return view
 
 
 def unread(prov, weekly, readable, now):
