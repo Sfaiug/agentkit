@@ -91,17 +91,17 @@ class CapacityCpuWake(Sandbox):
     def test_false_positive_slow_refusal_and_pickup_keep_original_deadline(self):
         clock = FakeClock()
         _, polls, pickups, idles = self.run_wait(self.queued("false-pos", clock), clock, lambda c: STARVED if c.mono < START + 36.0 else HOST)
-        self.assertEqual((clock.sleeps, polls, pickups, idles, history.get("false-pos")["slot_wait_seconds"]),
-                         ([6.0, 24.0, 6.0], [0.0, 6.0, 30.0, 36.0], [(6.0, None), (30.0, None), (36.0, None)], [0.0, 6.0, 30.0, 36.0], 36.0))
+        self.assertEqual((clock.sleeps, polls, pickups, idles, history.get("false-pos")["slot_wait_seconds"], self.wait_kinds("false-pos")),
+                         ([6.0, 24.0, 6.0], [0.0, 6.0, 30.0, 36.0], [(6.0, None), (30.0, None), (36.0, None)], [0.0, 6.0, 30.0, 36.0], 36.0, [(START, START + 36.0, "cpu")]))
         clock = FakeClock()
         _, polls, _, _ = self.run_wait(self.queued("slow-refusal", clock), clock, lambda c: (
             (now := c.mono - START) == 6.0 and c.advance(26.0, idle_ticks=26 * TICKS * 4), STARVED if now < 30.0 else HOST)[1])
         self.assertEqual((clock.sleeps, polls, history.get("slow-refusal")["slot_wait_seconds"]), ([6.0], [0.0, 6.0, 32.0], 32.0))
-        for tag, ret_val in (("launch", None), ("resume", lambda _s: None)):
+        for tag, ret_val, delay in (("launch", None, 0.0), ("resume", lambda _s: None, 5.0)):
             with self.subTest(pickup=tag):
                 clock, picked, polls = FakeClock(), [], []
                 up_dir = self.queued(f"pickup-{tag}", clock)
-                pickup = lambda cnt: (not picked) and (picked.append(clock.mono - START),
+                pickup = lambda cnt, d=delay: (not picked) and (picked.append(clock.mono - START), d and clock.advance(d, idle_ticks=int(d * TICKS * 4)),
                     run.pickup_while_queued(up_dir, cnt, execv=lambda *_: (_ for _ in ()).throw(EOFError), current="new"))
                 with patch.object(gate, "time", clock), patch.object(history, "time", clock), \
                         patch.object(host, "idle_reading", side_effect=clock.reading), \
@@ -112,7 +112,8 @@ class CapacityCpuWake(Sandbox):
                         gate.wait_for_slot(up_dir, between=pickup)
                     state = gate.wait_for_slot(up_dir, between=lambda _: None, validate=ret_val)
                 self.assertEqual((state["state"], picked, clock.sleeps, polls, history.get(up_dir.name)["slot_wait_seconds"],
-                                  gate._CPU_RETRY_ENV in os.environ), ("running", [6.0], [6.0, 24.0], [0.0, 6.0, 30.0], 30.0, False))
+                                  self.wait_kinds(up_dir.name), gate._CPU_RETRY_ENV in os.environ),
+                                 ("running", [6.0], [6.0, 24.0 - delay], [0.0, 6.0 + delay, 30.0], 30.0, [(START, START + 30.0, "cpu")], False))
                 self.finish(up_dir)
 
     def test_memory_falling_continuous_pressure_ownership_and_promotion(self):

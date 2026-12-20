@@ -696,18 +696,21 @@ def _sleep_poll(cpus):
     return None
 
 
-def _take_cpu_deadline(run_id, eligible):
-    """Carry an early-recheck deadline across a version pickup exec for this run and pid."""
+def _take_cpu_handoff(run_id, eligible):
+    """Carry an early-recheck deadline and wait cursor across a version pickup exec."""
     if threading.current_thread() is not threading.main_thread():
-        return None
-    raw = os.environ.pop(_CPU_RETRY_ENV, "").rsplit(" ", 2)
+        return None, None
+    raw = os.environ.pop(_CPU_RETRY_ENV, "").rsplit(" ", 4)
     try:
-        deadline = float(raw[2]) if eligible and len(raw) == 3 and raw[:2] == [run_id, str(os.getpid())] else None
+        vals = [float(x) for x in raw[2:]] if eligible and len(raw) == 5 and raw[:2] == [run_id, str(os.getpid())] else ()
     except ValueError:
-        return None
-    now = time.monotonic()
-    return min(deadline, now + SLOT_POLL) if (run_record.finite_number(deadline)
-            and run_record.finite_number(SLOT_POLL) and deadline > now) else None
+        return None, None
+    if len(vals) != 3 or not all(run_record.finite_number(x) for x in vals):
+        return None, None
+    now, (deadline, began, since) = time.monotonic(), vals
+    carry = (began, since) if since <= now else None
+    keep = min(deadline, now + SLOT_POLL) if run_record.finite_number(SLOT_POLL) and deadline > now else None
+    return keep, carry
 
 
 def wait_for_slot(run_dir, between=None, *, validate=None):
@@ -726,8 +729,9 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     # already: every waiter comes back when the install moves, and a bar job is a whole ak
     announced = behind
     wait_kind = None
-    cpu_cpus, retry_deadline = None, _take_cpu_deadline(run_dir.name, between is not None)
-    counted = tuple(map(float, handed)) if behind else None
+    cpu_cpus = None
+    retry_deadline, carried = _take_cpu_handoff(run_dir.name, between is not None)
+    counted = tuple(map(float, handed)) if behind else carried
     if behind and between is not None and behind_first(run_dir.name):
         # back only as the install moved: back to the waiter, or every waiter polls under the lock
         between(counted)
@@ -747,7 +751,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 handoff = (retry_deadline is not None and not waiting_behind and validate is None
                            and threading.current_thread() is threading.main_thread())
                 if handoff:
-                    os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {retry_deadline}"
+                    os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {retry_deadline} {counted[0]} {counted[1]}"
                 try:
                     between(counted if waiting_behind else None)
                 except run_record.StopRequested:
