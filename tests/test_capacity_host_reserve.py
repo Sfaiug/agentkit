@@ -36,8 +36,6 @@ class CapacityHostReserve(unittest.TestCase):
         for var in ("AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_MAX_RUNS", "AK_HOST_READINGS"):
             os.environ.pop(var, None)
         self.stack.enter_context(patch.object(history.time, "time", return_value=NOW))
-        self.stack.enter_context(patch.object(gate, "slot_counts", return_value=(0, 0, [])))
-        self.stack.enter_context(patch.object(gate, "frozen_runs", return_value=0))
         self.stack.enter_context(patch.object(record, "process_owner", return_value={"pid": 1}))
         self.stack.enter_context(patch.object(gate, "SLOT_POLL", 0))
         self.samples = 0
@@ -150,9 +148,9 @@ class CapacityHostReserve(unittest.TestCase):
         self.assertNotIn("slot_wait_kind", state)
         self.assertTrue(self.claim({"mem_total_mb": SMALL_TOTAL, "cpus": 2})[0])
 
-    def test_starting_growth_counted_once_against_max_of_minimum_and_peak(self):
+    def test_starting_growth_counted_once_against_minimum_peak_and_reserve(self):
         self.measured(PEAK)
-        with patch.object(gate, "_holders", return_value=[{"run_id": "other"}]), \
+        with patch.object(gate, "_slot_census", return_value=([{"run_id": "other"}], 0, [])), \
                 patch.object(history, "peaks_so_far", return_value={"other": 300.0}):
             # Starting growth is 614.4 - 300 = 314.4 MiB.
             admitted, state = self.claim({**SMALL, "free_mb": 700})
@@ -165,8 +163,11 @@ class CapacityHostReserve(unittest.TestCase):
             self.assertEqual(state["slot_wait_reason"],
                              "waiting for memory · 0.8 G free, 1 starting run may take 0.3 G more, "
                              "a run needs 0.6 G")
-            # 928.8 - 314.4 = 614.4 == peak: passes once growth is counted exactly once.
-            self.assertTrue(self.claim({**SMALL, "free_mb": 928.8})[0])
+            # At exact peak after growth only the overlapping starts' reserve still holds.
+            admitted, state = self.claim({**SMALL, "free_mb": 928.8})
+            self.assertFalse(admitted)
+            self.assertIn("above 0.4 G reserve", state["slot_wait_reason"])
+            self.assertTrue(self.claim({**SMALL, "free_mb": 1338.4})[0])
 
     def test_cold_start_and_independent_limits_unchanged(self):
         # Cold start (no peak history): 21% free admits, then steady-readings poll paces the next.
@@ -197,12 +198,13 @@ class CapacityHostReserve(unittest.TestCase):
                 admitted, state = self.claim(readings, state=extra)
                 self.assertFalse(admitted)
                 self.assertEqual(state["slot_wait_kind"], kind)
-        with patch.object(gate, "slot_counts", return_value=(1, 0, [])):
+        with patch.object(gate, "_slot_census", return_value=([{}], 0, [])), \
+                patch.object(gate, "_shows_nothing_yet", return_value=False):
             admitted, state = self.claim(SMALL, limit=1)
             self.assertFalse(admitted)
             self.assertEqual(state["slot_wait_kind"], "count")
             self.assertTrue(self.claim(SMALL, state={"first": True}, limit=1)[0])
-        with patch.object(gate, "slot_counts", return_value=(0, 1, [])):
+        with patch.object(gate, "_slot_census", return_value=([], 1, [])):
             admitted, state = self.claim(SMALL, limit=1)
             self.assertFalse(admitted)
             self.assertEqual(state["slot_wait_kind"], "count")

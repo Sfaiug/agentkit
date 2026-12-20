@@ -39,7 +39,8 @@ class MemoryAdmissionByRoom(unittest.TestCase):
             "AK_HOST_READINGS": json.dumps(READINGS)}))
         os.environ.pop("AK_MAX_LOAD", None)
         self.stack.enter_context(patch.object(history.time, "time", return_value=NOW))
-        self.stack.enter_context(patch.object(gate, "slot_counts", return_value=(7, 0, [])))
+        self.stack.enter_context(patch.object(gate, "_slot_census", return_value=([{}] * 7, 0, [])))
+        self.stack.enter_context(patch.object(gate, "_shows_nothing_yet", return_value=False))
         self.stack.enter_context(patch.object(record, "process_owner", return_value={"pid": 1}))
         # room, not pace: no poll's pause after each start, on a clock that stands still
         self.stack.enter_context(patch.object(gate, "SLOT_POLL", 0))

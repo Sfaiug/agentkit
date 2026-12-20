@@ -136,7 +136,7 @@ class QueuedRunWaitsOnTheInstalledCode(unittest.TestCase):
     def test_the_launch_taken_up_again_keeps_its_place_and_its_reason(self):
         held = [True]
 
-        def admits(state, readings, is_first, running=0, **_kw):
+        def admits(state, readings, is_first, holders, **_kw):
             if held[0]:
                 state.update(slot_waited=True, slot_wait_kind="memory",
                              slot_wait_reason="waiting for ak's memory")

@@ -26,7 +26,7 @@ class SlotNoteAhead(unittest.TestCase):
     def lines(self, running, ahead, first=False):
         """(claim_slot's saved line, slot_note's own line) for the same counts."""
         state = {"run_id": "r", "run_depth": 0, "first": first}
-        with patch.object(gate, "slot_counts", return_value=(running, ahead, [])), \
+        with patch.object(gate, "_slot_census", return_value=([{}] * running, ahead, [])), \
                 patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
             self.assertFalse(gate.claim_slot(state, 4))
             return state["slot_wait_reason"], gate.slot_note({"run_id": "r", "first": first})

@@ -223,13 +223,22 @@ def slot_place(state):
 def slot_counts(state, *, remember=False):
     """Live slot owners, top-level receipts ahead of this one (including dead waiters), and
     the other waiters' run ids in queue order. Under slot_lock, `remember` saves the queue."""
-    running, waiting = 0, [state]
+    holders, ahead, others = _slot_census(state, remember=remember)
+    return len(holders), ahead, others
+
+
+def _slot_places(state):
     for _, other in run_record.unended():
-        if other.get("run_id") == state.get("run_id"):
-            continue
-        place = slot_place(other)
+        if other.get("run_id") != state.get("run_id"):
+            yield other, slot_place(other)
+
+
+def _slot_census(state, *, remember):
+    """Keep the owners this claim counted for its memory and load checks."""
+    holders, waiting = [], [state]
+    for other, place in _slot_places(state):
         if place == "holding":
-            running += 1
+            holders.append(other)
         elif place == "waiting":
             waiting.append(other)
     sessions = _slot_sessions(waiting)
@@ -260,8 +269,8 @@ def slot_counts(state, *, remember=False):
     queue = [order[-1] for order in sorted(orders)]
     ahead = queue.index(state.get("run_id") or "")
     if remember:
-        _save_queue(running, queue, turns=turns)
-    return running, ahead, queue[:ahead] + queue[ahead + 1:]
+        _save_queue(len(holders), queue, turns=turns)
+    return holders, ahead, queue[:ahead] + queue[ahead + 1:]
 
 
 def seat_full(seat, launches):
@@ -354,19 +363,19 @@ def behind_first(run_id):
 
 def _holders(state):
     """The records of the other runs holding a slot (`slot_place`)."""
-    for _, other in run_record.unended():
-        if other.get("run_id") != state.get("run_id") and slot_place(other) == "holding":
-            yield other
+    return (other for other, place in _slot_places(state) if place == "holding")
 
 
-def frozen_runs(state):
+def frozen_runs(state, holders=None):
     """Admitted runs the host has frozen: slot owners whose process is held.
 
     A frozen run adds no load, so the load gate keeps refilling behind it and the
     thaw lands every run at once. The same owners slot_counts counts, asked of the
     process itself, so a dead run and a reused pid count nothing.
     """
-    return sum(1 for other in _holders(state) if host.frozen_cgroup(other.get("pid")))
+    if holders is None:
+        holders = _holders(state)
+    return sum(1 for other in holders if host.frozen_cgroup(other.get("pid")))
 
 
 def _shows_nothing_yet(run):
@@ -380,12 +389,14 @@ def _shows_nothing_yet(run):
     return at < (run.get("slot_started_at") or 0) or time.time() - at < STARTING
 
 
-def _starting(state, peak):
+def _starting(state, peak, holders=None):
     """(MB, runs): what the runs holding a slot that show nothing yet may still grow by, a recent
     run's median `peak` less each one's own peak so far, never below 0, and how many may still."""
-    holders = [other.get("run_id") for other in _holders(state) if _shows_nothing_yet(other)]
-    so_far = history.peaks_so_far(holders)
-    growth = [peak - (so_far.get(run_id) or 0) for run_id in holders]
+    if holders is None:
+        holders = _holders(state)
+    starting = [other.get("run_id") for other in holders if _shows_nothing_yet(other)]
+    so_far = history.peaks_so_far(starting)
+    growth = [peak - (so_far.get(run_id) or 0) for run_id in starting]
     return sum(mb for mb in growth if mb > 0), sum(mb > 0 for mb in growth)
 
 
@@ -512,7 +523,7 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     return None, None
 
 
-def _host_admits(state, readings, is_first, running=0):
+def _host_admits(state, readings, is_first, holders):
     """The host gates (`_gates_admit`): False, the wait written on `state`, while one holds.
 
     A run stalled first in line (`stuck.slot_stall`) goes past every gate but the host's strain
@@ -524,11 +535,11 @@ def _host_admits(state, readings, is_first, running=0):
     # Judged when this poll saved the queue, under the same lock (`claim_slot`): a pause since
     # is no gap in its polling, and judged later it read as one.
     if stuck.slot_stall(slot_queue()[0]) != state.get("run_id"):
-        return _gates_admit(state, readings, is_first, running)
+        return _gates_admit(state, readings, is_first, holders)
     reason, kind = _strain(readings, resource_limits(readings)[0])
     if reason:
         return _held(state, reason, kind)
-    if not _gates_admit(state, readings, is_first, running):
+    if not _gates_admit(state, readings, is_first, holders):
         state["slot_stall"] = f"went in on a stall, past: {state['slot_wait_reason']}"
     return True
 
@@ -539,7 +550,7 @@ def _held(state, reason, kind):
     return False
 
 
-def _gates_admit(state, readings, is_first, running=0):
+def _gates_admit(state, readings, is_first, holders):
     """The host gates, with what runs let in may still take counted against memory: readings
     lag what a run just let in will use (30 Oct 2026: 43 at once hit the process limit).  With
     nothing measured to count, a run waits a poll after the last let in instead."""
@@ -547,7 +558,7 @@ def _gates_admit(state, readings, is_first, running=0):
     if is_first:
         maximum = 0
     peak = history.recent_peak_rss_mb()
-    starting = (0, 0) if peak is None else _starting(state, peak)
+    starting = (0, 0) if peak is None else _starting(state, peak, holders)
     pinned = config.max_load_is_set()
     if pinned:
         frozen = 0
@@ -556,7 +567,7 @@ def _gates_admit(state, readings, is_first, running=0):
             # A frozen run adds no load, so the gate reads low behind it; each one
             # counts 1 against the limit. Counted only while the load alone passes:
             # past the limit the wait says so already, and no cgroup is read.
-            frozen = frozen_runs(state)
+            frozen = frozen_runs(state, holders)
         reason, kind = _wait_reason(readings, minimum, maximum, peak, frozen, starting)
     else:
         reason, kind = _wait_reason(readings, minimum, 0, peak, starting=starting)
@@ -569,8 +580,7 @@ def _gates_admit(state, readings, is_first, running=0):
     free = _free_mb(readings)
     # Overlapping starts must also leave the physical reserve after the next run's peak,
     # or a burst admitted against stale readings spends the reserve before any run grows.
-    if (running and starting[0] > 0 and peak is not None and minimum and minimum > 0
-            and free is not None):
+    if starting[0] > 0 and minimum and minimum > 0 and free is not None:
         needed = starting[0] + peak + minimum
         # Fractional reserves (20% of RAM) and summed peaks round in binary float at equality.
         if free < needed and not math.isclose(free, needed, rel_tol=1e-12):
@@ -593,10 +603,12 @@ def claim_slot(state, limit, readings=None, launch=False):
     `launch` only records why it waits: its waiter owns the start."""
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables count and host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
-    running, ahead, others = slot_counts(state, remember=not (state.get("run_depth", 0) or ungated))
-    if state.get("run_depth", 0) or ungated:
+    bypass = state.get("run_depth", 0) or ungated
+    holders, ahead, others = _slot_census(state, remember=not bypass)
+    if bypass:
         _let_in(state)
         return True
+    running = len(holders)
     is_first = not slot_order(state)[0]
     # A green delivery only merges a tree its line already checked: it spends no headroom a
     # gate guards, every member behind it in the line waits on it, and the queue's one admission
@@ -609,7 +621,7 @@ def claim_slot(state, limit, readings=None, launch=False):
         state["slot_wait_kind"] = "count"
         return False
     state.pop("slot_stall", None)
-    if (not green and not _host_admits(state, readings, is_first, running)) or launch:
+    if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
         return False
     _save_queue(running + 1, others, let_in=state)
     _let_in(state)
