@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext, redirect_stdout
 import io
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, worktrees  # noqa: E402
 
@@ -72,6 +72,12 @@ class CleanupExclusive(unittest.TestCase):
             self.assertIsNone(self.drop("unset GIT_DIR; " + SWITCH))
         self.assert_left("ak/acme-other")
 
+    def test_the_same_branch_name_in_another_repository_stays(self):
+        self.git("clone", "-q", self.repo, self.root / "other")
+        self.assertIsNone(self.drop('rm .git AGENTS.md && git -C "$HOME/other" worktree add '
+                                    f'-q -b {self.state["branch"]} "$PWD" && echo new > note'))
+        self.assert_left(self.state["branch"])
+
     def test_a_new_directory_on_the_same_branch_stays_even_from_the_sweep(self):
         with patch.object(gc, "unremovable", return_value=True):
             self.assertEqual(self.drop(REPLACE, lambda: gc.sweep(self.told.append)), [])
@@ -107,22 +113,25 @@ class CleanupExclusive(unittest.TestCase):
         self.assertTrue((self.run_dir / "run.json").exists())
         self.assert_left(self.state["branch"])
 
-    def timeouts(self, *reads):
-        run = gitcall.run_capped
-        count = 0
+    def fail_reads(self, *reads, code=None):
+        call, number = gitcall.run_capped, count(1)
 
-        def timed(cmd, **kw):
-            nonlocal count
-            if "symbolic-ref" in cmd:
-                count += 1
-                if count in reads:
+        def failed(cmd, **kw):
+            if "--show-current" in cmd and next(number) in reads:
+                if code is None:
                     raise subprocess.TimeoutExpired(cmd, kw["timeout"])
-            return run(cmd, **kw)
+                return subprocess.CompletedProcess(cmd, code, b"", b"checkout unavailable")
+            return call(cmd, **kw)
 
-        return patch.object(gitcall, "run_capped", side_effect=timed)
+        return patch.object(gitcall, "run_capped", side_effect=failed)
+
+    def test_a_failed_branch_read_cannot_pass_as_detached(self):
+        with self.fail_reads(1, 2, code=1):
+            self.assertIsNone(self.drop(SWITCH))
+        self.assert_left("ak/acme-other")
 
     def test_an_unknown_start_is_no_proof_even_on_the_same_branch(self):
-        with self.timeouts(1):
+        with self.fail_reads(1):
             self.assertIsNone(self.drop("echo new > note"))
         self.assert_left(self.state["branch"])
         # A separate removal has no cleanup left to run.
@@ -130,17 +139,17 @@ class CleanupExclusive(unittest.TestCase):
         self.assertFalse(self.wt.exists())
 
     def test_two_timeouts_do_not_establish_that_the_same_checkout_is_there(self):
-        with self.timeouts(1, 2), patch.object(gc, "unremovable", return_value=True):
+        with self.fail_reads(1, 2), patch.object(gc, "unremovable", return_value=True):
             self.assertEqual(self.drop(REPLACE, lambda: gc.sweep(self.told.append)), [])
         self.assert_left(self.state["branch"])
 
     def test_two_timeouts_cannot_hide_a_switch_in_the_same_directory(self):
-        with self.timeouts(1, 2):
+        with self.fail_reads(1, 2):
             self.assertIsNone(self.drop(SWITCH))
         self.assert_left("ak/acme-other")
 
     def test_an_unknown_end_keeps_the_tree(self):
-        with self.timeouts(2):
+        with self.fail_reads(2):
             self.assertIsNone(self.drop("echo new > note"))
         self.assert_left(self.state["branch"])
 

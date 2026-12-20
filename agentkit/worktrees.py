@@ -1,6 +1,6 @@
 """A run's worktree and local branch: whether they may go, and taking them."""
 
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 import os
 import shutil
@@ -244,27 +244,33 @@ def drop_unrecorded_checkout(repo, wt, branch, log):
 CLEANUP_LIMIT = 600
 
 
-def _cleanup_branch(wt):
-    """The checked-out ref, or None if we could not tell. A pruned registration
-    leaves a gitfile pointing nowhere, just as removable as a plain directory."""
+def _checkout(wt, held):
+    """The directory, registration and branch. None if uncertain, () if gone."""
+    def identity(path):
+        # Holding the directories prevents inode reuse during cleanup.
+        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW)
+        held.callback(os.close, fd)
+        info = os.fstat(fd)
+        return info.st_dev, info.st_ino
+
     dot = wt / ".git"
     try:
         try:
-            dot.lstat()
-            if dot.is_file():
-                retention.git_pointer(wt, dot.read_bytes()).stat()
+            private = identity(retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot)
         except FileNotFoundError:
-            return "unregistered"
-        # Compare the ref byte for byte. Decoding can give two names the same spelling.
-        code, branch, _ = gitcall.tool_run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"],
-                                           env=gitcall.project_env(wt), decode=bytes)
-        if code == 1:
-            return "detached"
-        if code == 0 and branch:
-            return branch
+            checkout = None    # a plain directory or a pruned registration
+        else:
+            env = gitcall.project_env(wt)
+            common = identity(gitcall.common_dir(wt, env))
+            # Detached HEAD is a successful empty answer. No error code proves it.
+            branch = gitcall.git(wt, "branch", "--show-current", env=env, decode=bytes)
+            checkout = private, common, branch
+        try:
+            return identity(wt), checkout
+        except FileNotFoundError:
+            return ()
     except (OSError, ValueError, config.Error):
-        pass
-    return None
+        return None
 
 
 def run_repo_cleanup(wt, run_dir):
@@ -293,25 +299,11 @@ def run_repo_cleanup(wt, run_dir):
     except (OSError, ValueError):
         return                          # no log or it ran once already
 
-    held = None
-    try:
-        # Keep the inode in use even if the command deletes and recreates the directory.
-        with suppress(OSError):
-            held = os.open(wt, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW)
-        before = _cleanup_branch(wt)
+    with ExitStack() as held:
+        before = _checkout(wt, held)
         _run_cleanup_line(wt, run_dir, cmd, fh)
-        after = _cleanup_branch(wt)
-        try:
-            current = wt.lstat()
-        except FileNotFoundError:
-            return True                 # the command removed its own tree
-        return (held is not None and os.path.samestat(os.fstat(held), current)
-                and before is not None and before == after)
-    except OSError:
-        return False
-    finally:
-        if held is not None:
-            os.close(held)
+        after = _checkout(wt, held)
+        return after == () or (before is not None and before == after)
 
 
 def _run_cleanup_line(wt, run_dir, cmd, fh):
