@@ -15,7 +15,7 @@ from agentkit.harness import codex
 target = codex.Client.main_target
 
 
-class MainTarget(Sandbox):
+class FreshStart(Sandbox):
     def setUp(self):
         super().setUp()
         config.save_session(self.cfg, "acme", "astra", ["opus"], {"cwd": str(self.root)})
@@ -34,12 +34,14 @@ class MainTarget(Sandbox):
                       "cwd": str(self.root), "transcript_path": str(self.link / path.name)}
         codex.capture(self.receipt, self.event)
         self.sock = os.path.join(os.environ["TMUX_TMPDIR"], "acme.sock")
-        listener = self.enterContext(socket.socket(socket.AF_UNIX))
-        listener.bind(self.sock)
-        listener.listen()
+        self.listener = self.enterContext(socket.socket(socket.AF_UNIX))
+        self.listener.bind(self.sock)
+        self.listener.listen()
         self.connection = home / "connection.json"
         self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch["launch"]}))
 
+
+class MainTarget(FreshStart):
     def test_identity(self):
         before = target("acme", "main")
         self.assertEqual((before.socket, before.rollout), (self.sock, self.path))

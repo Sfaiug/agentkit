@@ -1474,6 +1474,33 @@ def prove_connection(conn, sock, home, capture_path=None):
         return False
 
 
+def read_thread_status(name, expected, deadline=None):
+    """Ask only the main thread's own server, while the seat still owns that rollout."""
+    def observe():
+        return Client.main_target(name, expected, deadline=deadline)
+
+    try:
+        target = observe()
+        if target is None:
+            return None
+        # Keep the inode in use even if Codex removes the rollout during the call.
+        with config.open_regular(target.rollout) as rollout:
+            info = os.fstat(rollout.fileno())
+            if (info.st_dev, info.st_ino) != target.inode:
+                return None
+            _remaining(deadline)
+            with contextlib.closing(Client(target.socket, deadline=deadline)) as client:
+                if observe() != target:
+                    return None
+                status = client.thread_activity(expected, target.rollout)
+            if observe() != target:
+                return None
+        _remaining(deadline)
+        return status
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, struct.error, MemoryError, config.Error):
+        return None
+
+
 def holds(record):
     """The type of each piece of background work that seat's thread runs now (`in_flight`),
     asked of its own app server, through the connection its launch writes in the seat's home
