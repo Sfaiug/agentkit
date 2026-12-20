@@ -1207,28 +1207,33 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     committed as they are; an artifact's never reach that commit.  `env` is `wt`'s own unless
     given (`project_env`), as an inherited index is not the checkout's, and git must list
     every deletion, whatever a caller's `check`."""
-    # Plumbing reads no diff.orderFile, counts a name added back with intent (`add -N`) as
-    # there, and fails outside a repository, where `git diff` would compare files instead.
+    # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
+    # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                   "diff-index", "--cached", "--ignore-submodules=none", "--no-renames",
-                   "--diff-filter=D", "--name-only", "-z", "HEAD", "--", check=True,
-                   env=project_env(wt) if env is None else env, decode=probe_decode)
+                   "diff-index", "--cached", "--ita-invisible-in-index",
+                   "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
+                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env,
+                   decode=probe_decode)
     undone = []
     for path in filter(None, out.split("\0")):
         # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
         name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-        if name in artifacts or (_restaged(Path(wt, path)) and not leftover_junk(wt, path)):
+        if name in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
             undone.append(name)
     if undone:
         raise config.Error(f"a cleanup would undo the staged deletion of {', '.join(undone[:3])}: "
                            "still on disk or done-when output; commit the deletion")
 
 
-def _restaged(place):
-    """Whether staging `place` by name puts an entry of that name back: a file or a link, a
-    dangling one too, or a directory holding a repository, as any other directory stages only
-    what it holds.  What cannot be read may be there."""
+def _restaged(wt, path):
+    """Whether staging `path` in `wt` by name puts an entry of that name back: a file or a link,
+    a dangling one too, or a directory holding a repository, as any other directory stages
+    only what it holds; never below a link, which git does not follow.  What cannot be read
+    may be there."""
+    place = Path(wt, path)
     try:
+        if any(stat.S_ISLNK(os.lstat(Path(wt, up)).st_mode) for up in Path(path).parents[:-1]):
+            return False
         if stat.S_ISDIR(os.lstat(place).st_mode):
             os.lstat(place / ".git")
     except (FileNotFoundError, NotADirectoryError):

@@ -208,13 +208,16 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
 
     def test_worker_deletion_survives(self):
         # A deletion staged beside the file still on disk (a dangling link, a name that is not
-        # UTF-8), or of a done-when artifact even in a dependency tree, stops every cleanup
-        # before it writes, whatever index it inherits; `git rm`, a move into a directory of
-        # the old name and a name added back with intent commit and settle as before.
+        # UTF-8, one added back only with intent), or of a done-when artifact even in a
+        # dependency tree, stops every cleanup before it writes, whatever index it inherits;
+        # `git rm`, a move into a directory of the old name or below a link there, and a new
+        # file added with intent commit and settle as before.
         cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
-                 ("artifact", "venv/out.csv"), ("removed", "notes.md"), ("moved", "guide"),
-                 ("intent", "notes.md"))
-        controls = {"removed": [], "moved": ["guide/README.md"], "intent": ["notes.md"]}
+                 ("intent", "notes.md"), ("artifact", "venv/out.csv"), ("removed", "notes.md"),
+                 ("moved", "guide"), ("linked", "guide/doc"))
+        # what each control commits beside app.py and todo.md; staging below a link fails
+        # in `add_paths` either way, so that one only settles
+        controls = {"removed": [], "moved": ["guide/README.md"], "linked": None}
         for case, name in cases:
             with self.subTest(case):
                 repo = self.repo()
@@ -233,21 +236,28 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     run.git(wt, "mv", name, "draft")
                     (wt / name).mkdir()
                     run.git(wt, "mv", "draft", f"{name}/README.md")
+                elif case == "linked":
+                    run.git(wt, "mv", "guide", "manual")
+                    (wt / "guide").symlink_to("manual")
+                    run.git(wt, "add", "guide")
                 else:
                     run.git(wt, "rm", "-q", *["--cached"] * kept, "--", name)
                 if case == "intent":
                     run.git(wt, "add", "-N", "--", name)
+                (wt / "todo.md").write_text("new\n")
+                run.git(wt, "add", "-N", "todo.md")
                 artifacts = [name] if case == "artifact" else []
                 state = {"state": "stopped", "repo": str(repo), "worktree": str(wt),
                          "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
                 merged = {**state, "state": "pass", "merged": True}
                 if case in controls:
-                    with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
-                        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
-                    self.assertEqual(
-                        run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
-                        ["app.py", *controls[case]])
+                    if controls[case] is not None:
+                        with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                            gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                        self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
+                        self.assertEqual(
+                            run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
+                            sorted(["app.py", "todo.md", *controls[case]]))
                     with patch("agentkit.browser.close_owned"):
                         worktrees.settle_run(merged, self.root, self.logs.append)
                     self.assertFalse(wt.exists())
