@@ -35,6 +35,8 @@ class LiveRedOnlyOnRegression(Sandbox):
     def git(self, *args, **_kw):
         if args == ("rev-parse", "--git-common-dir"):
             return 0, str(self.root)
+        if args[0] == "for-each-ref":
+            return 0, ""
         if args[0] == "rev-parse":
             return 0, self.head if args[-1] == "HEAD" else TIP
         if args[0] == "merge-base":

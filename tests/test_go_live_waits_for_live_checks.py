@@ -223,11 +223,30 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         ref = update.FAILED + new
         git(self.clone, "update-ref", ref, new)
         self.assertEqual(update.live_target(), "")
-        (self.clone / ".git" / ref).write_text("truncated\n")
-        self.assertEqual(update.live_target(), "")
-        with patch.object(versions, "switch") as switch, redirect_stdout(io.StringIO()):
-            self.assertEqual(update.update_agentkit(pull=new), 1)
-        switch.assert_not_called()
+        for value in ("truncated", self.first, "ref: refs/heads/missing"):
+            (self.clone / ".git" / ref).write_text(value + "\n")
+            self.assertEqual(update.live_target(), "")
+            self.assertIsNone(update.owed_live(time.time()))
+            with patch.object(versions, "switch") as switch, redirect_stdout(io.StringIO()):
+                self.assertEqual(update.update_agentkit(pull=new), 1)
+                self.assertNotEqual(update.update_agentkit(), 0)
+            switch.assert_not_called()
+
+    def test_a_broken_put_back_ref_keeps_a_blocked_successor_visible(self):
+        (self.seed / "tests" / "live.sh").unlink()
+        bad = self.merge("put back")
+        fixed = self.merge("fixed")
+        git(self.clone, "fetch", "origin", "main")
+        ref = update.FAILED + bad
+        git(self.clone, "update-ref", ref, bad)
+        marker = self.clone / ".git" / ref
+        marker.write_text("truncated\n")
+        self.assertEqual(self.tick(), [f"WARN {update.FAILED_UNREADABLE}"])
+        self.assertEqual(self.head(), self.first)
+        self.assertEqual(update.owed_live(time.time())[0], fixed)
+        marker.write_text(bad + "\n")
+        self.tick()
+        self.assertEqual(self.head(), fixed)
 
     def test_a_commit_without_the_script_moves_as_before(self):
         (self.seed / "tests" / "live.sh").unlink()

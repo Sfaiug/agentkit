@@ -62,6 +62,7 @@ MOVING = "agentkit-update.lock"  # under config.TMP: held by each move of ~/agen
 PUT_BACK = "put-back"  # under config.TMP: the last put-back's `handed`, as a live check's (back.py)
 PENDING = "agentkit-install-pending"  # under config.STATE: ~/agentkit's install.sh owed
 FAILED = "refs/release/failed/"  # in ak's repository: a commit put back (back.py)
+FAILED_UNREADABLE = "agentkit: cannot tell which commits were put back here"
 UNSETTLED = 3  # a home's answer to `follow` while its last move of ak is not final
 SWAPS = "harness-swaps.json"  # the latest installs and reverts, [harness, began, ended]
 SWAPS_KEPT = 16               # far more than can begin between a turn's end and the look at it
@@ -743,7 +744,7 @@ def update_agentkit(progress=None, pull=True):
                 # nothing moves, and whoever named it names one again
                 failed = _failed(strict=True)
                 if failed is None:
-                    say("update: agentkit: cannot tell which commits were put back here")
+                    say(f"update: {FAILED_UNREADABLE}")
                     return 1
                 hold = _hold()
                 if pull is True:
@@ -960,7 +961,7 @@ def go_live(log, now=None):
                 if ((record := _handed(put_back))
                         and _gate_hand_back(put_back, record, log, first=True)):
                     log(f"handed agentkit's put-back of {record['commit'][:12]} back to fix")
-    target = live_target() if fetched else ""
+    target = live_target(log, fetched=fetched)
     # exit 1 is the target ahead of HEAD; anything else, a failed fetch above all, is not
     moved = bool(target) and _git("merge-base", "--is-ancestor", target, "HEAD")[0] == 1
     pending = config.STATE / PENDING
@@ -1128,7 +1129,7 @@ def _live_ended(check, code):
             else (check / "exit").stat().st_mtime)
 
 
-def live_target():
+def live_target(log=None, *, fetched=True):
     """The commit a move of ~/agentkit goes to, or "" while there is none.
 
     origin/main when the checkout has it already, when it has no `tests/live.sh`, or when a
@@ -1137,8 +1138,13 @@ def live_target():
     put back (`failed`) is none of these, whatever its checks say, and while a put-back holds
     the moves (`_hold`) neither is one lacking its fix.
     """
+    # A broken ref can be why the fetch failed in the first place.
     failed = _failed(strict=True)
-    return "" if failed is None else _live_target(failed, _hold())
+    if failed is None:
+        if log:
+            log(f"WARN {FAILED_UNREADABLE}")
+        return ""
+    return _live_target(failed, _hold()) if fetched else ""
 
 
 def _live_target(failed, hold):
@@ -1158,7 +1164,7 @@ def _failed_refs_snapshot(common):
     """Snapshot loose files under `FAILED` and `packed-refs`, or None on unreadable ref dirs."""
     from . import release_batch
     stamp, flags, seen = release_batch._stamp, release_batch._READ | os.O_DIRECTORY, {}
-    def walk(path, parent, mode, parts, prefix=()):
+    def walk(path, parent, mode, parts):
         fd = os.open(path, mode, dir_fd=parent)
         try:
             os.stat(".", dir_fd=fd)
@@ -1168,10 +1174,10 @@ def _failed_refs_snapshot(common):
                 return True
             for name in os.listdir(fd):
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode):
-                    seen[prefix, name] = stamp(info)
-                elif not (stat.S_ISDIR(info.st_mode) and walk(name, fd, flags, (), (*prefix, name))):
+                if not stat.S_ISREG(info.st_mode):
                     return False
+                if release_batch._id(name):
+                    seen[name] = stamp(info)
             return True
         finally:
             os.close(fd)
@@ -1188,14 +1194,24 @@ def _failed_refs_snapshot(common):
 
 
 def _failed(*, strict=False):
-    """Each commit put back (back.py), which no move goes to again: a ref under `FAILED`."""
+    """Commits named by put-back refs, or None under `strict` if the scan cannot be trusted."""
     # Git can warn on a broken ref or skip an unreadable ref directory quietly.
-    if strict:
-        code, common = _git("rev-parse", "--git-common-dir", strict=True)
-        if (before := None if code or not common else _failed_refs_snapshot(common)) is None:
+    code, common = _git("rev-parse", "--git-common-dir", strict=strict)
+    before = None if code or not common else _failed_refs_snapshot(common)
+    if strict and before is None:
+        return None
+    loose = before[1].keys() if before else set()
+    code, refs = _git("for-each-ref", "--format=%(objectname) %(refname)", FAILED, strict=strict)
+    failed = set()
+    for line in refs.splitlines():
+        commit, _, ref = line.partition(" ")
+        if strict and ref != FAILED + commit:
             return None
-    code, refs = _git("for-each-ref", "--format=%(objectname)", FAILED, strict=strict)
-    return None if strict and (code or _failed_refs_snapshot(common) != before) else set(refs.split())
+        failed.add(ref.removeprefix(FAILED))
+    # Git silently omits dangling symbolic refs. Every loose marker must be accounted for.
+    if strict and (code or _failed_refs_snapshot(common) != before or not loose <= failed):
+        return None
+    return failed | loose
 
 
 def _hold():
@@ -1245,7 +1261,9 @@ def owed_live(now):
         except OSError:
             continue
     # exit 1 is a commit HEAD lacks; anything else, one this checkout never fetched, is not owed
-    owed = {commit for commit in {*passed, live_target()} - _failed()
+    # A broken ref blocks a move, but the stall monitor still needs to see what is waiting.
+    failed = _failed()
+    owed = {commit for commit in {*passed, _live_target(failed, hold)} - failed
             if commit and _git("merge-base", "--is-ancestor", commit, "HEAD")[0] == 1
             and _holds(hold, commit)}
     if (config.STATE / PENDING).exists():
