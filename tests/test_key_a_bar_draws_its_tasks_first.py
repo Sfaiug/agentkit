@@ -55,7 +55,8 @@ class Attached(unittest.TestCase):
         Seat(home, "fix-api", screen="claude-working-pane.txt",
              record={"workers": ["spark"], "reviewers": ["opus"]})
         cls.seat = Terminal(home, "orch", "fix-api", size=(100, 30))
-        cls.seat.wait("fix-api", bound=OPENS)     # attached
+        # The attaching message names the seat before `ak orch` finishes writing watch.json.
+        cls.seat.wait("Baking…", bound=OPENS)
         for run, step in (("0900-aaaa", "executor"), ("0901-bbbb", "reviewer")):
             home.write(f".agentkit/runs/20261117-{run}/run.json",
                        {"state": "running", "step": step, "launched_session": "fix-api",
