@@ -1016,6 +1016,12 @@ def _edit_index(wt, *args, paths, env):
             env={**(env or {}), **EXACT_PATHS}, decode=bytes, data=os.fsencode(specs))
 
 
+def _staged_deletions(wt, env=None, *, decode=None):
+    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
+                  "HEAD", "--", env=env, decode=decode)
+    return set(deleted.split("\0"))
+
+
 def add_paths(wt, paths, env=None):
     """Stage selected work that still has a file or an entry in this index.
 
@@ -1023,21 +1029,31 @@ def add_paths(wt, paths, env=None):
     An index read from HEAD still has it and must stage its deletion.
     """
     raw = git(wt, "ls-files", "-z", env=env, decode=bytes)
-    # A caller may name the text-mode spelling, with undecodable bytes replaced and CR read
-    # as LF: selecting it too lets git refuse the add, rather than stage the rest without it.
-    legacy = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    indexed = {*os.fsdecode(raw).split("\0"), *legacy.split("\0")}
-    _edit_index(wt, "add", paths=[path for path in paths
-                                  if path in indexed or os.path.lexists(Path(wt) / path)], env=env)
+    indexed = set(os.fsdecode(raw).split("\0"))
+    legacy = deleted = None
+    selected = []
+    for path in paths:
+        if path in indexed or os.path.lexists(Path(wt) / path):
+            selected.append(path)
+            continue
+        # A text-mode spelling may also be the exact name of a staged deletion.
+        # Otherwise pass it through so Git refuses the whole batch.
+        if legacy is None:
+            text = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+            legacy = set(text.split("\0"))
+        if path in legacy:
+            if deleted is None:
+                deleted = _staged_deletions(wt, env, decode=os.fsdecode)
+            if path not in deleted:
+                selected.append(path)
+    _edit_index(wt, "add", paths=selected, env=env)
 
 
 @contextmanager
 def leftover_tree(wt, artifacts=(), directory=None):
     """Borrow the predicted commit tree and the index the loop will leave for its reads."""
     real, sandbox = committable_paths(wt, artifacts)
-    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
-                  "HEAD", "--")
-    gone = sorted(set(sandbox) & set(deleted.split("\0")))
+    gone = sorted(set(sandbox) & _staged_deletions(wt))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "read-tree", "HEAD", env=index)
