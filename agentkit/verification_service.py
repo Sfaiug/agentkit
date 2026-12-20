@@ -84,10 +84,10 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     for pairs in (claims, owed, paid, revisions, gap["unanswered"], [gap["failed"]] if gap["failed"] else []):
         if not _pairs(pairs, len(tip)) or any(trees.setdefault(c, t) != t for c, t in pairs):
             return None
-    # Older claims may be absent, but every commit used by the walk must have a readable root.
-    commits = list(walked.union(trees)) + ([interrupted] if interrupted else [])
+    # A checkpoint alone names no tree. Every tree claimed on the walk must be readable.
+    commits = list(trees) + ([interrupted] if interrupted else [])
     known = verification_history.recorded(repo, len(tip), list(targets), commits)
-    if known is None or not walked.issubset(known) or any(trees.get(c, t) != t for c, t in known.items()):
+    if known is None or not walked.intersection(trees).issubset(known) or any(trees.get(c, t) != t for c, t in known.items()):
         return None
     if report:
         # A previous commit may have returned since recorded().
@@ -122,8 +122,7 @@ def _binding(repo, commit):
     if pinned is None:
         return verification_history.root(repo, commit), None, None
     tree, rules, command = pinned
-    digest = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
-    return tree, rules, digest
+    return tree, rules, hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
 
 
 def visit(path, row, prior, slot, *, check):

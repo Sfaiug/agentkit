@@ -490,6 +490,9 @@ class ObjectProof(Sandbox):
         (repo / ".git/objects" / tree(green)[:2] / tree(green)[2:]).unlink()
         self.assertEqual([observe(repo, whole), verification_history.root(repo, green)], [None, None])
         self.assertEqual(calls, [])
+        checkpoint_tree = tree(fx["tip"])
+        (repo / ".git/objects" / checkpoint_tree[:2] / checkpoint_tree[2:]).unlink()
+        self.assertEqual(go(fx["tip"], whole)[1], dict(unanswered=owed[:1], failed=None, incomplete=False))
 
     def test_visit_owes_each_published_revision_but_exact_passes_and_keeps_the_first_failure_and_cost(self):
         fx, repo, calls = self.fx, self.fx["repo"], []
@@ -560,7 +563,6 @@ class ObjectProof(Sandbox):
             self.assertEqual(visit(row(a, b, c), at(d, off))["coverage"], cover(b, incomplete=True))
             self.assertEqual([*map(visit(row(e, a, b, c, d, e)).get, ("coverage", "passed")), visit(row(d, a, c, d), at(c, report(c, "pass", cover(), [a, c])))["passed"]],
                              [cover(a, b, incomplete=True), [e], [c, d]])
-            # Only a selected answer met b, so republished it is owed again once tip's pass makes room.
             crowded = report(b, "unknown", cover(a, c, incomplete=True), command_sha256=None, seconds=None)
             self.assertEqual(visit(row(c, b, b), at(b, crowded))["coverage"], cover(a, b, incomplete=True))
         with patch.object(verification, "MAX_PENDING", 1):
@@ -637,7 +639,6 @@ class ObjectProof(Sandbox):
         for remaining in ([b, c], [a, c], [a, b]):
             with patch.object(verification_history, "recorded", return_value=dict(remaining)):
                 self.assertIsNone(visit(row(c), at(a, clean)))
-        # The walk can name a missing tree that no publication lists.
         tree = loose(c[1])
         tree.rename(hidden)
         self.assertIsNone(visit(row(e), prior))
