@@ -117,8 +117,15 @@ def environ_span(pid):
 
 def _stat_fields(process, *parts):
     """The fields of a process's stat after its name, counted after the last `)` (`proc_stat`)."""
-    with open(os.path.join(process, *parts, "stat"), "rb", buffering=0) as stream:
-        fields = stream.read().rsplit(b")", 1)[1]
+    # cpu_room reads this once per thread per look. A file object also stats every one.
+    fd = os.open(os.path.join(process, *parts, "stat"), os.O_RDONLY)
+    try:
+        chunks = []
+        while chunk := os.read(fd, 8192):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    fields = b"".join(chunks).rsplit(b")", 1)[1]
     return fields.decode(locale.getpreferredencoding(False), errors="replace").split()
 
 
