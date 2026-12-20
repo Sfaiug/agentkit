@@ -208,13 +208,15 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
 
     def test_worker_deletion_survives(self):
         # A deletion staged beside the file still on disk (a dangling link, a name that is not
-        # UTF-8), or of a done-when artifact, stops every cleanup before it writes; `git rm`
-        # of the file commits as before.
+        # UTF-8), or of a done-when artifact even in a dependency tree, stops every cleanup
+        # before it writes, whatever index it inherits; `git rm` and a move into a directory
+        # of the old name commit and settle as before.
         cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
-                 ("artifact", "out.csv"), ("removed", "notes.md"))
+                 ("artifact", "venv/out.csv"), ("removed", "notes.md"), ("moved", "guide"))
         for case, name in cases:
             with self.subTest(case):
                 repo = self.repo()
+                (repo / name).parent.mkdir(exist_ok=True)
                 if case == "link":
                     (repo / name).symlink_to("missing")
                 else:
@@ -225,26 +227,43 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
                 (wt / "app.py").write_text("value = 2\n")
                 kept = case in ("file", "link", "bytes")
-                run.git(wt, "rm", "-q", *["--cached"] * kept, "--", name)
+                if case == "moved":
+                    run.git(wt, "mv", name, "draft")
+                    (wt / name).mkdir()
+                    run.git(wt, "mv", "draft", f"{name}/README.md")
+                else:
+                    run.git(wt, "rm", "-q", *["--cached"] * kept, "--", name)
                 artifacts = [name] if case == "artifact" else []
                 state = {"state": "stopped", "repo": str(repo), "worktree": str(wt),
                          "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
-                if case == "removed":
+                merged = {**state, "state": "pass", "merged": True}
+                if case in ("removed", "moved"):
                     with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
                         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                     self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
-                    self.assertEqual(self.committed(wt), ["app.py", name])
+                    self.assertEqual(
+                        run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
+                        ["app.py", *[f"{name}/README.md"] * (case == "moved")])
+                    with patch("agentkit.browser.close_owned"):
+                        worktrees.settle_run(merged, self.root, self.logs.append)
+                    self.assertFalse(wt.exists())
                     continue
                 before = (run.git(repo, "rev-parse", "ak/save"),
                           gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
-                with self.assertRaises(config.Error):
-                    with gitcall.leftover_tree(wt, artifacts):
-                        pass
-                gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                self.assertFalse(worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
-                with patch("agentkit.browser.close_owned"):
-                    worktrees.settle_run({**state, "state": "pass", "merged": True}, self.root,
-                                         self.logs.append)
+                unrelated = {"GIT_INDEX_FILE": str(wt.parent / "index")}
+                run.git(wt, "read-tree", "HEAD", env=unrelated)
+                with patch.dict(os.environ, unrelated), patch("agentkit.browser.close_owned"):
+                    with self.assertRaises(config.Error):
+                        with gitcall.leftover_tree(wt, artifacts):
+                            pass
+                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertFalse(
+                        worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+                    # a checkout git cannot read, its pointer gone, holds as well
+                    (wt / ".git").rename(wt.parent / "pointer")
+                    worktrees.settle_run(merged, self.root, self.logs.append)
+                    (wt.parent / "pointer").rename(wt / ".git")
+                    worktrees.settle_run(merged, self.root, self.logs.append)
                 self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
                                   gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
                 self.assertEqual(os.path.lexists(wt / name), kept)

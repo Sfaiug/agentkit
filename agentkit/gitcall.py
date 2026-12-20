@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1201,30 +1202,39 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
 
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
-    """Refuse every staged deletion a cleanup would undo: of a name still on disk, a dangling
-    link too, which staging that name adds back, or of a done-when artifact, which is left out
-    as output.  Junk's deletions are committed as they are.  Git must list every deletion,
-    whatever a caller's `check`, and a name whose presence cannot be read counts as there."""
+    """Refuse every staged deletion a cleanup would undo: of a done-when artifact, which is left
+    out as output, or of a name staging adds back (`_restaged`).  Junk's own deletions are
+    committed as they are; an artifact's never reach that commit.  `env` is `wt`'s own unless
+    given (`project_env`), as an inherited index is not the checkout's, and git must list
+    every deletion, whatever a caller's `check`."""
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "-c", f"diff.orderFile={os.devnull}", "diff", "--cached",
                    "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
-                   "-z", "HEAD", "--", check=True, env=env, decode=probe_decode)
+                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env,
+                   decode=probe_decode)
     undone = []
     for path in filter(None, out.split("\0")):
         # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
         name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-        try:
-            os.lstat(Path(wt, path))
-            present = True
-        except (FileNotFoundError, NotADirectoryError):
-            present = False
-        except OSError:
-            present = True
-        if (present or name in artifacts) and not leftover_junk(wt, path):
+        if name in artifacts or (_restaged(Path(wt, path)) and not leftover_junk(wt, path)):
             undone.append(name)
     if undone:
         raise config.Error(f"a cleanup would undo the staged deletion of {', '.join(undone[:3])}: "
                            "still on disk or done-when output; commit the deletion")
+
+
+def _restaged(place):
+    """Whether staging `place` by name puts an entry of that name back: a file or a link, a
+    dangling one too, or a directory holding a repository, as any other directory stages only
+    what it holds.  What cannot be read may be there."""
+    try:
+        if stat.S_ISDIR(os.lstat(place).st_mode):
+            os.lstat(place / ".git")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def ignored_sandbox_paths(wt, artifacts, env):
