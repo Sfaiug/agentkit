@@ -338,9 +338,18 @@ def seat_token_sources(record, conversation=None):
                     pass
         return _rollout_family(candidates, conversation)
     receipt = read(record)
-    path = (receipt.get("event") or {}).get("transcript_path")
-    paths = ([Path(path)] if isinstance(path, str) and path and "\x00" not in path
-             and Path(path).is_file() else [])
+    event = receipt.get("event")
+    paths = []
+    # A prepared resume leaves `receipt["event"]` empty until its own SessionStart arrives;
+    # keep reading the saved transcript on the record while waiting.
+    for path in (record.get("transcript"),
+                 event.get("transcript_path") if isinstance(event, dict) else None):
+        if isinstance(path, str) and path and "\x00" not in path:
+            try:
+                if (candidate := Path(path)).is_file() and candidate not in paths:
+                    paths.append(candidate)
+            except (OSError, ValueError):
+                pass
     # A remote seat's private store holds its threads and their subagents, on every login.
     if receipt.get("remote"):
         paths.extend(seat_conversations(receipt["remote"]).rglob("rollout-*.jsonl"))
@@ -894,11 +903,15 @@ def prepare(name, cwd, owned):
         receipt = {"launch": token, "cwd": where, "expected": owned, "remote": remote}
     else:
         # A resumed thread retains its original transcript cwd even if its checkout was removed.
-        receipt = {"launch": token, "cwd": previous.get("cwd", str(Path(cwd).resolve()))
+        # Leave `event` empty until this launch captures its own SessionStart: `prepare` leaves
+        # the previous receipt intact until `orch.launch` retires it once the new pane starts
+        # (`tests/test_refused_respawn_keeps_receipt.py`), and the saved transcript on the record
+        # keeps ownership, history and accounting intact while waiting.
+        receipt = {"launch": token, "cwd": (previous.get("cwd") or str(Path(cwd).resolve()))
                    if held else str(Path(cwd).resolve()), "expected": owned,
                    "remote": previous.get("remote") or uuid.uuid4().hex}
-        if held:
-            receipt.update({k: previous[k] for k in ("event", "home") if previous.get(k)})
+        if held and previous.get("home"):
+            receipt["home"] = previous["home"]
         saved = transcript(record, cwd, owned) if held else None
     with path.open("x", encoding="utf-8") as fh:
         os.chmod(path, 0o600)

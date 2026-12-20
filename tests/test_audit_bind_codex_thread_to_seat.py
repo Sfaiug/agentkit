@@ -392,6 +392,110 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
                         self.assertEqual([was["conversation"] for was in moved["left"]], [main, nxt])
                         self.assertEqual(main_path.resolve(), Path(moved["left"][0]["transcript"]))
 
+    def test_resume_records_its_own_first_start(self):
+        for replacement in (False, True):
+            with self.subTest(replacement=replacement):
+                name = f"acme-resume-{int(replacement)}"
+                main = f"{name}-main"
+                config.save_session(self.cfg, name, "astra", ["opus"], {"cwd": str(self.cwd)})
+                old_receipt = codex_plugin.prepare(name, self.cwd, None)
+                main_path = self.rollout(main)
+                startup = {"hook_event_name": "SessionStart", "source": "startup",
+                           "session_id": main, "transcript_path": str(main_path),
+                           "cwd": str(self.cwd)}
+                codex_plugin.capture(old_receipt, startup)
+                old_data = json.loads(old_receipt.read_text())
+                self.assertEqual(old_data["event"], startup)
+
+                resume_cwd = self.root / f"replacement-{int(replacement)}" if replacement else self.cwd
+                resume_cwd.mkdir(exist_ok=True)
+                new_receipt = codex_plugin.prepare(name, resume_cwd, main)
+                self.assertNotEqual(new_receipt, old_receipt)
+                self.assertEqual(json.loads(old_receipt.read_text()), old_data)
+
+                waiting_receipt = json.loads(new_receipt.read_text())
+                self.assertNotIn("event", waiting_receipt)
+                self.assertEqual(waiting_receipt["home"], old_data["home"])
+                self.assertEqual(waiting_receipt["cwd"], str(self.cwd.resolve()))
+                self.assertEqual(waiting_receipt["expected"], main)
+                self.assertEqual(waiting_receipt["remote"], old_data["remote"])
+
+                waiting = config.session_records()[name]
+                self.assertEqual(waiting["transcript"], str(main_path.resolve()))
+                self.assertEqual(waiting["conversation"], main)
+                self.assertEqual(codex_plugin.conversation(waiting), main)
+                self.assertEqual(orch.seat_conversation(waiting), main)
+                self.assertEqual(codex_plugin.transcript(waiting, resume_cwd, main),
+                                 str(main_path.resolve()))
+                self.assertIn(main_path.resolve(),
+                              {p.resolve() for p in codex_plugin.seat_token_sources(waiting)})
+                reconciled = orch.records()[name]
+                self.assertEqual(reconciled["conversation"], main)
+                self.assertTrue(reconciled["resumable"])
+
+                # Compaction and a header whose cwd matches only the replacement directory
+                # cannot satisfy the launch's first start.
+                codex_plugin.capture(new_receipt, {"hook_event_name": "SessionStart",
+                                                   "source": "compact", "session_id": main,
+                                                   "transcript_path": str(main_path),
+                                                   "cwd": str(resume_cwd)})
+                if replacement:
+                    wrong = self.root / f"wrong-{name}.jsonl"
+                    wrong.write_text(json.dumps({"type": "session_meta", "payload": {
+                        "id": main, "cwd": str(resume_cwd),
+                        "timestamp": "2026-09-11T09:00:00Z"}}) + "\n")
+                    codex_plugin.capture(new_receipt, {"hook_event_name": "SessionStart",
+                                                       "source": "resume", "session_id": main,
+                                                       "transcript_path": str(wrong),
+                                                       "cwd": str(resume_cwd)})
+                self.assertNotIn("event", json.loads(new_receipt.read_text()))
+
+                resume_event = {"hook_event_name": "SessionStart", "source": "resume",
+                                "session_id": main, "transcript_path": str(main_path),
+                                "cwd": str(resume_cwd)}
+                codex_plugin.capture(new_receipt, resume_event)
+                self.assertEqual(codex_plugin.read(waiting)["event"], resume_event)
+                self.assertEqual(json.loads(old_receipt.read_text()), old_data)
+                self.assertEqual(codex_plugin.conversation(config.session_records()[name]), main)
+
+                # Repeated callbacks keep the first valid SessionStart recorded on this launch.
+                later = self.rollout(f"{name}-later")
+                codex_plugin.capture(new_receipt, {"hook_event_name": "SessionStart",
+                                                   "source": "startup",
+                                                   "session_id": f"{name}-later",
+                                                   "transcript_path": str(later),
+                                                   "cwd": str(resume_cwd)})
+                codex_plugin.capture(new_receipt, {**resume_event, "source": "compact"})
+                self.assertEqual(codex_plugin.read(waiting)["event"], resume_event)
+
+        # Existing legacy receipts (without home or saved transcript) keep working as-is and on resume.
+        legacy_token = "a" * 32
+        legacy_path = self.rollout("acme-legacy")
+        legacy_event = {"hook_event_name": "SessionStart", "source": "startup",
+                        "session_id": "acme-legacy", "transcript_path": str(legacy_path),
+                        "cwd": str(self.cwd.resolve())}
+        legacy_data = {"launch": legacy_token, "cwd": str(self.cwd.resolve()),
+                       "expected": None, "event": legacy_event}
+        legacy_receipt = codex_plugin.path_for({"codex_launch": legacy_token})
+        legacy_receipt.write_text(json.dumps(legacy_data))
+        config.save_session(self.cfg, "acme-legacy", "astra", ["opus"], {
+            "cwd": str(self.cwd), "codex_launch": legacy_token,
+            "conversation": "acme-legacy", "id_source": codex_plugin.SOURCE})
+        legacy_record = config.session_records()["acme-legacy"]
+        self.assertEqual(codex_plugin.conversation(legacy_record), "acme-legacy")
+        self.assertIn(legacy_path.resolve(),
+                      {p.resolve() for p in codex_plugin.seat_token_sources(legacy_record)})
+        resumed_legacy = codex_plugin.prepare("acme-legacy", self.cwd, "acme-legacy")
+        self.assertEqual(json.loads(legacy_receipt.read_text()), legacy_data)
+        resumed_data = json.loads(resumed_legacy.read_text())
+        self.assertNotIn("event", resumed_data)
+        self.assertNotIn("home", resumed_data)
+        updated = config.session_records()["acme-legacy"]
+        self.assertEqual(updated["transcript"], str(legacy_path.resolve()))
+        self.assertEqual(codex_plugin.conversation(updated), "acme-legacy")
+        self.assertIn(legacy_path.resolve(),
+                      {p.resolve() for p in codex_plugin.seat_token_sources(updated)})
+
     def test_sweep_removes_receipt_but_keeps_the_transcript(self):
         record = self.create("swept", "saved")
         receipt_path = codex_plugin.path_for(record)
