@@ -282,6 +282,27 @@ class OpencodeLiveQuestions(Sandbox):
         with patch.object(watch, "seat_fact", wraps=watch.seat_fact) as reads:
             self.assertEqual(("current_question" in state(True), reads.call_count), (False, 0))
 
+    def test_execution_first_page(self):
+        """A SQLite question closed between a look and a card pass pages nobody before a look
+        releases it; one a card pass cannot read keeps its minute and pages once it is read again."""
+        opencode.launched(SEAT, self.root, SESSION)
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        self.write_db(OPEN)
+        self.assertEqual((self.look(WORKING, advance=8)["word"], self.card_pass(advance=0)), ("needs you", []))
+        self.write_db([OPEN[0], (SESSION, "assistant", 10_001_000, {"content": []},
+                                 (tool_part("completed", metadata={"answers": [["Red"]]}),))])
+        self.assertEqual(self.card_pass(advance=61), [])
+        self.assertEqual((self.look(WORKING)["word"], self.card_pass()), ("working", []))
+        t_ms = int((self.now + 1) * 1000)
+        self.write_db([OPEN[0], (SESSION, "assistant", t_ms, {"content": []},
+                                 (tool_part("running", t_ms, "Which size?", call_id="call_size"),))])
+        self.assertEqual((self.look(WORKING, advance=8)["reason"], self.card_pass(advance=0)), ("Which size?", []))
+        with patch.object(sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0)), \
+                closing(sqlite3.connect(self.db, isolation_level=None)) as lock:
+            lock.execute("BEGIN EXCLUSIVE")
+            self.assertEqual(self.card_pass(advance=61), [])
+        self.assertEqual(self.card_pass(advance=0), [CARD])
+
     def test_form_wait(self):
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
