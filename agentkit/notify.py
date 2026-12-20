@@ -1775,7 +1775,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         return 0
     hold = wait > 0 and (answer.get("unconfirmed")
                          or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)
-    # Codex can put its queue away between a look and this tick: no page for what is gone.
+    # A screen can put its queue away between a look and this tick: no page for what is gone.
     return _send_card(session, "needs", card, answer, hold=hold, recheck=wait > 0)
 
 
