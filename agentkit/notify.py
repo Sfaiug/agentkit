@@ -1458,14 +1458,22 @@ def _launch_queue(session, answer, *, before_capture=None):
     return (before if visible == len(before) else []), before, visible
 
 
-def _queue_replaced(session, card, answer):
-    """Does a queue on screen now share no question with the one `card` was delivered for?
+def _form_ids(answer):
+    """Ids of the native forms a hook decision confirmed; other decisions name their `question_source`."""
+    return [] if "question_source" in answer else answer.get("question_ids") or []
 
-    The delivery says it came from a queue by its rule: a Stop notice may hold the same ids.
+
+def _replaced(session, card, answer):
+    """Do the forms or queue asking now share no question with those `card` was delivered for?
+
+    Forms count once delivered, by the ids recorded then (`form_ids`).
+    A queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
     """
     event = _read_event(_card_key(card["episode"])) or {}
+    if event.get("form_ids") and (forms := _form_ids(answer)):
+        return event["status"] == "delivered" and set(event["form_ids"]).isdisjoint(forms)
     if (not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False
@@ -1513,6 +1521,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False):
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
                     event["question_rule"] = answer["question_rule"]
+            if forms := _form_ids(answer):     # apart: `question_ids` drive a queue's retries
+                event["form_ids"] = forms
             for field in ("wait_origin", "current_question"):
                 if field in answer:
                     event[field] = answer[field]
@@ -1648,10 +1658,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT):
                     answered_at, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
     elif card.get("sent"):
-        if not _queue_replaced(session, card, answer):
+        if not _replaced(session, card, answer):
             return 0
-        # The old queue was answered and another drawn between two looks: an episode of its
-        # own from this look on, held below as any other is.
+        # The old forms or queue were answered and others drawn between two looks: an episode
+        # of its own from this look on, held below as any other is.
         card = {"word": "needs you", "since": now, "began": now,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     # Only a wholly new group starts another minute. A look without ids proves no

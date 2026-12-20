@@ -298,6 +298,21 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual(self.card_pass(advance=1), [CARD])
         self.assertEqual(self.card_pass(), [CARD])
 
+    def test_form_replacement(self):
+        """A form wholly other than the one whose card went out waits its own minute, then pages once."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.status = "delivered"
+        self.write_hook("UserPromptSubmit")
+        # Shape replaces size with no working look between; a shared form, or none, is no news.
+        for keys, held, out in ((("size",), 0, 1), (("shape",), 1, 2), (("shape", "edge"), 2, 2), (("shape",), 2, 2)):
+            forms.write_text(json.dumps({SESSION: [{"id": "frm_" + k, "text": f"Which {k}?", "at": self.now} for k in keys]}))
+            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                             (f"Which {keys[0]}?", [CARD] * held, [CARD] * out))
+        forms.unlink()
+        self.write_db(OPEN)
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), ("Which color?", [CARD] * 2))
+
     def test_form_text(self):
         """Forms closing between the look and a due card pass leave the card to the first still open."""
         opencode.launched(SEAT, self.root, SESSION)
