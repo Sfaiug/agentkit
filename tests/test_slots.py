@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, handback, history, host, run  # noqa: E402
 from agentkit import record, watch
+from test_capacity_reserve_before_slots import descriptors
 
 
 HEALTHY = {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -223,6 +224,13 @@ class Slots(unittest.TestCase):
                 patch.object(record, "process_active", return_value=True):
             with self.assertRaisesRegex(record.StopRequested, "another process"):
                 gate.wait_for_slot(directory)
+
+    def test_wait_receipt_needs_only_one_free_descriptor(self):
+        log = config.RUNS / "log.txt"
+        log.write_text("preflight complete\n")
+        with descriptors(1):
+            gate._prepend_wait_receipt(log, "waited · acme\n")
+        self.assertEqual(log.read_text(), "waited · acme\npreflight complete\n")
 
     def test_wait_log_names_memory_reason_and_keeps_a_concurrent_freeze(self):
         with tempfile.TemporaryDirectory(prefix=".ak-test-slots-", dir=REPO) as temp:

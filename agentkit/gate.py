@@ -728,6 +728,23 @@ def _take_cpu_handoff(run_id, eligible):
     return keep, carry
 
 
+def _prepend_wait_receipt(path, line):
+    # Reserve space on the inode shared with stdout. Move only the bytes before
+    # our receipt: later appends by the watchdog don't advance this handle's offset.
+    receipt = line.encode("utf-8")
+    with path.open("r+b") as fh:
+        flags = fcntl.fcntl(fh, fcntl.F_GETFL)
+        fcntl.fcntl(fh, fcntl.F_SETFL, flags | os.O_APPEND)
+        fh.write(receipt)
+        fh.flush()
+        fcntl.fcntl(fh, fcntl.F_SETFL, flags)
+        size = fh.tell() - len(receipt)
+        fh.seek(0)
+        content = fh.read(size)
+        fh.seek(0)
+        fh.write(receipt + content)
+
+
 def wait_for_slot(run_dir, between=None, *, validate=None):
     """Reserve a slot in run.json before work starts; no process-local semaphore can do this.
 
@@ -840,16 +857,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
         kind = wait_kind or "count"
         stall = f" · {state['slot_stall']}" if state.get("slot_stall") else ""
         line = f"waited {minutes} min for a slot ({kind}){stall}\n"
-        # Reserve space on the inode shared with stdout. Move only the bytes before
-        # our receipt: later appends by the watchdog don't advance this handle's offset.
-        path = run_dir / "log.txt"
-        receipt = line.encode("utf-8")
-        with path.open("r+b") as fh, path.open("ab") as tail:
-            tail.write(receipt)
-            tail.flush()
-            content = fh.read(tail.tell() - len(receipt))
-            fh.seek(0)
-            fh.write(receipt + content)
+        _prepend_wait_receipt(run_dir / "log.txt", line)
         print(line.rstrip(), flush=True)
     handback.redress_seat(state.get("launched_session"))
     return state
