@@ -256,26 +256,52 @@ def runs():
     return look.once("runs", runs_now)
 
 
-REPLACEMENT_FIELDS = ("repo", "run_id", "title", "merged", "from", "finished_at", "started_at")
-SEAT_FIELDS = (*REPLACEMENT_FIELDS, "task", "unattended", "launched_session", "session")
+# A peer still counts for attendance and supersession. Only a whole record can carry
+# ownership into the view: a rename during use could otherwise promote a summary.
+_PEER_FIELDS = {"repo": (str,), "run_id": (str,), "title": (str,), "merged": (bool,), "from": (str,),
+                "finished_at": (int, float), "started_at": (int, float),
+                "task": (str,), "unattended": (bool,)}
+_SEAT_FIELDS = {**_PEER_FIELDS, "launched_session": (str,), "session": (str,)}
 
 
-def seat_summary(text):
-    """Keep the inputs to attendance, ownership and supersession. Paths and seats can move
-    without a write to the run, so neither decision belongs in the cache."""
-    if (state := _parsed(text)) is not None:
-        return {key: state.get(key) for key in SEAT_FIELDS}
+def valid_seat_summary(state):
+    return state.keys() == _SEAT_FIELDS.keys() and all(
+        value is None or type(value) in _SEAT_FIELDS[key]
+        and (not isinstance(value, float) or math.isfinite(value))
+        for key, value in state.items())
 
 
-def seat_summaries():
+def seat_summary(state):
+    return {key: state.get(key) for key in _SEAT_FIELDS}
+
+
+def seat_runs(want):
+    """Read each run in census order, completing a wanted record before looking at later
+    replacements. On a cache miss the same read gives both the summary and the whole."""
+    def summarize(text):
+        nonlocal whole
+        whole = _parsed(text)
+        if whole is not None:
+            return seat_summary(whole)
+
     runs = []
     for directory in run_dirs():
+        whole = None
         try:
-            summary = parsed.read(directory / "run.json", seat_summary, from_text=seat_summary)
+            summary = parsed.read(directory / "run.json", seat_summary, from_text=summarize)
         except (OSError, ValueError, RecursionError):
             continue
-        if summary is not None:
-            runs.append((directory, summary))
+        if summary is None:
+            continue
+        if whole is None and want(summary):
+            whole = read_state(directory)
+            if whole is None:
+                continue
+        if whole is not None and want(whole):
+            runs.append((directory, whole))
+        else:
+            peer = summary if whole is None else whole
+            runs.append((directory, {key: peer.get(key) for key in _PEER_FIELDS}))
     return runs
 
 

@@ -3009,7 +3009,7 @@ class _RunRecords:
 
     table = "records"
     parse = staticmethod(record._state)
-    fields = None
+    validate = None
 
     @classmethod
     def current(cls, held, *, cache=True):
@@ -3039,8 +3039,9 @@ class _RunRecords:
                 try:
                     stamp, state = json.loads(value)
                     if (not isinstance(name, str) or name in ("", ".", "..") or os.sep in name
-                            or not isinstance(stamp, list) or not isinstance(state, dict)
-                            or self.fields is not None and state.keys() != self.fields):
+                            or not isinstance(stamp, list) or len(stamp) != 5
+                            or not all(type(n) is int for n in stamp) or not isinstance(state, dict)
+                            or self.validate is not None and not self.validate(state)):
                         continue
                     self.saved[name] = stamp = tuple(stamp)
                     parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
@@ -3086,7 +3087,7 @@ class _RunRecords:
 class _SeatRecords(_RunRecords):
     table = "seat_records"
     parse = staticmethod(record.seat_summary)
-    fields = set(record.SEAT_FIELDS)
+    validate = staticmethod(record.valid_seat_summary)
 
 
 def attended(state, resolved=None):
@@ -3127,24 +3128,23 @@ def seat_records(name):
     """Whole runs for one seat and every peer's part in `supersession_index`."""
     if look.passing():
         return run_records()
+    paths, seats = {}, {}
+
+    def mine(state):
+        if not attended(state, paths):
+            return False
+        try:
+            return transitions.launched_session(state, seats) == name
+        except config.Error:
+            seats[transitions.launched_name(state)] = None
+            return False
+
     global _SEAT_RECORDS
     with parsed.CENSUS_LOCK:
         _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-        runs = record.seat_summaries()
+        runs = record.seat_runs(mine)
         _SEAT_RECORDS.save(directory for directory, _ in runs)
-    resolved = {}
-    runs = [(directory, state) for directory, state in runs if attended(state, resolved)]
-    mine = {directory for directory, _ in transitions.runs_by_seat(runs).get(name, [])}
-    view = []
-    for directory, summary in runs:
-        if directory in mine:
-            state = record.read_state(directory)
-            if state is not None and attended(state, resolved):
-                view.append((directory, state))
-        else:
-            # A rename before the decision must never make a summary one of the seat's runs.
-            view.append((directory, {key: summary[key] for key in record.REPLACEMENT_FIELDS}))
-    return view
+    return [(directory, state) for directory, state in runs if attended(state, paths)]
 
 
 def unread(prov, weekly, readable, now):

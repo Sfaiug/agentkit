@@ -111,19 +111,52 @@ class SeatRecords(Sandbox):
         self.assertNotIn("peer", opened)
         self.assertIn("detail", dict(menu.run_records())[peer])
 
-    def test_incomplete_cached_summary_with_a_matching_stamp_is_discarded(self):
+    def test_bad_cached_summaries_with_matching_stamps_are_discarded(self):
+        write(config.RUNS / "replacement", session="web", title="Fix", merged=True, finished_at=30)
+        write(config.RUNS / "legacy", session="api", state="running")
         menu.seat_records("api")
         db = menu._SEAT_RECORDS.db
-        stamp, _ = json.loads(db.execute("SELECT value FROM seat_records").fetchone()[0])
         with db:
-            db.execute("UPDATE seat_records SET value = ?", (json.dumps([stamp, {}]),))
+            for name, value in db.execute("SELECT name, value FROM seat_records").fetchall():
+                stamp, summary = json.loads(value)
+                if name == "legacy":
+                    summary.clear()
+                else:
+                    key = "title" if name == "replacement" else "launched_session"
+                    summary[key] = [summary[key]]
+                db.execute("UPDATE seat_records SET value = ? WHERE name = ?",
+                           (json.dumps([stamp, summary]), name))
         menu._SEAT_RECORDS.close()
         menu._SEAT_RECORDS = None
         parsed._KEPT.clear()
-        self.assertEqual(menu.seat_tasks("api"), [(0, "moving")])
+        self.same()
+
+    def test_a_stall_after_a_peer_merge_cannot_appear_without_its_replacement(self):
+        peer = config.RUNS / "replacement"
+        read = parsed.read
+
+        def merge_then_stall(path, *args, **kwargs):
+            result = read(path, *args, **kwargs)
+            if Path(path) == peer / "run.json":
+                write(peer, session="web", title="Fix", merged=True, finished_at=30)
+                write(self.mine, session="api", state="stalled", title="Fix", started_at=10)
+            return result
+
+        for warm in (False, True):
+            write(self.mine, session="api", state="running", title="Fix", started_at=10)
+            write(peer, session="web", state="running", title="Fix")
+            if warm:
+                menu.seat_records("api")
+            with patch.object(parsed, "read", merge_then_stall):
+                view = menu.seat_records("api")
+            for runs in (view, menu.run_records()):
+                self.assertEqual(watch.parked_runs(watch.own_runs("api", runs),
+                                                   transitions.supersession_index(runs), 40), [])
+            self.assertEqual(dict(view)[self.mine]["state"], "running")
+            self.assertEqual(record.read_state(self.mine)["state"], "stalled")
 
     def test_supplied_records_and_a_look_keep_their_snapshot(self):
-        with patch.object(record, "seat_summaries", side_effect=AssertionError):
+        with patch.object(record, "seat_runs", side_effect=AssertionError):
             self.assertEqual(menu.seat_tasks("api", []), [])
             with look.one_look():
                 runs = menu.run_records()
