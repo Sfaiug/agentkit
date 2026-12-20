@@ -254,6 +254,12 @@ Path.write_text = paused_write
             self.assertIsNone(proc.poll())
             self.stop(proc, home)
 
+    def test_pairing_rejects_duplicate_sockets_before_connecting(self):
+        (self.root / 'connection.json').write_text('{"socket":"/tmp/acme","socket":"/tmp/other"}')
+        pair_again = runpy.run_path(str(REPO / 'tools/codex-seat.py'))['pair_again']
+        with patch.dict(pair_again.__globals__, Client=self.fail), self.assertRaises(config.Error):
+            pair_again(str(self.root))
+
     def legacy_card(self, home):
         environment = next(iter(json.loads((home / 'agentkit-enrollments.json').read_text())))
         module = runpy.run_path(str(REPO / 'tools/codex-seat.py'))

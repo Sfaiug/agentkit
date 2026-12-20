@@ -418,7 +418,9 @@ def stop_hook():
 
 def pair_again(home):
     home = pairing_home(home)
-    connection = json.loads((home / "connection.json").read_text())
+    connection = connection_file(home)
+    if connection is None:
+        raise config.Error(f"Cannot read a valid connection from {home / 'connection.json'}")
     client = Client(connection["socket"])
     try:
         print("Pairing code:", client.call("remoteControl/pairing/start",
