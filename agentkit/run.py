@@ -13,6 +13,7 @@ both enter the landing line on their checks.
 
 import errno
 import functools
+import json
 import os
 import re
 import subprocess
@@ -717,6 +718,7 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
         return False
     # ak's own entry, not `sys.argv[0]`: a link that started the launch may since point elsewhere
     launch = [sys.executable, str(config.REPO / "bin" / "ak"), *sys.argv[1:]]
+    resume = sys.argv[1:3] == ["run", "resume"]
     if behind:
         marker = " ".join(map(str, behind))
         launch = [sys.executable, "-I", "-S", waiter.__file__, str(config.RUNS / ".slots.queue"),
@@ -726,7 +728,7 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
         now = installed_head() if current is None else current
         if not now or not _PICKUP_START or now == _PICKUP_START:
             return False
-        marker = _RESUME_PICKUP if sys.argv[1:3] == ["run", "resume"] else None
+        marker = _RESUME_PICKUP if resume else None
     with run_record.recovery_lock(run_dir):
         state = run_record.read_state(run_dir) or {}
         if validate is not None:
@@ -735,11 +737,18 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
         if not behind:
             logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
         sys.stdout.flush()
+        if behind:
+            identity = waiter.launch_identity(state, run_dir.name)
+            if not identity or resume and state.get("resume_from") not in _RESUME_ORIGINS:
+                raise run_record.StopRequested
+            os.environ[waiter.SLOT_LAUNCH_ENV] = json.dumps([str(run_dir / run_record.RECOVERY_LOCK), identity])
         if marker is not None:
             os.environ[waiter.SLOT_WAIT_ENV] = marker
         try:
             (execv or os.execv)(sys.executable, launch)
         except OSError:
+            if behind:
+                os.environ.pop(waiter.SLOT_LAUNCH_ENV, None)
             if marker is not None:
                 os.environ.pop(waiter.SLOT_WAIT_ENV, None)
             return False

@@ -1,6 +1,6 @@
 """A launch waiting behind the first in line for a slot, in a process holding next to no memory.
 
-Only the first in line can be admitted, so a run behind it only reads `.slots.queue`.  Its
+Only the first in line can be admitted, so a run behind it reads just the queue and its receipt.  Its
 launch execs into this script (`run.pickup_while_queued`), run as `python3 -I -S`: it imports
 nothing of agentkit, so the waiting process holds a few megabytes instead of a whole `ak run`.
 It counts its wait in history as it polls, as `gate.count_wait` does, and execs the same launch
@@ -25,6 +25,8 @@ import time
 
 # The wait counted up to the exec into the waiter, and back: "<began> <monotonic since>".
 SLOT_WAIT_ENV = "AK_SLOT_WAIT"
+# Only on the way in. Older senders pass just the two clocks above.
+SLOT_LAUNCH_ENV = "AK_SLOT_LAUNCH"
 # How far history.db's WAL grows before the tick moves it into the database (`checkpoint`), and
 # what a commit beginning it anew cuts its file back to: a file past it holds that much unmoved.
 WAL_MAX = 4 * 1024 * 1024
@@ -42,14 +44,14 @@ def stale_after(place, poll):
     return (1 + place) * poll
 
 
-def _load(queue, parse_int=str, **strict):
-    """The JSON in `queue`, or None: missing, unreadable, malformed, too deep or no regular file,
+def _load(path, parse_int=str, *, nofollow=False, **strict):
+    """The JSON in `path`, or None: missing, unreadable, malformed, too deep or no regular file,
     opened without blocking, as a FIFO in its place would hang the waiter or a device never end.
     Its integers stay their digits: one past a float's range or int's digit limit fails only the
     reading of that value, never the whole line."""
     try:
-        with open(queue, encoding="utf-8",
-                  opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as file:
+        extra = os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0)
+        with open(path, encoding="utf-8", opener=lambda name, flags: os.open(name, flags | extra)) as file:
             if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 return json.load(file, parse_int=parse_int, **strict)
     except (OSError, ValueError, RecursionError):
@@ -248,22 +250,74 @@ def count(database, run_id, began, since):
     return now
 
 
+def launch_identity(state, run_id):
+    """The queued launch that survives exec, independent of notes such as a freeze."""
+    if (isinstance(state, dict) and state.get("run_id") == run_id and state.get("state") == "queued"
+            and state.get("slot_waiting") is True
+            and ((pending := state.get("launch_pending")) is None or pending is False)
+            and ((origin := state.get("resume_from")) is None or isinstance(origin, str))
+            and type(state.get("pid")) is int and state["pid"] == os.getpid()
+            and isinstance(birth := state.get("process_identity"), dict)
+            and isinstance(birth.get("boot"), str) and birth["boot"] and type(birth.get("ticks")) is int):
+        return [state["pid"], birth["boot"], birth["ticks"], origin]
+
+
+@contextlib.contextmanager
+def _current(owner, run_id):
+    """A busy run defers the whole poll. A lost launch has nothing left to do, even on promotion."""
+    if owner is None:
+        yield True
+        return
+    path, expected = owner
+    with contextlib.ExitStack() as held:
+        try:
+            lock = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            held.callback(os.close, lock)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        except (OSError, ValueError):
+            raise SystemExit
+        state = _load(path.with_name("run.json"), parse_int=None, nofollow=True, object_pairs_hook=_strict)
+        if launch_identity(state, run_id) != expected:
+            raise SystemExit
+        yield True
+
+
 def main(argv):
     queue, database, run_id, poll, repo, version, *launch = argv
     poll = float(poll)
     began, since = map(float, os.environ[SLOT_WAIT_ENV].split())
+    owner = None
+    if (raw := os.environ.pop(SLOT_LAUNCH_ENV, None)) is not None:
+        try:
+            path, expected = json.loads(raw)
+            owner = Path(path), expected
+        except (TypeError, ValueError, RecursionError):
+            return
+        if not expected:
+            return
     while True:
         # Polled from when each came back, the waiters one install move brought back together
         # all saw the next at one poll: 62 came back within five seconds, 1.7 G (29 Oct 2026).
         at, place = _position(queue, run_id, poll)
         delay = poll if at is None else poll - (time.time() - at) % poll
         promoted = _sleep_poll(queue, run_id, poll, delay, place == 1)
-        since = count(database, run_id, began, since)
-        if (promoted
-                or not behind_first(queue, run_id, time.time, poll)
-                or version and head(repo) not in ("", version)):
-            os.environ[SLOT_WAIT_ENV] = f"{began} {since}"
-            os.execv(launch[0], launch)
+        wake = promoted or not behind_first(queue, run_id, time.time, poll)
+        if not wake and version:
+            # Git can take seconds. Never hold recovery across it or trust a read from before it.
+            with _current(owner, run_id) as ready:
+                if not ready:
+                    continue
+            wake = head(repo) not in ("", version)
+        with _current(owner, run_id) as ready:
+            if not ready:
+                continue
+            since = count(database, run_id, began, since)
+            if wake:
+                os.environ[SLOT_WAIT_ENV] = f"{began} {since}"
+                os.execv(launch[0], launch)
 
 
 if __name__ == "__main__":
