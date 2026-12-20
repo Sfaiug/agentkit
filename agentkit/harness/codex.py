@@ -338,10 +338,12 @@ def seat_token_sources(record, conversation=None):
                     pass
         return _rollout_family(candidates, conversation)
     receipt = read(record)
+    event = receipt.get("event")
     paths = []
     # A prepared resume leaves `receipt["event"]` empty until its own SessionStart arrives;
     # keep reading the saved transcript on the record while waiting.
-    for path in (record.get("transcript"), (receipt.get("event") or {}).get("transcript_path")):
+    for path in (record.get("transcript"),
+                 event.get("transcript_path") if isinstance(event, dict) else None):
         if isinstance(path, str) and path and "\x00" not in path:
             try:
                 if (candidate := Path(path)).is_file() and candidate not in paths:
@@ -901,8 +903,10 @@ def prepare(name, cwd, owned):
         receipt = {"launch": token, "cwd": where, "expected": owned, "remote": remote}
     else:
         # A resumed thread retains its original transcript cwd even if its checkout was removed.
-        # Leave `event` empty until this launch captures its own SessionStart; the saved
-        # transcript on the record keeps ownership and history intact while waiting.
+        # Leave `event` empty until this launch captures its own SessionStart: `prepare` leaves
+        # the previous receipt intact until `orch.launch` retires it once the new pane starts
+        # (`tests/test_refused_respawn_keeps_receipt.py`), and the saved transcript on the record
+        # keeps ownership, history and accounting intact while waiting.
         receipt = {"launch": token, "cwd": (previous.get("cwd") or str(Path(cwd).resolve()))
                    if held else str(Path(cwd).resolve()), "expected": owned,
                    "remote": previous.get("remote") or uuid.uuid4().hex}
