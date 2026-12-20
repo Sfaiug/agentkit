@@ -33,6 +33,7 @@ from . import record as run_record
 
 _GATE_HELD = threading.local()     # the gate turn this thread holds now, if any
 _CPU_STARVED = threading.local()   # nominal CPUs from a real _starved_reason refusal on this thread
+_CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"
 
 
 try:
@@ -655,15 +656,23 @@ def _valid_idle(reading):
             and all(type(n) is int and n >= 0 for n in reading) and reading.clk_tck > 0)
 
 
-def _cpu_idle_state(before, after, cpus, step, poll):
+def _cpu_idle_state(before, after, cpus, step, poll, min_mono, max_mono):
     """'wake' for mean idle in [cpus/10, cpus], 'busy' below a tenth, or None if damaged."""
     if not (_valid_idle(before) and _valid_idle(after)) or before.clk_tck != after.clk_tck:
         return None
     dt_ns, di = after.boot_ns - before.boot_ns, after.cpu_idle_ticks - before.cpu_idle_ticks
-    if dt_ns <= 0 or di < 0 or not Fraction(step) / 2 <= Fraction(dt_ns, 10**9) <= Fraction(poll):
+    if (dt_ns <= 0 or di < 0 or not (run_record.finite_number(min_mono)
+            and run_record.finite_number(max_mono) and 0 < min_mono <= max_mono)):
         return None
-    mean, nominal = Fraction(di * 10**9, before.clk_tck * dt_ns), Fraction(str(cpus))
-    return None if mean > nominal else ("wake" if mean >= nominal / 10 else "busy")
+    elapsed, slack = Fraction(dt_ns, 10**9), min(Fraction(1, 20), Fraction(step) / 4)
+    if (elapsed < Fraction(step) / 2 or elapsed > Fraction(poll)
+            or not Fraction(min_mono) - slack <= elapsed <= Fraction(max_mono) + slack):
+        return None
+    max_ticks = Fraction(str(cpus)) * Fraction(before.clk_tck * dt_ns, 10**9)
+    # Linux floors cumulative idle nanoseconds per read, so a valid delta is strictly < max_ticks + 1.
+    if di >= max_ticks + 1:
+        return None
+    return "wake" if di * 10 >= max_ticks else "busy"
 
 
 def _sleep_poll(cpus):
@@ -673,25 +682,44 @@ def _sleep_poll(cpus):
     if not (run_record.finite_number(cpus) and cpus > 0
             and run_record.finite_number(SLOT_POLL) and SLOT_POLL > 0 and waiter.PROBE_PARTS > 1):
         return time.sleep(SLOT_POLL)
-    deadline, before = time.monotonic() + SLOT_POLL, host.idle_reading()
+    t0 = time.monotonic()
+    deadline = t0 + SLOT_POLL
+    before, t1 = host.idle_reading(), time.monotonic()
     if _valid_idle(before):
         step = SLOT_POLL / waiter.PROBE_PARTS
         for _ in range(waiter.PROBE_PARTS - 1):
-            prev = time.monotonic()
-            if deadline - prev <= step:
+            if deadline - t1 <= step:
                 break
             time.sleep(step)
-            if not prev < time.monotonic() < deadline:
+            t2 = time.monotonic()
+            if not t1 < t2 < deadline:
                 break
-            after = host.idle_reading()
-            if time.monotonic() >= deadline or (verdict := _cpu_idle_state(before, after, cpus, step, SLOT_POLL)) is None:
+            after, t3 = host.idle_reading(), time.monotonic()
+            if (t3 >= deadline or (verdict := _cpu_idle_state(
+                    before, after, cpus, step, SLOT_POLL, t2 - t1, t3 - t0)) is None):
                 break
             if verdict == "wake":
                 return deadline
-            before = after
+            t0, before, t1 = t2, after, t3
     if (remaining := deadline - time.monotonic()) > 0:
         time.sleep(remaining)
     return None
+
+
+def _take_cpu_deadline(run_id, eligible):
+    """Carry an early-recheck deadline across a version pickup exec for this run and pid."""
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    raw = os.environ.pop(_CPU_RETRY_ENV, "").rsplit(" ", 2)
+    if not eligible or len(raw) != 3 or raw[0] != run_id or raw[1] != str(os.getpid()):
+        return None
+    try:
+        deadline = float(raw[2])
+    except ValueError:
+        return None
+    now = time.monotonic()
+    return min(deadline, now + SLOT_POLL) if (run_record.finite_number(deadline)
+            and run_record.finite_number(SLOT_POLL) and deadline > now) else None
 
 
 def wait_for_slot(run_dir, between=None, *, validate=None):
@@ -710,7 +738,8 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     # already: every waiter comes back when the install moves, and a bar job is a whole ak
     announced = behind
     wait_kind = None
-    cpu_cpus = retry_deadline = None
+    cpu_cpus = None
+    retry_deadline = _take_cpu_deadline(run_dir.name, between is not None and validate is None)
     counted = tuple(map(float, handed)) if behind else None
     if behind and between is not None and behind_first(run_dir.name):
         # back only as the install moved: back to the waiter, or every waiter polls under the lock
@@ -721,13 +750,25 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if retry_deadline is not None:
                 remaining = retry_deadline - time.monotonic()
                 retry_deadline = None
-                time.sleep(remaining if remaining > 0 else SLOT_POLL)
+                if remaining > 0:
+                    time.sleep(remaining)
             else:
                 retry_deadline = _sleep_poll(cpu_cpus)
             counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
             waiting_behind = behind_first(run_dir.name)
             if between is not None:
-                between(counted if waiting_behind else None)
+                handoff = (retry_deadline is not None and not waiting_behind and validate is None
+                           and threading.current_thread() is threading.main_thread())
+                if handoff:
+                    os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {retry_deadline}"
+                try:
+                    between(counted if waiting_behind else None)
+                except run_record.StopRequested:
+                    if handoff:
+                        os.environ.pop(_CPU_RETRY_ENV, None)
+                    raise
+                if handoff:
+                    os.environ.pop(_CPU_RETRY_ENV, None)
             if waiting_behind:
                 behind = True
                 cpu_cpus = None
