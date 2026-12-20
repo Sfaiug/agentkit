@@ -1,6 +1,7 @@
 """Checks spend only the physical memory above the run admission reserve."""
 
 from contextlib import contextmanager
+import fcntl
 from itertools import product
 import json
 import os
@@ -63,6 +64,29 @@ class SharedReserve(unittest.TestCase):
                     added, _ = hold.more(hold.slots, 0, COST)
                     hold.slots += added
                     self.assertEqual(len(gate._heavy_held()), 2 + more)
+
+    def test_growth_counts_the_new_holder_of_a_shed_turn(self):
+        self.settings.write_text("min_free_mb = 1930\n")
+        self.sample(8000, 2930)
+        with self.request() as hold:
+            hold.take(lambda: False)
+            spare, = hold.idle
+            self.sample(8000, 7500)
+            flock = fcntl.flock
+            polls = []
+
+            def after_unlock(slot, flags):
+                flock(slot, flags)
+                if slot is spare and flags == fcntl.LOCK_UN:
+                    with patch.object(gate, "suite_cost", return_value=(None, 1, 5200)), \
+                            self.request() as rival:
+                        self.assertEqual([fh.name for fh in rival.slots], [spare.name])
+                        added, limit = hold.more(hold.slots, 0, COST)
+                        polls.append((len(added), limit))
+
+            with patch.object(fcntl, "flock", after_unlock):
+                hold.shed()
+            self.assertEqual(polls, [(0, 2)])
 
     def test_at_rest_whole_fits_once_even_when_holders_have_yet_to_use_memory(self):
         for total, pieces in ((5000, 8), (50000, 80)):
