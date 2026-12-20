@@ -200,6 +200,44 @@ class PrioritySample(unittest.TestCase):
             finally:
                 self.run.chmod(0o700)
 
+    def test_priority_drops_deduction_when_weights_or_membership_change(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        rates = host._cpu_rates
+
+        def before_sample(change):
+            def run(*args, **kw):
+                change()
+                return rates(*args, **kw)
+            return run
+
+        def link_weight(group):
+            target = self.root / "weight"
+            target.write_text("40\n")
+            (group / "cpu.weight").unlink()
+            (group / "cpu.weight").symlink_to(target)
+
+        snapshot_json = json.dumps(dict(cpus=20, slice_cpu_quota=7, outside_cpu_used=6, slice_cpu_used=6))
+        for snapshot in ("", snapshot_json):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            for change in (lambda: self.weigh(self.run, MAX), lambda: link_weight(self.run),
+                           lambda: self.weigh(self.check, 40), lambda: self.join(self.peer)):
+                self.tree()
+                (self.runs / "cpu.max").write_text("700000 100000\n")
+                with patch.object(host, "_cpu_rates", side_effect=before_sample(change)):
+                    readings = self.sample()
+                self.assertEqual(readings["slice_cpu_used"], 6)
+                self.assertEqual(gate.derived_heavy_limit(readings, 0, job_cpus=0.5, job_mem_mb=1), 2)
+                self.tree()
+                self.assertEqual(self.sample(change)["slice_cpu_used"], 6)
+
+            # Promoting one sibling still lets another lower-weighted sibling yield.
+            self.tree()
+            other = self.runs / "other.scope"
+            self.weigh(other, 40)
+            self.rates[other] = 1
+            with patch.object(host, "_cpu_rates", side_effect=before_sample(lambda: self.weigh(self.run, MAX))):
+                self.assertEqual(self.sample()["slice_cpu_used"], 5)
+
     def test_one_window_with_or_without_pressure(self):
         for runs, weight, window in (("runs.slice", 40, None), ("mid.slice/runs.slice", 0, 0.25)):
             self.tree(runs)
