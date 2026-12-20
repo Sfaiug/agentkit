@@ -1142,10 +1142,11 @@ def _main_target(name, expected, deadline):
         return None
 
     def location(info):
+        raw = os.stat(path)
         endpoint = os.stat(sock)
-        if (stat.S_ISSOCK(endpoint.st_mode) and os.path.samestat(info, os.stat(path))
-                and os.path.samestat(info, rollout.stat())
-                and Path(path).resolve(strict=True) == rollout and link.resolve(strict=True) == sessions):
+        if (stat.S_ISSOCK(endpoint.st_mode) and os.path.samestat(info, raw)
+                and Path(path).resolve(strict=True) == rollout and link.resolve(strict=True) == sessions
+                and os.path.samestat(info, rollout.stat())):
             return _stamp(endpoint)
 
     # Keep the first inode alive. A reopened file can still supply its old header
@@ -1162,6 +1163,12 @@ def _main_target(name, expected, deadline):
             if (not os.path.samestat(info, os.fstat(second.fileno())) or location(info) != endpoint
                     or bounded(second, first=True) != header or location(info) != endpoint):
                 return None
+        # A pinned file outlives its last link. Check that it is still linked and
+        # compare just the header again without using the reader's buffered bytes.
+        _remaining(deadline)
+        if os.pread(first.fileno(), len(header), 0) != header or not os.fstat(first.fileno()).st_nlink:
+            return None
+        _remaining(deadline)
         if all(current(p) == stamp for p, stamp in seen.items()):
             _remaining(deadline)
             return MainTarget(sock, rollout, receipt["launch"], remote, sessions,
