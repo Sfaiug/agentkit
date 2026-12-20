@@ -1017,8 +1017,10 @@ def _edit_index(wt, *args, paths, env):
 
 
 def _staged_deletions(wt, env=None, *, decode=None):
-    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
-                  "HEAD", "--", env=env, decode=decode)
+    # Match ls-files even below the root and keep diff.orderFile out of this index read.
+    deleted = git(wt, "diff-index", "--cached", "--relative", "--ignore-submodules=none",
+                  "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--",
+                  env=env, decode=decode)
     return set(deleted.split("\0"))
 
 

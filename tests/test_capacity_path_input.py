@@ -119,6 +119,30 @@ class PathInput(unittest.TestCase):
                 self.assertEqual(set(staged.split("\0")[:-1]),
                                  {"renamed", old, removed, plain, "worker", "lost\r"})
 
+    def test_staged_submodule_removal_below_root_ignores_diff_settings(self):
+        repo = self.repo()
+        pkg = repo / "pkg"
+        pkg.mkdir()
+        old, neighbor = "result\n", "result\r"
+        gitcall.git(repo, "commit", "--allow-empty", "-m", "module")
+        commit = gitcall.git(repo, "rev-parse", "HEAD")
+        gitcall.git(repo, "update-index", "--add", "--cacheinfo", "160000", commit, "pkg/" + old)
+        for name in (neighbor, "worker", "order"):
+            (pkg / name).write_text("before")
+        gitcall.git(pkg, "add", neighbor, "worker", "order")
+        gitcall.git(repo, "commit", "-m", "baseline")
+        gitcall.git(repo, "config", "diff.ignoreSubmodules", "all")
+        gitcall.git(repo, "config", "diff.orderFile", "pkg/order")
+        gitcall.git(pkg, "update-index", "--force-remove", old)
+        (pkg / "order").unlink()
+        (pkg / "worker").write_text("after")
+        (pkg / neighbor).write_text("unselected")
+
+        gitcall.add_paths(pkg, [old, "order", "worker"])
+        self.assertEqual(gitcall.git_bytes(pkg, "ls-files", "-z"), neighbor + "\0worker\0")
+        self.assertEqual(gitcall.git(repo, "show", ":pkg/worker"), "after")
+        self.assertEqual(gitcall.git(repo, "show", ":pkg/" + neighbor), "before")
+
     def test_one_unstage_and_one_removal_beyond_the_argument_limit(self):
         for change in ("added", "deleted", "both"):
             with self.subTest(change=change):
