@@ -734,6 +734,9 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
         if validate is not None:
             validate(state)
         gate.own_launch(run_dir, state)
+        if behind and state.get("process_identity") is None:
+            # A missed birth at launch leaves this process polling until admission can read it again.
+            return False
         if not behind:
             logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
         sys.stdout.flush()

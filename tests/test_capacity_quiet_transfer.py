@@ -75,6 +75,37 @@ print(json.dumps([os.getpid(), os.environ[{waiter.SLOT_WAIT_ENV!r}], os.getenv({
     def line(self, *ahead):
         self.queue.write_text(json.dumps({"at": self.now, "queue": [*ahead, self.target.name]}))
 
+    def test_launch_without_a_recorded_birth_keeps_polling_until_admitted(self):
+        ahead = self.receipt("first", queued_at=BASE - 10)
+        with record.record(self.target) as state:
+            state.pop("resume_from")
+            state["process_identity"] = None
+        self.now = BASE
+        offers = []
+
+        def sleep(delay):
+            self.now += delay
+            self.assertLessEqual(len(offers), 1)
+            if offers:
+                with record.record(ahead) as first:
+                    first.update(state="pass", slot_waiting=False)
+                self.line()
+
+        def between(counted):
+            offers.append(counted)
+            run.pickup_while_queued(self.target, counted, current="old")
+
+        clock = Clock(sleep)
+        clock.time = clock.monotonic = lambda: self.now
+        with patch.object(sys, "argv", ["ak", "run", "task.md"]), patch.object(gate, "time", clock), \
+                patch.object(gate, "_host_admits", return_value=True), patch.object(gate.handback, "redress_seat"), \
+                patch.object(os, "execv", side_effect=AssertionError("unverified handoff")):
+            admitted = gate.wait_for_slot(self.target, between=between)
+        self.assertEqual(offers, [(BASE, BASE + 30), None])
+        self.assertEqual((admitted["state"], admitted["pid"], admitted["process_identity"]),
+                         ("running", os.getpid(), self.own["process_identity"]))
+        self.assertEqual(history.get("acme")["slot_wait_seconds"], 60)
+
     def test_failed_waiter_exec_discards_both_markers(self):
         def fail(*_):
             raise OSError
