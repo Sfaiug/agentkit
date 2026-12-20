@@ -734,6 +734,9 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     so far where this run waits behind the first: it may replace this process with the same
     launch on newer code, or with a waiter that execs that launch back (`run.pickup_while_queued`),
     which counts as it waits and hands the count back (`waiter.SLOT_WAIT_ENV`)."""
+    def mine(state):
+        return state.get("state") == "running" and state.get("pid") == os.getpid()
+
     first_poll = True
     handed = os.environ.pop(waiter.SLOT_WAIT_ENV, "").split()
     # back from the waiter: it waited behind the first, uncounted since `counted`
@@ -777,11 +780,20 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 behind = True
                 continue
         limit = config.max_runs()
+        # Entering the pinned checkout keeps the pid and slot but loses the parsed records.
+        # The first read only suggests skipping the inventory. Both locks decide ownership.
+        if first_poll and mine(run_record.read_state(run_dir) or {}):
+            with slot_lock(run_dir):
+                state = run_record.read_state(run_dir) or {}
+                if mine(state):
+                    if validate is not None:
+                        validate(state)
+                    return state
         with admission(run_dir):
             state = run_record.read_state(run_dir) or {}
             if validate is not None:
                 validate(state)
-            if state.get("state") == "running" and state.get("pid") == os.getpid():
+            if mine(state):
                 return state
             if first_poll and state.get("state") != "queued" and not run_record.process_active(state):
                 # drive also accepts a saved receipt directly (the job/recovery API).

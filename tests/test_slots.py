@@ -190,6 +190,40 @@ class Slots(unittest.TestCase):
                 # the process that waits owns the start
                 self.assertEqual(state["state"], "queued")
 
+    def admitted(self):
+        self.enterContext(patch.object(gate, "claim_slot", side_effect=AssertionError("already granted")))
+        directory = config.RUNS / "admitted"
+        directory.mkdir()
+        state = dict(run_id=directory.name, state="running", pid=os.getpid(), slot_waiting=False)
+        record.save_state(directory, state)
+        return directory, state
+
+    def test_pinned_return_reads_only_its_own_receipt(self):
+        directory, state = self.admitted()
+        with patch.object(record, "prewarm_unended", wraps=record.prewarm_unended) as scans:
+            self.assertEqual(gate.wait_for_slot(directory), state)
+        scans.assert_not_called()
+
+    def test_retry_must_validate_even_with_a_matching_pid(self):
+        directory, state = self.admitted()
+        validate = Mock(side_effect=config.Error("replaced"))
+        with self.assertRaisesRegex(config.Error, "replaced"):
+            gate.wait_for_slot(directory, validate=validate)
+        validate.assert_called_once_with(state)
+
+    def test_pinned_return_rechecks_ownership_under_lock(self):
+        directory, state = self.admitted()
+        lock = gate.slot_lock
+
+        def changed(run_dir=None):
+            record.save_state(directory, {**state, "pid": os.getpid() + 1})
+            return lock(run_dir)
+
+        with patch.object(gate, "slot_lock", changed), \
+                patch.object(record, "process_active", return_value=True):
+            with self.assertRaisesRegex(record.StopRequested, "another process"):
+                gate.wait_for_slot(directory)
+
     def test_wait_log_names_memory_reason(self):
         with tempfile.TemporaryDirectory(prefix=".ak-test-slots-", dir=REPO) as temp:
             root = Path(temp)
