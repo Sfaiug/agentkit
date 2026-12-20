@@ -108,6 +108,68 @@ class JobEndingFitsComposer(Sandbox):
         jobs.deliver_job_handbacks(self.logs.append)
         self.assertEqual((len(self.typed), self.cards), (1, []))
 
+    def test_busy_pass(self):
+        marked = {"line": "marked", "seat": 1}
+        waiting = {"line": "first", "seat": 1}
+
+        def pending(name, seat, **marks):
+            directory = config.JOBS / name
+            directory.mkdir()
+            jobs.save_job(directory, {"seat": seat, "handback_pending": name, **marks})
+            return directory
+
+        first = pending("first", SEAT)
+        long_line = f"job long: BLOCKED: {REASON}. Result: x"
+        deferred = pending("long", "beta", handback_pending=long_line)
+        (deferred / "ending.txt").mkdir()
+        pending("marked", "beta", handback_typed=marked)
+        pending("other", "gamma")
+        later = pending("second", "beta")
+        offers = []
+
+        seat_line = jobs.seat_line
+
+        def prepare(directory, line):
+            if directory == first:
+                config.rename_session(SEAT, "beta")
+            return seat_line(directory, line)
+
+        def offer(session, line, log, typed, receipt, **_kw):
+            offers.append((session["name"], line, typed))
+            if line == "first" and not typed:
+                receipt(waiting)
+            return line != "first"
+
+        with patch.object(orch, "sessions", return_value=[{"name": "beta"}, {"name": "gamma"}]), \
+                patch.object(watch, "type_at_prompt", side_effect=offer):
+            with patch.object(jobs, "seat_line", side_effect=prepare):
+                jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(offers, [("beta", "first", None), ("beta", "marked", marked),
+                                      ("gamma", "other", None)])
+            self.assertEqual(jobs.read_job(deferred)["handback_pending"], long_line)
+            self.assertEqual(jobs.read_job(later)["handback_pending"], "second")
+            offers.clear()
+            jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(offers, [("beta", "first", waiting), ("beta", "second", None)])
+            self.assertEqual(jobs.read_job(first)["handback_typed"], waiting)
+            self.assertNotIn("handback_pending", jobs.read_job(later))
+            self.assertEqual(self.cards, [])
+
+    def test_a_seat_forgotten_during_line_preparation_leaves_a_card(self):
+        config.rename_session("old", SEAT)
+        jobs.save_job(self.job_dir, {"seat": "old", "handback_pending": "done",
+                                     "handback_card": "job finished"})
+
+        def prepare(directory, line):
+            orch.drop_aliases(SEAT)
+            return line
+
+        with patch.object(jobs, "seat_line", side_effect=prepare):
+            jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(self.typed, [])
+        self.assertEqual(self.cards, ["job finished"])
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "needs")
+
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."
         self.assertEqual(jobs.job_hand_back(SEAT, line, self.logs.append), "busy")
