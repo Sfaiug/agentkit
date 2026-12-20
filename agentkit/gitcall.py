@@ -1043,6 +1043,18 @@ def leftover_tree(wt, artifacts=(), directory=None):
         yield tree, index
 
 
+def _selects(checkout, own, wt, env):
+    """Does the `.git` of `checkout`, a directory, a link or a file naming separate storage, select
+    the git directory `own` as git reads it?  Read from `wt`, as every write is: a variable
+    naming a path reads the same."""
+    try:
+        return os.path.samefile(git_dir(wt, {**env, **_worktree_env(checkout)}), own)
+    except Stopped:
+        raise       # a read that never answered is no evidence either way
+    except (OSError, config.Error):     # no git directory there
+        return False
+
+
 def commit_leftovers(wt, log, artifacts, state):
     """Commit whatever the executor left uncommitted, so the reviewer sees a real diff.
 
@@ -1068,13 +1080,13 @@ def commit_leftovers(wt, log, artifacts, state):
     from the worktree, and the real index keeps whatever else the executor staged.
 
     Every git here works on `wt` alone, whatever an inherited variable or `wt`'s core.worktree
-    names (`project_env`), and only on a `.git` git finds there itself (`own_git_dir`) that is
-    no physically enclosing directory's `.git`, a link's target included: a `gitdir: ../.git`
-    there would commit onto the enclosing checkout's branch and index.  Nor is it the `.git`
-    of another checkout a `.git` file's core.worktree names, as git reads it with no variable
-    inherited: a copy of a `git init --separate-git-dir` checkout whose storage names the
-    original would rewrite the original's HEAD and index.  The caller's config and choice of
-    replacement objects name no repository, so they stay.
+    names (`project_env`), and only on a `.git` git finds there itself (`own_git_dir`) that no
+    physically enclosing directory's `.git` selects (`_selects`): a `gitdir: ../.git` there, or
+    a copy of an enclosing `.git` file, would commit onto that checkout's branch and index.
+    Nor is it the `.git` of another checkout a `.git` file's core.worktree names, as git reads
+    it with no variable inherited: a copy of a `git init --separate-git-dir` checkout whose
+    storage names the original would rewrite the original's HEAD and index.  The caller's
+    config and choice of replacement objects name no repository, so they stay.
     """
     alone = project_env(wt)     # asked once: every read below drops the same variables
     env = {name: value for name, value in alone.items() if name not in (
@@ -1084,18 +1096,15 @@ def commit_leftovers(wt, log, artifacts, state):
     try:
         own = own_git_dir(wt, env)
         for up in Path(os.path.realpath(wt)).parents:
-            with suppress(OSError):     # no `.git` there
-                if os.path.samefile(up / ".git", own):
-                    raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
+            if os.path.lexists(up / ".git") and _selects(up, own, wt, alone):
+                raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
         if (Path(wt) / ".git").is_file():
             try:
                 top = _git_dir(wt, "--show-toplevel", env=alone)
-                # read from `wt`, as every write is: a variable naming a path reads the same
-                shared = (not os.path.samefile(top, wt)
-                          and os.path.samefile(git_dir(wt, {**alone, **_worktree_env(top)}), own))
+                shared = not os.path.samefile(top, wt) and _selects(top, own, wt, alone)
             except Stopped:
                 raise       # a read that never answered is no evidence either way
-            except (OSError, config.Error):     # no such checkout, or no git directory there
+            except (OSError, config.Error):     # no such checkout
                 shared = False
             if shared:
                 raise config.Error(f"{own} is the git directory of {top}, its core.worktree")

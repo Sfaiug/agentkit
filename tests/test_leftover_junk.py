@@ -207,10 +207,11 @@ class LeftoverJunk(unittest.TestCase):
 
     def test_enclosing_git_directory_stays_untouched(self):
         # a worker whose .git names the enclosing checkout's, even where that is a link to its
-        # storage, would commit onto that checkout's branch and index; a nested clone, its
-        # storage kept apart as `git init --separate-git-dir` keeps it, and a linked worktree
-        # registered inside have git directories of their own, and commit their own edits
-        for layout in ("gitdir", "linked storage", "clone", "separate", "worktree"):
+        # storage or a copy of its .git file naming storage kept apart, would commit onto that
+        # checkout's branch and index; a nested clone, its storage kept apart as
+        # `git init --separate-git-dir` keeps it, and a linked worktree registered inside have
+        # git directories of their own, and commit their own edits
+        for layout in ("gitdir", "linked storage", "copied file", "clone", "separate", "worktree"):
             with self.subTest(layout=layout):
                 parent = self.repo()
                 storage = Path(tempfile.mkdtemp(dir=self.root)) / "storage.git"
@@ -218,6 +219,10 @@ class LeftoverJunk(unittest.TestCase):
                 if layout == "linked storage":
                     (parent / ".git").rename(storage)
                     (parent / ".git").symlink_to(storage)
+                if layout == "copied file":
+                    run.git(parent, "init", "--separate-git-dir", str(storage))
+                    child.mkdir()
+                    shutil.copyfile(parent / ".git", child / ".git")
                 if layout in ("gitdir", "linked storage"):
                     child.mkdir()
                     (child / ".git").write_text("gitdir: ../.git\n")
@@ -229,13 +234,13 @@ class LeftoverJunk(unittest.TestCase):
                 if layout == "worktree":
                     run.git(parent, "worktree", "add", "-q", "-b", "child", str(child))
                 (child / "app.py").write_text("value = 3\n")
-                untouched = (run.git(parent, "rev-parse", "HEAD"),
-                             (parent / ".git" / "index").read_bytes())
+                index = Path(run.git(parent, "rev-parse", "--absolute-git-dir"), "index")
+                untouched = (run.git(parent, "rev-parse", "HEAD"), index.read_bytes())
                 logs = []
                 gitcall.commit_leftovers(child, logs.append, set(), {"title": "fix api"})
-                self.assertEqual((run.git(parent, "rev-parse", "HEAD"),
-                                  (parent / ".git" / "index").read_bytes()), untouched)
-                if layout in ("gitdir", "linked storage"):
+                self.assertEqual((run.git(parent, "rev-parse", "HEAD"), index.read_bytes()),
+                                 untouched)
+                if layout in ("gitdir", "linked storage", "copied file"):
                     self.assertEqual([line.split(":")[0] for line in logs],
                                      ["WARN could not commit the executor's uncommitted changes"])
                 else:
