@@ -467,9 +467,6 @@ def branches(repo):
     return taken
 
 
-_GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
-
-
 def _git_record(text):
     """Keep JSON containers on a list when the writer check has too little stack to read them."""
     try:
@@ -539,11 +536,15 @@ def _git_user(text):
         return None
     if not isinstance(state, dict):
         return None
-    user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
-    if "waiting_on" in state:
-        wait = state["waiting_on"]
-        # Of a wait that is no mapping only its truth is kept, for its reader to refuse as it did.
-        user["waiting_on"] = {"line": wait.get("line")} if isinstance(wait, dict) else bool(wait)
+    user = {key: state[key] for key in ("pid", "process_identity", "started_at") if key in state}
+    for key in ("repo", "worktree"):
+        if isinstance(path := state.get(key), str) and path:
+            user[key] = path
+    wait = state.get("waiting_on")
+    line = wait.get("line") if isinstance(wait, dict) else bool(wait)
+    if line:
+        # A damaged wait can still mean a lander is writing these checkouts.
+        user["line"] = line if isinstance(line, str) else True
     return user
 
 

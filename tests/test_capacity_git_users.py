@@ -133,11 +133,28 @@ class GitUsers(Sandbox):
         path.write_text(valid + "0")
         self.assertEqual(gc.git_busy_paths(), set())
 
-    def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
-        path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])
-        with self.assertRaises(AttributeError):
-            gc.git_busy_paths()
-        self.assertIs(parsed.kept(path, record._git_user)[1]["waiting_on"], True)
+    def test_a_damaged_wait_holds_only_its_own_checkouts_and_keeps_only_its_truth(self):
+        self.user("idle")
+        for wait in ([{"report": "acme " * 1000}], {"line": ["acme"]}):
+            path = self.user("restored", state="pass", waiting_on=wait)
+            self.assertEqual(gc.git_busy_paths(), self.checkouts("restored"))
+            self.assertIs(parsed.kept(path, record._git_user)[1]["line"], True)
+
+    def test_restored_record_protects_each_usable_path_even_with_an_unreadable_lander(self):
+        self.table[101] = LIVE
+        self.user("idle")
+        path = self.user("restored")
+        fields = json.loads(path.read_text())
+        depth = 1 << 14
+        metadata = '{"metadata":' + "[" * depth + "0" + "]" * depth
+        (config.RUNS / "acme-line.passes").write_text(metadata + "}")
+        for update, expected in (
+                ({"repo": {"path": "acme"}, "pid": 101}, {fields["worktree"]}),
+                ({"worktree": ["acme"], "pid": 101}, {fields["repo"]}),
+                ({"worktree": 7, "pid": 101}, {fields["repo"]}),
+                ({"waiting_on": {"line": "acme-line"}}, self.checkouts("restored"))):
+            path.write_text(metadata + "," + json.dumps({**fields, **update})[1:])
+            self.assertEqual(gc.git_busy_paths(), expected, update)
 
     def test_housekeeping_rechecks_each_repository_opening_each_unchanged_record_once(self):
         self.table[101] = LIVE

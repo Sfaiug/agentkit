@@ -1069,6 +1069,16 @@ def own_process_dirs():
             continue
 
 
+def _lander_active(line):
+    """Uncertainty about a lander protects only its member's checkouts."""
+    if not isinstance(line, str):
+        return bool(line)
+    try:
+        return retention.writer_active(land.passes(config.RUNS / line))
+    except RecursionError:
+        return True
+
+
 def git_busy_paths():
     """A fresh reading of repository users, including writers reached through absolute paths."""
     users = record.git_users()
@@ -1085,10 +1095,8 @@ def git_busy_paths():
             return None
         paths.update(arg for arg in args if arg.startswith("/"))
     for user in users:
-        line = (user.get("waiting_on") or {}).get("line")
-        lander = land.passes(config.RUNS / line) if line else {}
-        if retention.writer_active(user) or retention.writer_active(lander):
-            paths.update(user[key] for key in ("repo", "worktree") if user.get(key))
+        if retention.writer_active(user) or _lander_active(user.get("line")):
+            paths.update(user[key] for key in ("repo", "worktree") if key in user)
     paths.update(seat["path"] for seat in seats if seat.get("path"))
     return paths
 
