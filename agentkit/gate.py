@@ -86,8 +86,7 @@ def admission(run_dir=None):
     """`slot_lock` for a check (`claim_slot`), the records it counts read first with the lock free,
     so under it only those changed since are parsed again (`run_record.unended`): a host keeps
     a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026)."""
-    run_record.unended()
-    run_record.save_named_hints()
+    run_record.prewarm_unended()
     with slot_lock(run_dir):
         yield
 

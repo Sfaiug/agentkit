@@ -60,6 +60,7 @@ class NamedTransfer(unittest.TestCase):
         for i in range(count - 1):
             self.put(str(i), state=record.ENDED[i % len(record.ENDED)])
         self.put(os.fsdecode(b"byte-\xff"))
+        self.check("admit", [*self.names, "broken"])
 
     def check(self, mode, opened, holders=("active",), extra_mb=0):
         args = [sys.executable, __file__, "--probe", mode, str(extra_mb)]
@@ -72,7 +73,6 @@ class NamedTransfer(unittest.TestCase):
 
     def test_fresh_admission_and_branches(self):
         self.seed(7790)
-        self.check("admit", [*self.names, "broken"])
         entries = json.loads(self.hint.read_bytes().partition(b"\n")[2])["entries"]
         self.assertEqual(set(entries), self.names.keys() - {"active"})
         self.assertTrue(all("notes" not in value for _, value in entries.values()))
@@ -101,7 +101,6 @@ class NamedTransfer(unittest.TestCase):
 
     def test_refresh_and_optional_cache(self):
         self.seed(16)
-        self.check("admit", [*self.names, "broken"])
         older = self.hint.read_bytes()
         self.check("branches", BASE, extra_mb=8)
         self.put("a")
@@ -142,12 +141,15 @@ class NamedTransfer(unittest.TestCase):
 
     def test_confirmed_only_and_once_before_lock(self):
         self.seed(4)
-        self.check("admit", [*self.names, "broken"])
         path = config.RUNS / "0/run.json"
         local = record._read_named(path)
         record._prime_named()
         self.assertEqual(list(parsed.confirmed(record._named)), [str(path)])
         self.assertIs(parsed.kept(path, record._named)[1], local)
+        # A failed scan must not replace the archive with just the one local confirmation.
+        with patch.object(os, "scandir", side_effect=FileNotFoundError), gate.admission():
+            pass
+        self.check("branches", BASE)
         for name in "abc":
             self.put(name)
         replace = orch.replace_file
@@ -166,16 +168,8 @@ class NamedTransfer(unittest.TestCase):
             with gate.admission():
                 write.assert_called_once()
 
-    def test_failed_enumeration_preserves_previous_cache(self):
-        self.seed(4)
-        self.check("admit", [*self.names, "broken"])
-        with patch.object(os, "listdir", side_effect=OSError), gate.admission():
-            pass
-        self.check("branches", BASE)
-
     def test_whole_reads_do_not_evict_names(self):
         self.seed(4)
-        self.check("admit", [*self.names, "broken"])
         record.runs_now()
         with patch.object(orch, "replace_file", side_effect=AssertionError), gate.admission():
             pass

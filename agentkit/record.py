@@ -211,7 +211,7 @@ def round_shown(state):
     return max(done, begun) if state.get("rounds") and begun > state["rounds"] else done
 
 
-def run_paths(path, fd=None):
+def run_paths(path, fd=None, *, strict=False):
     # Sorted as strings: comparing thousands of Paths was most of a tick's reads of the runs.
     paths = []
     with os.scandir(path if fd is None else fd) as entries:
@@ -220,7 +220,8 @@ def run_paths(path, fd=None):
                 if entry.is_dir():
                     paths.append(entry.path)
             except OSError:
-                continue
+                if strict:
+                    raise
     if fd is not None:
         # Descriptor scans give bare names, always as text.
         prefix = os.path.join(os.fsdecode(path), "")
@@ -272,15 +273,6 @@ def _named(state):
     return named
 
 
-def _hint_scope():
-    try:
-        runs, tmp = os.fsdecode(config.RUNS), config.TMP
-        scope = runs, os.path.realpath(runs), os.path.realpath(tmp), os.getpid()
-        return scope, tmp / _NAMED_HINT_FILE
-    except (OSError, RecursionError):
-        return None, None
-
-
 def _read_named_hints(path, root):
     with config.open_regular(path) as file:
         size = os.fstat(file.fileno()).st_size
@@ -307,11 +299,16 @@ def _read_named_hints(path, root):
 
 
 def _prime_named():
-    scope, path = _hint_scope()
-    if scope is None or scope in _PRIMED_NAMED:
+    try:
+        runs, tmp = os.fsdecode(config.RUNS), config.TMP
+        root = os.path.realpath(runs)
+        scope = runs, root, os.path.realpath(tmp), os.getpid()
+    except (OSError, RecursionError):
         return
+    if scope in _PRIMED_NAMED:
+        return scope
     _PRIMED_NAMED.add(scope)
-    runs, root, *_ = scope
+    path = os.path.join(tmp, _NAMED_HINT_FILE)
     try:
         entries = _read_named_hints(path, root)
         previous = {}
@@ -320,38 +317,8 @@ def _prime_named():
             parsed.keep(os.path.join(runs, name, "run.json"), _named, previous[name], value)
     except (OSError, ValueError, RecursionError, MemoryError):
         previous = {}
-    _PENDING_NAMED[scope] = previous
-
-
-def save_named_hints():
-    """Publish once per root after prewarming, amortizing rewrites over sqrt(history) changes."""
-    scope, target = _hint_scope()
-    if (previous := _PENDING_NAMED.pop(scope, None)) is None:
-        return
-    runs, root, *_ = scope
-    try:
-        # A whole record already held can answer prewarm without confirming a compact hint.
-        compact, whole = parsed.confirmed(_named), parsed.confirmed(_state)
-        current = {}
-        for name in os.listdir(runs):
-            path = os.path.join(runs, name, "run.json")
-            stamp, value = whole.get(path) or compact.get(path, (None, None))
-            if value and value.get("state") in ENDED:
-                current[name] = stamp, _named(value) if path in whole else value
-        changed = len(previous.keys() - current.keys()) + sum(
-            previous.get(name) != stamp for name, (stamp, _) in current.items())
-        if not changed or changed * changed < len(current):
-            return
-        # ASCII escapes round-trip surrogateescaped bytes in root and run names.
-        payload = json.dumps({"v": 1, "runs": root, "fields": _NAMED_FIELDS, "entries": current},
-                             separators=(",", ":")).encode("ascii")
-        data = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
-        if len(data) < _NAMED_LIMIT:
-            from . import orch
-            target.parent.mkdir(parents=True, exist_ok=True)
-            orch.replace_file(target, data)
-    except (OSError, ValueError, TypeError, RecursionError, MemoryError):
-        pass
+    _PENDING_NAMED[scope] = path, root, previous
+    return scope
 
 
 def _parsed_or_none(text):
@@ -411,9 +378,50 @@ def matching_or_snapshot(want):
     return matching(want)
 
 
+def _unended(state):
+    return state.get("state") not in ENDED
+
+
+def prewarm_unended():
+    """Only a complete prewarm listing can tell which names have gone."""
+    try:
+        directories = run_paths(config.RUNS, strict=True)
+    except OSError:
+        return
+    scope = _prime_named()
+    for directory in directories:
+        read_matching(directory, _unended)
+    if (pending := _PENDING_NAMED.pop(scope, None)) is None:
+        return
+    target, root, previous = pending
+    try:
+        # A whole record already held can answer prewarm without confirming a compact hint.
+        compact, whole = parsed.confirmed(_named), parsed.confirmed(_state)
+        current = {}
+        for directory in directories:
+            path = os.path.join(directory, "run.json")
+            stamp, value = whole.get(path) or compact.get(path, (None, None))
+            if value and value.get("state") in ENDED:
+                current[os.path.basename(directory)] = stamp, _named(value) if path in whole else value
+        changed = len(previous.keys() - current.keys()) + sum(
+            previous.get(name) != stamp for name, (stamp, _) in current.items())
+        if not changed or changed * changed < len(current):
+            return
+        # ASCII escapes round-trip surrogateescaped bytes in root and run names.
+        payload = json.dumps({"v": 1, "runs": root, "fields": _NAMED_FIELDS, "entries": current},
+                             separators=(",", ":")).encode("ascii")
+        data = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
+        if len(data) < _NAMED_LIMIT:
+            from . import orch
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            orch.replace_file(target, data)
+    except (OSError, ValueError, TypeError, RecursionError, MemoryError):
+        pass
+
+
 def unended():
     """Every readable run outside ENDED, as it stands now even in a pass, in run_dirs order."""
-    return list(matching(lambda state: state.get("state") not in ENDED))
+    return list(matching(_unended))
 
 
 def unended_or_snapshot():
