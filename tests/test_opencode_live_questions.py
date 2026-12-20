@@ -313,6 +313,51 @@ class OpencodeLiveQuestions(Sandbox):
         self.write_db(OPEN)
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), ("Which color?", [CARD] * 2))
 
+    def test_form_retry(self):
+        """A form card Discord has not taken goes out late only while one of its forms is listed:
+        a wholly other form waits its own minute and pages once, whatever became of that card."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        seat = {"name": SEAT, "attached": False}
+
+        def retry():
+            self.now += notify.RETRY_BACKOFF[0]
+            with patch.object(watch.time, "time", return_value=self.now), patch.object(orch, "listing", return_value=[seat]):
+                notify.retry_pending(log=lambda _: None)
+            return list(self.posts)
+
+        self.status = "pending"
+        self.write_hook("UserPromptSubmit")
+        forms.write_text(json.dumps({SESSION: [{"id": "frm_size", "text": "Which size?", "at": self.now}]}))
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), ("Which size?", [CARD]))
+        for key, sent, retired in (("color", True, False), ("shape", False, False), ("edge", True, True)):
+            # An enqueue cut short leaves the event unmarked on the card; a carry whose card did not
+            # save, or a retry dropping the event, leaves the card on a disabled one.
+            card = {**notify._card_read(SEAT), "sent": sent}
+            notify._card_write(SEAT, card)
+            if retired:
+                notify._retire(card)
+            forms.write_text(json.dumps({SESSION: [{"id": "frm_" + key, "text": f"Which {key}?", "at": self.now}]}))
+            had = [CARD] * len(self.posts)
+            self.assertEqual((self.look(CLIPPED)["reason"], retry()), (f"Which {key}?", had))
+            self.assertEqual((self.card_pass(advance=0), self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
+                             (had, had, [*had, CARD]))
+        # A list missing, or in no shape the plugin writes, leaves edge's card to a later retry
+        # by either path, as SQLite asks on.
+        listed = forms.read_text()
+        self.write_db(OPEN)
+        for unavailable in (forms.unlink, lambda: forms.write_text(json.dumps({SESSION: 1}))):
+            notify._card_write(SEAT, {**notify._card_read(SEAT), "sent": False})
+            unavailable()
+            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(), retry()), ("Which color?", [CARD] * 4, [CARD] * 4))
+        forms.write_text(listed)
+        self.status = "delivered"
+        self.assertEqual((retry(), retry()), ([CARD] * 5, [CARD] * 5))
+        # One that cannot be read is no proof SQLite's leftover part asks anything.
+        forms.unlink()
+        forms.mkdir()
+        self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
+
     def test_form_text(self):
         """Forms closing between the look and a due card pass leave the card to the first still open."""
         opencode.launched(SEAT, self.root, SESSION)
