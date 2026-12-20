@@ -552,6 +552,7 @@ def deliver_job_handbacks(log):
     `delivery_lock`, exactly as a run's ending is: whoever takes it second finds nothing left
     to say.
     """
+    busy = set()
     for job_dir in job_dirs():
         with handback.delivery_lock(job_dir):
             job = read_job(job_dir)
@@ -559,10 +560,17 @@ def deliver_job_handbacks(log):
             seat = (job or {}).get("seat")
             if not line or not seat or waits_live(job):
                 continue
+            typed = job.get("handback_typed")
+            resolved = config.resolve_session(seat)
+            if not typed and resolved in busy:
+                continue
             line = seat_line(job_dir, line)
-            answer = job_hand_back(seat, line, log, job.get("handback_typed"),
+            answer = job_hand_back(resolved, line, log, typed,
                                    lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark))
             if answer == "busy":
+                # A line waiting for its own Enter says nothing about taking a fresh line.
+                if not typed:
+                    busy.add(resolved)
                 continue
             # the card says what the job's own card says, never the typed line: that one
             # names a path, and a path is the last thing a seat's row or a phone has room for

@@ -108,6 +108,42 @@ class JobEndingFitsComposer(Sandbox):
         jobs.deliver_job_handbacks(self.logs.append)
         self.assertEqual((len(self.typed), self.cards), (1, []))
 
+    def test_busy_pass(self):
+        config.rename_session(SEAT, "beta")
+        marked = {"line": "marked", "seat": 1}
+        waiting = {"line": "first", "seat": 1}
+
+        def pending(line, seat, **marks):
+            directory = config.JOBS / line
+            directory.mkdir()
+            jobs.save_job(directory, {"seat": seat, "handback_pending": line, **marks})
+            return directory
+
+        first = pending("first", SEAT)
+        pending("marked", "beta", handback_typed=marked)
+        pending("other", "gamma")
+        later = pending("second", "beta")
+        offers = []
+
+        def offer(session, line, log, typed, receipt, **_kw):
+            offers.append((session["name"], line, typed))
+            if line == "first" and not typed:
+                receipt(waiting)
+            return line != "first"
+
+        with patch.object(orch, "sessions", return_value=[{"name": "beta"}, {"name": "gamma"}]), \
+                patch.object(watch, "type_at_prompt", side_effect=offer):
+            jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(offers, [("beta", "first", None), ("beta", "marked", marked),
+                                      ("gamma", "other", None)])
+            self.assertEqual(jobs.read_job(later)["handback_pending"], "second")
+            offers.clear()
+            jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(offers, [("beta", "first", waiting), ("beta", "second", None)])
+            self.assertEqual(jobs.read_job(first)["handback_typed"], waiting)
+            self.assertNotIn("handback_pending", jobs.read_job(later))
+            self.assertEqual(self.cards, [])
+
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."
         self.assertEqual(jobs.job_hand_back(SEAT, line, self.logs.append), "busy")
