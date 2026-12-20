@@ -28,7 +28,9 @@ another's.  Another's ends the claim: the turn keeps none of the values made, ma
 nothing, so this machine has no proof (`proof_age`) till a turn makes a value again, where the
 remote holds no lease.  Every turn that finds its own keeps of what it made only that value, then
 makes a new one and swaps it in, so the lease changes as often as turns are taken; a swap the
-remote refused or never answered is not sent again, as the next turn makes another.
+remote refused or never answered is not sent again, as the next turn makes another.  A tick's turn
+that finds its own under a stamp of another boot already `pause.STALE` old reads its swap back at
+once: that stamp, kept, would pause a home back from a restart till the next turn's read.
 """
 
 import contextlib
@@ -75,18 +77,20 @@ def main(argv):
     return 0
 
 
-def _turn():
+def _turn(confirm_after=None):
     # a home's client, a standby among them, takes none: the lease it made would be its own while
     # its home lives
     if config.server_alias():
         return
     git, env = _checkout()
     address = _address(git)
-    _locked(lambda: _alone(git, env, address))
+    _locked(lambda: _alone(git, env, address, confirm_after))
 
 
-def _alone(git, env, address):
-    """The turn at the lease at `address`, with no other under way."""
+def _alone(git, env, address, confirm_after=None):
+    """The turn at the lease at `address`, with no other under way.  Where the value read is kept
+    under a stamp of another boot `confirm_after` old, a swap git took is read back, and that stamp
+    goes only where the remote holds the value made, still this machine's own."""
     read = _read(git, env, address)
     if read:
         kept = _kept(git)
@@ -94,12 +98,22 @@ def _alone(git, env, address):
         # one made next, or would grow a ref a turn; the value read stays, as it is the proof
         # (`proof_age`) till a turn reads the next.  Of another's, none is kept: the remote has
         # said this machine is not the home.
-        own = any(value == read for value, _ in kept)
+        own = [name for value, name in kept if value == read]
         for value, name in kept:
             if value != read:
                 git("update-ref", "-d", name, value, check=False)
         if own:
-            _swap(git, address, read, pair_clock.now())
+            stamp = pair_clock.now()
+            # by `age_at_most`, as `proof_age` reads it; a swap refused, lost or past its bound
+            # raises before any read, and a read that is not exactly the value made retires none
+            cold = [name for name in own if confirm_after is not None
+                    and (prior := _stamp(os.fsdecode(name))) and prior.boot != stamp.boot
+                    and prior.age_at_most() >= confirm_after]
+            swapped = _swap(git, address, read, stamp, check=bool(cold))
+            if cold and _read(git, env, address) == swapped \
+                    and any(value == swapped for value, _ in _kept(git)):
+                for name in cold:
+                    git("update-ref", "-d", name, read, check=False)
         return
     made = ("for-each-ref", "--count=1", "--format=%(objectname)", MADE)
     if not git(*made):
@@ -131,12 +145,14 @@ def _kept(git):
             git("for-each-ref", "--format=%(objectname) %(refname)", MADE).splitlines()]
 
 
-def _swap(git, address, read, stamp):
-    """A new value, made and kept for `stamp` (`_make`), sent to `address` as a swap from `read`:
-    its exit is not read, as the next read says what the remote holds."""
+def _swap(git, address, read, stamp, check=False):
+    """A new value, made and kept for `stamp` (`_make`), sent to `address` as a swap from `read`,
+    and returned: its exit is read only where `check` asks, raising where it is not 0, as else the
+    next read says what the remote holds."""
     value = _make(git, stamp)
     git("push", address, f"{value.decode()}:{REF}",
-        f"--force-with-lease={REF}:{read.decode()}", timeout=REMOTE, check=False)
+        f"--force-with-lease={REF}:{read.decode()}", timeout=REMOTE, check=check)
+    return value
 
 
 def _make(git, stamp):

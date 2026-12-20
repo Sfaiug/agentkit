@@ -11233,10 +11233,11 @@ def main(argv):
         # reads what the remote holds.  So does one keeping a value it made, whatever its records
         # say: `pause` holds it to its proof, which only its turns keep young.  None while a
         # machine it gives home back to says it is steady: it stands still, and that machine's
-        # watch takes the lease.
+        # watch takes the lease.  One back from a restart whose proof is already `pause.STALE`
+        # old reads its swap back, so this firing need not stand still till the next one's read.
         if (pause.owes_proof() or lease.proof_age() is not None) and not hand_back.due():
             with suppress(Exception):
-                lease._turn()
+                lease._turn(confirm_after=pause.STALE)
         # ... and one that has not known for long that it is the home stands still, none of the
         # tick's work done, and becomes the client of a machine that says it is home.  One keeping
         # no value watches the lease it read as a standby does, and removes it once it has stood
