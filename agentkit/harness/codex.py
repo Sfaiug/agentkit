@@ -500,7 +500,7 @@ def owner(record, cwd, conversation):
             return [], [], None
         messages, answered, exchange = [], [], []
         try:
-            rows = lines(objects(path, check_lines=True))
+            rows = lines(objects(path, check_lines=True), conversation)
             for number, (entry, calls, kept, replies) in enumerate(rows, 1):
                 if kept:
                     messages.append(kept)
@@ -525,7 +525,7 @@ def user_messages(record, cwd, conversation):
     if checking_lines():
         yield from owner(record, cwd, conversation)[0]
     else:
-        for _, _, kept, _ in lines(entries(read_by(record, cwd, conversation))):
+        for _, _, kept, _ in lines(entries(read_by(record, cwd, conversation)), conversation):
             if kept:
                 yield kept
 
@@ -538,7 +538,7 @@ def answers(record, cwd, conversation):
     if checking_lines():
         yield from owner(record, cwd, conversation)[1]
     else:
-        for row in lines(entries(read_by(record, cwd, conversation))):
+        for row in lines(entries(read_by(record, cwd, conversation)), conversation):
             yield from card_answers(*row)
 
 
@@ -614,7 +614,7 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
-def lines(rollout):
+def lines(rollout, conversation):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
     question that message answers, or None where it is no card reply."""
@@ -632,6 +632,10 @@ def lines(rollout):
             except (KeyError, TypeError, ValueError, RecursionError):
                 pass
         kept = user_message(entry.get("timestamp"), prompt(entry))
+        if kept and payload.get("thread_id") == conversation:
+            item = payload["item"]
+            if item.get("client_id") and item["content"] in _result_content(kept["text"]):
+                kept["message_id"] = item["client_id"]
         if not kept or not kept["text"].startswith("<send_user_message_question_reply>"):
             yield entry, calls, kept, None
             continue

@@ -921,7 +921,8 @@ class Harness:
     def user_messages(self, record, cwd, conversation, *, seat=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 
-        The plugin rejects its own synthetic input. The seat's typing receipts remove
+        The plugin rejects its own synthetic input. A queued result must match both its
+        message id and text in the named conversation. The seat's typing receipts remove
         ak's input, a line each at most, in whichever of the seat's conversations it went into
         (`notify.conversations_of`): the one it names, else the first after it in another, as
         a screen showing another than the seat's record names takes it (`grokbuild.follow`).
@@ -931,16 +932,26 @@ class Harness:
         hook = self._hook("user_messages")
         if not hook:
             return []
-        said = {conversation: sorted(hook(record, cwd, conversation),
-                                     key=lambda message: message["at"])}
+
+        def read(*args):
+            return sorted(hook(*args), key=lambda message: message["at"])
+
+        def public(message):
+            # Keep receipt evidence private without changing a shared strict read.
+            if "message_id" in message:
+                message = message.copy()
+                del message["message_id"]
+            return message
+
+        said = {conversation: read(record, cwd, conversation)}
         if not seat:
-            return said[conversation]
+            return [public(message) for message in said[conversation]]
         from .. import notify
         seat = config.resolve_session(seat)
         for plugin, *was in notify.conversations_of(seat):
             if plugin.name == self.name and was[-1] not in said:
                 try:
-                    said[was[-1]] = self.user_messages(*was)
+                    said[was[-1]] = read(*was)
                 except (OSError, ValueError) as exc:
                     unread(exc)     # this one's own words still read
         # every line, oldest first, a conversation's own in its order; lines of two at one time
@@ -949,9 +960,16 @@ class Harness:
                         for index, message in enumerate(messages)),
                        key=lambda line: (line[0], str(line[1])))
         taken, excluded = set(), set()
-        for sent in entries(config.seat_file("input", seat)):
-            if sent.get("harness") != self.name:
-                continue
+
+        def match(sent):
+            if "message_id" in sent:
+                message_id, named = sent["message_id"], sent.get("conversation")
+                if not (isinstance(named, str) and named.strip()
+                        and isinstance(message_id, str) and message_id.strip()):
+                    return None
+                return next(((named, index) for index, message in enumerate(said.get(named, ()))
+                             if message.get("message_id") == message_id
+                             and message["text"] == sent.get("text") and (named, index) not in taken), None)
             named = self.went_into(sent)
             # another only where the one it names was read: one the seat no longer holds, or
             # that cannot be read, may hold its line
@@ -960,12 +978,16 @@ class Harness:
                     and (index >= sent.get("after", math.inf) if into == named
                          else named in said and at >= sent.get("at", math.inf))]
             # the first in the conversation it names, else the first after it
-            line = min(fits, key=lambda fit: fit[0] != named, default=None)
-            if line:
+            return min(fits, key=lambda fit: fit[0] != named, default=None)
+
+        # Reserve identified lines before a typing receipt can take them by text.
+        receipts = entries(config.seat_file("input", seat))
+        for sent in sorted(receipts, key=lambda row: "message_id" not in row):
+            if sent.get("harness") == self.name and (line := match(sent)):
                 taken.add(line)
                 if sent.get("source") != "owner":
                     excluded.add(line)
-        return [message for index, message in enumerate(said[conversation])
+        return [public(message) for index, message in enumerate(said[conversation])
                 if (conversation, index) not in excluded]
 
     def receipt(self, record, conversation, text, source="ak"):
