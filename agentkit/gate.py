@@ -146,10 +146,9 @@ def _load(value):
     return "?" if value is None else f"{value:g}"
 
 
-def _run_readings(*, check=False, priority=False):
+def _run_readings(**modes):
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
-                              **({"check": True} if check else {}),
-                              **({"priority": True} if priority else {}))
+                              **{mode: on for mode, on in modes.items() if on})
 
 
 def host_status_line():
@@ -492,18 +491,21 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     # ran away (24 Oct 2026); seats' swap is bounded by their own caps and never holds a run.
     runs_swap = host._reading(readings, "runs_memory_swap_mb") or 0.0
     used = unit[0] + max(0.0, runs_swap - host.swap_allowance_mb(unit[1])) if unit else None
-    if unit and peak is not None:
-        room = unit[1] - used
-        if room - starting[0] < peak:
+    # Each other group a new run shares bounds its RAM by itself (`memory_groups`).
+    groups = g if isinstance(g := readings.get("memory_groups"), (tuple, list)) else ()
+    levels = [(used, unit)] if unit else []
+    levels += [(level[0], level) for row in groups if isinstance(row, (tuple, list)) and len(row) > 2
+               and host._usable_mb(row[2]) and host._number(row[1]) is not None
+               and (level := host._unit_memory({"unit_limits": [[row[2] - row[1], *row[2:]]]}))]
+    for used, level in levels:
+        room = level[1] - used
+        if peak is not None and room - starting[0] < peak:
             return (f"waiting for the unit's memory · {host._g(room)} G left{_still(starting)}, "
-                    f"a run needs {host._g(peak)} G{_in_swap(unit)}", "unit memory")
-    elif unit and used > unit[1] * .75:
-        raw = unit[2]
-        if raw is not None:
-            return (f"waiting for the unit's memory · {host._g(used)} of {host._g(unit[1])} G "
-                    f"in use ({host._g(raw)} with cache){_in_swap(unit)}", "unit memory")
-        return (f"waiting for the unit's memory · {host._g(used)} of {host._g(unit[1])} G"
-                f"{_in_swap(unit)}", "unit memory")
+                    f"a run needs {host._g(peak)} G{_in_swap(level)}", "unit memory")
+        if peak is None and used > level[1] * .75:
+            cache = "" if level[2] is None else f" in use ({host._g(level[2])} with cache)"
+            return (f"waiting for the unit's memory · {host._g(used)} of {host._g(level[1])} G"
+                    f"{cache}{_in_swap(level)}", "unit memory")
     return None, None
 
 
@@ -513,7 +515,9 @@ def _host_admits(state, readings, is_first, running=0):
     A run stalled first in line (`stuck.slot_stall`) goes past every gate but the host's strain
     (`_strain`), `slot_stall` naming the one it went past: the gates derived from those readings
     were retuned again and again, and one held every run for 22 hours of a calm host."""
-    readings = _run_readings() if readings is None else readings
+    if readings is None:    # a run in its own scope starts work beside it; an unplaced one, here
+        real = turns.scope_is_real(scope := state.get("scope"))
+        readings = _run_readings(shared_memory=True, units=real and turns._scope_units(scope))
     # Judged when this poll saved the queue, under the same lock (`claim_slot`): a pause since
     # is no gap in its polling, and judged later it read as one.
     if stuck.slot_stall(slot_queue()[0]) != state.get("run_id"):
