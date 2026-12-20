@@ -2,7 +2,7 @@
 
 import os, shutil, sys, tempfile, unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.clock import Clock  # noqa: E402
@@ -37,35 +37,31 @@ class RunnablePriority(unittest.TestCase):
         self.member("run.scope")
         for name, weight, thread in (("run", 10000, None), ("peer", 100, 4242), ("check", 10000, 4343)):
             self.group(acme / f"{name}.scope", weight, thread)
-        (self.proc / "stat").write_text(f"procs_running {running}\n")
-        count, ready = host._procs_running, host._ready
+        count = Mock(side_effect=lambda: step("count", running))
+        ready, iterdir = host._ready, Path.iterdir
         weight, member = host._cpu_weight, host._cgroup_text
-        counts, sleeps, iterdir = 0, [], Path.iterdir
+        sleeps = []
 
         def step(point, value=None):
-            nonlocal counts
-            if point == "count":
-                counts += 1
-            if change := changes.pop(f"last_{point}" if counts == 5 else point, None):
+            if change := changes.pop(f"last_{point}" if count.call_count == 5 else point, None):
                 change(acme)
             return value
 
         step("setup")
         env = {"AK_CGROUP_FILE": str(root / "cgroup"), "AK_CGROUP_ROOT": str(self.cg)}
-        with patch.dict(os.environ, env), \
+        with patch.dict(os.environ, env, clear=True), \
                 patch.object(host, "PROC", self.proc), patch.object(host, "cpu_count", return_value=8), \
-                patch.object(host, "_procs_running", lambda: step("count", count())), \
+                patch.object(host, "_procs_running", count), \
                 patch.object(host, "_ready", lambda scope, *a: step(
                     "ready" if scope.name == "peer.scope" else None, ready(scope, *a))), \
                 patch.object(host, "_cpu_weight", lambda g, *a, **kw: step(g.stem, weight(g, *a, **kw))), \
                 patch.object(host, "_cgroup_text", lambda *a, **kw: step("member", member(*a, **kw))), \
                 patch.object(Path, "iterdir", lambda path: step("list") or iter(sorted(iterdir(path)))), \
                 patch.object(host, "time", Clock(lambda seconds: (sleeps.append(seconds), step("sleep")))):
-            os.environ.pop("AK_HOST_READINGS", None)
             room = host.cpu_room()
         self.assertEqual(changes, {})
         if room is not None:
-            self.assertEqual((counts, sleeps), (5, [0.25] * 4))
+            self.assertEqual((count.call_count, sleeps), (5, [0.25] * 4))
         return room
 
     def replace(self, acme, weight=100):
@@ -85,17 +81,15 @@ class RunnablePriority(unittest.TestCase):
         self.assertEqual(self.room(running=0), 8)
 
     def test_a_thread_counts_once_through_any_sibling_yielding_on_both_sides(self):
-        def migrate(acme, promote):
+        def migrate(acme):
             (acme / "peer.scope/worker/cgroup.threads").write_text("")
-            (acme / "spare.scope/worker/cgroup.threads").write_text("4242\n")
-            if promote:
-                self.group(acme / "peer.scope", 10000)
+            self.group(acme / "spare.scope", 100, 4242)
+            self.group(acme / "peer.scope", weight)
 
         self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100, 4242)), 1)
-        for promote in (False, True):
-            with self.subTest(promote=promote):
-                self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100),
-                                           ready=lambda acme, p=promote: migrate(acme, p)), 1)
+        for weight in (100, 10000):
+            self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100),
+                                       ready=migrate), 1)
 
     def test_a_sibling_replaced_in_a_look_gives_back_no_thread_in_that_look(self):
         for at in ("count", "ready"):
@@ -127,7 +121,11 @@ class RunnablePriority(unittest.TestCase):
         self.assertEqual(self.room(count=link), 0)
         self.assertEqual(self.room(last_ready=lambda acme: link(acme.parent)), 0.8)
         self.assertEqual(self.room(count=link, ready=restore), 0.8)
-        self.assertEqual(self.room(ready=lambda acme: link(acme / "peer.scope")), 0)
+        peer_link = lambda acme: link(acme / "peer.scope")
+        self.assertEqual(self.room(ready=peer_link), 0)
+        self.assertEqual(self.room(setup=link, run=restore), 0.8)
+        restore_peer = lambda acme: restore(acme / "peer.scope")
+        self.assertEqual(self.room(last_ready=peer_link, last_peer=restore_peer), 0.8)
 
     def demote(self, acme):
         self.group(acme / "run.scope", 100)

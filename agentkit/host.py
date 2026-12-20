@@ -185,7 +185,6 @@ def process_cgroup(pid="self", cgroup_file=None):
 
 
 def _unified(text):
-    """The unified cgroup a membership's text names, or None."""
     return next((row[3:] for row in (text or "").split("\n") if row.startswith("0::")), None)
 
 
@@ -708,6 +707,17 @@ def _cpu_identity(group, fd=None):
     return info.st_dev, info.st_ino
 
 
+def _direct_group(path, root=None):
+    root = root or cgroup_path()
+    for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
+        if group == path:
+            yield fd
+
+
+def _direct_identity(path):
+    return next((_cpu_identity(path, fd) for fd in _direct_group(path)), None)
+
+
 def _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir):
     """Sample even uncapped ancestors: a limit can appear during the window."""
     return {group: _cpu_identity(group, fd)
@@ -793,20 +803,19 @@ def _cpu_usec(path, stalled="full"):
     return _usec_read(path, stalled)[0]
 
 
-def _group_text(file, verify=False, *, identities=None, within=None):
+def _group_text(file, verify=False, *, identities=None, within=None, root=None):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
     if not verify and identities is None:
         return _read_counter(file), None
     if file.is_symlink():
         return _read_counter(file, "utf-8"), None
     if within is None:
-        root, parts = file.parent, ()
-    else:
-        root, parts, sibling, expected, caller, cgroup_file, own = within
+        for fd in _direct_group(file.parent, root or file.parent):
+            return _read_cgroup_file(fd, file.name), _cpu_identity(file.parent, fd)
+        return _read_counter(file, "utf-8"), None
+    root, parts, sibling, expected, caller, cgroup_file, own = within
     parent = root.joinpath(*parts)
     for group, fd, _ in _cpu_path(root, parts):
-        if within is None:
-            return _read_cgroup_file(fd, file.name), _cpu_identity(group, fd)
         # A slice alias can change between listing siblings, reading the total and this walk.
         if group == root and not (expected == identities.get(root) == _cpu_identity(root, fd)):
             break
@@ -1045,12 +1054,12 @@ def _still_yielding(child, parent, caller, cgroup_file, own):
     return weight is not None and weight < CPU_WEIGHT_MAX
 
 
-def _cpu_weight(cgroup, weights=None):
+def _cpu_weight(cgroup, weights=None, *, root=None):
     try:
         if weights is None:
             return int(_read_counter(cgroup / "cpu.weight") or "")
         weights[cgroup] = None
-        text, identity = _group_text(cgroup / "cpu.weight", True)
+        text, identity = _group_text(cgroup / "cpu.weight", True, root=root)
         if identity and (value := _direct_weight(text)) is not None:
             weights[cgroup] = value, identity
             return value
@@ -1081,7 +1090,8 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
     own weight share alike, and nothing outside its parent yields.  None at any lower own
     weight, or where the cgroups cannot be read.
     """
-    read = _cpu_weight if weights is None else functools.partial(_cpu_weight, weights=weights)
+    read = _cpu_weight if weights is None else functools.partial(
+        _cpu_weight, weights=weights, root=cgroup_path("", cgroup_root) if own else None)
     if own is None:    # otherwise already measured at top weight
         own = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
         if not own or read(cgroup_path(own, cgroup_root)) != CPU_WEIGHT_MAX:
@@ -1205,7 +1215,7 @@ def _yielding_now():
         text, weights = _cgroup_text() or "", {}
         own = _usable_cgroup(_unified(text))
         path = cgroup_path(own) if own else None
-        weight = _cpu_weight(path, weights) if path else None
+        weight = _cpu_weight(path, weights, root=cgroup_path()) if path else None
         after = _cgroup_text() or ""
         scope = None
         if weight == CPU_WEIGHT_MAX and weights[path] and _unified(after) == own:
@@ -1230,18 +1240,6 @@ def _yielding_now():
         return None if held or now_held else {}
     return {sibling: (scope, weights[sibling][1]) for sibling in lower
             if weights[sibling] and _direct_identity(sibling) == weights[sibling][1]}
-
-
-def _direct_group(path):
-    """Yield the open group only if every step below the hierarchy root is direct."""
-    root = cgroup_path()
-    for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
-        if group == path:
-            yield fd
-
-
-def _direct_identity(path):
-    return next((_cpu_identity(path, fd) for fd in _direct_group(path)), None)
 
 
 def _counts_every_thread():
@@ -1305,18 +1303,13 @@ def idle_reading():
 
 
 def _ready(cgroup, identity=None):
-    """The distinct runnable threads in `cgroup` and its real descendants; none if the walk breaks
-    or `cgroup` is not the group of `identity`."""
+    """Distinct runnable thread IDs in this subtree, or an empty set if the walk or identity fails."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     ready, stack = set(), []
     try:
-        target = os.fspath(cgroup)
-        target = target.rstrip(b"/" if isinstance(target, bytes) else "/") or target
-        if identity is None:
-            stack.append((os.open(target, flags), None, None, None))
-        else:
-            for fd in _direct_group(cgroup):
-                stack.append((os.open(".", flags, dir_fd=fd), None, None, None))
+        target = Path(os.fsdecode(cgroup))
+        for fd in _direct_group(target, target.parent if identity is None else None):
+            stack.append((os.open(".", flags, dir_fd=fd), None, None, None))
         while stack:
             fd, name, before, children = stack[-1]
             if before is None:
@@ -1356,7 +1349,7 @@ def _ready(cgroup, identity=None):
                 if not os.path.samestat(before, after):
                     return set()
                 os.close(stack.pop()[0])
-        return ready if identity is None or _direct_identity(cgroup) == identity else set()
+        return ready if identity is None or _direct_identity(target) == identity else set()
     except (OSError, RecursionError):
         return set()
     finally:
