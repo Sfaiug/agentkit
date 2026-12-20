@@ -293,6 +293,7 @@ def stop_owned_runs(name):
             print(f"could not stop {run_dir.name}")
 
 
+@worktrees.removal_pass()
 def release_session(name):
     """Stop every unfinished run this seat launched, and drop every checkout it still owns.
 
@@ -439,7 +440,7 @@ def end(run_dir, *, keep, why, log=None, extra=None, owner_check=False, only_if=
         # branch with it, and the record says kept: `from:` carries that committed
         # work into a relaunch the same way `--keep` does.  It says removed only where
         # git deleted the branch (`stop_checkout`).
-        if not worktrees.stop_checkout(state, log):
+        if worktrees.stop_checkout(state, log) is False:
             state["stop_kept"] = True
         try:
             # read back under the lock, onto this stop of this branch: the dict above

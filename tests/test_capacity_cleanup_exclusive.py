@@ -1,6 +1,6 @@
 """A project's cleanup may leave a different checkout at the path being removed."""
 
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import io
 import json
 import os
@@ -14,7 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from agentkit import config, gc, gitcall, orch, retention, worktrees  # noqa: E402
+from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, worktrees  # noqa: E402
 
 NAME = "20261219-0900-fix-api"
 SWITCH = "git switch -qc ak/acme-other && echo new > note"
@@ -68,7 +68,8 @@ class CleanupExclusive(unittest.TestCase):
         self.assertTrue(any(f"left worktree {self.wt}" in line for line in self.told), self.told)
 
     def test_a_switch_in_place_keeps_both_branches(self):
-        self.assertIsNone(self.drop(SWITCH))
+        with patch.dict(os.environ, GIT_DIR=str(self.repo / ".git")):
+            self.assertIsNone(self.drop("unset GIT_DIR; " + SWITCH))
         self.assert_left("ak/acme-other")
 
     def test_a_new_directory_on_the_same_branch_stays_even_from_the_sweep(self):
@@ -142,6 +143,38 @@ class CleanupExclusive(unittest.TestCase):
         with self.timeouts(2):
             self.assertIsNone(self.drop("echo new > note"))
         self.assert_left(self.state["branch"])
+
+    def test_a_traced_detached_checkout_still_goes(self):
+        self.git("switch", "--detach", at=self.wt)
+        with patch.dict(os.environ, GIT_TRACE="1"):
+            self.assertTrue(self.drop("true"))
+        self.assertFalse(self.wt.exists())
+
+    def test_seat_release_cannot_retry_a_refusal_or_offer_the_renamed_branch(self):
+        self.state.update(state="running", launched_session="acme")
+        (self.run_dir / "run.json").write_text(json.dumps(self.state))
+        (self.root / "during").write_text("git branch -m ak/acme-other && echo new > note")
+        with (patch.object(stop, "marker_pids", return_value=[]), patch.object(handback, "redress_seat"),
+              patch.object(browser, "close_owned"), redirect_stdout(io.StringIO()) as out):
+            stop.release_session("acme")
+        self.assertEqual((self.wt / "note").read_text(), "new\n")
+        self.assertIn(f"branch {self.state['branch']} removal unconfirmed", out.getvalue())
+        self.assertFalse(json.loads((self.run_dir / "run.json").read_text())["stop_kept"])
+
+    def test_a_run_ending_cannot_retry_its_own_refusal(self):
+        self.state.update(state="not_needed", merged=False, not_needed="already delivered",
+                          repair=True, launched_session="acme")
+        (self.run_dir / "run.json").write_text(json.dumps(self.state))
+        (self.root / "during").write_text(REPLACE)
+        for name in ("settle_delivered_line", "start_followups", "redress_seat",
+                     "history_finish", "stop_run_tree", "started_on"):
+            self.enterContext(patch.object(run, name))
+        with (patch.object(browser, "close_owned"), patch.object(run, "run_slot", return_value=nullcontext()),
+              patch.object(run.history, "sample_rss", return_value=None),
+              patch.object(run.history, "close_step"), patch.object(run.history, "Sampler")):
+            self.assertEqual(run.drive({}, self.run_dir, None, self.told.append, job=lambda: self.state), 0)
+        self.assert_left(self.state["branch"])
+        self.assertTrue(worktrees.drop_checkout(self.state, keep_branch=False))
 
     def test_the_same_checkout_goes_with_its_branch(self):
         self.assertTrue(self.drop('echo done > "$HOME/cleaned"'))

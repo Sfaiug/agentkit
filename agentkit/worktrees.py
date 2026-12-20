@@ -1,13 +1,31 @@
 """A run's worktree and local branch: whether they may go, and taking them."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
-from . import config, gitcall, handback, retention, run, transitions
+from . import config, gitcall, handback, retention, transitions
 from . import record as run_record
+
+
+_REFUSED = ContextVar("refused_checkouts", default=None)
+
+
+@contextmanager
+def removal_pass():
+    """A run ending, seat release or collection may try the same path several times.
+    A refusal lasts through those steps, never into a later removal."""
+    refused = _REFUSED.get()
+    if refused is None:
+        refused = set()
+    token = _REFUSED.set(refused)
+    try:
+        yield refused
+    finally:
+        _REFUSED.reset(token)
 
 
 def under_code(path):
@@ -83,6 +101,7 @@ def drop_local_branch(repo, branch, log):
     when git kept the branch: a ref lock, a checkout elsewhere that holds it, or a
     git that never answered whether it is there.
     """
+    from . import run
     if not isinstance(branch, str) or not branch.startswith("ak/"):
         return None
     try:
@@ -233,13 +252,13 @@ def _cleanup_branch(wt):
         try:
             dot.lstat()
             if dot.is_file():
-                retention.git_pointer(wt, dot).stat()
+                retention.git_pointer(wt, dot.read_bytes()).stat()
         except FileNotFoundError:
             return "unregistered"
         # Compare the ref byte for byte. Decoding can give two names the same spelling.
-        code, branch, err = gitcall.tool_run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"],
-                                             decode=bytes)
-        if code == 1 and not err:
+        code, branch, _ = gitcall.tool_run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"],
+                                           env=gitcall.project_env(wt), decode=bytes)
+        if code == 1:
             return "detached"
         if code == 0 and branch:
             return branch
@@ -278,7 +297,7 @@ def run_repo_cleanup(wt, run_dir):
     try:
         # Keep the inode in use even if the command deletes and recreates the directory.
         with suppress(OSError):
-            held = os.open(wt, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            held = os.open(wt, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW)
         before = _cleanup_branch(wt)
         _run_cleanup_line(wt, run_dir, cmd, fh)
         after = _cleanup_branch(wt)
@@ -296,6 +315,7 @@ def run_repo_cleanup(wt, run_dir):
 
 
 def _run_cleanup_line(wt, run_dir, cmd, fh):
+    from . import run
     try:
         with fh:
             fh.write(f"$ {cmd}\n")
@@ -377,12 +397,14 @@ def stop_checkout(state, log, keep_branch=False):
     A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
     stop reports, where a seat's release marks only True (`stop.release_session`).
     """
+    from . import run
     if not checkout_removable(state):
         return True
     repo, worktree, branch = state.get("repo"), state.get("worktree"), state.get("branch")
     wt = Path(worktree)
-    # The worktree is what goes; git only runs in the repo, which lives under
-    # ~/code on every real machine and is never itself the thing deleted.
+    refused = _REFUSED.get()
+    if refused is not None and wt in refused:
+        return None
     if under_code(wt):
         log(f"WARN left worktree {wt}: it is under {config.CODE}")
         return False
@@ -393,7 +415,10 @@ def stop_checkout(state, log, keep_branch=False):
     if keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
         return False
     if isinstance(run_id, str) and run_id:
-        if run_repo_cleanup(wt, config.RUNS / run_id) is False:
+        run_dir = config.RUNS / run_id
+        if run_repo_cleanup(wt, run_dir) is False:
+            if refused is not None:
+                refused.update((wt, run_dir))
             # An OSError here would send the collector into its fallback removal.
             with suppress(OSError):
                 log(f"WARN left worktree {wt}: could not confirm the same checkout and branch after cleanup")

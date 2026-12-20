@@ -1333,24 +1333,14 @@ def before_run(log):
         gc(log)
 
 
-def gc(report, automatic=False, *, refused=None):
+def gc(report, automatic=False):
     """Apply the planner conservatively; changed, busy or unverifiable candidates stay put."""
     removed = []
-    # One pass can meet the same checkout in the sweep, with its run and on its own.
-    if refused is None:
-        refused = set()
-
-    def drop(state, tree, **options):
-        done = drop_tree(state, tree, report, **options)
-        if done is None:
-            refused.add(tree)
-        return done
-
     balked = set()     # a harness whose own way of ending a conversation failed this pass
     # Serialize passes on STATE without creating a lock file (dry-run never takes this lock),
     # leaving HOME's directory lock free for config writes (`config._config_lock`).
     try:
-        with retention.reading(config.STATE, directory=True) as lock:
+        with worktrees.removal_pass() as refused, retention.reading(config.STATE, directory=True) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if automatic:
                 stamp = config.STATE / "gc.json"
@@ -1419,7 +1409,7 @@ def gc(report, automatic=False, *, refused=None):
                                 continue
                             if item["kind"] == "unmerged-worktree":
                                 state = retention.read_json(directory / "run.json") or {}
-                                done = drop(state, path)
+                                done = drop_tree(state, path, report)
                                 if done and not retention.present(path):
                                     remote_branch_state = state
                             else:
@@ -1496,7 +1486,7 @@ def gc(report, automatic=False, *, refused=None):
                                 if tree is not None and str(tree) in leftovers():
                                     worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
                                                       report)
-                                elif drop(state, tree, keep_branch=False, with_run=True) is None:
+                                elif drop_tree(state, tree, report, keep_branch=False, with_run=True) is None:
                                     continue
                                 if remote_tree is not None and not retention.present(remote_tree):
                                     remote_branch_state = state
@@ -1559,7 +1549,7 @@ def gc(report, automatic=False, *, refused=None):
                                 continue
                             else:
                                 had_tree = retention.present(path)
-                                done = drop(state, path)
+                                done = drop_tree(state, path, report)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
                     if done:
@@ -1635,7 +1625,7 @@ def size_words(count):
     return f"{count:.0f} {unit}" if unit == "B" else f"{count:.1f} {unit}"
 
 
-def sweep(report, *, refused=None):
+def sweep(report):
     """Apply `sweep_plan` under the collector's lock: the items removed, `bytes` on each."""
     removed = []
     try:
@@ -1648,8 +1638,6 @@ def sweep(report, *, refused=None):
                     if item["kind"] == "merged-worktree":
                         state = retention.read_json(Path(item["run"]) / "run.json") or {}
                         if worktrees.stop_checkout(state, report) is None:
-                            if refused is not None:
-                                refused.update((path, Path(item["run"])))
                             continue
                     else:
                         retention.remove(path, directory=True)
@@ -1695,9 +1683,9 @@ def cmd_gc(argv):
         return 0
     # The sweep goes first, so every merged checkout and day-old sandbox `ak run gc` removes
     # is counted on the one line below; the collector's own pass then finds its logs to gzip.
-    refused = set()
-    swept = sweep(print, refused=refused)
-    removed = gc(print, refused=refused)
+    with worktrees.removal_pass() as refused:
+        swept = sweep(print)
+        removed = gc(print)
     if swept:
         trees = sum(item["kind"] == "merged-worktree" for item in swept)
         boxes = len(swept) - trees
