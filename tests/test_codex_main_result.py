@@ -75,14 +75,40 @@ class MainResult(LocalPeer, FreshStart):
             self.check("unsent")
             self.allow.assert_called_once_with()
 
-    def test_switch_during_permission(self):
+    def check_switch(self, change):
         def switch():
-            config.update_session("acme", conversation="side")
+            change()
             return True
 
         self.allow.side_effect = switch
         self.check("unsent", ack(SUBMISSION))
         self.allow.assert_called_once_with()
+
+    def test_switch_during_permission(self):
+        self.check_switch(lambda: config.update_session("acme", conversation="side"))
+
+    def test_receipt_path_retargeted_during_permission(self):
+        dated = self.link / "dated"
+        dated.symlink_to(self.path.parent)
+        with codex._locked_receipt(self.receipt) as receipt:
+            receipt["event"] = self.event | {"transcript_path": str(dated / self.path.name)}
+        other = self.path.parent / "other"
+        other.mkdir()
+        (other / self.path.name).hardlink_to(self.path)
+        replacement = self.link / "next"
+        replacement.symlink_to(other)
+        self.check_switch(lambda: replacement.replace(dated))
+
+    def test_sessions_moved_during_permission(self):
+        sessions = self.path.parent
+        moved = codex.seat_conversations("other") / "sessions"
+        moved.parent.mkdir()
+
+        def relocate():
+            sessions.rename(moved)
+            sessions.symlink_to(moved)
+
+        self.check_switch(relocate)
 
     def test_expired_during_permission(self):
         def expire():

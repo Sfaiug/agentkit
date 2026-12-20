@@ -1163,11 +1163,15 @@ def _main_target(name, expected, deadline, confirm):
         _remaining(deadline)
         with config.open_regular(rollout) as second:
             if (not os.path.samestat(info, os.fstat(second.fileno())) or location(info) != endpoint
-                    or bounded(second, first=True) != header or location(info) != endpoint):
+                    or bounded(second, first=True) != header):
                 return None
+
         # An archived rollout still has a link and the same header. Verify the
         # directory entries themselves, ignoring size and timestamps on append.
         def unchanged():
+            _remaining(deadline)
+            if location(info) != endpoint:
+                return False
             _remaining(deadline)
             if os.pread(first.fileno(), len(header), 0) != header:
                 return False
