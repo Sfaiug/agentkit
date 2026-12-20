@@ -89,41 +89,32 @@ class GitUsers(Sandbox):
             self.assertEqual(self.look(), (self.checkouts("unknown", "reused", "gone"), opened))
         self.assertEqual({reader for _, reader in parsed._KEPT}, {record._git_user})
 
-    def test_a_record_nested_near_the_recursion_limit_reads_as_the_whole_lists_read_it(self):
-        path = self.user("deep", nested=0)
+    def test_every_readable_writer_survives_discovery_and_locked_rechecks(self):
+        self.table[101] = LIVE
+        path = self.user("deep", pid=101, process_identity=LIVE, nested=0)
         text = path.read_text()
 
         def nested(depth):
             path.write_text(text.replace('"nested": 0', '"nested": ' + "[" * depth + "0" + "]" * depth))
             parsed._KEPT.clear()
 
-        def whole(beneath=0):   # as housekeeping's lists read a record
-            return [record.read_state(run) for run in record.run_dirs()] != [None]
-
-        def compact(beneath=0):  # from the same depth
-            return record.git_users(beneath) != []
-
-        def recheck(read):  # as git_busy_paths, a frame beneath, once the record is a second old
-            self.ns = 1 << 62
-            return read()
-
-        def reads(read):    # discovery as housekeeping asks it, then two locked rechecks
-            return [read(beneath=1), recheck(read), recheck(read)]
-
         low, high = 1, 1 << 16
-        while low + 1 < high:   # low, the deepest discovery's whole read takes
+        while low + 1 < high:   # low, the deepest receipt a direct read takes
             middle = (low + high) // 2
             nested(middle)
-            low, high = (middle, high) if reads(whole)[0] else (low, middle)
-        opens = []
-        for depth, discovered in ((high, 1 << 62), (low, 1 << 62), (low - 1, 1 << 62), (low - 1, None)):
+            low, high = (middle, high) if record.read_state(path.parent) else (low, middle)
+        for depth, fresh in ((high, False), (low, False), (low, True), (low - 1, False), (low - 1, True)):
             nested(depth)
-            expected = reads(whole)
-            self.ns = discovered or path.stat().st_ctime_ns   # None: too fresh to keep at discovery
+            expected = self.checkouts("deep") if depth <= low else set()
+            self.assertEqual(bool(record.read_state(path.parent)), bool(expected), depth)
+            self.ns = path.stat().st_ctime_ns if fresh else 1 << 62
             with parses() as opened:
-                self.assertEqual(reads(compact), expected, depth)
-            opens.append(len(opened))
-        self.assertEqual(opens[2:], [1, 2])     # kept by the first read that could keep it
+                self.assertEqual(bool(record.git_users()), bool(expected), depth)
+                self.ns = 1 << 62
+                self.assertEqual(gc.git_busy_paths(), expected, depth)
+                self.assertEqual(gc.git_busy_paths(), expected, depth)
+            if expected:
+                self.assertEqual(opened, ["deep"] * (2 if fresh else 1))
 
     def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
         path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])
