@@ -196,6 +196,42 @@ class LeftoverJunk(unittest.TestCase):
                     self.assertEqual(run.git(child, f"--work-tree={child}", "status",
                                              "--porcelain"), "")
 
+    def test_enclosing_git_directory_stays_untouched(self):
+        # a worker whose .git names the enclosing checkout's, even where that is a link to its
+        # storage, would commit onto that checkout's branch and index; a nested clone, its
+        # storage kept apart as `git init --separate-git-dir` keeps it, and a linked worktree
+        # registered inside have git directories of their own, and commit their own edits
+        for layout in ("gitdir", "linked storage", "clone", "separate", "worktree"):
+            with self.subTest(layout=layout):
+                parent = self.repo()
+                storage = Path(tempfile.mkdtemp(dir=self.root)) / "storage.git"
+                child = parent / "child"
+                if layout == "linked storage":
+                    (parent / ".git").rename(storage)
+                    (parent / ".git").symlink_to(storage)
+                if layout in ("gitdir", "linked storage"):
+                    child.mkdir()
+                    (child / ".git").write_text("gitdir: ../.git\n")
+                if layout in ("clone", "separate"):
+                    child = self.repo(parent)
+                if layout == "separate":
+                    (child / ".git").rename(storage)
+                    (child / ".git").write_text(f"gitdir: {storage}\n")
+                if layout == "worktree":
+                    run.git(parent, "worktree", "add", "-q", "-b", "child", str(child))
+                (child / "app.py").write_text("value = 3\n")
+                untouched = (run.git(parent, "rev-parse", "HEAD"),
+                             (parent / ".git" / "index").read_bytes())
+                logs = []
+                gitcall.commit_leftovers(child, logs.append, set(), {"title": "fix api"})
+                self.assertEqual((run.git(parent, "rev-parse", "HEAD"),
+                                  (parent / ".git" / "index").read_bytes()), untouched)
+                if layout in ("gitdir", "linked storage"):
+                    self.assertEqual([line.split(":")[0] for line in logs],
+                                     ["WARN could not commit the executor's uncommitted changes"])
+                else:
+                    self.assertEqual(run.git(child, "show", "HEAD:app.py"), "value = 3")
+
     def test_git_refusals_and_the_callers_config_still_hold(self):
         # only git's own discovery refuses a checkout of dubious ownership, and a caller's
         # config (here a pre-commit hook that rejects) is the caller's, not a checkout's
