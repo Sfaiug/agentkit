@@ -34,6 +34,16 @@ class MainActivity(LocalPeer, FreshStart):
     def test_side_reply(self):
         self.assertIsNone(self.answer("side"))
 
+    def test_switch_during_close(self):
+        close = codex.Client.close
+
+        def switch(client):
+            config.update_session("acme", conversation="side")
+            close(client)
+
+        with patch.object(codex.Client, "close", switch):
+            self.assertIsNone(self.answer("main"))
+
     def test_unknown_before_connect(self):
         with patch.object(codex, "Client", main_target=codex.Client.main_target) as connect:
             self.assertIsNone(harness.load("claude").main_activity("acme", "main"))

@@ -1,0 +1,199 @@
+"""One offer to the verified idle main thread, even when its answer is lost."""
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+from test_codex_client_deadline import LocalPeer, frame, unframe
+from test_codex_main_target import FreshStart
+from agentkit import config, harness
+from agentkit.harness import codex
+
+LINE = 'AK result for "fix-api" — done'
+MESSAGE = "01a15a00-0000-7000-8000-000000000001"
+ITEM = {"type": "text", "text": LINE}
+SUBMISSION = {"id": "queued", "clientUserMessageId": MESSAGE, "input": [ITEM]}
+READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
+ADD = {"id": 3, "method": "thread/queue/add",
+       "params": {"threadId": "main", "clientUserMessageId": MESSAGE, "input": [ITEM]}}
+
+
+def ack(submission):
+    return frame({"id": 3, "result": {"queuedSubmission": submission}})
+
+
+class MainResult(LocalPeer, FreshStart):
+    def setUp(self):
+        super().setUp()
+        self.queue = harness.load("codex").queue_result
+        self.allow = Mock(return_value=True)
+
+    def check(self, outcome, *replies, **changes):
+        sock = self.serve(self.listener)
+        thread = {"id": "main", "ephemeral": False, "path": str(self.path),
+                  "status": {"type": "idle"}, **changes}
+        self.chunks += [frame({"id": 2, "result": {"thread": thread}}), *replies]
+        self.allow.reset_mock()
+        self.assertEqual(self.queue("acme", "main", LINE, MESSAGE, self.allow, deadline=112), outcome)
+        self.assertEqual(sock.fileno(), -1)
+        packets = [unframe(packet) for packet in self.sent[3:]]
+        self.assertEqual(packets, [READ] if outcome == "unsent" else [READ, ADD])
+        if outcome != "unsent":
+            self.allow.assert_called_once_with()
+
+    def test_no_connection(self):
+        with patch.object(codex, "Client", main_target=codex.Client.main_target) as connect:
+            args = LINE, MESSAGE, self.allow
+            self.assertEqual(harness.load("claude").queue_result("acme", "main", *args), "unsent")
+            self.assertEqual(self.queue("acme", "side", *args), "unsent")
+            self.assertEqual(self.queue("acme", "main", *args, deadline=100), "unsent")
+            connect.assert_not_called()
+            self.allow.assert_not_called()
+
+    def test_only_explicit_idle_on_main(self):
+        for change in ({"id": "side"}, {"status": {"type": "active"}}, {"status": {}}):
+            self.check("unsent", **change)
+            self.allow.assert_not_called()
+
+    def test_new_launch_during_read(self):
+        read = codex.Client.thread_activity
+
+        def restart(client, thread, rollout):
+            status = read(client, thread, rollout)
+            receipt = codex.prepare("acme", self.root, None)
+            codex.capture(receipt, self.event)
+            token = json.loads(receipt.read_text())["launch"]
+            self.connection.write_text(json.dumps({"socket": self.sock, "launch": token}))
+            return status
+
+        with patch.object(codex.Client, "thread_activity", restart):
+            self.check("unsent")
+        self.allow.assert_not_called()
+
+    def test_final_permission(self):
+        for answer in (False, None, 1):
+            self.allow.return_value = answer
+            self.check("unsent")
+            self.allow.assert_called_once_with()
+
+    def check_switch(self, change):
+        def switch():
+            change()
+            return True
+
+        self.allow.side_effect = switch
+        self.check("unsent", ack(SUBMISSION))
+        self.allow.assert_called_once_with()
+
+    def test_switch_during_permission(self):
+        self.check_switch(lambda: config.update_session("acme", conversation="side"))
+
+    def test_receipt_path_retargeted_during_permission(self):
+        dated = self.link / "dated"
+        dated.symlink_to(self.path.parent)
+        with codex._locked_receipt(self.receipt) as receipt:
+            receipt["event"] = self.event | {"transcript_path": str(dated / self.path.name)}
+        other = self.path.parent / "other"
+        other.mkdir()
+        (other / self.path.name).hardlink_to(self.path)
+        replacement = self.link / "next"
+        replacement.symlink_to(other)
+        self.check_switch(lambda: replacement.replace(dated))
+
+    def test_sessions_moved_during_permission(self):
+        sessions = self.path.parent
+        moved = codex.seat_conversations("other") / "sessions"
+        moved.parent.mkdir()
+
+        def relocate():
+            sessions.rename(moved)
+            sessions.symlink_to(moved)
+
+        self.check_switch(relocate)
+
+    def test_expired_during_permission(self):
+        def expire():
+            self.now = 112
+            return True
+
+        self.allow.side_effect = expire
+        self.check("unsent")
+        self.allow.assert_called_once_with()
+
+    def test_owner_first(self):
+        def owner():
+            self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
+            self.chunks.insert(0, frame({"method": "turn/started",
+                                         "params": {"threadId": "main", "turn": {"id": "owner"}}}))
+            return True
+
+        self.allow.side_effect = owner
+        self.check("accepted", ack(SUBMISSION | {"input": [ITEM | {"text_elements": []}]}))
+
+    def test_permission_after_preparing_offer(self):
+        def encode(packet):
+            data = json.dumps(packet)
+            if packet == ADD:
+                self.now = ready
+            return data
+
+        self.allow.side_effect = lambda: self.now < 105
+        with patch.object(codex, "json", loads=json.loads, dumps=encode):
+            ready = 108
+            self.check("unsent", ack(SUBMISSION))
+            self.allow.assert_called_once_with()
+            ready = 112
+            self.check("unsent")
+        self.assertEqual(self.now, 112)
+        self.allow.assert_not_called()
+
+    def test_permission_and_write_budget_after_verification(self):
+        observe = codex.Client.main_target
+
+        def slow_check(*args, **kwargs):
+            if self.sent[3:]:
+                self.allow.assert_not_called()
+                self.now += 1
+            return observe(*args, **kwargs)
+
+        with patch.object(codex.Client, "main_target", side_effect=slow_check):
+            self.check("accepted", ack(SUBMISSION))
+        self.assertEqual(self.exchanges[-2], ("send", 112 - self.now))
+
+    def test_expired_during_write(self):
+        def last_second():
+            self.now = 111
+            self.tick = 1
+            return True
+
+        self.allow.side_effect = last_second
+        self.check("uncertain")
+        self.assertEqual(self.exchanges[-1], ("send", 1))
+
+    def test_shared_budget(self):
+        def last_two_seconds():
+            self.now = 110
+            self.tick = 1
+            return True
+
+        self.check("accepted", ack(SUBMISSION))
+        self.allow.side_effect = last_two_seconds
+        self.check("uncertain", ack(SUBMISSION))
+        self.assertEqual(self.exchanges[-2:], [("send", 2), ("recv", 1)])
+
+    def test_lost_or_invalid_reply(self):
+        self.check("uncertain")
+        for reply in (None, frame(b"{"), frame({"id": 3, "result": {}}),
+                      frame({"id": 3, "error": {"message": "failed"}})):
+            self.check("uncertain", reply)
+
+    def test_conflicting_submission(self):
+        for change in ({"id": "  "}, {"id": 1}, {"clientUserMessageId": "other"},
+                       {"input": []}, {"input": [ITEM, ITEM]}, {"input": [ITEM | {"text": LINE + " "}]},
+                       {"input": [ITEM | {"type": "other"}]}, {"input": [ITEM | {"extra": True}]},
+                       {"input": [ITEM | {"text_elements": [{}]}]}):
+            with self.subTest(change=change):
+                self.check("uncertain", ack(SUBMISSION | change))
+
+
+if __name__ == "__main__":
+    unittest.main()
