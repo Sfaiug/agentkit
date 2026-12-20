@@ -602,16 +602,17 @@ def publish_seat(session):
     mark = config.notify_path(session).with_suffix(".lock")    # `notify.name_lock`'s file
     config.ensure_dirs()
     with ExitStack() as held:
+        named = False
         try:
             with suppress(FileNotFoundError):     # none yet: the name lock makes it empty
                 os.truncate(mark, 0)
             with config.seat_file_lock(mark.with_suffix(".next"), wait=False) as in_line:
                 if not in_line:
                     return
-                held.enter_context(notify.name_lock(session))
+                named = held.enter_context(notify.name_lock(session))
         except OSError:
-            held.close()        # a place failing to close leaves the name held: never wait on it
-            held.enter_context(notify.name_lock(session))
+            if not named:       # a place failing to close leaves the name held, and it holds
+                held.enter_context(notify.name_lock(session))
         else:
             with suppress(OSError):
                 if mark.stat().st_size:

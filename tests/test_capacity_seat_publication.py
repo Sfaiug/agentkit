@@ -149,7 +149,7 @@ class CapacitySeatPublication(Sandbox):
         for path in config.STATE.glob("*-fix-api.*"):
             if path.suffix not in config.SEAT_LOCK_SUFFIXES:
                 path.unlink()      # as a seat's stop and the collector take all but its locks
-        opened, hold = Path.open, self.hold
+        opened, failing = Path.open, []
 
         def full(path, *args, **kw):
             if not path.exists():
@@ -157,17 +157,14 @@ class CapacitySeatPublication(Sandbox):
             return opened(path, *args, **kw)
 
         @contextmanager
-        def refusing_close(path, *args, **kw):
+        def failing_from_the_places_close(path, *args, **kw):
+            if failing:
+                raise OSError(errno.EIO, "Input/output error")
             with opened(path, *args, **kw) as handle:
                 yield handle
             if path.suffix not in config.SEAT_LOCK_SUFFIXES:
+                failing.append(path)
                 raise OSError(errno.EIO, "Input/output error")
-
-        @contextmanager
-        def alone(name, wait=True):
-            with hold(name, wait=False) as free:
-                self.assertTrue(free)          # nobody else here: a wait would be on itself
-                yield free
         with patch.object(Path, "open", full):
             handback.publish_seat("fix-api")
         free = os.open(os.devnull, os.O_RDONLY)    # the lowest free descriptor: the last allowed
@@ -178,8 +175,7 @@ class CapacitySeatPublication(Sandbox):
             handback.publish_seat("fix-api")
         finally:
             resource.setrlimit(resource.RLIMIT_NOFILE, limits)
-        self.hold = alone
-        with patch.object(Path, "open", refusing_close):
+        with patch.object(Path, "open", failing_from_the_places_close):
             handback.publish_seat("fix-api")
         self.assertEqual(self.announced, [("fix-api", 0)] * 4)
 
