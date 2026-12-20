@@ -1437,7 +1437,7 @@ def _visible_queued(captured, evidence):
 
 def _confirmed_question_ids(session, answer, *, recheck=False):
     """Return ids to record and ids whose prior delivery would cover the whole card, or None
-    where `recheck` finds the queue gone (`_launch_queue`)."""
+    where `recheck` cannot confirm the queue (`_launch_queue`)."""
     source = answer.get("question_source")
     if source == "chat":
         ids = list(answer.get("question_ids") or ())
@@ -1460,8 +1460,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
 
     Confirm live queued controls there without holding a seat lock over tmux, requiring
     identical pending ids before and after the capture.  With `recheck`, a queue the look
-    confirmed ids for is read even once none is pending, and None where a nonblank capture
-    no longer draws its controls.
+    confirmed ids for returns None when its capture is missing or blank, its controls are
+    gone, or none of those ids remains pending.
     """
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
     if (answer.get("question_source") != "screen" or answer.get("question_rule") != QUEUED_RULE
@@ -1471,18 +1471,23 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     before = _pending_question_ids(session)
     if before and before_capture:
         before_capture(before.record)
-    recheck = recheck and bool(answer.get("question_ids"))
-    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
+    prior = set(answer.get("question_ids") or ()) if recheck else set()
+    if prior and prior.isdisjoint(before):
+        return None
+    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
-    if not watch.strip_sgr(captured or "").strip():     # attributes alone show nothing gone
-        return [], [], 0
+    if not watch.strip_sgr(captured or "").strip():
+        return None if prior else ([], [], 0)
     try:
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
         return [], [], 0
     if (state, rule) != ("asking", QUEUED_RULE):
-        return None if recheck else ([], [], 0)
-    if _pending_question_ids(session) != before:
+        return None if prior else ([], [], 0)
+    after = _pending_question_ids(session)
+    if prior and prior.isdisjoint(after):
+        return None
+    if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
@@ -1557,7 +1562,7 @@ def _replaced(session, card, answer, *, pending_sole=True):
 
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
-    covers `completion`.  With `recheck`, a first needs waits while its queue is gone."""
+    covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
     # A crash can leave an event queued before the card is marked sent. Never delay its retry.

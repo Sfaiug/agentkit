@@ -259,12 +259,73 @@ class CodexLiveQuestions(Sandbox):
         launch = [{**seat, "pane": "%7"}]
         for replied in (False, True):
             gone = first(codex.question_id(f"gone_{replied}", 0), PANES["worked-on"], replied)
-            self.assertEqual((gone, self.posts), ((launch, None, False), []), replied)
+            self.assertEqual((gone, self.posts), (([] if replied else launch, None, False), []), replied)
         a = codex.question_id("drawn", 0)
         reads, event, sent = first(a, PANES["counting"])
         self.assertEqual((reads, event["question_ids"], sent, len(self.posts)), (launch, [a], True, 1))
         reads, event, sent = first(codex.question_id("blank", 0), ["\x1b[48;5;235m"])    # attributes alone
-        self.assertEqual((reads, "question_ids" in event, sent, len(self.posts)), (launch, False, True, 2))
+        self.assertEqual((reads, event, sent, len(self.posts)), (launch, None, False, 1))
+
+    def test_delivery_redraw(self):
+        self.status = "delivered"
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        seat = {"name": SEAT, "attached": False}
+
+        def keep(*ids):
+            watch.seat_write(SEAT, unasked=None)
+            for n, qid in enumerate(ids):
+                watch.keep(SEAT, f"Which option {n}?", question_id=qid)
+
+        def start(*ids):
+            self.looked("worked-on")
+            keep(*ids)
+            self.assertEqual(self.looked("counting" if len(ids) == 1 else "queued")[0], "needs you")
+
+        def tick(drawn, advance=notify.CARD_WAIT, *, launch="%7"):
+            self.now += advance
+            capture = drawn if callable(drawn) else (lambda _t: "\n".join(drawn) + "\n")
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(orch, "launch_pane", return_value=launch), \
+                    patch.object(watch, "pane_text", side_effect=capture):
+                notify.transition(SEAT, now=self.now, seat=seat)
+
+        def stale(posts):
+            self.assertEqual((self.card_event(), notify._card_read(SEAT)["sent"], len(self.posts),
+                              notify.terminal_notice.call_count), (None, False, posts, posts))
+
+        def delivered(ids, posts):
+            ev = self.card_event()
+            self.assertEqual((ev["question_ids"], ev["status"], notify._card_read(SEAT)["sent"],
+                              len(self.posts), notify.terminal_notice.call_count),
+                             (ids, "delivered", True, posts, posts))
+
+        a, a2, a3, a4, b, p1, p2 = (codex.question_id(f"call_{n}", 0) for n in range(7))
+        # Blank/missing launch pane with A pending defers; returning A delivers once without a new
+        # wait and does not repeat after a working look.
+        start(a)
+        for drawn, advance, launch in (([""], notify.CARD_WAIT, "%7"),
+                                       (["\x1b[48;5;235m"], 1, "%7"), (PANES["counting"], 1, None)):
+            tick(drawn, advance, launch=launch), stale(0)
+        tick(PANES["counting"], 1), delivered([a], 1)
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], [a])
+        self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+        stale(1)
+        # Blank without A pending, and A vanishing during capture, both defer without an event.
+        start(a2), notify.answered(SEAT, self.now, replies=[a2]), tick(["\x1b[48;5;235m"]), stale(1)
+        start(a3)
+        tick(lambda _t: (watch.seat_write(SEAT, unasked=None), "\n".join(PANES["counting"]) + "\n")[1])
+        stale(1)
+        # Unsent B replacing A at A's deadline with controls drawn defers, then gets a full minute
+        # from the next writing look before one identified alert; partial overlap still delivers.
+        start(a4), keep(b), tick(PANES["counting"]), stale(1)
+        for advance in (1, notify.CARD_WAIT - 1):
+            self.assertEqual(self.looked("counting", advance=advance)[0], "needs you")
+            stale(1)
+        self.assertEqual(self.looked("counting", advance=1)[0], "needs you")
+        delivered([b], 2)
+        start(p1, p2), keep(p2), tick(PANES["counting"]), delivered([p2], 3)
 
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]
