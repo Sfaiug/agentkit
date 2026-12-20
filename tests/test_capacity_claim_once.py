@@ -1,0 +1,156 @@
+"""One claim decides queue order, growth and frozen load from the same live owners."""
+
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import call, patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config, gate, history, host, look, record, worker
+
+SMALL = {"cpus": 2, "mem_total_mb": 5120, "free_mb": 2048, "load": 1}
+LARGE = {"cpus": 32, "mem_total_mb": 65536, "free_mb": 32768, "load": 2}
+BIRTH = {"boot": "acme", "ticks": 1}
+
+
+class ClaimOnce(Sandbox):
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("AK_MIN_FREE_MB", None)
+        os.environ.update(AK_MAX_RUNS="8", AK_MAX_LOAD="2", AK_CGROUP_ROOT=str(self.root))
+        for ctx in (patch.object(record, "process_owner", return_value={"pid": 10}),
+                    patch.object(host, "alive", return_value=True),
+                    patch.object(host, "process_identity", return_value=BIRTH),
+                    patch.object(host, "process_cgroup", side_effect=lambda pid: f"/{pid}/worker"),
+                    patch.object(gate, "STARTING", 180)):
+            self.enterContext(ctx)
+        self.peak = self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=1024))
+        self.peaks = self.enterContext(patch.object(history, "peaks_so_far", return_value={"new": 256}))
+        self.frozen = self.enterContext(patch.object(host, "frozen_cgroup", wraps=host.frozen_cgroup))
+        (self.root / "1").mkdir()
+        host.freezer(self.root / "1").write_text("1")
+        self.me = self.put("me", 10, state="queued", queued_at=1, launched_session="acme")
+
+    def put(self, name, pid, **fields):
+        directory = config.RUNS / name
+        directory.mkdir(exist_ok=True)
+        state = {"run_id": name, "state": "running", "pid": pid, "process_identity": BIRTH,
+                 "slot_waiting": True, **fields}
+        record.save_state(directory, state)
+        return state
+
+    def holders(self):
+        self.put("new", 2)
+        self.put("old", 1)
+        launched = config.RUNS / "old" / worker.LAUNCHED
+        launched.touch()
+        os.utime(launched, (100, 100))
+
+    def test_growth_and_parent_freeze_on_small_and_large_hosts(self):
+        self.holders()
+        with gate.admission():
+            self.assertFalse(gate.claim_slot(self.me, 8, SMALL))
+            self.assertEqual(self.me["slot_wait_reason"],
+                             "waiting for memory · 2 G free, 1 starting run may take 0.8 G more, "
+                             "a run needs 1 G above 1 G reserve")
+            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertEqual(self.me["slot_wait_reason"],
+                             "waiting for the host to calm · load 2 + 1 frozen run, limit 2")
+            self.assertTrue(gate.claim_slot(self.me, 8, dict(SMALL, free_mb=2816)))
+            self.assertNotIn("slot_wait_reason", self.me)
+            self.assertEqual(gate.slot_queue()[1:3], (3, []))
+
+    def test_saved_turn_gives_dead_waiter_priority_over_the_same_seats_second(self):
+        self.put("old", 1)
+        second = self.put("second", 11, state="queued", queued_at=2, launched_session="acme")
+        self.put("dead", 12, state="queued", queued_at=3, launched_session="docs",
+                 process_identity=dict(BIRTH, ticks=2))
+        with gate.admission():
+            self.assertEqual(gate.slot_counts(self.me), (1, 0, ["dead", "second"]))
+            self.assertTrue(gate.claim_slot(self.me, 8, dict(LARGE, load=1)))
+            record.save_state(config.RUNS / "me", self.me)
+            self.assertEqual(gate.slot_queue()[1:3], (2, ["dead", "second"]))
+            self.assertEqual(sorted(gate.slot_queue()[5].values()), [(0, ("dead",)), (1, ("second",))])
+            self.assertFalse(gate.claim_slot(second, 8, LARGE))
+            self.assertEqual(second["slot_wait_reason"], "waiting for a slot · 1 ahead")
+            self.peak.assert_called_once_with()
+
+    def test_same_lock_and_menu_look_still_see_arrivals_reused_pids_and_departures(self):
+        with look.one_look(), gate.admission():
+            record.runs()
+            with patch.object(record, "unended", wraps=record.unended) as census:
+                self.assertFalse(gate.claim_slot(self.me, 8, LARGE, launch=True))
+                census.assert_called_once_with()
+            self.assertNotIn("slot_wait_reason", self.me)
+            self.put("old", 1)
+            with patch.object(history, "recent_peak_rss_mb", side_effect=RuntimeError), \
+                    self.assertRaises(RuntimeError):
+                gate.claim_slot(self.me, 8, LARGE)
+            with patch.object(host, "process_identity", return_value=dict(BIRTH, ticks=2)):
+                self.assertFalse(gate.claim_slot(self.me, 8, LARGE, launch=True))
+                self.assertEqual(gate.slot_queue()[1], 0)
+            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertEqual(self.me["slot_wait_kind"], "load")
+            self.put("old", 1, state="pass")
+            self.assertTrue(gate.claim_slot(self.me, 8, LARGE))
+
+    def test_one_locked_read_and_membership_check_per_record(self):
+        self.put("dead", 3, process_identity=dict(BIRTH, ticks=2))
+        self.put("nested", 4, run_depth=1)
+        self.put("wait", 5, state="queued", queued_at=2)
+        self.put("done", 6, state="pass")
+        lock = gate.slot_lock
+
+        def arriving(run_dir):
+            census.assert_called_once_with()
+            active.assert_not_called()
+            self.holders()
+            return lock(run_dir)
+
+        with patch.object(record, "unended", wraps=record.unended) as census, \
+                patch.object(record, "process_active", wraps=record.process_active) as active, \
+                patch.object(gate, "slot_lock", arriving), gate.admission(), \
+                patch.object(record, "read_matching", wraps=record.read_matching) as reads, \
+                patch.object(gate, "slot_place", wraps=gate.slot_place) as places:
+            census.reset_mock()
+            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertEqual(self.me["slot_wait_kind"], "load")
+            self.assertEqual(gate.slot_queue()[1:3], (2, ["me", "wait"]))
+            self.assertEqual([Path(c.args[0]).name for c in reads.call_args_list],
+                             ["dead", "done", "me", "nested", "new", "old", "wait"])
+            census.assert_called_once_with()
+            self.assertEqual([c.args[0]["run_id"] for c in places.call_args_list],
+                             ["dead", "nested", "new", "old", "wait"])
+            self.assertEqual([c.args[0]["run_id"] for c in active.call_args_list], ["dead", "new", "old"])
+            self.peaks.assert_called_once_with(["new"])
+            self.assertEqual(self.frozen.call_args_list, [call(2), call(1)])
+
+    def test_reentrant_claim_sees_a_departure_without_changing_the_outer_owners(self):
+        self.put("old", 1)
+
+        def during_peak():
+            self.put("old", 1, state="pass")
+            with patch.object(history, "recent_peak_rss_mb", return_value=1024):
+                self.assertTrue(gate.claim_slot(dict(self.me), 8, LARGE))
+            return 1024
+
+        with gate.admission(), patch.object(history, "recent_peak_rss_mb", during_peak):
+            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertEqual(self.me["slot_wait_kind"], "load")
+            self.peaks.assert_called_with(["old"])
+            self.assertEqual(gate.frozen_runs(self.me), 0)
+            self.assertEqual(gate._starting(self.me, 1024), (0, 0))
+
+    def test_cold_and_overloaded_skips(self):
+        self.holders()
+        self.peak.return_value = None
+        with gate.admission():
+            self.assertFalse(gate.claim_slot(self.me, 8, dict(LARGE, load=3)))
+            self.assertEqual(self.me["slot_wait_reason"], "waiting for the host to calm · load 3, limit 2")
+            self.assertTrue(gate.claim_slot(dict(self.me, first=True), 1, LARGE))
+        self.frozen.assert_not_called()
+        self.peaks.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

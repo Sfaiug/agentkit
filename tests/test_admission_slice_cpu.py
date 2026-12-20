@@ -45,8 +45,6 @@ class AdmissionSliceCpu(unittest.TestCase):
         self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_RUNS": "1",
                                                          "AK_MIN_FREE_MB": "3072"}))
         os.environ.pop("AK_MAX_LOAD", None)
-        self.stack.enter_context(patch.object(gate, "slot_counts", return_value=(0, 0, [])))
-        self.stack.enter_context(patch.object(gate, "frozen_runs", return_value=0))
         self.stack.enter_context(patch.object(record, "process_owner",
                                               return_value={"pid": 1}))
 
@@ -287,7 +285,7 @@ class AdmissionSliceCpu(unittest.TestCase):
                     readings = host.host_readings(cgroup_file=cgroup_file, cgroup_root=root,
                                                   slice_dir=parent, cpu_dir=runs, priority=True)
                     state = {"run_id": "waiting"}
-                    admitted = gate._gates_admit(state, readings, is_first=False)
+                    admitted = gate._gates_admit(state, readings, is_first=False, holders=[])
                 self.assertEqual(admitted, want)
                 self.assertEqual(readings["kept_cpu"], 0.0)
                 if want:

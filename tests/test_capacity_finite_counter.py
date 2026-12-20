@@ -39,8 +39,6 @@ class FiniteCpuCounter(unittest.TestCase):
             tempfile.TemporaryDirectory(prefix=".ak-test-finite-cpu-", dir=REPO)))
         for target, name, value in (
                 (config, "HOME", self.root), (config, "RUNS", self.root / "runs"),
-                (gate, "slot_counts", lambda *_a, **_kw: (0, 0, [])),
-                (gate, "frozen_runs", lambda *_a: 0),
                 (record, "process_owner", lambda: {"pid": 1})):
             self.enterContext(patch.object(target, name, value))
         config.RUNS.mkdir()

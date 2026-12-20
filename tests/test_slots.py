@@ -28,12 +28,6 @@ class Slots(unittest.TestCase):
         self.owner = patch.object(record, "process_owner", return_value={"pid": 1})
         self.owner.start()
         self.addCleanup(self.owner.stop)
-        self.counts = patch.object(gate, "slot_counts", return_value=(0, 0, []))
-        self.counts.start()
-        self.addCleanup(self.counts.stop)
-        self.held = patch.object(gate, "frozen_runs", return_value=0)
-        self.held.start()
-        self.addCleanup(self.held.stop)
         # claim_slot leaves the queue it decided beside the runs
         temp = tempfile.TemporaryDirectory(prefix=".ak-test-slots-", dir=REPO)
         self.addCleanup(temp.cleanup)
@@ -44,10 +38,10 @@ class Slots(unittest.TestCase):
         home.start()
         self.addCleanup(home.stop)
 
-    def claim(self, readings, state=None):
+    def claim(self, readings, state=None, limit=1):
         state = {"run_id": "r", "run_depth": 0, **(state or {})}
         with patch.object(host, "host_readings", return_value=readings):
-            return gate.claim_slot(state, 1), state
+            return gate.claim_slot(state, limit), state
 
     def test_memory_low_waits_then_admits_once_healthy(self):
         state = {"run_id": "r", "run_depth": 0}
@@ -89,7 +83,7 @@ class Slots(unittest.TestCase):
 
     def test_fifo_waiter_cannot_overtake(self):
         state = {"run_id": "behind", "run_depth": 0}
-        with patch.object(gate, "slot_counts", return_value=(0, 1, [])), \
+        with patch.object(gate, "_slot_census", return_value=([], 1, [])), \
                 patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
             self.assertFalse(gate.claim_slot(state, 1))
         self.assertEqual(state["slot_wait_kind"], "count")
@@ -135,16 +129,18 @@ class Slots(unittest.TestCase):
         roomy = {**HEALTHY, "free_mb": 8192, "unit_memory_high_mb": 16384}
         with patch.object(history, "recent_peak_rss_mb", return_value=2048), \
                 patch.object(history, "peaks_so_far", return_value={"other": 512}), \
-                patch.object(gate, "_holders", return_value=[{"run_id": "other"}]):
+                patch.object(gate, "_slot_census", return_value=([], 0, [])) as census, \
+                patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTrue(self.claim(roomy, {"run_id": "other"})[0])
-            self.assertTrue(self.claim(roomy)[0])
+            census.return_value = ([{"run_id": "other"}], 0, [])
+            self.assertTrue(self.claim(roomy, limit=2)[0])
             for readings, reason, kind in (
                     ({**roomy, "free_mb": 4096}, "waiting for memory · 4 G free, 1 starting run "
                      "may take 1.5 G more, needs 3 G", "memory"),
                     ({**roomy, "unit_memory_high_mb": 3000}, "waiting for the unit's memory · "
                      "2.8 G left, 1 starting run may take 1.5 G more, a run needs 2 G",
                      "unit memory")):
-                admitted, state = self.claim(readings)
+                admitted, state = self.claim(readings, limit=2)
                 self.assertFalse(admitted)
                 self.assertEqual((state["slot_wait_reason"], state["slot_wait_kind"]),
                                  (reason, kind))
@@ -201,7 +197,6 @@ class Slots(unittest.TestCase):
             runs.mkdir()
             with patch.object(config, "RUNS", runs), patch.object(config, "HOME", root), \
                     patch.object(gate, "SLOT_POLL", .001), \
-                    patch.object(gate, "slot_counts", return_value=(0, 0, [])), \
                     patch.object(host, "host_readings",
                                  side_effect=[{**HEALTHY, "free_mb": 1024}, HEALTHY, HEALTHY]), \
                     patch.object(run, "redress_seat"), patch.object(handback, "redress_seat"):
