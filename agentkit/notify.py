@@ -1600,7 +1600,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False):
         _card_write(session, card)
         if fresh:
             terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
-        elif _asked(session, event, answer) is False:
+        elif _dropped(event, session) or _asked(session, event, answer) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)
 
