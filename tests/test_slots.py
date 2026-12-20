@@ -2,6 +2,7 @@
 with nothing measured, a run waits a poll behind the last let in."""
 
 import os
+import resource
 import sys
 import tempfile
 import time
@@ -13,7 +14,6 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, handback, history, host, run  # noqa: E402
 from agentkit import record, watch
-from test_capacity_reserve_before_slots import descriptors
 
 
 HEALTHY = {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -227,9 +227,16 @@ class Slots(unittest.TestCase):
 
     def test_wait_receipt_needs_only_one_free_descriptor(self):
         log = config.RUNS / "log.txt"
-        log.write_text("preflight complete\n")
-        with descriptors(1):
+        with log.open("w") as preflight:
+            preflight.write("preflight complete\n")
+            # Closing the lowest available descriptor leaves exactly one below this limit.
+            limit = preflight.fileno() + 1
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limits[1]))
+        try:
             gate._prepend_wait_receipt(log, "waited · acme\n")
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
         self.assertEqual(log.read_text(), "waited · acme\npreflight complete\n")
 
     def test_wait_log_names_memory_reason_and_keeps_a_concurrent_freeze(self):
