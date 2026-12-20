@@ -353,7 +353,11 @@ def _held(sql, opened=None):
     When `opened` is given, record the canonical path SQLite itself opened for `main`."""
     def held(db):
         if opened is not None:
-            opened.append(next((file for _, name, file in db.execute("PRAGMA database_list")
+            try:
+                listed = db.execute("PRAGMA database_list").fetchall()
+            except (sqlite3.Error, UnicodeDecodeError):
+                listed = ()
+            opened.append(next((file for _, name, file in listed
                                 if name == "main" and isinstance(file, str) and file), None))
         db.execute("BEGIN")
         kept = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone()

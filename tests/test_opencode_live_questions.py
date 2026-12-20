@@ -438,6 +438,15 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual(self.card_pass(), [CARD] * (before + 1))
         self.assertEqual((swapped, self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
                          ([True], "Which next?", [CARD] * (before + 1), [CARD] * (before + 1)))
+        # A non-UTF-8 database path still serves its SQLite question without replacing on unprovable source.
+        self.db.unlink()
+        raw_db = self.db.with_name(os.fsdecode(b"opencode-\xff.db"))
+        t_raw = int((self.now + 1) * 1000)
+        self.write_db([OPEN[0], (SESSION, "assistant", t_raw, {"content": []},
+                                 (tool_part("running", t_raw, "Which byte?", call_id="call_raw"),))], path=raw_db)
+        self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
+                         ("Which byte?", [CARD] * (before + 1), [CARD] * (before + 1)))
+        raw_db.unlink()
 
     def test_form_retry(self):
         """A form card Discord has not taken goes out late only while one of its forms is listed:
