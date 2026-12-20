@@ -491,6 +491,158 @@ class ObjectProof(Sandbox):
         self.assertEqual([observe(repo, whole), verification_history.root(repo, green)], [None, None])
         self.assertEqual(calls, [])
 
+    def test_visit_owes_each_published_revision_but_exact_passes_and_keeps_the_first_failure_and_cost(self):
+        fx, repo, calls = self.fx, self.fx["repo"], []
+        run = lambda *args: git(repo, *args, env=gitcall.STAMP)
+        pair = lambda commit: [commit, run("rev-parse", f"{commit}^{{tree}}")]
+        def put(text, rule="bin/check"):
+            (repo / "AGENTS.md").write_text(f"---\ntests: {rule}\n---\n")
+            (repo / "dir/tip.py").write_text(text)
+            return (run("add", "."), run("commit", "-qm", text), pair(run("rev-parse", "HEAD")))[2]
+        run("checkout", "-q", fx["tip"])
+        a, b, c, d, e = map(put, "abcde")
+        other, moved = pair(fx["other"]), [fx["main1"], a[1]]
+        digest, costs = hashlib.sha256(b'["bin/check"]').hexdigest(), {"peak_mb": 91, "box_cpu_seconds": 2.5}
+        def visit(row, prior=None, reply=None, **diff):
+            def check(*args):
+                calls.append(args)
+                return reply if reply is not None else {
+                    "kind": "whole", "commit": args[1], "tree": pair(args[1])[1], "rules": run("rev-parse", f"{args[1]}:AGENTS.md"),
+                    "command_sha256": digest, "seconds": 2, "outcome": "fail" if args[1] == b[0] else "pass", "argv": ["bin/check"], **costs, **diff}
+            kept = copy.deepcopy([row, prior])
+            got = verification_service.visit(repo, row, prior, "turn", check=check)
+            self.assertEqual([row, prior, json.loads(json.dumps(got, allow_nan=False))], [*kept, got])
+            return got
+        row = lambda tip, *pending, target="origin/main": {"target": target, "tip": tip[0], "noticed": 1, "incomplete": True, "pending": [*pending]}
+        at = lambda tip, report, completed=True: {"target": "origin/main", "tip": tip[0], "completed": completed, "report": report}
+        cover = lambda *owed, failed=None, incomplete=False: {"unanswered": [*owed], "failed": failed, "incomplete": incomplete}
+        report = lambda tip, outcome, coverage, passed=(), **more: {"v": 1, "target": "origin/main", "commit": tip[0], "tree": tip[1], "command_sha256": digest,
+                                                                    "seconds": 2, "outcome": outcome, "coverage": coverage, "invoked": True, "passed": [*passed], **more}
+        clean = report(a, "pass", cover(), [a])
+
+        # Cold, every published pair stays owed and tip alone is checked; a failure keeps its cost, no other worker data.
+        self.assertEqual([visit(row(b, a, b)), calls],
+                         [report(b, "fail", cover(a, b, failed=b, incomplete=True), **costs), [(repo, b[0], "origin/main", "turn")]])
+
+        # A pair passed whole on this target stays paid however often publish lists it or the walk meets it; every other published pair is owed
+        # in publication order, even one before the checkpoint or between two publications of it, and the failure stays.
+        failing = visit(row(b, a, b), at(a, clean))
+        self.assertEqual(failing, report(b, "fail", cover(b, failed=b), [a], **costs))
+        repaired = visit(row(e, a, b, c, d, e), at(b, failing))
+        self.assertEqual(repaired, report(e, "pass", cover(b, c, d, failed=b), [a, e], **costs))
+        self.assertEqual(visit(row(d), at(a, dict(clean, passed=[c, a])))["coverage"], cover(b))
+        quiet = put("quiet", "none")
+        self.assertEqual(visit(row(quiet, a, b, c, d, e, other, e, quiet), at(e, repaired)), report(
+            quiet, "unknown", cover(b, c, d, other, quiet, failed=b), [a, e], command_sha256=None, seconds=None, invoked=False))
+        # An unpaid tip keeps its first place in publication order, before a sibling published after it.
+        self.assertEqual(visit(row(b, a, b, other), at(a, clean))["coverage"], cover(b, other, failed=b))
+
+        # An unfinished attempt never pays: the history turns incomplete and its tip stays owed while Git reads it. Back at the
+        # reported commit after one, tip is checked again alone; one on another target clears credit, not where the walk starts.
+        for prior, owed in ((at(d, failing, False), [b, c, d]), (at(other, failing, False), [b, c, d, other]), (at(["f" * 40], failing, False), [b, c, d]),
+                            (at(c, None, False), [a, b, c, d]), (at(other, repaired, False), [b, c, d, other]),
+                            (dict(at(other, repaired, False), target="origin/trunk"), [b, c, d, a, other])):
+            with self.subTest(prior=prior):
+                self.assertEqual(visit(row(e, a, b, c, d, e), prior)["coverage"], cover(*owed, failed=prior["report"] and b, incomplete=True))
+
+        self.assertEqual(visit(row(e), dict(at(other, failing, False), target="origin/trunk"))["coverage"], cover(b, other, c, d, failed=b, incomplete=True))
+        # Another target checkpoints and credits nothing, yet keeps earlier debt and failure with every published pair.
+        retargeted = visit(row(e, a, b, c, d, e, target="origin/trunk"), at(b, failing))
+        self.assertEqual([*map(retargeted.get, ("target", "coverage", "passed")), calls[-1][2]],
+                         ["origin/trunk", cover(b, a, c, d, failed=b, incomplete=True), [e], "origin/trunk"])
+        # A passed tip met again that fails is owed and no longer credited.
+        self.assertEqual(visit(row(a, a), at(b, failing), outcome="fail"), report(a, "fail", cover(b, a, failed=b, incomplete=True), **costs))
+        with patch.object(verification, "MAX_PENDING", 3):
+            # A pass stays credited while publish lists it, however many passes come after; one it no longer lists retires first.
+            last = visit(row(e, a), at(d, visit(row(d, a), at(c, visit(row(c, a), at(a, clean))))))
+            self.assertEqual([last["coverage"], last["passed"]], [cover(b), [a, d, e]])
+        with patch.object(verification, "MAX_PENDING", 2):
+            # Full debt leaves room for credit, even across a pass outside the published list.
+            full = visit(row(c, a, b, c))
+            off = visit(row(d, b, c), at(c, full))
+            self.assertEqual(visit(row(a, b, c), at(d, off))["coverage"], cover(b, incomplete=True))
+            self.assertEqual([*map(visit(row(e, a, b, c, d, e)).get, ("coverage", "passed")), visit(row(d, a, c, d), at(c, report(c, "pass", cover(), [a, c])))["passed"]],
+                             [cover(a, b, incomplete=True), [e], [c, d]])
+            # Only a selected answer met b, so republished it is owed again once tip's pass makes room.
+            crowded = report(b, "unknown", cover(a, c, incomplete=True), command_sha256=None, seconds=None)
+            self.assertEqual(visit(row(c, b, b), at(b, crowded))["coverage"], cover(a, b, incomplete=True))
+        # The bound applies once tip is paid, and keeps the oldest debt.
+        with patch.object(verification, "MAX_PENDING", 1):
+            self.assertEqual([visit(row(b, other, target="origin/trunk"), at(b, dict(failing, passed=[])), outcome="pass")["coverage"],
+                              visit(row(b, a, b, other), at(a, clean))["coverage"]], [cover(other, failed=b, incomplete=True), cover(b, failed=b, incomplete=True)])
+
+            listed = visit(row(c, c))
+            off = visit(row(d, c), at(c, listed))
+            self.assertEqual(off["passed"], [c])
+            self.assertEqual(visit(row(e, c, d), at(d, off))["coverage"], cover(incomplete=True))
+        with patch.object(verification, "REPORT_BYTES", 100):
+            self.assertIsNone(visit(row(a)))
+
+        # A selected, mismatched or missing answer pays nothing though the worker ran; only valid costs stay.
+        unknown = report(b, "unknown", cover(b), [a], command_sha256=None, seconds=None)
+        for diff in ({"kind": "selected"}, {"commit": a[0]}, {"tree": a[1]}, {"command_sha256": "0" * 64}, {"outcome": "PASS"}):
+            with self.subTest(diff=diff):
+                self.assertEqual(visit(row(b, a, b), at(a, clean), **diff), dict(unknown, **costs))
+        self.assertEqual(visit(row(b, a, b), at(a, clean), []), unknown)
+        for diff, kept in (({"peak_mb": 0, "box_cpu_seconds": 0.5}, {"peak_mb": 0, "box_cpu_seconds": 0.5}), ({"peak_mb": -1, "box_cpu_seconds": float("nan")}, {}),
+                           ({"peak_mb": True, "box_cpu_seconds": "2"}, {}), ({"peak_mb": float("inf"), "box_cpu_seconds": None}, {})):
+            with self.subTest(diff=diff):
+                self.assertEqual(visit(row(b, a, b), at(a, clean), **diff), report(b, "fail", cover(b, failed=b), [a], **kept))
+
+        # Whether the worker ran was decided then: a reported rule blob Git no longer reads, or reads only now, refuses nothing.
+        spaced, after = put("spaced", "bin/check "), put("after")
+        stored, hidden = repo / ".git/objects" / (blob := run("rev-parse", f"{spaced[0]}:AGENTS.md"))[:2] / blob[2:], self.root / "hidden"
+        passed, _ = visit(row(spaced, spaced)), stored.rename(hidden)
+        self.assertEqual([passed["invoked"], bare := visit(row(spaced, spaced))],
+                         [True, report(spaced, "unknown", cover(spaced, incomplete=True), command_sha256=None, seconds=None, invoked=False)])
+        self.assertEqual(visit(row(after, spaced, after), at(spaced, passed))["coverage"], cover(incomplete=True))
+        hidden.rename(stored)
+        self.assertEqual(visit(row(after, spaced, after), at(spaced, bare))["coverage"], cover(spaced, incomplete=True))
+
+        # A malformed row or prior, a target Git refuses, a pair Git or other evidence contradicts, an unchanged window or an
+        # unreadable tip observes nothing and runs no worker.
+        calls.clear()
+        good, prior = row(e, a, b, c, d, e), at(b, failing)
+        names = ("", None, "main", "origin/", "origin//main", "origin/main ", "origin/main~1")
+        bogus = ((self.root / "bogus").write_text("tree 0\n"), run("hash-object", "-t", "commit", "--literally", "-w", str(self.root / "bogus")))[1]
+        cases = [(None, prior), *((dict(good, target=bad), prior) for bad in names), *((good, dict(at(c, failing, False), target=bad)) for bad in names),
+                 *((good, at(c, dict(failing, target=bad), False)) for bad in names), (dict(good, pending=[moved, *good["pending"]]), prior),
+                 (dict(good, pending=None), prior), (dict(good, pending=[a, b[:1]]), prior), (dict(good, pending=[a, [b, b[1]]]), prior),
+                 (dict(good, pending=[["f" * 40, b[1]], *good["pending"]]), at(b, dict(failing, passed=[a, ["f" * 40, a[1]]]))),
+                 (good, at(a, dict(clean, passed=[]))), (row(a, target="origin/trunk"), at(b, dict(failing, passed=[[a[0], c[1]]]))),
+                 (dict(good, pending=[[c[0], a[1]], *good["pending"]]), prior), (row(e, [b[0], a[1]], e, target="origin/trunk"), prior),
+                 (row(e, e), at(a, dict(clean, tree=b[1], passed=[[a[0], b[1]]]))), (dict(good, pending=[[a[1], b[1]], *good["pending"]]), prior),
+                 (dict(good, pending=[[bogus, a[1]], *good["pending"]]), prior),
+                 (row(e, target="origin/trunk"), at([wide := "1" * 64], report([wide, "2" * 64], "pass", cover(), [[wide, "2" * 64]]))),
+                 (dict(good, tip="f" * 40), prior), (row(b, a, b), prior), (good, []), (good, {}), (good, dict(prior, slot=1)),
+                 (good, dict(at(c, failing, False), tip="HEAD")), (row(e, ["f" * 40, a[1]], ["f" * 40, b[1]]), prior),
+                 (good, dict(prior, completed=1)), (good, dict(at(c, failing, False), tip="1" * 64)), (good, at(c, failing)), (good, at(b, None))]
+        for bad in (dict(failing, v=2), dict(failing, v=True), dict(failing, command_sha256=hashlib.sha256(b'["bin/check --only"]').hexdigest()),
+                    dict(failing, argv=["bin/check"]), dict(failing, invoked=1), report(b, "fail", cover(b, failed=b), invoked=False),
+                    dict(failing, invoked=False, outcome="unknown", command_sha256=None, seconds=None), dict(failing, seconds=None), dict(failing, command_sha256=None),
+                    dict(failing, outcome="pass"), dict(failing, coverage=cover(b)), dict(failing, coverage=None), dict(failing, tree=a[1]), dict(failing, peak_mb=-1),
+                    dict(failing, passed=None), dict(failing, passed=[b]), dict(failing, passed=[a, a]), dict(failing, passed=[moved]),
+                    dict(failing, coverage=cover(moved, b, failed=b)), dict(failing, coverage=cover(b, failed=moved)), dict(failing, coverage=cover(a, b, failed=b)),
+                    dict(failing, passed=[["1" * 64, "2" * 64]])):
+            cases.append((good, at(b, bad)))
+        for bad_row, bad_prior in cases:
+            with self.subTest(row=bad_row, prior=bad_prior):
+                self.assertIsNone(visit(bad_row, bad_prior))
+        self.assertEqual(calls, [])
+
+        # Credit must agree with the walk even if the object was absent during recorded().
+        with patch.object(verification_history, "recorded", return_value={}):
+            self.assertIsNone(visit(row(e), at(b, dict(failing, passed=[[c[0], a[1]]]))))
+        self.assertEqual(calls, [])
+
+        # Pairs published after the checkpoint stay owed when history is rewritten without it; a stop propagates.
+        run("checkout", "-q", a[0])
+        rewritten = put("rewritten")
+        self.assertEqual(visit(row(rewritten, a, b, c, d, e), prior)["coverage"], cover(b, c, d, e, failed=b, incomplete=True))
+        kept = copy.deepcopy([good, prior])
+        with self.assertRaises(gitcall.Stopped):
+            verification_service.visit(repo, good, prior, "turn", check=lambda *_: (_ for _ in ()).throw(gitcall.Stopped("x")))
+        self.assertEqual([good, prior], kept)
 
 if __name__ == "__main__":
     unittest.main()
