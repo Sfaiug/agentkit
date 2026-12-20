@@ -995,6 +995,21 @@ def capture(path, event):
         return
 
 
+def _matches_launch(record, captured):
+    """Whether `captured` (`CAPTURE_ENV`), when named, matches `record`'s launch receipt."""
+    if not captured:
+        return True
+    expected = path_for(record)
+    if not expected or "\x00" in captured:
+        return False
+    try:
+        path = Path(captured)
+        return (path.is_absolute() and os.path.basename(captured) == expected.name
+                and path.parent.resolve(strict=True) == expected.parent.resolve(strict=True))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def follow(launched, payload, pid):
     """Another thread its own Codex starts moves the seat there (`claim`): 0.167's app server, the
     native program under npm's `codex`, fires one at the first prompt after `/new` or `/resume`.
@@ -1002,13 +1017,21 @@ def follow(launched, payload, pid):
     and the thread the seat left goes on being read from its own (`notify.left`).
 
     So does the owner's prompt in a thread: 0.169 starts none it still holds, as its launch's
-    after `/new` and `/resume` back to it, and the seat would stay on the thread it left for it."""
+    after `/new` and `/resume` back to it, and the seat would stay on the thread it left for it.
+
+    A late hook from a superseded launch still carries its old `CAPTURE_ENV` receipt path in the
+    outgoing pane; when named, it must match the seat record's current launch before moving."""
     from . import claim
     path, event = ((payload.get("transcript_path"), payload.get("hook_event_name"))
                    if isinstance(payload, dict) else (None, None))
     if isinstance(path, str) and (event == "UserPromptSubmit" or event == "SessionStart"
                                   and payload.get("source") in ("startup", "resume")):
-        claim(launched, "codex", payload.get("session_id"), path, own, pid, native,
+        captured = os.environ.get(CAPTURE_ENV)
+
+        # Checked inside `claim` against the seat record read under `claims()`.
+        def filed(record, thread):
+            return own(record, thread) if _matches_launch(record, captured) else None
+        claim(launched, "codex", payload.get("session_id"), path, filed, pid, native,
               id_source=SOURCE, transcript=str(Path(path).resolve()))
 
 
