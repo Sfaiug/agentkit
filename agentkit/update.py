@@ -634,9 +634,7 @@ def _git(*args, timeout=60, env=None, strict=False):
                               env={**config.child_env(), **PINS, **(env or {})})
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
-    code = proc.returncode
-    if strict and not code and proc.stderr:
-        code = 1
+    code = 1 if strict and not proc.returncode and proc.stderr else proc.returncode
     return code, proc.stdout.strip()
 
 
@@ -1148,11 +1146,38 @@ def live_target():
     return next((commit for commit in newer if commit in passed), "")
 
 
+def _failed_refs_readable(common):
+    """Every loose directory along and under `FAILED` is readable, searchable and unlinked."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK | os.O_NOCTTY
+    def scan(path, parent, extra, parts):
+        fd = os.open(path, flags | extra, dir_fd=parent)
+        try:
+            os.stat(".", dir_fd=fd)
+            if parts:
+                try:
+                    return scan(parts[0], fd, os.O_NOFOLLOW, parts[1:])
+                except FileNotFoundError:
+                    return True
+            return all(stat.S_ISREG(m) or (stat.S_ISDIR(m) and scan(n, fd, os.O_NOFOLLOW, ()))
+                       for n in os.listdir(fd)
+                       for m in (os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode,))
+        finally:
+            os.close(fd)
+    try:
+        return scan(agentkit_dir() / common, None, 0, tuple(FAILED.strip("/").split("/")))
+    except OSError:
+        return False
+
+
 def _failed(*, strict=False):
     """Each commit put back (back.py), which no move goes to again: a ref under `FAILED`."""
-    # Git can omit a broken ref with only a warning. A batch needs a complete answer.
+    # Git can warn on a broken ref or skip an unreadable ref directory quietly.
+    if strict:
+        code, common = _git("rev-parse", "--git-common-dir", strict=True)
+        if code or not common or not _failed_refs_readable(common):
+            return None
     code, refs = _git("for-each-ref", "--format=%(objectname)", FAILED, strict=strict)
-    return None if strict and code else set(refs.split())
+    return None if strict and (code or not _failed_refs_readable(common)) else set(refs.split())
 
 
 def _hold():
@@ -1238,13 +1263,17 @@ def may_push():
     return last == "true"
 
 
-def _batch_duration(now):
-    """Only a measured pass can buy a poll, never the login margin or its fallback."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
+def _recovery_or_hold():
+    return any(os.path.lexists(path) for path in (
+        config.STATE / "live-check-held", config.STATE / PENDING,
+        config.TMP / PUT_BACK, versions.keep_link()))
+
+
+def _batch_measurement(now):
+    """Only an unchanged measured pass with no recovery or hold can buy a poll."""
+    from . import release_batch
+    stamp, flags = release_batch._stamp, release_batch._READ
     try:
-        if ((config.STATE / "live-check-held").exists() or (config.STATE / PENDING).exists()
-                or (config.TMP / PUT_BACK).exists() or versions.keep_link().is_symlink()):
-            return None
         with ExitStack() as opened:
             state = os.open(config.STATE, flags | os.O_DIRECTORY)
             opened.callback(os.close, state)
@@ -1254,7 +1283,11 @@ def _batch_duration(now):
             if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 256):
                 return None
             raw = os.read(fd, info.st_size + 1)
-            if len(raw) != info.st_size:
+            file_stamp = stamp(info)
+            if (len(raw) != info.st_size or os.pread(fd, len(raw) + 1, 0) != raw
+                    or stamp(os.stat("live-check-passed", dir_fd=state, follow_symlinks=False)) != file_stamp
+                    or stamp(os.stat(config.STATE, follow_symlinks=False)) != stamp(os.fstat(state))
+                    or _recovery_or_hold()):
                 return None
         ended, took = json.loads(raw.decode())
     except (OSError, TypeError, ValueError):
@@ -1262,7 +1295,7 @@ def _batch_duration(now):
     if not (run_record.finite_number(ended) and 0 < ended <= now
             and run_record.finite_number(took) and 0 < took <= LIVE_CAP):
         return None
-    return took
+    return ended, took, file_stamp
 
 
 def live_tick(log, now, fetched):
@@ -1385,22 +1418,19 @@ def live_tick(log, now, fetched):
         if tip != head and now < ended + watch.RETRY_BACKOFF[
                 min(len(mine), len(watch.RETRY_BACKOFF)) - 1]:
             return
-    # Finish the batch lookup before probing logins. Recovery, rollback refs or a new pass
-    # can land during the probe, so recheck them before deferring and re-probe logins if that
-    # lookup intervened before a launch.
+    # Finish the batch lookup before probing logins; recheck recovery, rollback refs and
+    # the measurement before deferring, and re-probe logins if any post-probe lookup ran.
     can_wait = None
-    took = _batch_duration(now) if pushes and not done else None
-    if took:
-        failed = _failed(strict=True)
-        if failed is not None and tip not in failed:
-            can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, took,
-                                                 WATCH_INTERVAL, now)
+    measured = _batch_measurement(now) if pushes and not done else None
+    if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
+        can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
+                                             WATCH_INTERVAL, now)
     if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
         return
-    if can_wait and _batch_duration(now) == took and can_wait(time.monotonic() - began):
-        failed = _failed(strict=True)
-        if (failed is not None and tip not in failed
-                and _batch_duration(now) == took and can_wait(time.monotonic() - began)):
+    if can_wait and not _recovery_or_hold() and can_wait(time.monotonic() - began):
+        if (_batch_measurement(now) == measured and can_wait(time.monotonic() - began)
+                and (failed := _failed(strict=True)) is not None and tip not in failed
+                and _batch_measurement(now) == measured and can_wait(time.monotonic() - began)):
             return
         if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
             return

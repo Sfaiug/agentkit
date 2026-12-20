@@ -40,12 +40,8 @@ def wait_budget(checkout, upstream, tip, duration, interval, now):
         return None
     try:
         tree = verification_history.root(checkout, tip)
-        if not tree:
-            return None
-        url = gitcall.git(checkout, "remote", "get-url", "origin")
-        if not url:
-            return None
-        hint = pending(tree, deliver.merge_lock_path(url, upstream), now)
+        url = tree and gitcall.git(checkout, "remote", "get-url", "origin")
+        hint = url and pending(tree, deliver.merge_lock_path(url, upstream), now)
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, ValueError):
@@ -53,12 +49,9 @@ def wait_budget(checkout, upstream, tip, duration, interval, now):
     if not hint:
         return None
     i, n, at = hint
-
-    def fits(elapsed):
-        age = now - at + elapsed
-        return 0 <= age * n < duration and (age + interval) * n < (n - i) * duration
-
-    return fits
+    return lambda elapsed: (
+        0 <= (age := now - at + elapsed) * n < duration
+        and (age + interval) * n < (n - i) * duration)
 
 
 def _stamp(info):
