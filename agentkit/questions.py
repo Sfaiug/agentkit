@@ -16,6 +16,16 @@ def pending(name):
     return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
 
 
+def unskipped(name, kept):
+    """Those of `kept` (`watch.questions_kept`) whose native ids the seat's launch has not
+    recorded skipped: the owner dismissed those."""
+    from . import config, watch
+    from .harness import _plugins
+    record, unasked = config.session_record(name), watch._kept(kept)
+    skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
+    return [q for q in kept if q.get("id") not in skipped]
+
+
 def words(text):
     # The model may draw the same choices as a Markdown list instead of the recorded inline
     # list. Neither its numbering nor the generated "Options:" label is question content.

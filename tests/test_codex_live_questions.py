@@ -612,9 +612,9 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(config._read_json(path), receipt)
         watch.turn_ended(SEAT)
         with notify.session_lock(SEAT):
-            notify.ask_kept(SEAT)
-        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids)
-        retry(1)
+            self.assertFalse(notify.ask_kept(SEAT))      # its Stop asks nothing skipped
+        self.assertEqual((notify.last(SEAT), watch.seat_read(SEAT).get("unasked")), (None, None))
+        retry(0)
 
         pair = queue("partial", 2)
         config._write_json(path, {"launch": token, "skipped_questions": ids + pair[:1]})
@@ -650,6 +650,34 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.card_event()["status"], "pending")
         path.write_bytes(b"[]")
         retry(1)
+
+    def test_dismissed_promotion(self):
+        config.update_session(SEAT, codex_launch="a" * 32)
+        path = codex.path_for(config.session_record(SEAT))
+        skip, same, size, alone, later = (codex.question_id("call_1", n) for n in range(5))
+        config._write_json(path, {"launch": "a" * 32, "skipped_questions": [skip, alone]})
+
+        def kept():
+            return [q["id"] for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
+
+        # a skipped one beside others, one of them the same title under another id
+        watch.keep(SEAT, "Which shape?", question_id=same)
+        watch.keep(SEAT, "Which shape?", question_id=skip)
+        watch.keep(SEAT, "Which size?", question_id=size)
+        watch.turn_ended(SEAT)
+        with notify.session_lock(SEAT):
+            self.assertTrue(notify.ask_kept(SEAT, ended=True))
+        notice = notify.last(SEAT)
+        self.assertEqual(notify.notice_question_ids(notice), [same, size])
+        self.assertEqual(kept(), [])
+
+        # all its turn kept skipped, one kept since in a turn still going
+        watch.keep(SEAT, "Which colour?", question_id=alone)
+        watch.turn_ended(SEAT)
+        watch.keep(SEAT, "Which font?", question_id=later)
+        with notify.session_lock(SEAT):
+            self.assertFalse(notify.ask_kept(SEAT, ended=True))
+        self.assertEqual((notify.last(SEAT), kept()), (notice, [later]))
 
     def test_queued_retry_after_reply(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
