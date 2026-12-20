@@ -232,6 +232,36 @@ class LeftoverJunk(unittest.TestCase):
                 else:
                     self.assertEqual(run.git(child, "show", "HEAD:app.py"), "value = 3")
 
+    def test_separate_git_dir_with_explicit_owner(self):
+        # a copy of a checkout whose separate storage names it in core.worktree, absolute or
+        # relative to that storage, would rewrite the original's HEAD and index, whatever an
+        # inherited variable names; the original, a link to it and a linked worktree of the
+        # storage are its own checkouts, and commit their own edits
+        for worktree in ("absolute", "relative"):
+            with self.subTest(worktree=worktree):
+                original, base = self.repo(), Path(tempfile.mkdtemp(dir=self.root))
+                storage = base / "storage.git"
+                run.git(original, "init", "--separate-git-dir", str(storage))
+                run.git(original, "config", "core.worktree", str(original)
+                        if worktree == "absolute" else os.path.relpath(original, storage))
+                copy = Path(shutil.copytree(original, base / "copy"))
+                (base / "alias").symlink_to(original)
+                run.git(original, "worktree", "add", "-q", "-b", "side", str(base / "linked"))
+                (copy / "app.py").write_text("value = 3\n")
+                untouched = (run.git(original, "rev-parse", "HEAD"), (storage / "index").read_bytes())
+                logs = []
+                with patch.dict(os.environ, {"GIT_WORK_TREE": str(copy)}):
+                    gitcall.commit_leftovers(copy, logs.append, set(), {"title": "fix api"})
+                self.assertEqual((run.git(original, "rev-parse", "HEAD"),
+                                  (storage / "index").read_bytes()), untouched)
+                self.assertEqual([line.split(":")[0] for line in logs],
+                                 ["WARN could not commit the executor's uncommitted changes"])
+                for value, checkout in enumerate((original, base / "alias", base / "linked"), 4):
+                    (checkout / "app.py").write_text(f"value = {value}\n")
+                    gitcall.commit_leftovers(checkout, [].append, set(), {"title": "fix api"})
+                    self.assertEqual(run.git(checkout, "show", "HEAD:app.py"), f"value = {value}")
+                    self.assertEqual(run.git(checkout, "status", "--porcelain"), "")
+
     def test_git_refusals_and_the_callers_config_still_hold(self):
         # only git's own discovery refuses a checkout of dubious ownership, and a caller's
         # config (here a pre-commit hook that rejects) is the caller's, not a checkout's
