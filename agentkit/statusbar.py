@@ -42,7 +42,7 @@ import fcntl
 import hashlib
 import os
 
-from . import config, look, menu, motion, orch, terminal, update
+from . import config, look, motion, orch, terminal, update
 
 HINT = "Ctrl-b m  menu"            # line two's right end: the one key
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and line two's key
@@ -168,6 +168,7 @@ def whys(info):
     sees its tasks (`_line_two`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated: a stop shows `needs you` only once it is the agent's last message, or its
     card is up (owner, 23 Oct 2026: "if we dont need it, lets remove it")."""
+    from . import menu
     crew, tasks = menu.crew(info, tmux=True), info.get("tasks") or []
     if info.get("word") == "needs you" and not info.get("question"):
         crew = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
@@ -393,6 +394,7 @@ def redress(session, answer, cfg=None, records=None, mine=None):
         except config.Error:
             selection = None
         word = answer.get("word")
+        from . import menu
         progress = menu.seat_progress(name)
         # each in its own cells and never more (`narrow`), so line one picks by the width it set
         lasts = [menu.last_column(word, *progress, cells, narrow=True, tmux=True,
