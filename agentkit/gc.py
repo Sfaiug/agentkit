@@ -886,7 +886,7 @@ def old_run_tree(state, left):
 
 
 def drop_tree(state, tree, report, keep_branch=None, with_run=False):
-    """`drop_checkout` for gc: True when the tree is gone.
+    """`drop_checkout` for gc: True when gone, None when cleanup may have replaced it.
 
     What a removal it was allowed to make could not take is `left_behind`'s to judge, and
     an error it met stands unless the tree is now recorded there.  A refusal -- a loop still
@@ -898,7 +898,8 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False):
                and (tree.parent == config.WORK and with_run if state.get("scratch")
                     else worktrees.checkout_removable(state)))
     try:
-        worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run)
+        if worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run) is None:
+            return None
     except OSError:
         if not allowed or (left_behind(tree, report) and str(tree) not in leftovers()):
             raise
@@ -1339,7 +1340,7 @@ def gc(report, automatic=False):
     # Serialize passes on STATE without creating a lock file (dry-run never takes this lock),
     # leaving HOME's directory lock free for config writes (`config._config_lock`).
     try:
-        with retention.reading(config.STATE, directory=True) as lock:
+        with worktrees.removal_pass() as refused, retention.reading(config.STATE, directory=True) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if automatic:
                 stamp = config.STATE / "gc.json"
@@ -1359,6 +1360,8 @@ def gc(report, automatic=False):
             tmp_inventory = None
             for item in gc_candidates():
                 path = Path(item["path"])
+                if path in refused:
+                    continue
                 remote_branch_state = None
                 try:
                     # the planner's own proof once more, now: a seat launched under the name,
@@ -1483,9 +1486,8 @@ def gc(report, automatic=False):
                                 if tree is not None and str(tree) in leftovers():
                                     worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
                                                       report)
-                                else:
-                                    drop_tree(state, tree, report, keep_branch=False,
-                                              with_run=True)
+                                elif drop_tree(state, tree, report, keep_branch=False, with_run=True) is None:
+                                    continue
                                 if remote_tree is not None and not retention.present(remote_tree):
                                     remote_branch_state = state
                             retention.remove(directory, directory=True)
@@ -1635,7 +1637,8 @@ def sweep(report):
                 try:
                     if item["kind"] == "merged-worktree":
                         state = retention.read_json(Path(item["run"]) / "run.json") or {}
-                        worktrees.stop_checkout(state, report)
+                        if worktrees.stop_checkout(state, report) is None:
+                            continue
                     else:
                         retention.remove(path, directory=True)
                 except run.Stopped as exc:
@@ -1680,15 +1683,16 @@ def cmd_gc(argv):
         return 0
     # The sweep goes first, so every merged checkout and day-old sandbox `ak run gc` removes
     # is counted on the one line below; the collector's own pass then finds its logs to gzip.
-    swept = sweep(print)
-    removed = gc(print)
+    with worktrees.removal_pass() as refused:
+        swept = sweep(print)
+        removed = gc(print)
     if swept:
         trees = sum(item["kind"] == "merged-worktree" for item in swept)
         boxes = len(swept) - trees
         print(f"gc: removed {trees} merged worktree{'s' if trees != 1 else ''} and "
               f"{boxes} smoke sandbox{'es' if boxes != 1 else ''}, "
               f"{size_words(sum(item['bytes'] for item in swept))} freed")
-    elif not removed:
+    elif not removed and not refused:
         print("gc: no eligible artifacts")
     return 0
 

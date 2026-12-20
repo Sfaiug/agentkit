@@ -1832,6 +1832,7 @@ def ended_at(state):
             and (state.get("waiting_on") or {}).get("line") else time.time())
 
 
+@worktrees.removal_pass()
 def finish(state, run_dir, log, cfg=None):
     settle_delivered_line(state, log)
     try:
@@ -2590,6 +2591,7 @@ def resume_run(argv, seen=None):
     return launch(cfg, run_dir, opts, log, prior=None if unstarted else state)
 
 
+@worktrees.removal_pass()
 def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     """The loop plus every way it can end: one place decides the exit code and who is told."""
     try:

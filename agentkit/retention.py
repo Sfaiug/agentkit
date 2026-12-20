@@ -152,12 +152,12 @@ def resolved_directory(path):
     return Path(os.path.realpath(path, strict=True))
 
 
-def _git_path(base, path, prefix=b""):
+def git_pointer(base, data, prefix=b"gitdir: "):
     # Git writes a line ending after the path. Other whitespace belongs to the name.
-    value = read_bytes(path).rstrip(b"\r\n")
+    value = data.rstrip(b"\r\n")
     if not value.startswith(prefix) or len(value) == len(prefix):
         raise ValueError("invalid git pointer")
-    return resolved_directory(base / os.fsdecode(value[len(prefix):]))
+    return base / os.fsdecode(value[len(prefix):])
 
 
 def git_directory(repo, *, follow_links=False):
@@ -169,7 +169,7 @@ def git_directory(repo, *, follow_links=False):
         raise ValueError("unsafe git directory")
     if path.is_file():
         # A linked gitfile still names its directory relative to the checkout.
-        path = _git_path(repo, path, b"gitdir: ")
+        path = resolved_directory(git_pointer(repo, read_bytes(path)))
     if not safe(path):
         raise ValueError("unsafe git directory")
     return path
@@ -185,7 +185,7 @@ def shared_directory(path):
     """Follow a worktree's commondir from its own Git directory."""
     if not os.path.lexists(path / "commondir"):
         return path
-    path = _git_path(path, path / "commondir")
+    path = resolved_directory(git_pointer(path, read_bytes(path / "commondir"), b""))
     if not safe(path):
         raise ValueError("unsafe git directory")
     return path
