@@ -13,6 +13,7 @@ import stat
 import subprocess
 import time
 import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -790,31 +791,28 @@ def _group_text(file, verify=False, *, identities=None, within=None):
         return _read_counter(file), None
     if file.is_symlink():
         return _read_counter(file, "utf-8"), None
-    if within is not None:
-        root, parent_parts, sibling, expected, caller, cgroup_file, own = within
-        parent, parts = root.joinpath(*parent_parts), (*parent_parts, sibling)
+    if within is None:
+        root, parts = file.parent, ()
     else:
-        root, parts, expected = file.parent, (), None
-        parent = caller = cgroup_file = own = None
-    target = root.joinpath(*parts)
+        root, parts, sibling, expected, caller, cgroup_file, own = within
+    parent = root.joinpath(*parts)
     for group, fd, _ in _cpu_path(root, parts):
+        if within is None:
+            return _read_cgroup_file(fd, file.name), _cpu_identity(group, fd)
         # A slice alias can change between listing siblings, reading the total and this walk.
-        if within and group == root and not (
-                expected == identities.get(root) == _cpu_identity(root, fd)):
+        if group == root and not (expected == identities.get(root) == _cpu_identity(root, fd)):
             break
-        # Caller membership or weight can change after enumeration or during the sample window.
-        if within and group == parent and not (
-                process_cgroup(cgroup_file=cgroup_file) == own
-                and _dir_cpu_weight(fd, caller) == CPU_WEIGHT_MAX):
-            break
-        if group == target:
-            # Delivery can start or end during the read. Check both sides of each sibling count.
-            if within:
-                before = _still_yielding(fd)
-            text = _read_cgroup_file(fd, file.name)
-            if within and not (before and _still_yielding(fd)):
-                return text, None
-            return text, _cpu_identity(group, fd)
+        if group != parent:
+            continue
+        with _cpu_child(fd, sibling) as child:
+            if child is None:
+                break
+            # Either scope can change priority during this counter read.
+            before = _still_yielding(child, fd, caller, cgroup_file, own)
+            text = _read_cgroup_file(child, file.name)
+            if before and _still_yielding(child, fd, caller, cgroup_file, own):
+                return text, _cpu_identity(file.parent, child)
+            return text, None
     return _read_counter(file, "utf-8"), None
 
 
@@ -1010,24 +1008,32 @@ def _direct_weight(text):
     return None
 
 
-def _dir_cpu_weight(dir_fd, name=None):
-    """Exact kernel cpu.weight under `dir_fd` (or direct child `name`) without following links."""
-    if name is None:
-        return _direct_weight(_read_cgroup_file(dir_fd, "cpu.weight"))
+@contextmanager
+def _cpu_child(dir_fd, name):
     dir_flags = (getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
                  | getattr(os, "O_CLOEXEC", 0))
     try:
         child_fd = os.open(name, dir_flags, dir_fd=dir_fd)
     except OSError:
-        return None
+        yield None
+        return
     try:
-        return _direct_weight(_read_cgroup_file(child_fd, "cpu.weight"))
+        yield child_fd
     finally:
         os.close(child_fd)
 
 
-def _still_yielding(fd):
-    weight = _dir_cpu_weight(fd)
+def _dir_cpu_weight(fd):
+    return _direct_weight(_read_cgroup_file(fd, "cpu.weight"))
+
+
+def _still_yielding(child, parent, caller, cgroup_file, own):
+    if process_cgroup(cgroup_file=cgroup_file) != own:
+        return False
+    with _cpu_child(parent, caller) as fd:
+        if fd is None or _dir_cpu_weight(fd) != CPU_WEIGHT_MAX:
+            return False
+    weight = _dir_cpu_weight(child)
     return weight is not None and weight < CPU_WEIGHT_MAX
 
 
