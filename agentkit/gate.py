@@ -34,7 +34,7 @@ from . import land as landing
 from . import record as run_record
 
 _GATE_HELD = threading.local()     # the gate turn this thread holds now, if any
-_CPU_STARVED = threading.local()   # nominal CPUs from a real _starved_reason refusal on this thread
+_REFUSAL = threading.local()       # this claim's gate and nominal CPUs, independent of the receipt's history
 _CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"  # a front pickup's wait, named as the code it moves from wrote it
 
 
@@ -547,6 +547,7 @@ def _host_admits(state, readings, is_first, holders):
 
 
 def _held(state, reason, kind):
+    _REFUSAL.kind = kind
     state["slot_waited"] = True
     state["slot_wait_reason"], state["slot_wait_kind"] = reason, kind
     return False
@@ -576,7 +577,7 @@ def _gates_admit(state, readings, is_first, holders):
     if not (reason or is_first):
         reason, kind = _starved_reason(readings)
         if reason:
-            _CPU_STARVED.cpus = host._reading(readings, "cpus", "nproc")
+            _REFUSAL.cpus = host._reading(readings, "cpus", "nproc")
     if reason:
         return _held(state, reason, kind)
     free = _free_mb(readings)
@@ -618,10 +619,7 @@ def claim_slot(state, limit, readings=None, launch=False):
     # an hour (30 Oct 2026). Who merges next is the line's order (`deliver.merge_lock`).
     green = landing.green_delivery(state.get("waiting_on") or {})
     if (ahead and not green) or (limit and running >= limit and not is_first):
-        state["slot_waited"] = True
-        state["slot_wait_reason"] = slot_line(running, ahead, limit, is_first)
-        state["slot_wait_kind"] = "count"
-        return False
+        return _held(state, slot_line(running, ahead, limit, is_first), "count")
     state.pop("slot_stall", None)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
         return False
@@ -749,10 +747,10 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     """Reserve a slot in run.json before work starts; no process-local semaphore can do this.
 
     `validate` may reject the receipt under both locks before any recovery or claim.
-    `between` runs after each poll's wait, while the wait holds nothing, with the wait counted
-    so far where this run waits behind the first: it may replace this process with the same
-    launch on newer code, or with a waiter that execs that launch back (`run.pickup_while_queued`),
-    which counts as it waits and hands the count back (`waiter.SLOT_WAIT_ENV`)."""
+    `between` runs outside the locks after each poll's wait and can also run before the first
+    sleep. At the front it may restart the launch on newer code. Behind the first it gets the
+    wait cursor and may enter a lightweight waiter (`run.pickup_while_queued`), which counts
+    as it waits and hands the count back (`waiter.SLOT_WAIT_ENV`)."""
     def mine(state):
         return state.get("state") == "running" and state.get("pid") == os.getpid()
 
@@ -772,7 +770,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
         between(counted)
     while True:
         if not first_poll:
-            counted = counted or (time.time(), time.monotonic())
             wake_cpus, cpu_cpus = cpu_cpus, None
             if retry_deadline is not None:
                 remaining, retry_deadline = retry_deadline - time.monotonic(), None
@@ -834,11 +831,12 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 wait_kind = "count"
                 behind = False
             first_poll = False
-            _CPU_STARVED.cpus = None
+            _REFUSAL.kind = _REFUSAL.cpus = None
             try:
                 admitted = claim_slot(state, limit)
             finally:
-                starved_cpus, _CPU_STARVED.cpus = _CPU_STARVED.cpus, None
+                refusal, starved_cpus = _REFUSAL.kind, _REFUSAL.cpus
+                _REFUSAL.kind = _REFUSAL.cpus = None
             if admitted:
                 run_record.save_state(run_dir, state)
                 break
@@ -850,6 +848,10 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             print(slot_note(state), flush=True)
             handback.redress_seat(state.get("launched_session"))
             announced = True
+            counted = counted or (time.time(), time.monotonic())
+            if (between is not None and refusal == "count" and state.get("process_identity")
+                    and behind_first(run_dir.name)):
+                between(counted)
     if counted:
         count_wait(run_dir.name, "slot", counted, kind=wait_kind or "")
     if state.get("slot_waited"):
