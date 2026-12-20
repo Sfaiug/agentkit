@@ -1830,9 +1830,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             _seed_landing_wait(run_dir, me_since)
         waiting.enter_context(landing_wait(is_landing, me_since, self_id, line, False))
         # Only turns granted stay open between looks, one handle each: probes left open filled
-        # the table the next look read the minimum in, and a look re-probes the very handle a shed
-        # overlapping it unlocks.
+        # the table the next look read the minimum in.
         seen_slots, owned = 0, {}
+        slot_lock = nullcontext()
 
         def close_owned():
             with ExitStack() as handles:    # each closes, whichever raises
@@ -1841,8 +1841,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
         files.callback(close_owned)
 
         def give_back(turns):
-            """Turns no hold has yet, so no shed unlocks them: closed, a waiting look leaves the
-            table as it found it."""
+            """Close turns lost on rank so the next look can read the reserve."""
             for fh in turns:
                 fcntl.flock(fh, fcntl.LOCK_UN)
                 with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
@@ -1861,7 +1860,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
             readings = _room_readings() if pinned is None else None
-            with _place_costs():
+            # A shed must finish unlocking before growth can reuse or close the same handle.
+            with slot_lock, _place_costs():
                 total = max(1, _heavy_max_existing() + 1, seen_slots)
                 # Read before the turn files open: they can fill the descriptor table, and a
                 # minimum left unread for want of a descriptor spent the whole reserve.
@@ -1878,7 +1878,6 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 # Older suites do not take _place_costs, so keep probes locked through admission.
                 probes = set()
                 def probe(fh):
-                    # A sibling can unlock the same handle between the probe and selection.
                     try:
                         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
@@ -2006,9 +2005,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     def beyond(freed):
         """Of `freed`, turns past this check's first, those it ranks first for as it holds one."""
         if freed and _gate_waiter_before(repo, self_id, place, is_landing, line, True):
-            for fh in freed:
-                fcntl.flock(fh, fcntl.LOCK_UN)
-            return []
+            return give_back(freed)
         return freed
 
     def more(mine, idle, cost):
@@ -2028,8 +2025,10 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     mark_gate_wait(run_dir, None)
                 if run_dir or is_landing:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
-    return _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
+    hold = _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
                      landing_since=landing_since if line else None)
+    slot_lock = hold.lock
+    return hold
 
 
 @contextmanager
