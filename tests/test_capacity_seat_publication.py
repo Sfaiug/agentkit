@@ -2,8 +2,9 @@
 reading: a publisher already waiting for the name covers every later one, and leaves the line
 before it reads, so a move during its read or announcement, failed or not, gets a turn of its
 own.  Another seat's never waits on it; nothing else holding the seat's files, or a name as
-long as its lock allows, a disk refusing its mark or its place, a state directory that lost its
-mode, before or after the name is held, or one descriptor left, keeps one back, and cleanup
+long as its lock allows, a disk refusing its mark, its place or the place's close, a state
+directory that lost its mode, before or after the name is held, or one descriptor left, keeps one
+back, and cleanup
 removing them reads none twice.  Real locks; events, not time,
 order each step.
 """
@@ -143,17 +144,30 @@ class CapacitySeatPublication(Sandbox):
         handback.publish_seat("fix-api")
         self.assertEqual(self.announced, [("fix-api", 0)] * 4)
 
-    def test_a_disk_refusing_the_place_or_one_descriptor_left_still_publishes(self):
+    def test_a_disk_refusing_the_place_or_its_close_or_one_descriptor_left_still_publishes(self):
         handback.publish_seat("fix-api")       # every file a publication takes, made
         for path in config.STATE.glob("*-fix-api.*"):
             if path.suffix not in config.SEAT_LOCK_SUFFIXES:
                 path.unlink()      # as a seat's stop and the collector take all but its locks
-        opened = Path.open
+        opened, hold = Path.open, self.hold
 
         def full(path, *args, **kw):
             if not path.exists():
                 raise OSError(errno.ENOSPC, "No space left on device")
             return opened(path, *args, **kw)
+
+        @contextmanager
+        def refusing_close(path, *args, **kw):
+            with opened(path, *args, **kw) as handle:
+                yield handle
+            if path.suffix not in config.SEAT_LOCK_SUFFIXES:
+                raise OSError(errno.EIO, "Input/output error")
+
+        @contextmanager
+        def alone(name, wait=True):
+            with hold(name, wait=False) as free:
+                self.assertTrue(free)          # nobody else here: a wait would be on itself
+                yield free
         with patch.object(Path, "open", full):
             handback.publish_seat("fix-api")
         free = os.open(os.devnull, os.O_RDONLY)    # the lowest free descriptor: the last allowed
@@ -164,7 +178,10 @@ class CapacitySeatPublication(Sandbox):
             handback.publish_seat("fix-api")
         finally:
             resource.setrlimit(resource.RLIMIT_NOFILE, limits)
-        self.assertEqual(self.announced, [("fix-api", 0)] * 3)
+        self.hold = alone
+        with patch.object(Path, "open", refusing_close):
+            handback.publish_seat("fix-api")
+        self.assertEqual(self.announced, [("fix-api", 0)] * 4)
 
     def test_a_name_as_long_as_its_lock_allows_is_published(self):
         lock = config.notify_path("a").with_suffix(".lock").name     # `notify.name_lock`'s

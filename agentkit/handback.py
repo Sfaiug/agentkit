@@ -610,6 +610,7 @@ def publish_seat(session):
                     return
                 held.enter_context(notify.name_lock(session))
         except OSError:
+            held.close()        # a place failing to close leaves the name held: never wait on it
             held.enter_context(notify.name_lock(session))
         else:
             with suppress(OSError):
