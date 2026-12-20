@@ -749,10 +749,10 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     """Reserve a slot in run.json before work starts; no process-local semaphore can do this.
 
     `validate` may reject the receipt under both locks before any recovery or claim.
-    `between` runs after each poll's wait, while the wait holds nothing, with the wait counted
-    so far where this run waits behind the first: it may replace this process with the same
-    launch on newer code, or with a waiter that execs that launch back (`run.pickup_while_queued`),
-    which counts as it waits and hands the count back (`waiter.SLOT_WAIT_ENV`)."""
+    `between` runs outside the locks after each poll's wait and can also run before the first
+    sleep. At the front it may restart the launch on newer code. Behind the first it gets the
+    wait cursor and may enter a lightweight waiter (`run.pickup_while_queued`), which counts
+    as it waits and hands the count back (`waiter.SLOT_WAIT_ENV`)."""
     def mine(state):
         return state.get("state") == "running" and state.get("pid") == os.getpid()
 
@@ -772,7 +772,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
         between(counted)
     while True:
         if not first_poll:
-            counted = counted or (time.time(), time.monotonic())
             wake_cpus, cpu_cpus = cpu_cpus, None
             if retry_deadline is not None:
                 remaining, retry_deadline = retry_deadline - time.monotonic(), None
@@ -850,6 +849,10 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             print(slot_note(state), flush=True)
             handback.redress_seat(state.get("launched_session"))
             announced = True
+            counted = counted or (time.time(), time.monotonic())
+            if (between is not None and wait_kind == "count" and state.get("process_identity")
+                    and behind_first(run_dir.name)):
+                between(counted)
     if counted:
         count_wait(run_dir.name, "slot", counted, kind=wait_kind or "")
     if state.get("slot_waited"):
