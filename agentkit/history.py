@@ -557,15 +557,21 @@ def sandbox(repo):
         parent.name == "tmp" and parent.parent.name == home for parent in path.parents)
 
 
-def suite_run(run_id, repo):
+def suite_run(run_id, repo, saved=None):
     """Whether a row is a suite's run, which this agentkit never records and an older one did.
 
     Only the repository's name reaches the database, so a suite repository under `.agentkit/tmp`
-    is known by the path its run's own record saved: read, never written back.
+    is known by the path its run's own record saved: read, never written back.  When `saved` is
+    given, record each non-sandbox saved repo path by `run_id` so the caller reuses that read.
     """
     if sandbox(repo):
         return True
-    return sandbox(record.saved_repo(config.RUNS / str(run_id)))
+    checkout = record.saved_repo(config.RUNS / str(run_id))
+    if sandbox(checkout):
+        return True
+    if saved is not None and checkout is not None:
+        saved[run_id] = checkout
+    return False
 
 
 def _repo_name(repo):
@@ -2388,17 +2394,37 @@ def checks(since, until):
                 "WHERE rowid = ?", (rowid,)).fetchone())
 
 
-def recent_peak_rss_mb():
-    """Median measured peak of real runs finished in the last seven days, or None."""
+def _checkout_path(repo):
+    """Exact absolute checkout path from a run's saved `repo`, or None when unusable."""
+    if not isinstance(repo, str) or "\0" in repo or not os.path.isabs(repo):
+        return None
+    base = os.path.basename(repo.rstrip(os.sep))
+    return repo if base.strip() and base not in (".", "..") else None
+
+
+def recent_peak_rss_mb(by_repo=None):
+    """Median measured peak of real runs finished in the last seven days, or None.
+
+    When `by_repo` is given, fill it with each exact absolute checkout path present in at least
+    `k = max(4, ceil(sqrt(N)))` of those `N` receipts, mapped to the nearest-rank upper quartile
+    (`ceil(3*k/4)`) of its latest `k` measured peaks ordered by `(finished_at, run_id)` descending.
+    """
+    if by_repo is not None:
+        by_repo.clear()
     now = time.time()
+    saved = {} if by_repo is not None else None
     try:
         with _LOCK:
             connection = _connect(readonly=True)
             try:
+                if saved is not None:
+                    # Capture each non-sandbox run's saved repo during the single REAL_WORK pass.
+                    connection.create_function(
+                        "suite_run", 2, lambda run_id, repo: suite_run(run_id, repo, saved))
                 # CASE keeps the cheap window and numeric checks ahead of REAL_WORK even with
                 # `finished_runs_by_repo`, so older or unmeasured rows never open run records.
                 rows = connection.execute(
-                    "SELECT peak_rss_mb FROM runs WHERE CASE "
+                    "SELECT run_id, finished_at, peak_rss_mb FROM runs WHERE CASE "
                     "WHEN typeof(finished_at) NOT IN ('integer', 'real') THEN 0 "
                     "WHEN finished_at < ? OR finished_at > ? THEN 0 "
                     "WHEN typeof(peak_rss_mb) NOT IN ('integer', 'real') THEN 0 "
@@ -2409,9 +2435,25 @@ def recent_peak_rss_mb():
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return None
-    peaks = [peak for (peak,) in rows
-             if isinstance(peak, (int, float)) and math.isfinite(peak) and peak > 0]
-    return median(peaks) if peaks else None
+    peaks, by_checkout = [], {}
+    for run_id, finished_at, peak in rows:
+        if not (isinstance(peak, (int, float)) and math.isfinite(peak) and peak > 0):
+            continue
+        peaks.append(peak)
+        if saved is not None and isinstance(run_id, str) and run_id:
+            checkout = _checkout_path(saved.get(run_id))
+            if checkout is not None:
+                by_checkout.setdefault(checkout, []).append((finished_at, run_id, peak))
+    if not peaks:
+        return None
+    if by_repo is not None:
+        window = max(4, math.ceil(math.sqrt(len(peaks))))
+        rank = (3 * window - 1) // 4    # 0-based index for nearest-rank ceil(3*k/4)
+        for checkout, samples in by_checkout.items():
+            if len(samples) >= window:
+                samples.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                by_repo[checkout] = sorted(peak for _, _, peak in samples[:window])[rank]
+    return median(peaks)
 
 
 def peaks_so_far(run_ids):
