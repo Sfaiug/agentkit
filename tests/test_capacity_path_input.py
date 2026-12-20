@@ -40,6 +40,15 @@ class PathInput(unittest.TestCase):
         gitcall.git(repo, "config", "user.email", "fixture@localhost")
         return repo
 
+    def index_env(self, repo, index):
+        env = {}
+        if index == "split":
+            gitcall.git(repo, "update-index", "--split-index")
+        if index == "private":
+            env["GIT_INDEX_FILE"] = str(repo.parent / "index")
+            gitcall.git(repo, "read-tree", "HEAD", env=env)
+        return env
+
     def test_one_add_beyond_the_argument_limit(self):
         names = LONG + ["line\nbreak", "--all", ":(exclude)keep", "file*", "case", os.fsdecode(b"raw-\xff")]
         deleted = os.fsdecode(b"deleted\r\n-\xfe\r")
@@ -56,12 +65,9 @@ class PathInput(unittest.TestCase):
                 for name in names + ["file1", "CASE", "keep"]:
                     (repo / name).touch()
 
-                env = {"GIT_ICASE_PATHSPECS": "1"}
-                if index == "split":
-                    gitcall.git(repo, "update-index", "--split-index")
+                env = self.index_env(repo, index)
+                env["GIT_ICASE_PATHSPECS"] = "1"
                 if index == "private":
-                    env["GIT_INDEX_FILE"] = str(repo.parent / "index")
-                    gitcall.git(repo, "read-tree", "HEAD", env=env)
                     gitcall.git(repo, "add", deleted, "keep")
                     before = (repo / ".git/index").read_bytes()
 
@@ -81,6 +87,61 @@ class PathInput(unittest.TestCase):
                 self.assertEqual((repo / ".git/updates").read_text(), "changed\n")
                 if index == "private":
                     self.assertEqual((repo / ".git/index").read_bytes(), before)
+
+    def test_staged_removal_beside_a_folded_name(self):
+        old, removed, plain = "result\n", "gone\ufffd", "plain\n"
+        neighbors = ["result\r", os.fsdecode(b"gone\xff"), "plain\r\n"]
+        for index in ("normal", "split", "private"):
+            with self.subTest(index=index):
+                repo = self.repo()
+                for name in [old, removed, plain, *neighbors, "worker", "lost\r", "lost\r\n"]:
+                    (repo / name).write_bytes(os.fsencode(name))
+                gitcall.git(repo, "add", ".")
+                gitcall.git(repo, "commit", "-m", "baseline")
+                env = self.index_env(repo, index)
+
+                gitcall.git(repo, "mv", old, "renamed", env=env)
+                gitcall.git(repo, "rm", removed, "lost\r", env=env)
+                (repo / "lost\r\n").unlink()
+                (repo / plain).unlink()
+                for name in [*neighbors, "worker"]:
+                    (repo / name).write_text("edited")
+
+                # Both lost names fold to LF, but only the CR deletion is staged.
+                before = gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env)
+                with self.assertRaises(config.Error):
+                    gitcall.add_paths(repo, ["worker", old, "lost\n"], env=env)
+                self.assertEqual(gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env), before)
+
+                gitcall.add_paths(repo, ["renamed", old, removed, plain, "worker"], env=env)
+                staged = gitcall.git_bytes(repo, "diff", "--cached", "--no-renames",
+                                           "--name-only", "-z", env=env)
+                self.assertEqual(set(staged.split("\0")[:-1]),
+                                 {"renamed", old, removed, plain, "worker", "lost\r"})
+
+    def test_staged_submodule_removal_below_root_ignores_diff_settings(self):
+        repo = self.repo()
+        pkg = repo / "pkg"
+        pkg.mkdir()
+        old, neighbor = "result\n", "result\r"
+        gitcall.git(repo, "commit", "--allow-empty", "-m", "module")
+        commit = gitcall.git(repo, "rev-parse", "HEAD")
+        gitcall.git(repo, "update-index", "--add", "--cacheinfo", "160000", commit, "pkg/" + old)
+        for name in (neighbor, "worker", "order"):
+            (pkg / name).write_text("before")
+        gitcall.git(pkg, "add", neighbor, "worker", "order")
+        gitcall.git(repo, "commit", "-m", "baseline")
+        gitcall.git(repo, "config", "diff.ignoreSubmodules", "all")
+        gitcall.git(repo, "config", "diff.orderFile", "pkg/order")
+        gitcall.git(pkg, "update-index", "--force-remove", old)
+        (pkg / "order").unlink()
+        (pkg / "worker").write_text("after")
+        (pkg / neighbor).write_text("unselected")
+
+        gitcall.add_paths(pkg, [old, "order", "worker"])
+        self.assertEqual(gitcall.git_bytes(pkg, "ls-files", "-z"), neighbor + "\0worker\0")
+        self.assertEqual(gitcall.git(repo, "show", ":pkg/worker"), "after")
+        self.assertEqual(gitcall.git(repo, "show", ":pkg/" + neighbor), "before")
 
     def test_one_unstage_and_one_removal_beyond_the_argument_limit(self):
         for change in ("added", "deleted", "both"):

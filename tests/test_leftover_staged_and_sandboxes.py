@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, run
+from agentkit import config, gitcall, hand_in, run
 
 # the ways a test names the top of the checkout it runs in
 CHECKOUT = {"REPO", "str(REPO)", "config.REPO"}
@@ -158,6 +158,36 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                          ["app.py", "new.txt"])
         self.assertEqual(run.git(repo, "show", "HEAD:new.txt"), "work")
         self.assertEqual(run.git(repo, "status", "--porcelain"), "")
+
+    def test_missing_diff_order_file_cannot_hide_a_staged_edit_at_hand_in(self):
+        repo = self.repo()
+        (repo / "order").write_text("app.py\n")
+        run.git(repo, "add", "order")
+        run.git(repo, "commit", "-m", "diff order")
+        run.git(repo, "config", "diff.orderFile", "order")
+        (repo / "app.py").write_text("value = 2\n")
+        run.git(repo, "add", "app.py")
+        (repo / "order").unlink()
+        checks = {"base": run.git(repo, "rev-parse", "HEAD"), "files": ["order"]}
+        turn = {"workspace": repo, "role": "executor", "checks": checks}
+        with self.assertRaises(config.Error):
+            hand_in.check_workspace(self.root / "hand-in.jsonl", [turn])
+
+    def test_prediction_and_sweep_agree_on_an_ignored_dependency_submodule(self):
+        repo = self.repo()
+        module = "node_modules/vendor"
+        commit = run.git(repo, "rev-parse", "HEAD")
+        run.git(repo, "update-index", "--add", "--cacheinfo", "160000", commit, module)
+        run.git(repo, "commit", "-m", "dependency")
+        run.git(repo, "config", "diff.ignoreSubmodules", "all")
+        run.git(repo, "update-index", "--force-remove", module)
+        (repo / module).parent.mkdir()
+        (repo / module).symlink_to("../app.py")
+        (repo / "app.py").write_text("value = 2\n")
+        with gitcall.leftover_tree(repo) as (tree, _index):
+            gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+        self.assertEqual(run.git(repo, "show", "HEAD:app.py"), "value = 2", self.logs)
+        self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), tree)
 
     def test_staged_junk_is_swept_beside_a_file_named_head(self):
         repo = self.repo()

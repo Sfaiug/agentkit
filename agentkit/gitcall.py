@@ -1023,12 +1023,29 @@ def add_paths(wt, paths, env=None):
     An index read from HEAD still has it and must stage its deletion.
     """
     raw = git(wt, "ls-files", "-z", env=env, decode=bytes)
-    # A caller may name the text-mode spelling, with undecodable bytes replaced and CR read
-    # as LF: selecting it too lets git refuse the add, rather than stage the rest without it.
-    legacy = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    indexed = {*os.fsdecode(raw).split("\0"), *legacy.split("\0")}
-    _edit_index(wt, "add", paths=[path for path in paths
-                                  if path in indexed or os.path.lexists(Path(wt) / path)], env=env)
+    indexed = set(os.fsdecode(raw).split("\0"))
+    legacy = deleted = None
+    selected = []
+    for path in paths:
+        if path in indexed or os.path.lexists(Path(wt) / path):
+            selected.append(path)
+            continue
+        # A text-mode spelling may also be the exact name of a staged deletion.
+        # Otherwise pass it through so Git refuses the whole batch.
+        if legacy is None:
+            text = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+            legacy = set(text.split("\0"))
+        if path not in legacy:
+            continue
+        if deleted is None:
+            # Match ls-files even below the root and keep diff.orderFile out of this index read.
+            gone = git(wt, "diff-index", "--cached", "--relative", "--ignore-submodules=none",
+                       "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--",
+                       env=env, decode=os.fsdecode)
+            deleted = set(gone.split("\0"))
+        if path not in deleted:
+            selected.append(path)
+    _edit_index(wt, "add", paths=selected, env=env)
 
 
 @contextmanager
