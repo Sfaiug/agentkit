@@ -162,6 +162,25 @@ class FirstTransfer(ResumeSandbox):
         self.expect_full_poll()
         self.assertEqual(record.read_state(self.target)["slot_wait_kind"], "memory")
 
+    def test_steady_readings_keep_the_parent_count_for_history_only(self):
+        os.environ["AK_MAX_RUNS"] = "3"
+        self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=None))
+        leader = self.receipt("leader", queued_at=BASE - 10)
+        with gate.admission(self.target), record.record(self.target) as state:
+            self.assertFalse(gate.claim_slot(state, 3, launch=True))
+            self.assertEqual(state["slot_wait_kind"], "count")
+        with gate.admission(leader), record.record(leader) as state:
+            self.assertTrue(gate.claim_slot(state, 3))
+
+        def move_ahead(_):
+            queued = record.read_state(self.target)
+            self.assertEqual(queued["slot_wait_kind"], "count")
+            self.assertTrue(queued["slot_wait_reason"].startswith("waiting for steady readings"))
+            gate._save_queue(1, ["priority", "acme"])
+
+        self.announce.side_effect = move_ahead
+        self.expect_full_poll()
+
 
 if __name__ == "__main__":
     unittest.main()
