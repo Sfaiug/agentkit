@@ -608,7 +608,8 @@ class Live:
         and so is what git says of a checkout, held as long (`orch.git_dirs`).
         The records are noted before every read, so one written while it reads is still news.
         Looking is a `stat` per file -- its inode as well as its mtime, since every write
-        replaces the file -- and nothing here captures a pane.  A read on news starts a look
+        replaces the file, and a seat record's words as `parsed` keeps them (`recorded`) -- and
+        nothing here captures a pane.  A read on news starts a look
         only when a seat is listed that it has not met (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
@@ -694,20 +695,27 @@ class Live:
     def recorded(self):
         """usage.json, the runs' and tmux's moved marks, watch.json, the background a menu kept
         (terminal.kept), every seat record, and every seat's session, plan and notify files
-        (`_recorded_extra`): each one's name, inode and mtime; and each project's feature switches
-        as its `list` last answered, so their landing is news too; and, once one is due again
-        (`switches_due`), when the one it follows was asked: only a read asks for it, so a quiet
-        reader's (`warm`) would else never come, and a throttled one that missed a whole cycle
-        still sees the next as news."""
+        (`_recorded_extra`): each one's name, inode and mtime, and what each seat record holds;
+        and each project's feature switches as its `list` last answered, so their landing is news
+        too; and, once one is due again (`switches_due`), when the one it follows was asked: only a
+        read asks for it, so a quiet reader's (`warm`) would else never come, and a throttled one
+        that missed a whole cycle still sees the next as news."""
         found = []
+        seats = [path for _, path in config.seat_files("seat")]
         for path in [config.STATE / "usage.json", config.runs_moved_path(),
                      live_sync.seats_moved_path(), config.STATE / "watch.json", config.STATE /
-                     terminal.KEPT, *(path for _, path in config.seat_files("seat"))]:
+                     terminal.KEPT, *seats]:
             try:
                 stat = path.stat()
             except OSError:
                 continue
             found.append((path.name, stat.st_ino, stat.st_mtime_ns))
+        # A look writes a seat record twice, and two replaces in one tick of the filesystem's
+        # clock leave its stat as it was where the second takes the inode the first freed: what
+        # it holds, as `parsed` keeps it for every reader (`watch.seat_read`), is told apart.
+        for path in seats:
+            with suppress(config.Error):    # unreadable now: its stat still moves when it does
+                found.append((path.name, config._read_json(path, shared=True)))
         with suppress(OSError):         # one that cannot be read now is read at the next round
             found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:

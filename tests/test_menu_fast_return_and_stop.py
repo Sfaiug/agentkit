@@ -2,12 +2,13 @@
 
 The watcher's first look comes FIRST_LOOK after the first frame, not STIR.  `Live.recorded`, what
 the watcher compares round to round, notices a seat's session, plan or notify file replaced --
-twice in one tick, the first inode back, too -- and tmux's moved mark and watch.json; never a
-hook's word, which its seat record follows, nor any other file.  Those three kinds are kept with
-STATE's listing (`parsed`): stat'ed again only while STATE is fresh, and never kept missing after
-an error but a file gone.  `Live.back` draws the warm server's read where it began after its own
-last read landed, never an older one; `stop_behind` stops through the warm server but on a dry
-run, and in a process of its own where the server cannot.
+twice in one tick, the first inode back, too -- a seat record holding new words on its first
+inode at its first mtime, and tmux's moved mark and watch.json; never a hook's word, which its
+seat record follows, nor any other file.  Those three kinds are kept with STATE's listing
+(`parsed`): stat'ed again only while STATE is fresh, and never kept missing after an error but a
+file gone.  `Live.back` draws the warm server's read where it began after its own last read
+landed, never an older one; `stop_behind` stops through the warm server but on a dry run, and in
+a process of its own where the server cannot.
 """
 
 import errno
@@ -118,6 +119,22 @@ class Recorded(Live):
         self.assertNotEqual(after.st_mtime_ns, before.st_mtime_ns)
         self.assertIn((plan.name, before.st_ino, before.st_mtime_ns), was)
         self.assertIn((plan.name, after.st_ino, after.st_mtime_ns), now)
+
+    def test_a_seat_record_back_on_its_inode_at_its_time_is_news(self):
+        # a look's two writes in one tick of the filesystem's clock, the second on the inode the
+        # first freed: the record's stat is as the last round saw it, its word is not
+        seat = config.STATE / f"seat-{SEAT}.json"
+        replace(seat, '{"word": "idle"}')
+        first = seat.with_name("first")
+        os.link(seat, first)                   # its inode, for the second replace to reuse
+        before, was = os.stat(seat), self.live.recorded()
+        replace(seat, '{"word": "working", "reason": ""}')
+        first.write_text('{"word": "working"}')
+        os.replace(first, seat)
+        os.utime(seat, ns=(before.st_mtime_ns,) * 2)
+        after = os.stat(seat)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertNotEqual(self.live.recorded(), was)
 
     def test_a_hooks_word_and_any_other_file_are_no_news(self):
         was = self.live.recorded()
