@@ -634,6 +634,9 @@ class ObjectProof(Sandbox):
             return known
         with patch.object(verification_history, "recorded", restore):
             self.assertIsNone(visit(row(e), at(a, dict(clean, tree=b[1], passed=[[a[0], b[1]]]))))
+        for remaining in ([b, c], [a, c], [a, b]):
+            with patch.object(verification_history, "recorded", return_value=dict(remaining)):
+                self.assertIsNone(visit(row(c), at(a, clean)))
         # The walk can name a missing tree that no publication lists.
         tree = loose(c[1])
         tree.rename(hidden)

@@ -73,10 +73,10 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     revisions = verification_history.window(repo, checkpoint, tip, limit)
     if revisions == []:
         return None
-    bound = _binding(repo, tip)
-    if bound is None:
+    tree, rules, digest = _binding(repo, tip)
+    if tree is None:
         return None
-    tree, rules, digest = bound
+    walked = {tip} if revisions is None else {checkpoint, *(c for c, _ in revisions)}
     if revisions is None:
         revisions, previous = [(tip, tree)], gap
     claims = [(report["commit"], report["tree"]), *report["passed"]] if report else []
@@ -84,15 +84,15 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     for pairs in (claims, owed, paid, revisions, gap["unanswered"], [gap["failed"]] if gap["failed"] else []):
         if not _pairs(pairs, len(tip)) or any(trees.setdefault(c, t) != t for c, t in pairs):
             return None
-    # The walk names roots without reading them. Check those too, even on an empty publication.
-    commits = list(trees) + ([interrupted] if interrupted else [])
+    # Older claims may be absent, but every commit used by the walk must have a readable root.
+    commits = list(walked.union(trees)) + ([interrupted] if interrupted else [])
     known = verification_history.recorded(repo, len(tip), list(targets), commits)
-    if known is None or any(trees.get(c, t) != t for c, t in known.items()):
+    if known is None or not walked.issubset(known) or any(trees.get(c, t) != t for c, t in known.items()):
         return None
     if report:
-        # The checkpoint itself is excluded from the walk and may have returned since recorded().
-        past = _binding(repo, report["commit"])
-        if past and (past[0] != report["tree"] or past[2] and report["command_sha256"] not in (None, past[2])):
+        # A previous commit may have returned since recorded().
+        root, _, past_digest = _binding(repo, report["commit"])
+        if root not in (None, report["tree"]) or past_digest and report["command_sha256"] not in (None, past_digest):
             return None
     observation = _account(repo, revisions, probe if digest else lambda *_: None,
                            (("tree", tree), ("kind", _SUITE), ("rules", rules), ("command_sha256", digest)))
@@ -118,11 +118,9 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
 
 
 def _binding(repo, commit):
-    """Root tree, rule blob and command digest, or None without a readable root."""
     pinned = verification_history.subject(repo, commit)
     if pinned is None:
-        tree = verification_history.root(repo, commit)
-        return tree and (tree, None, None)
+        return verification_history.root(repo, commit), None, None
     tree, rules, command = pinned
     digest = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
     return tree, rules, digest
