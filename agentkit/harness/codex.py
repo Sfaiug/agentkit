@@ -1474,8 +1474,8 @@ def prove_connection(conn, sock, home, capture_path=None):
         return False
 
 
-def read_thread_status(name, expected, deadline=None):
-    """Ask only the main thread's own server, while the seat still owns that rollout."""
+def _with_main(name, expected, deadline, use):
+    """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
         return Client.main_target(name, expected, deadline=deadline)
 
@@ -1493,12 +1493,43 @@ def read_thread_status(name, expected, deadline=None):
                 if observe() != target:
                     return None
                 status = client.thread_activity(expected, target.rollout)
-            if observe() != target:
-                return None
+                if observe() != target:
+                    return None
+                _remaining(deadline)
+                result = use(client, status)
         _remaining(deadline)
-        return status
+        return result
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, struct.error, MemoryError, config.Error):
         return None
+
+
+def read_thread_status(name, expected, deadline=None):
+    return _with_main(name, expected, deadline, lambda client, status: status)
+
+
+def queue_submission(name, expected, line, message_id, allow, deadline=None):
+    outcome = "unsent"
+    item = {"type": "text", "text": line}
+    params = {"threadId": expected, "clientUserMessageId": message_id, "input": [item]}
+
+    def offer(client, status):
+        nonlocal outcome
+        if status != "idle" or allow() is not True:
+            return
+        _remaining(deadline)
+        # A queue entry stays separate if the owner went first. Even the same
+        # clientUserMessageId can enqueue twice if the acknowledgement is lost.
+        outcome = "uncertain"
+        reply = client.call("thread/queue/add", params)
+        submission = reply.get("queuedSubmission")
+        if (isinstance(submission, dict) and isinstance(submission.get("id"), str)
+                and submission["id"].strip() and submission.get("clientUserMessageId") == message_id
+                and submission.get("input") in ([item], [item | {"text_elements": []}])):
+            _remaining(deadline)
+            outcome = "accepted"
+
+    _with_main(name, expected, deadline, offer)
+    return outcome
 
 
 def holds(record):
