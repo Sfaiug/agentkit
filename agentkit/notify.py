@@ -1435,8 +1435,9 @@ def _visible_queued(captured, evidence):
     return None
 
 
-def _confirmed_question_ids(session, answer):
-    """Return ids to record and ids whose prior delivery would cover the whole card."""
+def _confirmed_question_ids(session, answer, *, recheck=False):
+    """Return ids to record and ids whose prior delivery would cover the whole card, or None
+    where `recheck` finds the queue gone (`_launch_queue`)."""
     source = answer.get("question_source")
     if source == "chat":
         ids = list(answer.get("question_ids") or ())
@@ -1450,14 +1451,17 @@ def _confirmed_question_ids(session, answer):
         ids = [qid for qid in dict.fromkeys(answer.get("question_ids") or ())
                if isinstance(qid, str) and qid]
         return ids, ids
-    return _launch_queue(session, answer)[:2]
+    queue = _launch_queue(session, answer, recheck=recheck)
+    return queue and queue[:2]
 
 
-def _launch_queue(session, answer, *, before_capture=None):
+def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     """(ids to record, pending ids, questions drawn) of the queue on the decided seat's launch pane.
 
     Confirm live queued controls there without holding a seat lock over tmux, requiring
-    identical pending ids before and after the capture.
+    identical pending ids before and after the capture.  With `recheck`, a queue the look
+    confirmed ids for is read even once none is pending, and None where a nonblank capture
+    no longer draws its controls.
     """
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
     if (answer.get("question_source") != "screen" or answer.get("question_rule") != QUEUED_RULE
@@ -1467,7 +1471,8 @@ def _launch_queue(session, answer, *, before_capture=None):
     before = _pending_question_ids(session)
     if before and before_capture:
         before_capture(before.record)
-    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
+    recheck = recheck and bool(answer.get("question_ids"))
+    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not (captured or "").strip():
         return [], [], 0
@@ -1475,7 +1480,9 @@ def _launch_queue(session, answer, *, before_capture=None):
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
         return [], [], 0
-    if (state, rule) != ("asking", QUEUED_RULE) or _pending_question_ids(session) != before:
+    if (state, rule) != ("asking", QUEUED_RULE):
+        return None if recheck else ([], [], 0)
+    if _pending_question_ids(session) != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
@@ -1548,9 +1555,9 @@ def _replaced(session, card, answer, *, pending_sole=True):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
-def _send_card(session, kind, card, answer, completion=None, *, hold=False):
+def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
-    covers `completion`."""
+    covers `completion`.  With `recheck`, a first needs waits while its queue is gone."""
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
     # A crash can leave an event queued before the card is marked sent. Never delay its retry.
@@ -1563,7 +1570,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False):
         text = previous["text"]
     payload = card_payload(kind, session)
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    question_ids, candidates = _confirmed_question_ids(session, answer) if asking else ([], [])
+    confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
+    if confirmed is None:
+        return 0
+    question_ids, candidates = confirmed
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     question = answer.get("current_question") if asking else None
@@ -1765,7 +1775,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         return 0
     hold = wait > 0 and (answer.get("unconfirmed")
                          or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)
-    return _send_card(session, "needs", card, answer, hold=hold)
+    # Codex can put its queue away between a look and this tick: no page for what is gone.
+    return _send_card(session, "needs", card, answer, hold=hold, recheck=wait > 0)
 
 
 def done_transition(session, card, answer, now, completion):

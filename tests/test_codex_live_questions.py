@@ -235,6 +235,35 @@ class CodexLiveQuestions(Sandbox):
         show(d)     # both changes overlap the immediately preceding group
         self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (2, [d]))
 
+    def test_stale_first(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        seat = {"name": SEAT, "attached": False}
+
+        def first(qid, drawn, replied=False):
+            """Reads, event and sent flag of a confirmed queue's first tick, its controls now `drawn`."""
+            watch.seat_write(SEAT, unasked=None)
+            self.looked("worked-on")
+            watch.keep(SEAT, "Which shape?", question_id=qid)
+            self.assertEqual(self.looked("counting")[0], "needs you")
+            if replied:
+                notify.answered(SEAT, self.now, replies=[qid])
+            self.now += notify.CARD_WAIT + 1
+            reads = []
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(watch, "pane_text", side_effect=lambda target: reads.append(target)
+                                 or "\n".join(drawn) + "\n"):
+                notify.transition(SEAT, now=self.now, seat=seat)
+            return reads, self.card_event(), notify._card_read(SEAT)["sent"]
+
+        launch = [{**seat, "pane": "%7"}]
+        for replied in (False, True):
+            gone = first(codex.question_id(f"gone_{replied}", 0), PANES["worked-on"], replied)
+            self.assertEqual((gone, self.posts), ((launch, None, False), []), replied)
+        a = codex.question_id("drawn", 0)
+        reads, event, sent = first(a, PANES["counting"])
+        self.assertEqual((reads, event["question_ids"], sent, len(self.posts)), (launch, [a], True, 1))
+
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]
         self.status = "delivered"
