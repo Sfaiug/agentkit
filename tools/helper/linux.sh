@@ -5,6 +5,15 @@ linux() {
   export LC_ALL=C    # `free` says what it reads in English
   on_power() { local battery power; linux_power; }    # tools/machine.sh's power-supply read
   lock() { flock "$@"; }
+  # A bind mount can share the copy's device and change no link count. Check mount points at
+  # and below its physical path, undoing mountinfo's escapes (literal backslashes last).
+  unmounted() (
+    cd -P "$1" && awk '{
+      gsub(/\\040/, " ", $5); gsub(/\\011/, "\t", $5); gsub(/\\012/, "\n", $5)
+      gsub(/\\134/, "\\", $5)
+      if (index($5 "/", ENVIRON["PWD"] "/") == 1) exit 1
+    } END { if (!NR) exit 1 }' /proc/self/mountinfo
+  )
   # given FIELD: the sum of HostConfig's FIELD over ak's running containers.
   given() {
     ids=$(docker ps -q --filter name=ak-) || return

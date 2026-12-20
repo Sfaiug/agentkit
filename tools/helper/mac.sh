@@ -21,6 +21,7 @@ darwin() {
     esac
   }
   lock() { lockf -k "$@"; }
+  unmounted() { :; }    # Linux bind mounts
   # probe: `container` is up, started where it was not; the Mac's CPUs and load.
   probe() {
     { container system status || container system start --enable-kernel-install; } \
@@ -250,11 +251,15 @@ admitted() {
   [ ! -e "$D/$name.lost" ] || exit "$(cat "$D/$name.lost")"
   exit "$code"
 }
-# expire, from `images` under the build lock: a repository's history unused (`known`) for a week
+# Never remove files through a bind mount, even on an unused copy.
+expire_copy() {
+  unmounted "$1" && find "$1" -maxdepth 0 -mtime +7 -exec rm -rf {} +
+}
+# expire, from `images` under the build lock: a repository's history unused for a week
 # goes, under its own lock, and its images with it.
 expire() {
   find "$MIRRORS" -mindepth 1 -maxdepth 1 -type d -mtime +7 2>/dev/null | while read -r old; do
-    locked "$old.lock" find "$old" -maxdepth 0 -mtime +7 -exec rm -rf {} +
+    locked "$old.lock" expire_copy "$old"
     [ -d "$old" ] || tags "ak-helper-${old##*/}" | drop
   done
 }
@@ -265,13 +270,16 @@ local_paths() {
     [ -z "$GIT_SHALLOW_FILE$GIT_GRAFT_FILE$GIT_CONFIG" ]
 }
 init_copy() {
-  local_paths "$1" && { [ -d "$1" ] || git init -q --bare "$1"; }
+  local_paths "$1" || return 1
+  # Image collection can expire even this copy before history takes its lock again.
+  if [ -d "$1" ]; then unmounted "$1" && touch -c "$1"
+  else git init -q --bare "$1"; fi
 }
 # local_store COPY, under its lock: only the bare store we build. The lock cannot keep borrowed
 # objects here, and a shallow or partial clone lets Git deliberately leave history out.
 local_store() {
   local suspect
-  local_paths "$1" && [ -d "$1" ] || return 1
+  local_paths "$1" && [ -d "$1" ] && unmounted "$1" || return 1
   suspect=$(find "$1" -name '*.promisor' -o ! -type d \( ! -type f -o -links +1 \)) || return 1
   [ -z "$suspect" ] && [ ! -e "$1/.git" ] && [ ! -e "$1/commondir" ] &&
     [ ! -e "$1/objects/info/alternates" ] && [ ! -e "$1/shallow" ] && [ ! -e "$1/info/grafts" ] &&

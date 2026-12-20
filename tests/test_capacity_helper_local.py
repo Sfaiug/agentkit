@@ -83,8 +83,30 @@ class HelperLocal(unittest.TestCase):
             path.unlink()
             outside.rename(path)
 
+    def test_bind_mount(self):
+        self.objects.rename(self.fake / "shared")
+        self.objects.mkdir()
+        for name, body in {"uname": "echo Linux", "nproc": "echo 8", "uptime": "echo 0 0 0",
+                           "docker": "exit 0"}.items():
+            tool = self.fake / name
+            tool.write_text(f"#!/bin/bash\n{body}\n")
+            tool.chmod(0o755)
+        (self.fake / "ssh").write_text("""#!/bin/bash
+exec unshare --user --map-current-user --mount --keep-caps bash -c '
+  mirror="$FAKE/.agentkit-helper/mirrors/acme"
+  mount --bind "$FAKE/shared" "$mirror/objects" &&
+    git -C "$mirror" cat-file -e refs/known/base:fixture &&
+    exec bash -c "$2"
+' _ "$@"
+""")
+        # Another copy can still prepare, without expiry deleting the mounted objects.
+        os.utime(self.mirror, (0, 0))
+        self.assertEqual(self.prepare("other", "other", known=[]), (0, []))
+        self.refused()
+
     def test_shallow(self):
         (self.mirror / "shallow").write_text(self.base + "\n")
+        os.utime(self.mirror, (0, 0))
         self.refused()
 
     def test_partial_clone(self):
@@ -119,6 +141,10 @@ class HelperLocal(unittest.TestCase):
         self.assertEqual(self.prepare("second"), (0, [self.base]))
         self.assertEqual(self.git("-C", str(self.mirror), "show", "refs/known/base:fixture"),
                          "old contents")
+
+    def test_prepare_keeps_its_own_old_copy(self):
+        os.utime(self.mirror, (0, 0))
+        self.assertEqual(self.prepare("second", known=[self.base]), (0, [self.base]))
 
 
 if __name__ == "__main__":
