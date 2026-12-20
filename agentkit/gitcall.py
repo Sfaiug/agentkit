@@ -1207,11 +1207,12 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     committed as they are; an artifact's never reach that commit.  `env` is `wt`'s own unless
     given (`project_env`), as an inherited index is not the checkout's, and git must list
     every deletion, whatever a caller's `check`."""
+    # Plumbing reads no diff.orderFile, counts a name added back with intent (`add -N`) as
+    # there, and fails outside a repository, where `git diff` would compare files instead.
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                   "-c", f"diff.orderFile={os.devnull}", "diff", "--cached",
-                   "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
-                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env,
-                   decode=probe_decode)
+                   "diff-index", "--cached", "--ignore-submodules=none", "--no-renames",
+                   "--diff-filter=D", "--name-only", "-z", "HEAD", "--", check=True,
+                   env=project_env(wt) if env is None else env, decode=probe_decode)
     undone = []
     for path in filter(None, out.split("\0")):
         # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
