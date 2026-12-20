@@ -274,10 +274,11 @@ def _named(state):
 
 def _hint_scope():
     try:
-        runs = os.fsdecode(config.RUNS)
-        return runs, os.path.realpath(runs), os.path.realpath(config.TMP), os.getpid()
-    except OSError:
-        return None
+        runs, tmp = os.fsdecode(config.RUNS), config.TMP
+        scope = runs, os.path.realpath(runs), os.path.realpath(tmp), os.getpid()
+        return scope, tmp / _NAMED_HINT_FILE
+    except (OSError, RecursionError):
+        return None, None
 
 
 def _read_named_hints(path, root):
@@ -290,8 +291,8 @@ def _read_named_hints(path, root):
     if len(raw) != size or not sep or digest != hashlib.sha256(payload).hexdigest().encode():
         return {}
     data = json.loads(payload)
-    if (not isinstance(data, dict) or data.get("v") != 1 or data.get("runs") != root
-            or data.get("fields") != list(_NAMED_FIELDS)
+    if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
+            or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
             or not isinstance(entries := data.get("entries"), dict)):
         return {}
     for name, item in entries.items():
@@ -306,13 +307,13 @@ def _read_named_hints(path, root):
 
 
 def _prime_named():
-    scope = _hint_scope()
+    scope, path = _hint_scope()
     if scope is None or scope in _PRIMED_NAMED:
         return
     _PRIMED_NAMED.add(scope)
-    runs, root, tmp, _ = scope
+    runs, root, *_ = scope
     try:
-        entries = _read_named_hints(Path(tmp) / _NAMED_HINT_FILE, root)
+        entries = _read_named_hints(path, root)
         previous = {}
         for name, (stamp, value) in entries.items():
             previous[name] = tuple(stamp)
@@ -324,12 +325,11 @@ def _prime_named():
 
 def save_named_hints():
     """Publish once per root after prewarming, amortizing rewrites over sqrt(history) changes."""
-    from . import orch
+    scope, target = _hint_scope()
+    if (previous := _PENDING_NAMED.pop(scope, None)) is None:
+        return
+    runs, root, *_ = scope
     try:
-        scope = _hint_scope()
-        if (previous := _PENDING_NAMED.pop(scope, None)) is None:
-            return
-        runs, root, tmp, _ = scope
         # A whole record already held can answer prewarm without confirming a compact hint.
         compact, whole = parsed.confirmed(_named), parsed.confirmed(_state)
         current = {}
@@ -347,8 +347,9 @@ def save_named_hints():
                              separators=(",", ":")).encode("ascii")
         data = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
         if len(data) < _NAMED_LIMIT:
-            Path(tmp).mkdir(parents=True, exist_ok=True)
-            orch.replace_file(Path(tmp) / _NAMED_HINT_FILE, data)
+            from . import orch
+            target.parent.mkdir(parents=True, exist_ok=True)
+            orch.replace_file(target, data)
     except (OSError, ValueError, TypeError, RecursionError, MemoryError):
         pass
 

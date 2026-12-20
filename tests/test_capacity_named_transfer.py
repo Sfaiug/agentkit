@@ -47,14 +47,13 @@ class NamedTransfer(unittest.TestCase):
         self.put("broken").write_text("{")
         del self.names["broken"]
 
-    def put(self, name, branch=None, state="pass", **extra):
+    def put(self, name, branch=None, state="pass"):
         path = config.RUNS / name / "run.json"
         path.parent.mkdir(exist_ok=True)
         self.names[name] = branch or "ak/" + name
-        if state == "running":
-            extra.update(record.process_owner())
+        owner = record.process_owner() if state == "running" else {}
         path.write_text(json.dumps(dict(run_id=name, repo="acme", branch=self.names[name],
-                                        state=state, notes="private", **extra)))
+                                        state=state, notes="private", **owner)))
         return path
 
     def seed(self, count):
@@ -74,7 +73,9 @@ class NamedTransfer(unittest.TestCase):
     def test_fresh_admission_and_branches(self):
         self.seed(7790)
         self.check("admit", [*self.names, "broken"])
-        self.assertNotIn(b"private", self.hint.read_bytes())
+        entries = json.loads(self.hint.read_bytes().partition(b"\n")[2])["entries"]
+        self.assertEqual(set(entries), self.names.keys() - {"active"})
+        self.assertTrue(all("notes" not in value for _, value in entries.values()))
         self.check("admit", BASE)
         self.check("branches", BASE)
 
@@ -115,7 +116,8 @@ class NamedTransfer(unittest.TestCase):
 
         cold = [*self.names, "broken"]
         body = json.loads(older.partition(b"\n")[2])
-        for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": {"0": [[], {}]}}):
+        broken = {**body["entries"], "0": [[], {}]}
+        for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken}):
             payload = json.dumps({**body, **change}).encode()
             self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
             self.check("branches", cold)
@@ -128,6 +130,15 @@ class NamedTransfer(unittest.TestCase):
         self.hint.unlink()
         self.hint.mkdir()
         self.check("admit", cold)
+
+    def test_limit_applies_before_read_and_follows_open_descriptor(self):
+        config.TMP.mkdir()
+        with self.hint.open("w+b") as file, patch.object(config, "open_regular", return_value=file):
+            file.truncate(64 << 20)
+            self.hint.unlink()
+            self.hint.write_bytes(b"small")
+            with patch.object(file, "read", side_effect=AssertionError):
+                record._prime_named()
 
     def test_confirmed_only_and_once_before_lock(self):
         self.seed(4)
@@ -159,6 +170,14 @@ class NamedTransfer(unittest.TestCase):
         self.seed(4)
         self.check("admit", [*self.names, "broken"])
         with patch.object(os, "listdir", side_effect=OSError), gate.admission():
+            pass
+        self.check("branches", BASE)
+
+    def test_whole_reads_do_not_evict_names(self):
+        self.seed(4)
+        self.check("admit", [*self.names, "broken"])
+        record.runs_now()
+        with patch.object(orch, "replace_file", side_effect=AssertionError), gate.admission():
             pass
         self.check("branches", BASE)
 
