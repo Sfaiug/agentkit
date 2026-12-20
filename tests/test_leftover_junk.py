@@ -197,6 +197,24 @@ class LeftoverJunk(unittest.TestCase):
                     self.assertEqual(run.git(child, f"--work-tree={child}", "status",
                                              "--porcelain"), "")
 
+    def test_an_unanswered_ask_for_gits_own_variables_writes_nothing(self):
+        # without git's list, an inherited object directory that already holds the worker's
+        # baseline would take the commit while the worker's HEAD moves to it
+        worker, caller = self.repo(), Path(tempfile.mkdtemp(dir=self.root))
+        run.git(self.root, "clone", "-q", "--no-hardlinks", str(worker), str(caller))
+        head = run.git(worker, "rev-parse", "HEAD")
+        (worker / "app.py").write_text("value = 2\n")
+
+        def unanswered(cmd, timeout, run_capped=gitcall.run_capped, **kw):
+            if cmd[1:] == ["rev-parse", "--local-env-vars"]:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return run_capped(cmd, timeout, **kw)
+        with patch.dict(os.environ, GIT_OBJECT_DIRECTORY=str(caller / ".git" / "objects")), \
+                patch.object(gitcall, "run_capped", unanswered), \
+                self.assertRaises(gitcall.Stopped):
+            gitcall.commit_leftovers(worker, [].append, set(), {"title": "fix api"})
+        self.assertEqual(run.git(worker, "rev-parse", "HEAD"), head)
+
     def test_enclosing_git_directory_stays_untouched(self):
         # a worker whose .git names the enclosing checkout's, even where that is a link to its
         # storage, would commit onto that checkout's branch and index; a nested clone, its

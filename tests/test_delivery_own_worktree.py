@@ -210,16 +210,16 @@ class DeliveryOwnWorktree(unittest.TestCase):
             return real_flock(fd, op)
 
         env = {"GIT_DIR": str(self.outer / ".git"), "GIT_COMMON_DIR": str(self.outer / ".git")}
+        # a probe that never answered checks nothing out, and the outer checkout stays untouched
         with patch.dict(os.environ, env), \
                 patch.object(gitcall, "tool_run", side_effect=timed_out_probe), \
-                patch.object(gitcall.fcntl, "flock", side_effect=record_lock):
-            wt, branch = gitcall.make_worktree(self.inner, "run-probe-timeout", "change", "HEAD")
+                patch.object(gitcall.fcntl, "flock", side_effect=record_lock), \
+                self.assertRaises(gitcall.Stopped):
+            gitcall.make_worktree(self.inner, "run-probe-timeout", "change", "HEAD")
 
         self.assertEqual(len(probes), 1)
         self.assertEqual(locked, ["inner"])
-        self.assertEqual(branch, "ak/change-2")
-        self.assertEqual(self._git(wt, "rev-parse", "HEAD"),
-                         self._git(self.inner, "rev-parse", "HEAD"))
+        self.assertFalse((config.WT / "run-probe-timeout").exists())
         self.assertEqual(self._snapshot(self.outer), before)
 
     def test_nested_launch_succeeds_only_in_the_named_checkout(self):
