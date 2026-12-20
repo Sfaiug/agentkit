@@ -8,14 +8,14 @@ run records and rename pointers, `orch.tmux_out` patched; no tmux seat is ever s
 
 import json
 import os
+from pathlib import Path
 import re
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, run, statusbar, terminal, watch
+from agentkit import config, menu, orch, parsed, record, statusbar, terminal, watch
 from agentkit.guard import commands  # noqa: E402
-from agentkit import record
 
 NOW = 1_800_000_000
 DAY = 86400
@@ -82,6 +82,12 @@ class SeatBar(Sandbox):
         last = menu._last_text(info, menu.v5o_column_widths([info], 100)["sent"])
         return info["word"], last, row, re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.TOP])
 
+    def working_bar(self, seat):
+        answer = watch.announce_state(seat, cfg=self.cfg)
+        self.assertEqual(answer["word"], "working")
+        self.assertEqual(self.options["set-titles-string"], f"{seat['name']} · working")
+        return re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.WHY])
+
     def test_one_reading_supplies_the_word_and_its_task_squares(self):
         seat = self.seat("fix-api")
         self.going("work", "fix-api")
@@ -96,22 +102,35 @@ class SeatBar(Sandbox):
             return answer
 
         with patch.object(watch, "session_state", side_effect=turn), \
-                patch.object(menu, "seat_records", wraps=menu.seat_records) as view, \
-                patch.object(menu, "own_tasks", wraps=menu.own_tasks) as tasks:
-            watch.announce_state(seat, cfg=self.cfg)
-            self.assertEqual(tasks.call_args.args[0][0][1]["step"], "executor")
+                patch.object(menu, "seat_records", wraps=menu.seat_records) as view:
+            self.assertIn("■□□", self.working_bar(seat))
             view.assert_called_once_with("fix-api")
-            watch.announce_state(seat, cfg=self.cfg)
-            self.assertEqual(tasks.call_args.args[0][0][1]["step"], "reviewer")
+            record.save_state(directory, state)
+            # Both scans fail. A retry in the decision still sees the executor.
+            scans = [OSError, OSError, [directory], [directory]]
+            with patch.object(record, "run_dirs", side_effect=scans):
+                self.assertIn("■□□", self.working_bar(seat))
+        self.assertIn("■■□", self.working_bar(seat))
 
-    def test_a_failed_compact_lookup_still_draws_the_tasks(self):
+    def test_a_failed_reopen_still_draws_the_cached_run(self):
         seat = self.seat("fix-api")
         self.going("work", "fix-api")
-        with patch.object(menu, "seat_records", side_effect=OSError), \
-                patch.object(menu, "own_tasks", wraps=menu.own_tasks) as tasks:
-            watch.announce_state(seat, cfg=self.cfg)
-            tasks.assert_called_once()
-            self.assertEqual(tasks.call_args.args[0][0][1]["run_id"], "work")
+        receipt = config.RUNS / "work" / "run.json"
+        opening = Path.open
+
+        def reopen(path, *args, **kwargs):
+            if path == receipt:
+                raise OSError("temporary read failure")
+            return opening(path, *args, **kwargs)
+
+        with patch.object(parsed, "FRESH", 0):
+            menu.run_records()
+            menu.seat_records("fix-api")
+            menu._RUN_RECORDS.close()
+            menu._RUN_RECORDS = None
+            parsed.forget(receipt, record._state)
+            with patch.object(Path, "open", reopen):
+                self.assertIn("■□□", self.working_bar(seat))
 
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")

@@ -289,18 +289,17 @@ def seat_runs(prefetch, select):
         runs = []
         for directory in run_dirs():
             whole = None
+            path = directory / "run.json"
             try:
-                state = parsed.read(directory / "run.json", seat_summary, from_text=summarize)
-            except (OSError, ValueError, RecursionError):
+                state = parsed.read(path, seat_summary, from_text=summarize)
+                if state is not None and (directory in needed or prefetch(state)):
+                    needed.add(directory)
+                    state = whole if whole is not None else _state(path)
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError, RecursionError):
+                # Other I/O errors can still leave a matching whole record in the full census.
                 continue
-            if state is None:
-                continue
-            if directory in needed or prefetch(state):
-                needed.add(directory)
-                state = whole if whole is not None else read_state(directory)
-                if state is None:
-                    continue
-            runs.append((directory, state))
+            if state is not None:
+                runs.append((directory, state))
         shown, mine = select(runs)
         if mine <= needed:
             return [(d, s if d in mine else {key: s.get(key) for key in _PEER_FIELDS})

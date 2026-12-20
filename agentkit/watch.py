@@ -3668,15 +3668,17 @@ def announce_state(session, cfg=None, look=False, **facts):
         # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
         # A run can change between deciding the word and drawing its square.
-        if facts.get("records") is None and facts.get("mine") is None:
+        records, mine = facts.get("records"), facts.get("mine")
+        if records is None and mine is None:
             from . import menu
             try:
-                facts["records"] = menu.seat_records(name)
+                records = menu.seat_records(name)
             except (config.Error, OSError, ValueError):
-                # An unavailable compact view must not cost the seat its bar.
-                with suppress(config.Error, OSError, ValueError):
-                    facts["records"] = menu.run_records()
+                records = _health_records()
+            facts["records"] = records
         answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
+        if records is None and mine is None:
+            return answer  # The decision may have retried, but the bar cannot share that reading.
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -3685,8 +3687,7 @@ def announce_state(session, cfg=None, look=False, **facts):
             seat_write(name, word=answer["word"], reason=answer["reason"],
                        unsent=answer.get("unsent", ""), word_since=answer["since"],
                        word_from=decided, **({"looked_from": decided} if looked else {}))
-        statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
-                          mine=facts.get("mine"))
+        statusbar.redress(session, answer, cfg=cfg, records=records, mine=mine)
         if previous.get("word") != answer["word"]:
             statusbar.retell(session, news=answer["word"] == "needs you")
     return answer
