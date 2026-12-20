@@ -26,6 +26,7 @@ from pathlib import Path
 from . import config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import suite_times, terminal, transitions, turns
 from . import update
+from . import verification_admission
 from . import waiter
 from . import watch
 from . import worker
@@ -2270,16 +2271,29 @@ def _green(command, cwd, name):
 
 
 def checked_green(cwd, took):
-    """Keep on each command's cost, in one write, how long it took in a green whole check and the
-    processors it used on this host meanwhile, `took` by command its seconds and the CPU seconds
-    its rows count (`run_done_when`'s): a piece the suite helper ran used none here."""
+    """Keep each command's green price and the Git store that measured it in one write.
+    `took` gives elapsed and local CPU seconds per command from `run_done_when`. A piece
+    the suite helper ran used no CPU here. A stopped git raises after all prices are kept."""
+    stopped = None
     for command, (seconds, cpu) in took.items():
+        cpus = cpu / seconds if seconds else 0
+        try:
+            # Its Git reads stay outside the lock every cost write waits on.
+            source = verification_admission.source(cwd, command, seconds, cpus)
+        except gitcall.Stopped as stop:
+            source, stopped = None, stop
+        except run_record.StopRequested:
+            raise
+        except Exception:
+            source = None    # an unidentifiable price still replaces the previous one
         try:
             with watch.state_lock():
                 write_suite_cost(suite_cost(command, cwd, None)[0], {
-                    "green_seconds": seconds, "green_cpus": cpu / seconds if seconds else 0})
+                    "green_seconds": seconds, "green_cpus": cpus, "green_source": source})
         except OSError:
             pass    # a length not kept leaves the last one
+    if stopped:
+        raise stopped
 
 
 def read_suite_cost(path):
