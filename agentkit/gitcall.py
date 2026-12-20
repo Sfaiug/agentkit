@@ -1016,14 +1016,6 @@ def _edit_index(wt, *args, paths, env):
             env={**(env or {}), **EXACT_PATHS}, decode=bytes, data=os.fsencode(specs))
 
 
-def _staged_deletions(wt, env=None, *, decode=None):
-    # Match ls-files even below the root and keep diff.orderFile out of this index read.
-    deleted = git(wt, "diff-index", "--cached", "--relative", "--ignore-submodules=none",
-                  "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--",
-                  env=env, decode=decode)
-    return set(deleted.split("\0"))
-
-
 def add_paths(wt, paths, env=None):
     """Stage selected work that still has a file or an entry in this index.
 
@@ -1043,11 +1035,16 @@ def add_paths(wt, paths, env=None):
         if legacy is None:
             text = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
             legacy = set(text.split("\0"))
-        if path in legacy:
-            if deleted is None:
-                deleted = _staged_deletions(wt, env, decode=os.fsdecode)
-            if path not in deleted:
-                selected.append(path)
+        if path not in legacy:
+            continue
+        if deleted is None:
+            # Match ls-files even below the root and keep diff.orderFile out of this index read.
+            gone = git(wt, "diff-index", "--cached", "--relative", "--ignore-submodules=none",
+                       "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--",
+                       env=env, decode=os.fsdecode)
+            deleted = set(gone.split("\0"))
+        if path not in deleted:
+            selected.append(path)
     _edit_index(wt, "add", paths=selected, env=env)
 
 
@@ -1055,7 +1052,9 @@ def add_paths(wt, paths, env=None):
 def leftover_tree(wt, artifacts=(), directory=None):
     """Borrow the predicted commit tree and the index the loop will leave for its reads."""
     real, sandbox = committable_paths(wt, artifacts)
-    gone = sorted(set(sandbox) & _staged_deletions(wt))
+    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
+                  "HEAD", "--")
+    gone = sorted(set(sandbox) & set(deleted.split("\0")))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "read-tree", "HEAD", env=index)
