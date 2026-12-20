@@ -337,6 +337,9 @@ class OwnerWords(unittest.TestCase):
             self.append(codex_prompt(at, line, client_id=invalid), path=path)
         check((100, line), (101, line), (103, line), (104, line), (105, line + " "),
               (106, line), (107, line), (108, line), (109, line), (110, line))
+        # a result's words, queued past the composer, make no identical prompt ak's own line
+        notify.record("lagoon", "needs", "Which run passed?", time=99)
+        self.assertIn("Which run passed?", notify.answer_context("lagoon", line))
 
     def test_codex_keeps_words_around_overly_nested_rollout_and_card_json(self):
         path = self.codex_seat()
