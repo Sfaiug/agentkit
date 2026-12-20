@@ -1065,10 +1065,11 @@ def kept_cpu(slice_dir, delay=0.1):
     Its own use is its own, and what the siblings that yield to it use is its for the taking
     (`_yielding`); the rest of the slice's use stays.  The slice and those siblings are read in
     one sample window, so a burst between two readings cannot erase use another holds.  Beside
-    injected readings it reads only an injected cgroup tree: like `host_readings`, an injected
-    snapshot avoids the real machine.
+    injected readings it needs both an injected cgroup tree and membership to avoid reading
+    the real machine.
     """
-    if os.environ.get("AK_HOST_READINGS") and not os.environ.get("AK_CGROUP_ROOT"):
+    if os.environ.get("AK_HOST_READINGS") and not (
+            os.environ.get("AK_CGROUP_ROOT") and os.environ.get("AK_CGROUP_FILE")):
         return None
     if callable(slice_dir):
         slice_dir = slice_dir()
