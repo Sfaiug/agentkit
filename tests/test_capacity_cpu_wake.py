@@ -97,9 +97,13 @@ class CapacityCpuWake(Sandbox):
         _, polls, _, _ = self.run_wait(self.queued("slow-refusal", clock), clock, lambda c: (
             (now := c.mono - START) == 6.0 and c.advance(26.0, idle_ticks=26 * TICKS * 4), STARVED if now < 30.0 else HOST)[1])
         self.assertEqual((clock.sleeps, polls, history.get("slow-refusal")["slot_wait_seconds"]), ([6.0], [0.0, 6.0, 32.0], 32.0))
-        for tag, ret_val, delay in (("launch", None, 0.0), ("resume", lambda _s: None, 5.0)):
+        # A pickup after a full poll, with no wake to carry, still keeps the wait it takes.
+        for tag, ret_val, delay, idle, at, sleeps, polled in (
+                ("launch", None, 0.0, 4, 6.0, [6.0, 24.0], [0.0, 6.0, 30.0]),
+                ("resume", lambda _s: None, 5.0, 4, 6.0, [6.0, 19.0], [0.0, 11.0, 30.0]),
+                ("no-wake", None, 5.0, 0.4, 30.0, [6.0] * 5, [0.0, 35.0])):
             with self.subTest(pickup=tag):
-                clock, picked, polls = FakeClock(), [], []
+                clock, picked, polls = FakeClock(lambda c, s, i=idle: c.advance(s, idle_ticks=int(s * TICKS * i))), [], []
                 up_dir = self.queued(f"pickup-{tag}", clock)
                 pickup = lambda cnt, d=delay: (not picked) and (picked.append(clock.mono - START), d and clock.advance(d, idle_ticks=int(d * TICKS * 4)),
                     run.pickup_while_queued(up_dir, cnt, execv=lambda *_: (_ for _ in ()).throw(EOFError), current="new"))
@@ -113,7 +117,7 @@ class CapacityCpuWake(Sandbox):
                     state = gate.wait_for_slot(up_dir, between=lambda _: None, validate=ret_val)
                 self.assertEqual((state["state"], picked, clock.sleeps, polls, history.get(up_dir.name)["slot_wait_seconds"],
                                   self.wait_kinds(up_dir.name), gate._CPU_RETRY_ENV in os.environ),
-                                 ("running", [6.0], [6.0, 24.0 - delay], [0.0, 6.0 + delay, 30.0], 30.0, [(START, START + 30.0, "cpu")], False))
+                                 ("running", [at], sleeps, polled, polled[-1], [(START, START + polled[-1], "cpu")], False))
                 self.finish(up_dir)
 
     def test_memory_falling_continuous_pressure_ownership_and_promotion(self):
