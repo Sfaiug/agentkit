@@ -551,6 +551,14 @@ class OpencodeLiveQuestions(Sandbox):
             lock.execute("BEGIN EXCLUSIVE")
             self.assertEqual((retry(), resend()), ([CARD], [CARD]))
         self.assertEqual((retry(), resend()), ([CARD] * 2, [CARD] * 3))
+        # A decision that fails outright holds back this card alone, and no rule dropping it:
+        # the pass goes on, and an install since drops the card on that same pass, as it would any.
+        with patch.object(watch, "session_state", side_effect=[RecursionError, ValueError]):
+            self.assertEqual(retry(), [CARD] * 3)
+            (config.STATE / "installed-at").write_text(str(self.now))
+            self.assertEqual(retry(), [CARD] * 3)
+        event = notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
+        self.assertEqual((event["status"], event.get("error")), ("disabled", "queued before the agentkit running now was installed"))
 
     def test_form_text(self):
         """Forms closing between the look and a due card pass leave the card to the first still open."""

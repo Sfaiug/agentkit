@@ -1177,7 +1177,12 @@ def retry_pending(dry_run=False, log=print):
             with (session_lock(session) if session else nullcontext(session) as session,
                   ExitStack() as after):
                 # A sole SQLite question's card decision reads the database: off outbox_lock.
-                answer = watch.session_state(session, card=True) if _sole_question(event) else None
+                # One that cannot be read is none, so only this card waits, and only once the
+                # rules dropping a late card have kept it.
+                try:
+                    answer = watch.session_state(session, card=True) if _sole_question(event) else None
+                except (OSError, ValueError, RecursionError, config.Error):
+                    answer = None
                 with outbox_lock():
                     event = _read_event(path.stem)
                     if not _retryable(event) or _dropped(event, session, log):
