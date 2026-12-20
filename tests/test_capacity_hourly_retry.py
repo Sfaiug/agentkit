@@ -179,9 +179,16 @@ class HourlyRetry(Sandbox):
             self.assertEqual(join(), "done")
         self.assertEqual(self.places, ["holding", "holding", "holding", None])
 
-    def test_short_model_wait_and_hourly_non_model_wait_keep_the_slot(self):
+    def test_each_model_backoff_frees_the_slot_and_rejoins(self):
+        for delay in turns.TRANSIENT_BACKOFF:
+            with self.subTest(delay=delay), patch.object(turns, "time", Clock(self.note_place)):
+                turns.transient_wait(self.out, delay)
+                self.assertIsNone(self.places[-1])
+                self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
+
+    def test_swap_polls_and_non_model_waits_keep_the_slot(self):
         with patch.object(turns, "time", Clock(self.note_place)):
-            turns.transient_wait(self.out, 1800)
+            turns.transient_wait(self.out, turns.SWAP_POLL)
             turns.run_wait(self.run_dir, turns.TRANSIENT_HOURLY)
         self.assertEqual(self.places, ["holding", "holding"])
 
