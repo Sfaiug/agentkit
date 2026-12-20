@@ -83,26 +83,35 @@ class HelperLocal(unittest.TestCase):
             path.unlink()
             outside.rename(path)
 
-    def test_bind_mount(self):
+    def mounted(self, mount):
         self.objects.rename(self.fake / "shared")
         self.objects.mkdir()
+        (self.fake / "ssh").write_text(f"""#!/bin/bash
+exec unshare --user --map-current-user --mount --keep-caps bash -c '
+  mirror="$FAKE/.agentkit-helper/mirrors/acme"
+  {mount} || exit 1
+  bash -c "$2"
+  code=$?
+  git -C "$mirror" cat-file -e refs/known/base:fixture || exit 1
+  exit "$code"
+' _ "$@"
+""")
+        self.refused()
+        # Another copy can still prepare, without expiry deleting the mounted objects.
+        os.utime(self.mirror, (0, 0))
+        self.assertEqual(self.prepare("other", "other", known=[]), (0, []))
+
+    def test_mounted_volume(self):
+        self.mounted('mount -t tmpfs -o size=16m tmpfs "$mirror/objects" && '
+                     'cp -R "$FAKE/shared/." "$mirror/objects/"')
+
+    def test_bind_mount(self):
         for name, body in {"uname": "echo Linux", "nproc": "echo 8", "uptime": "echo 0 0 0",
                            "docker": "exit 0"}.items():
             tool = self.fake / name
             tool.write_text(f"#!/bin/bash\n{body}\n")
             tool.chmod(0o755)
-        (self.fake / "ssh").write_text("""#!/bin/bash
-exec unshare --user --map-current-user --mount --keep-caps bash -c '
-  mirror="$FAKE/.agentkit-helper/mirrors/acme"
-  mount --bind "$FAKE/shared" "$mirror/objects" &&
-    git -C "$mirror" cat-file -e refs/known/base:fixture &&
-    exec bash -c "$2"
-' _ "$@"
-""")
-        # Another copy can still prepare, without expiry deleting the mounted objects.
-        os.utime(self.mirror, (0, 0))
-        self.assertEqual(self.prepare("other", "other", known=[]), (0, []))
-        self.refused()
+        self.mounted('mount --bind "$FAKE/shared" "$mirror/objects"')
 
     def test_shallow(self):
         (self.mirror / "shallow").write_text(self.base + "\n")

@@ -21,7 +21,17 @@ darwin() {
     esac
   }
   lock() { lockf -k "$@"; }
-  unmounted() { :; }    # Linux bind mounts
+  # A separate volume can start at any directory, including the copy itself. Compare each
+  # directory's device with the parent of the copy, without descending into mounted volumes.
+  unmounted() (
+    local device format=-f    # BSD stat, or GNU stat on PATH
+    if device=$(stat -c %d "$MIRRORS" 2>/dev/null); then format=-c
+    else device=$(stat -f %d "$MIRRORS") || exit 1; fi
+    [ "$(stat "$format" %d "$1")" = "$device" ] || exit 1
+    set -o pipefail
+    find "$1" -xdev -type d -exec stat "$format" %d {} + |
+      awk -v device="$device" '$0 != device {exit 1} END {if (!NR) exit 1}'
+  )
   # probe: `container` is up, started where it was not; the Mac's CPUs and load.
   probe() {
     { container system status || container system start --enable-kernel-install; } \
@@ -251,7 +261,7 @@ admitted() {
   [ ! -e "$D/$name.lost" ] || exit "$(cat "$D/$name.lost")"
   exit "$code"
 }
-# Never remove files through a bind mount, even on an unused copy.
+# Never remove files through a mount, even on an unused copy.
 expire_copy() {
   unmounted "$1" && find "$1" -maxdepth 0 -mtime +7 -exec rm -rf {} +
 }
