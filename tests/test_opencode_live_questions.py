@@ -519,6 +519,47 @@ class OpencodeLiveQuestions(Sandbox):
         forms.mkdir()
         self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
 
+    def test_sole_retry(self):
+        """A sole SQLite question's card Discord has not taken goes out late, by either path, only
+        while the card decision names that same question: not for another drawn in its place, nor while
+        none can be read."""
+        opencode.launched(SEAT, self.root, SESSION)
+        seat = {"name": SEAT, "attached": False}
+
+        def ask(key):
+            self.write_db([OPEN[0], (SESSION, "assistant", 10_001_000, {"content": []},
+                                     (tool_part("running", 10_001_000, f"Which {key}?", call_id="call_" + key),))])
+            return self.look(CLIPPED)["reason"]
+
+        def retry():        # long past any backoff
+            self.now += notify.RETRY_BACKOFF[-1]
+            with patch.object(watch.time, "time", return_value=self.now), patch.object(orch, "listing", return_value=[seat]):
+                notify.retry_pending(log=lambda _: None)
+            return list(self.posts)
+
+        def resend():       # an enqueue cut short before the card was marked sent
+            notify._card_write(SEAT, {**notify._card_read(SEAT), "sent": False})
+            return self.card_pass(advance=notify.RETRY_BACKOFF[-1])
+
+        self.status = "pending"
+        self.write_hook("UserPromptSubmit", at=10_000.0)
+        self.assertEqual((ask("size"), self.card_pass(advance=0), self.card_pass()), ("Which size?", [], [CARD]))
+        self.assertEqual((ask("color"), retry(), resend()), ("Which color?", [CARD], [CARD]))
+        self.assertEqual(ask("size"), "Which size?")
+        with patch.object(sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0)), \
+                closing(sqlite3.connect(self.db, isolation_level=None)) as lock:
+            lock.execute("BEGIN EXCLUSIVE")
+            self.assertEqual((retry(), resend()), ([CARD], [CARD]))
+        self.assertEqual((retry(), resend()), ([CARD] * 2, [CARD] * 3))
+        # A decision that fails outright holds back this card alone, and no rule dropping it:
+        # the pass goes on, and an install since drops the card on that same pass, as it would any.
+        with patch.object(watch, "session_state", side_effect=[RecursionError, TypeError]):
+            self.assertEqual(retry(), [CARD] * 3)
+            (config.STATE / "installed-at").write_text(str(self.now))
+            self.assertEqual(retry(), [CARD] * 3)
+        event = notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
+        self.assertEqual((event["status"], event.get("error")), ("disabled", "queued before the agentkit running now was installed"))
+
     def test_form_text(self):
         """Forms closing between the look and a due card pass leave the card to the first still open."""
         opencode.launched(SEAT, self.root, SESSION)
