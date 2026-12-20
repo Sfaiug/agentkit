@@ -701,49 +701,25 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             os.rmdir(argv[3])
         return self.launch.called
 
-    def starts_hooked(self, *, on_read=None, on_scan=None, age=15):
-        git, read, scans, fired = update._git, os.read, 0, False
-        def wrapped_git(cmd, *args, **kw):
+    def starts_hooked(self, *, on_read=None, on_scan=None, on_lstat=None, on_listdir=None, age=15):
+        git, read, lstat, listdir, scans, fired = update._git, os.read, os.lstat, os.listdir, 0, False
+        def fire(fn, *args):
+            nonlocal fired
+            fired = fired or (bool(fn) and bool(fn(scans, *args)))
+        def w_git(cmd, *a, **kw):
             nonlocal scans
             scans += cmd == "for-each-ref"
-            if on_scan and scans == 2:
-                on_scan()
-            return git(cmd, *args, **kw)
-        def wrapped_read(fd, size):
-            nonlocal fired
-            raw = read(fd, size)
-            if on_read and not fired and os.path.samestat(os.fstat(fd), self.measurement.stat()):
-                fired = bool(on_read(scans))
-            return raw
-        with patch.object(update, "_git", side_effect=wrapped_git), patch.object(os, "read", wrapped_read):
+            on_scan and scans == 2 and on_scan()
+            return git(cmd, *a, **kw)
+        with patch.object(update, "_git", side_effect=w_git), \
+                patch.object(os, "read", lambda fd, n: (raw := read(fd, n),
+                    os.path.samestat(os.fstat(fd), self.measurement.stat()) and fire(on_read))[0]), \
+                patch.object(os, "lstat", lambda p, *a, **kw: (fire(on_lstat, p), lstat(p, *a, **kw))[1]), \
+                patch.object(os, "listdir", lambda fd, *a, **kw: (
+                    isinstance(fd, int) and fire(on_listdir, fd), listdir(fd, *a, **kw))[1]):
             return self.starts_live(age=age), fired
 
-    def test_a_new_live_check_can_wait_only_within_both_budgets_from_the_same_green(self):
-        self.live_batch()
-        self.measurement.write_text(json.dumps([self.green - 1, 360]))
-        for pos, age, starts in ((1, 15, False), (4, 15, True), (3, 15, True),
-                                 (1, -1, True), (1, 89, False), (1, 90, True)):
-            self.assertEqual(self.starts_live(pos, age), starts)
-        self.measurement.write_text(json.dumps([self.green, 480]))
-        # Two later members could save 960 seconds. A poll at age 60 costs exactly that.
-        self.assertEqual((self.starts_live(2, age=59), self.starts_live(2, age=60)), (False, True))
-        with patch.object(update.lend, "first_lapse",
-                          side_effect=lambda: setattr(self.clock, "return_value", 1)):
-            self.assertTrue(self.starts_live(2, age=59))
-        # The batch is looked up for the exact tip, line and stop signal.
-        run.git(self.repo, "update-ref", "refs/remotes/origin/main", self.tips[-1])
-        waits = lambda tip, up="origin/main": (
-            (fits := release_batch.wait_budget(self.repo, up, tip, 360, 180, self.green + 15))
-            and fits(0))
-        self.assertEqual((bool(waits(self.tips[0])), bool(waits(self.tips[0], "origin/other")),
-                          bool(waits("origin/main"))), (True, False, False))
-        with patch.object(release_batch, "pending", side_effect=record.StopRequested), \
-                self.assertRaises(record.StopRequested):
-            waits(self.tips[0])
-        run.git(self.repo, "remote", "remove", "origin")
-        self.assertFalse(waits(self.tips[0]))
-
-    def test_only_a_measured_live_pass_can_buy_another_poll(self):
+    def test_a_new_live_check_waits_only_within_budgets_holds_and_recovery(self):
         self.live_batch()
         self.assertTrue(self.starts_live())
         valid = json.dumps([self.green, update.LIVE_CAP])
@@ -764,58 +740,61 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             self.measurement.write_text(json.dumps([self.green - 21, 360]))
             self.lapse.side_effect = lambda b=began, e=ended: update._note_pass("live", b, e)
             self.assertTrue(self.starts_live())
-
-    def test_a_batch_still_reports_a_login_hold_and_starts_on_renewal(self):
-        self.live_batch()
+        self.lapse.side_effect = None
+        for took, pos, age, starts in ((360, 1, 15, False), (360, 4, 15, True), (360, 3, 15, True),
+                                       (360, 1, -1, True), (360, 1, 89, False), (360, 1, 90, True),
+                                       (480, 2, 59, False), (480, 2, 60, True)):
+            self.measurement.write_text(json.dumps([self.green - 1, took]))
+            self.assertEqual(self.starts_live(pos, age), starts)
+        self.lapse.side_effect = lambda: setattr(self.clock, "return_value", 1)
+        self.assertTrue(self.starts_live(2, age=59))
+        # The lookup can exhaust the poll budget, replace a login or change its margin.
         pending, held, now = release_batch.pending, config.STATE / "live-check-held", self.green + 59
+        pending_file, put_back = config.STATE / update.PENDING, config.TMP / update.PUT_BACK
+        keep, tmp_mode = update.versions.keep_link(), config.TMP.stat().st_mode
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        git, ref = update._git, update.FAILED + self.tips[0]
+        path = self.repo / ".git" / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        def clean():
+            self.lapse.side_effect, self.lapse.return_value, self.clock.return_value = None, None, 0
+            for folder, mode in ((config.TMP, tmp_mode), (path.parent.parent, 0o700), (path.parent, 0o700)):
+                folder.chmod(mode)
+            for item in (held, pending_file, keep, path):
+                item.unlink(missing_ok=True)
+            update.shutil.rmtree(put_back, ignore_errors=True)
+        clean()
         def changed(*args):
             hint = pending(*args)
             self.clock.return_value += 1
-            update.time.time.return_value = now + 1
-            self.lapse.return_value = now + lifetime, "acme"
+            update.time.time.return_value, self.lapse.return_value = now + 1, (now + lifetime, "acme")
             update._note_pass("live", now - 1 - took, now - 1)
             return hint
-        # The lookup can exhaust the poll budget, replace a login or change its margin.
         for position, before, lifetime, took, starts in (
                 (2, 60, 3600, 480, True), (2, 960, 960, 480, False),
                 (1, 3600, 60, 480, False), (1, 1000, 1000, 1200, False)):
             self.measurement.write_text(json.dumps([self.green, 480]))
-            update.time.time.return_value = now
-            self.lapse.return_value = now + before, "acme"
+            update.time.time.return_value, self.lapse.return_value = now, (now + before, "acme")
             with patch.object(release_batch, "pending", side_effect=changed):
                 self.assertEqual(self.starts_live(position, age=59), starts)
             if not starts:
-                self.assertEqual(self.logs, [held.read_text()])
-                self.assertIn("acme", self.logs[0])
+                self.assertTrue(self.logs == [held.read_text()] and "acme" in self.logs[0])
                 self.lapse.return_value = None
-                self.assertTrue(self.starts_live(age=60))
-                self.assertFalse(held.exists())
-        # A slow post-probe lookup must re-evaluate login margin before launching.
+                self.assertTrue(self.starts_live(age=60) and not held.exists())
+            clean()
+        # Any slow post-probe lookup must re-evaluate login margin before launching.
         later = self.green + 89
-        delay = lambda: (setattr(self.clock, "return_value", 2),
-                         setattr(update.time.time, "return_value", later + 2))
-        for slow_read in (False, True):
-            self.measurement.write_text(json.dumps([self.green - 1, 360]))
-            self.clock.return_value, update.time.time.return_value = 0, later
-            self.lapse.return_value = later + 721, "acme"
-            started, _ = self.starts_hooked(
-                on_read=(lambda s: s == 1 and (delay() or True)) if slow_read else None,
-                on_scan=None if slow_read else delay, age=89)
-            self.assertFalse(started)
+        delay = lambda: (setattr(self.clock, "return_value", 2), setattr(update.time.time, "return_value", later + 2))
+        self.measurement.write_text(json.dumps([self.green - 1, 360]))
+        for hooks in ({"on_scan": delay}, {"on_read": lambda s: s == 1 and (delay() or True)},
+                      *({"on_lstat": lambda s, p, fn=fn: s == 1 and p == put_back and (delay() or fn() or True)}
+                        for fn in (lambda: None, put_back.mkdir))):
+            update.time.time.return_value, self.lapse.return_value = later, (later + 721, "acme")
+            self.assertFalse(self.starts_hooked(age=89, **hooks)[0])
             self.assertEqual(self.logs, [held.read_text()])
-            held.unlink()
-
-    def test_a_batch_never_delays_recovery_or_a_check_with_an_earlier_result(self):
-        self.live_batch()
+            clean()
+        # Recovery markers, unreadable markers and rollback refs must disable deferral.
         self.measurement.write_text(json.dumps([self.green, 480]))
-        pending_file, put_back = config.STATE / update.PENDING, config.TMP / update.PUT_BACK
-        for path in (pending_file, put_back):
-            self.lapse.side_effect = path.touch
-            self.assertTrue(self.starts_live())
-            path.unlink()
-        git, ref = update._git, update.FAILED + self.tips[0]
-        path = self.repo / ".git" / ref
-        path.parent.mkdir(parents=True, exist_ok=True)
         def mutate_ref(kind):
             if kind == "corrupt":
                 path.write_text("truncated\n")
@@ -823,35 +802,46 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 run.git(self.repo, "update-ref", ref, self.tips[0])
                 if kind != "mark":
                     (path.parent if kind == "failed" else path.parent.parent).chmod(0o300)
-        for during_probe in (False, True):
-            for kind in ("mark", "corrupt", "failed", "release"):
-                try:
-                    self.lapse.side_effect = (lambda k=kind: mutate_ref(k)) if during_probe else None
-                    if not during_probe:
-                        mutate_ref(kind)
-                    self.assertTrue(self.starts_live())
-                finally:
-                    self.lapse.side_effect = None
-                    path.parent.parent.chmod(0o700)
-                    path.parent.chmod(0o700)
-                    path.unlink(missing_ok=True)
-        with patch.object(update, "_git", side_effect=lambda cmd, *a, **kw:
-                          (1, "") if cmd == "for-each-ref" else git(cmd, *a, **kw)):
+        for during_probe, mutate in (
+                *((True, fn) for fn in (pending_file.touch, put_back.mkdir,
+                    lambda: (put_back.mkdir(), config.TMP.chmod(0o600)) and None,
+                    lambda: (keep.symlink_to(self.repo), config.TMP.chmod(0o600)) and None)),
+                *((m, lambda k=k: mutate_ref(k)) for m in (False, True)
+                  for k in ("mark", "corrupt", "failed", "release"))):
+            try:
+                self.lapse.side_effect = mutate if during_probe else mutate()
+                self.assertTrue(self.starts_live())
+            finally:
+                clean()
+        with patch.object(update, "_git", side_effect=lambda c, *a, **kw: (1, "") if c == "for-each-ref" else git(c, *a, **kw)):
             self.assertTrue(self.starts_live())
-        # Changes during the final measurement read must still disable deferral.
-        for publish in (lambda: update._note_pass("live", self.green - 121, self.green - 1),
-                        pending_file.touch, put_back.mkdir):
+        # Changes during final read, recovery check or ref-dir validation must disable deferral.
+        faster = lambda: update._note_pass("live", self.green - 121, self.green - 1)
+        for hooks in (*({"on_read": lambda s, fn=fn: s == 2 and (fn() or True)}
+                        for fn in (faster, pending_file.touch, put_back.mkdir)),
+                      {"on_lstat": lambda s, p: s == 2 and p == keep and (faster() or True)},
+                      {"on_listdir": lambda s, fd: s == 2 and os.path.samestat(
+                          os.fstat(fd), path.parent.stat()) and (mutate_ref("mark") or True)}):
             self.measurement.write_text(json.dumps([self.green - 21, 1200]))
-            started, hit = self.starts_hooked(on_read=lambda s, p=publish: s == 2 and (p() or True))
-            self.assertTrue(started and hit)
-            pending_file.unlink(missing_ok=True)
-            update.shutil.rmtree(put_back, ignore_errors=True)
+            self.assertEqual(self.starts_hooked(**hooks), (True, True))
+            clean()
         check = config.STATE / update.LIVE / f"{self.tips[0]}-{int(self.green) - 100}"
         check.mkdir()
         (check / "exit").write_text("0")
         os.utime(check / "exit", (self.green - 1, self.green - 1))
         with patch.object(update, "_alive", return_value=False):
             self.assertTrue(self.starts_live(2))
+        # The batch is looked up for the exact tip, line and stop signal.
+        run.git(self.repo, "update-ref", "refs/remotes/origin/main", self.tips[-1])
+        waits = lambda tip, up="origin/main": bool(
+            (f := release_batch.wait_budget(self.repo, up, tip, 360, 180, self.green + 15)) and f(0))
+        self.assertEqual((waits(self.tips[0]), waits(self.tips[0], "origin/other"), waits("origin/main")),
+                         (True, False, False))
+        with patch.object(release_batch, "pending", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            waits(self.tips[0])
+        run.git(self.repo, "remote", "remove", "origin")
+        self.assertFalse(waits(self.tips[0]))
 
     def delivery_records(self):
         members = self.members(count=3)

@@ -1146,27 +1146,37 @@ def live_target():
     return next((commit for commit in newer if commit in passed), "")
 
 
-def _failed_refs_readable(common):
-    """Every loose directory along and under `FAILED` is readable, searchable and unlinked."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK | os.O_NOCTTY
-    def scan(path, parent, extra, parts):
-        fd = os.open(path, flags | extra, dir_fd=parent)
+def _failed_refs_snapshot(common):
+    """Snapshot loose files under `FAILED` and `packed-refs`, or None on unreadable ref dirs."""
+    from . import release_batch
+    stamp, flags, seen = release_batch._stamp, release_batch._READ | os.O_DIRECTORY, {}
+    def walk(path, parent, mode, parts, prefix=()):
+        fd = os.open(path, mode, dir_fd=parent)
         try:
             os.stat(".", dir_fd=fd)
             if parts:
-                try:
-                    return scan(parts[0], fd, os.O_NOFOLLOW, parts[1:])
-                except FileNotFoundError:
-                    return True
-            return all(stat.S_ISREG(m) or (stat.S_ISDIR(m) and scan(n, fd, os.O_NOFOLLOW, ()))
-                       for n in os.listdir(fd)
-                       for m in (os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode,))
+                with suppress(FileNotFoundError):
+                    return walk(parts[0], fd, flags, parts[1:])
+                return True
+            for name in os.listdir(fd):
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    seen[prefix, name] = stamp(info)
+                elif not (stat.S_ISDIR(info.st_mode) and walk(name, fd, flags, (), (*prefix, name))):
+                    return False
+            return True
         finally:
             os.close(fd)
     try:
-        return scan(agentkit_dir() / common, None, 0, tuple(FAILED.strip("/").split("/")))
+        base = agentkit_dir() / common
+        if not walk(base, None, flags & ~os.O_NOFOLLOW, tuple(FAILED.strip("/").split("/"))):
+            return None
+        packed = None
+        with suppress(FileNotFoundError):
+            packed = os.lstat(base / "packed-refs")
+        return None if packed and not stat.S_ISREG(packed.st_mode) else (packed and stamp(packed), seen)
     except OSError:
-        return False
+        return None
 
 
 def _failed(*, strict=False):
@@ -1174,10 +1184,10 @@ def _failed(*, strict=False):
     # Git can warn on a broken ref or skip an unreadable ref directory quietly.
     if strict:
         code, common = _git("rev-parse", "--git-common-dir", strict=True)
-        if code or not common or not _failed_refs_readable(common):
+        if (before := None if code or not common else _failed_refs_snapshot(common)) is None:
             return None
     code, refs = _git("for-each-ref", "--format=%(objectname)", FAILED, strict=strict)
-    return None if strict and (code or not _failed_refs_readable(common)) else set(refs.split())
+    return None if strict and (code or _failed_refs_snapshot(common) != before) else set(refs.split())
 
 
 def _hold():
@@ -1263,12 +1273,6 @@ def may_push():
     return last == "true"
 
 
-def _recovery_or_hold():
-    return any(os.path.lexists(path) for path in (
-        config.STATE / "live-check-held", config.STATE / PENDING,
-        config.TMP / PUT_BACK, versions.keep_link()))
-
-
 def _batch_measurement(now):
     """Only an unchanged measured pass with no recovery or hold can buy a poll."""
     from . import release_batch
@@ -1283,19 +1287,21 @@ def _batch_measurement(now):
             if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 256):
                 return None
             raw = os.read(fd, info.st_size + 1)
+            for marker in (config.STATE / "live-check-held", config.STATE / PENDING,
+                           config.TMP / PUT_BACK, versions.keep_link()):
+                with suppress(FileNotFoundError):
+                    os.lstat(marker)
+                    return None
             file_stamp = stamp(info)
             if (len(raw) != info.st_size or os.pread(fd, len(raw) + 1, 0) != raw
                     or stamp(os.stat("live-check-passed", dir_fd=state, follow_symlinks=False)) != file_stamp
-                    or stamp(os.stat(config.STATE, follow_symlinks=False)) != stamp(os.fstat(state))
-                    or _recovery_or_hold()):
+                    or stamp(os.stat(config.STATE, follow_symlinks=False)) != stamp(os.fstat(state))):
                 return None
         ended, took = json.loads(raw.decode())
     except (OSError, TypeError, ValueError):
         return None
-    if not (run_record.finite_number(ended) and 0 < ended <= now
-            and run_record.finite_number(took) and 0 < took <= LIVE_CAP):
-        return None
-    return ended, took, file_stamp
+    return ((ended, took, file_stamp) if run_record.finite_number(ended) and 0 < ended <= now
+            and run_record.finite_number(took) and 0 < took <= LIVE_CAP else None)
 
 
 def live_tick(log, now, fetched):
@@ -1425,14 +1431,18 @@ def live_tick(log, now, fetched):
     if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
         can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
                                              WATCH_INTERVAL, now)
-    if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
+    need_margin = margin("live")
+    if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
-    if can_wait and not _recovery_or_hold() and can_wait(time.monotonic() - began):
-        if (_batch_measurement(now) == measured and can_wait(time.monotonic() - began)
-                and (failed := _failed(strict=True)) is not None and tip not in failed
-                and _batch_measurement(now) == measured and can_wait(time.monotonic() - began)):
-            return
-        if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
+    if can_wait and can_wait(time.monotonic() - began):
+        checked, rescanned = (time.monotonic(), time.time()), False
+        if _batch_measurement(now) == measured and can_wait(time.monotonic() - began):
+            rescanned, failed = True, _failed(strict=True)
+            if (failed is not None and tip not in failed and _batch_measurement(now) == measured
+                    and can_wait(time.monotonic() - began)):
+                return
+        if ((rescanned or (time.monotonic(), time.time()) != checked or margin("live") > need_margin)
+                and _waits_for_login("live", "tests/live.sh", margin("live"), log, now)):
             return
     gitcall.no_auto_gc(agentkit_dir())
     log(f"checking agentkit at {tip[:12]} with tests/live.sh before it goes live")
