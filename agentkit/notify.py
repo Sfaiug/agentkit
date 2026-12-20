@@ -1478,15 +1478,15 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
     if not watch.strip_sgr(captured or "").strip():
         return None if prior else ([], [], 0)
-    after = _pending_question_ids(session)
-    if prior and prior.isdisjoint(after):
-        return None
     try:
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
-        return [], [], 0
+        return None if prior and prior.isdisjoint(_pending_question_ids(session)) else ([], [], 0)
     if (state, rule) != ("asking", QUEUED_RULE):
         return None if prior else ([], [], 0)
+    after = _pending_question_ids(session)
+    if prior and prior.isdisjoint(after):
+        return None
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)

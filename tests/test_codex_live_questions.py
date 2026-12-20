@@ -322,6 +322,11 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(watch, "screen_state", side_effect=config.Error("bad manifest")):
             tick(lambda _t: (keep(b), "\n".join(PANES["counting"]) + "\n")[1])
         stale(1)
+        start(a3)
+        classify = watch.screen_state
+        with patch.object(watch, "screen_state", side_effect=lambda h, c: (keep(b), classify(h, c))[1]):
+            tick(PANES["counting"])
+        stale(1)
         # Unsent B replacing A at A's deadline with controls drawn defers, then gets a full minute
         # from the next writing look before one identified alert; partial overlap still delivers.
         start(a4), keep(b), tick(PANES["counting"]), stale(1)
