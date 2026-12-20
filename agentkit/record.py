@@ -283,7 +283,7 @@ class _SeatSummary(dict):
         self.whole = whole
 
 
-def seat_runs(prefetch, select):
+def seat_runs(prefetch, select, recover):
     """If `select` needs more than `prefetch` predicted, start the census afresh.
     A new stall may already have a replacement in a new directory."""
     def summarize(text):
@@ -306,9 +306,11 @@ def seat_runs(prefetch, select):
                 elif state is not None and (directory in needed or prefetch(state)):
                     needed.add(directory)
                     state = parsed.read(path, _state, from_text=_parsed)
-            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError,
-                    ValueError, RecursionError):
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError, RecursionError):
                 continue
+            except OSError:
+                state = recover(directory)
+                needed.add(directory)
             if state is not None:
                 runs.append((directory, state))
         shown, mine = select(runs)

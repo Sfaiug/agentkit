@@ -131,34 +131,50 @@ class SeatBar(Sandbox):
                 patch.object(watch, "session_state", side_effect=finish):
             self.assertIn("■□□", self.working_bar(seat))
 
+    def unreadable_runs(self, error=OSError):
+        opening = Path.open
+
+        def reopen(path, *args, **kwargs):
+            if path.name == "run.json" and path.parent.parent == config.RUNS:
+                raise error("temporary read failure")
+            return opening(path, *args, **kwargs)
+
+        return patch.object(Path, "open", reopen)
+
+    def test_a_changed_unreadable_run_does_not_hide_an_unchanged_worker(self):
+        seat = self.seat("fix-api")
+        self.going("work", "fix-api")
+        self.going("later", "fix-api")
+        later = config.RUNS / "later"
+        with patch.object(parsed, "FRESH", 0):
+            self.assertEqual(self.working_bar(seat).count("■□□"), 2)
+            record.save_state(later, dict(record.read_state(later), state="pass", verdict="PASS",
+                                          finished_at=NOW))
+            with self.unreadable_runs():
+                self.assertEqual(self.working_bar(seat).count("■□□"), 1)
+
     def test_a_failed_reopen_still_draws_the_cached_run(self):
         seat = self.seat("fix-api")
         self.going("work", "fix-api")
         receipt = config.RUNS / "work" / "run.json"
-        opening = Path.open
-
-        def reopen(path, *args, **kwargs):
-            if path == receipt:
-                raise OSError("temporary read failure")
-            return opening(path, *args, **kwargs)
-
         with patch.object(parsed, "FRESH", 0):
             self.assertIn("■□□", self.working_bar(seat))
-            with patch.object(Path, "open", reopen):
+            with self.unreadable_runs():
                 self.assertIn("■□□", self.working_bar(seat))
             record.save_state(receipt.parent, dict(record.read_state(receipt.parent), step="reviewer"))
             self.assertIn("■■□", self.working_bar(seat))
-            with patch.object(Path, "open", reopen):
+            with self.unreadable_runs():
                 self.assertIn("■■□", self.working_bar(seat))
-            # A new process has just the saved summaries and the full census.
-            menu.run_records()
-            menu._RUN_RECORDS.close()
-            menu._SEAT_RECORDS.close()
-            menu._RUN_RECORDS = menu._SEAT_RECORDS = None
-            parsed.forget(receipt, record._state)
-            parsed.forget(receipt, record.seat_summary)
-            with patch.object(Path, "open", reopen):
-                self.assertIn("■■□", self.working_bar(seat))
+            for error in (OSError, PermissionError):
+                # A new process has just the saved summaries and the full census.
+                menu.run_records()
+                menu._RUN_RECORDS.close()
+                menu._SEAT_RECORDS.close()
+                menu._RUN_RECORDS = menu._SEAT_RECORDS = None
+                parsed.forget(receipt, record._state)
+                parsed.forget(receipt, record.seat_summary)
+                with self.subTest(error=error), self.unreadable_runs(error):
+                    self.assertIn("■■□", self.working_bar(seat))
 
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")

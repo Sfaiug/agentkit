@@ -3035,20 +3035,28 @@ class _RunRecords:
             self.db = sqlite3.connect(config.STATE / RUN_RECORDS, timeout=0,
                                       check_same_thread=False)
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (name TEXT PRIMARY KEY, value TEXT)")
-            for name, value in self.db.execute(f"SELECT name, value FROM {self.table}"):
-                try:
-                    stamp, state = json.loads(value)
-                    if (not isinstance(name, str) or name in ("", ".", "..") or os.sep in name
-                            or not isinstance(stamp, list) or len(stamp) != 5
-                            or not all(type(n) is int for n in stamp) or not isinstance(state, dict)
-                            or self.validate is not None and not self.validate(state)):
-                        continue
-                    self.saved[name] = stamp = tuple(stamp)
-                    parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
-                except (ValueError, TypeError, RecursionError):
-                    continue
+            self.saved = self._prime(self.db)
         except sqlite3.Error:
             self.close()       # the run files remain authoritative, even with no writable cache
+
+    @classmethod
+    def _prime(cls, db, only=None):
+        query = f"SELECT name, value FROM {cls.table}"
+        rows = db.execute(query) if only is None else db.execute(query + " WHERE name = ?", (only,))
+        saved = {}
+        for name, value in rows:
+            try:
+                stamp, state = json.loads(value)
+                if (not isinstance(name, str) or name in ("", ".", "..") or os.sep in name
+                        or not isinstance(stamp, list) or len(stamp) != 5
+                        or not all(type(n) is int for n in stamp) or not isinstance(state, dict)
+                        or cls.validate is not None and not cls.validate(state)):
+                    continue
+                saved[name] = stamp = tuple(stamp)
+                parsed.keep(config.RUNS / name / "run.json", cls.parse, stamp, state)
+            except (ValueError, TypeError, RecursionError):
+                continue
+        return saved
 
     def close(self):
         if self.db is not None:
@@ -3093,6 +3101,13 @@ class _SeatRecords(_RunRecords):
     table = "seat_records"
     parse = staticmethod(record.seat_summary)
     validate = staticmethod(record.valid_seat_summary)
+
+    def recover(self, directory):
+        # A failed reopen can still match a whole record saved by another process.
+        if self.db is not None:
+            with suppress(sqlite3.Error, UnicodeError):
+                _RunRecords._prime(self.db, directory.name)
+        return record.read_state(directory, shared=True)
 
 
 def attended(state, resolved=None):
@@ -3152,9 +3167,8 @@ def seat_records(name):
             return run_records()
         with parsed.CENSUS_LOCK:
             _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-            return record.seat_runs(prefetch, select)
+            return record.seat_runs(prefetch, select, _SEAT_RECORDS.recover)
     except OSError:
-        # A receipt that cannot reopen may still have a matching whole in the full census.
         return run_records()
 
 
