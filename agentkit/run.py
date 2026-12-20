@@ -889,15 +889,15 @@ def depth_refused():
 
 # A replacement, relaunch or different checkout changes the grant. Notes, freezes and thaws can land beside it.
 GRANTED = ("run_id", "state", "pid", "process_identity", "slot_started_at", "slot_waiting", "launch_pending",
-           "ak_checkout", "worktree")
+           "ak_checkout", "worktree", "scratch", "repo", "review_pr", "branch", "base", "base_sha", "target")
 
 
 def _check_grant(run_dir, state, current):
     """A broken or displaced grant gives this launch no receipt to pin or finish."""
     # Compare as saved so 0 differs from False and a float from an integer, even inside process_identity.
-    granted = lambda s: json.dumps([s.get(key) for key in GRANTED], sort_keys=True)
-    # Old and unstarted runs can lack fields read by roundloop.Loop. Keep each one the grant did have.
-    fields = ("rounds", "round_summaries", "base", "executor", "reviewer")
+    granted = lambda s: json.dumps({key: s[key] for key in GRANTED if key in s}, sort_keys=True)
+    # Old and unstarted runs can lack fields read by the loop or its error report. Keep each one the grant had.
+    fields = ("rounds", "round_summaries", "executor", "reviewer", "verdict", "findings")
     if (granted(current) != granted(state) or not _valid_resume_receipt(current, reporting=False)
             or any(key in state and key not in current for key in fields)):
         raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
@@ -2076,7 +2076,7 @@ def _valid_resume_receipt(state, *, reporting=True):
     if (not _readable_resume_state(state)
             or ((lp := state.get("launch_pending")) is not None and lp is not False)
             or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check"), dict)
-            or not ok(("title", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "findings", "findings_file",
+            or not ok(("title", "ak_checkout", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "target", "findings", "findings_file",
                        "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
             or any((v := state.get(k)) is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)) for k in ("followups", "followup_runs", "notes", "disputes"))
             or ((p := state.get("followup_plan")) is not None and not (isinstance(p, list) and all(isinstance(e, dict) and isinstance(e.get("outcome"), str) for e in p)))
