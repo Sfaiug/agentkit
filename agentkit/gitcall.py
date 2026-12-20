@@ -1046,9 +1046,11 @@ def leftover_tree(wt, artifacts=(), directory=None):
 def _selects(checkout, own, wt, env):
     """Does the `.git` of `checkout`, a directory, a link or a file naming separate storage, select
     the git directory `own` as git reads it?  Read from `wt`, as every write is: a variable
-    naming a path reads the same."""
+    naming a path reads the same.  The work tree is pinned to `checkout`: a core.worktree a
+    move left stale would have git refuse the read, though it never changes what `.git` names."""
+    pinned = {**_worktree_env(checkout), "GIT_WORK_TREE": str(Path(checkout).absolute())}
     try:
-        return os.path.samefile(git_dir(wt, {**env, **_worktree_env(checkout)}), own)
+        return os.path.samefile(git_dir(wt, {**env, **pinned}), own)
     except Stopped:
         raise       # a read that never answered is no evidence either way
     except (OSError, config.Error):     # no git directory there

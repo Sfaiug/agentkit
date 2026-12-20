@@ -208,9 +208,10 @@ class LeftoverJunk(unittest.TestCase):
     def test_enclosing_git_directory_stays_untouched(self):
         # a worker whose .git names the enclosing checkout's, even where that is a link to its
         # storage or a copy of its .git file naming storage kept apart, would commit onto that
-        # checkout's branch and index; a nested clone, its storage kept apart as
-        # `git init --separate-git-dir` keeps it, and a linked worktree registered inside have
-        # git directories of their own, and commit their own edits
+        # checkout's branch and index, whatever core.worktree a move left stale in that
+        # storage; a nested clone, its storage kept apart as `git init --separate-git-dir`
+        # keeps it, and a linked worktree registered inside have git directories of their
+        # own, and commit their own edits
         for layout in ("gitdir", "linked storage", "copied file", "clone", "separate", "worktree"):
             with self.subTest(layout=layout):
                 parent = self.repo()
@@ -235,12 +236,15 @@ class LeftoverJunk(unittest.TestCase):
                     run.git(parent, "worktree", "add", "-q", "-b", "child", str(child))
                 (child / "app.py").write_text("value = 3\n")
                 index = Path(run.git(parent, "rev-parse", "--absolute-git-dir"), "index")
-                untouched = (run.git(parent, "rev-parse", "HEAD"), index.read_bytes())
+                head = (f"--work-tree={parent}", "rev-parse", "HEAD")
+                untouched = (run.git(parent, *head), index.read_bytes())
+                shared = layout in ("gitdir", "linked storage", "copied file")
+                if shared:     # relative, as git refuses a missing one only then
+                    run.git(parent, "config", "core.worktree", "../moved")
                 logs = []
                 gitcall.commit_leftovers(child, logs.append, set(), {"title": "fix api"})
-                self.assertEqual((run.git(parent, "rev-parse", "HEAD"), index.read_bytes()),
-                                 untouched)
-                if layout in ("gitdir", "linked storage", "copied file"):
+                self.assertEqual((run.git(parent, *head), index.read_bytes()), untouched)
+                if shared:
                     self.assertEqual([line.split(":")[0] for line in logs],
                                      ["WARN could not commit the executor's uncommitted changes"])
                 else:
