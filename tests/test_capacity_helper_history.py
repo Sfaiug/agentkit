@@ -90,27 +90,60 @@ class HelperHistory(unittest.TestCase):
         checksum.chmod(0o755)
         self.refused()
 
-    def test_partial_during_import(self):
+    def during_import(self, change):
         # The store passes the local check on entry but changes as Git pins the new tip.
         hook = self.mirror / "hooks/reference-transaction"
-        hook.write_text("#!/bin/bash\ntouch objects/pack/new.promisor\n")
+        hook.write_text(f'#!/bin/bash\nif [ "$1" = committed ]; then {change}; fi\n')
         hook.chmod(0o755)
-        self.assertEqual(self.prepare("second"), (helper.BROKEN, [self.base]))
+        prepared = self.prepare("second")
+        answer = helper._remote("acme-mac", "known", "acme", text=True)
+        self.assertEqual((prepared, answer.returncode, answer.stdout),
+                         ((helper.BROKEN, [self.base]), helper.BROKEN, ""))
 
-    def test_damaged_bundle(self):
-        # Git refuses a bundle of a version it does not know, however whole its pack
+    def test_partial_during_import(self):
+        self.during_import("touch objects/pack/new.promisor")
+
+    def test_loose_during_import(self):
+        blob = fixture.HelperLocal.loose_fixture(self)
+        blob.chmod(0o600)
+        self.during_import(f"truncate -s 5 {blob.relative_to(self.mirror)}")
+
+    def test_packed_during_import(self):
+        self.git("-C", str(self.mirror), "gc", "--prune=now")
+        pack = next(self.objects.glob("pack/*.pack"))
+        pack.chmod(0o600)
+        blob = self.git("-C", str(self.mirror), "rev-parse", "refs/known/base:fixture")
+        rows = self.git("verify-pack", "-v", str(pack)).splitlines()
+        offset = int(next(row.split()[4] for row in rows if row.startswith(blob + " ")))
+        self.during_import(f"dd if=/dev/zero of={pack.relative_to(self.mirror)} "
+                           f"bs=1 seek={offset + 2} count=2 conv=notrunc")
+
+    def test_gc_exit(self):
+        self.git("-C", str(self.mirror), "config", "gc.auto", "invalid")
+        self.assertEqual(self.prepare("second"), (128, [self.base]))
+
+    def damaged_bundle(self, old, new):
         parcel = helper._parcel
 
         def damaged(cwd, default, known, files, stream):
             parcel(cwd, default, known, files, stream)
             stream.seek(0)
             with tarfile.open(fileobj=stream) as tar:
-                stream.seek(tar.getmember("repo.bundle").offset_data)
-                stream.write(b"# v9")
+                offset = tar.getmember("repo.bundle").offset_data
+                header = tar.extractfile("repo.bundle").read().split(b"\n\n")[0]
+            stream.seek(offset + header.index(old))
+            stream.write(new)
 
         with patch.object(helper, "_parcel", damaged):
             self.assertEqual(self.prepare("second"), (helper.LACKS, [self.base]))
         self.assertEqual(helper._known("acme-mac", "acme"), [self.base])
+
+    def test_damaged_bundle(self):
+        self.damaged_bundle(b"# v", b"# v9")
+
+    def test_missing_advertised_head(self):
+        head = self.git("-C", str(self.repo), "rev-parse", "HEAD").encode()
+        self.damaged_bundle(head + b" HEAD", b"1" * len(head))
 
 
 if __name__ == "__main__":
