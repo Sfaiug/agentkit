@@ -1566,7 +1566,7 @@ def queue_submission(name, expected, line, message_id, allow, deadline=None):
     return outcome
 
 
-def result_seen(name, expected, line, message_id, deadline=None):
+def read_result_seen(name, expected, line, message_id, deadline=None):
     """True only when a recent turn's userMessage matches `message_id` and `line`."""
     if not isinstance(line, str) or not line.strip() or not isinstance(message_id, str) or not message_id.strip():
         return None

@@ -1107,7 +1107,7 @@ class Harness:
     def result_seen(self, name, expected, line, message_id, deadline=None):
         """True when the result reached a turn on the verified main conversation, else None.
         Absence never means safe to repeat, and True says nothing about turn completion."""
-        hook = self._hook("result_seen")
+        hook = self._hook("read_result_seen")
         return True if hook and hook(name, expected, line, message_id, deadline=deadline) is True else None
 
     def holds(self, record):
