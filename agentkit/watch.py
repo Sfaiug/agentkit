@@ -5494,14 +5494,17 @@ def _joined(name, held, *, owner=True):
     whichever, or several, as a harness that draws a line late joins it to the next one ak types
     there, and both are still ak's to send (22 Oct 2026).  One typed into a conversation the seat
     has left is no longer the seat's to be sent, and none is proven its own while its harness
-    names no conversation: receipts of two launches that named none look alike.  With `owner`
-    false, a latest match touching an owner receipt returns None so no fixed line overrides it."""
+    names no conversation: receipts of two launches that named none look alike.  Nor is one
+    queued into the conversation directly, whose receipt holds its `message_id`: it never went
+    through the composer, so a draft matching it is the owner's.  With `owner` false, a latest
+    match touching an owner receipt returns None so no fixed line overrides it."""
     seat = notify.conversation_of(name)
     if seat is None or (owner and not seat[3]):
         return None if seat is None and not owner else []
     plugin, conversation = seat[0], seat[3]
     receipts = [sent for sent in entries(config.seat_file("input", name))
-                if sent.get("harness") == plugin.name and (plugin.went_into(sent) or None) == (conversation or None)]
+                if sent.get("harness") == plugin.name and "message_id" not in sent
+                and (plugin.went_into(sent) or None) == (conversation or None)]
     bare = [re.sub(r"\s+", "", str(sent.get("text"))) for sent in receipts]
     for end in range(len(bare), 0, -1):     # the latest first
         start = end

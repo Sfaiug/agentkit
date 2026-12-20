@@ -54,6 +54,22 @@ class OwnLineIsTheCurrentConversations(Seats):
         self.assertEqual(self.enters, [])
         self.assertEqual(self.unsent("claude"), OLDER)
 
+    def test_direct_result(self):
+        """A result queued into the conversation directly never went through the composer: a
+        draft matching it, alone or joined with a line ak typed, is the owner's."""
+        plugin, record = harness.load("claude"), config.session_records()[SEAT]
+        self.receipts(dict(plugin.receipt(record, "thread", OLDER), message_id="m-1"),
+                      plugin.receipt(record, "thread", NEWER))
+        for draft in (OLDER, OLDER + " " + NEWER):
+            self.pane = self.base.replace(self.empty, "❯ " + draft + "\n")
+            self.assertEqual(self.unsent("claude"), draft)
+            watch.finish_own_lines(self.cfg, lambda _: None)
+            self.assertEqual(self.enters, [])
+        self.pane = self.base.replace(self.empty, "❯ " + NEWER + "\n")
+        self.assertEqual(self.unsent("claude"), "")
+        watch.finish_own_lines(self.cfg, lambda _: None)
+        self.assertEqual(self.enters, ["thread"])
+
     def test_receipts_of_launches_naming_no_conversation_prove_no_line(self):
         self.cfg["models"]["opus"]["harness"] = "codex"
         config.save(self.cfg)
