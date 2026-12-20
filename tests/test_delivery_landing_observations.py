@@ -312,7 +312,9 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.commit("add one test")
         identity = run.commit_identity(self.repo)
         shadow = base, identity["tree_sha"], (SUITE,)
-        state = {"waiting_on": {"line": "main"}}
+        state = {"waiting_on": {"line": "release/\U0001f680"}}
+        # SQLite can decode this malformed surrogate pair to the same character.
+        rewritten = "release/\udc3d\ude80".encode("utf-16le", "surrogatepass")
 
         def check(offered):
             with (patch.object(suite_times, "handed", return_value='{"one.zz":1}'),
@@ -329,8 +331,12 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                 attempt.evidence = ([], ["one.zz"], [[0]])
                 attempt.maintenance = {"pieces": 2}
 
+        self.enterContext(patch.object(history, "path", return_value=self.root / "utf16.db"))
         with closing(sqlite3.connect(history.path())) as db:
-            db.execute(landing_history.SCHEMA.replace("decision TEXT", "decision TEXT COLLATE NOCASE"))
+            db.execute("PRAGMA encoding='utf-16le'")
+            db.execute(landing_history.SCHEMA.replace("decision TEXT", "decision TEXT COLLATE NOCASE")
+                       .replace("line TEXT", "line TEXT COLLATE RTRIM"))
+            history.start_run("first", repo=self.repo)
             for column in ("verification_shadow", "verification_forecast"):
                 db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT COLLATE RTRIM")
             check(True)
@@ -361,6 +367,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                         [(1, 1, 1, 1, 1)])
             for change in ("verification_forecast=verification_forecast||' '",
                            "verification_shadow=verification_shadow||' '", "run_id='last'",
+                           f"line=CAST(X'{rewritten.hex()}' AS TEXT)",
                            "started_at=0", "after_check=after_check+1", "through_check=after_check",
                            "outcome='pass'", "finished_at=started_at"):
                 with self.subTest(change=change):

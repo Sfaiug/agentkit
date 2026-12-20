@@ -115,9 +115,10 @@ def _checks_mark():
     return row[0] if row and type(row[0]) is int else None
 
 
-_CHECK = ("WHERE rowid=? AND line IS ? AND run_id IS ? AND tree_sha IS ? AND members IS ? "
-          "AND batch_size IS ? AND head_sha IS ? AND decision='check' AND started_at=? ")
-_OPEN = _CHECK + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
+_CHECK_ROW = ("WHERE rowid=? AND line IS ?{0} AND run_id IS ?{0} AND tree_sha IS ?{0} AND members IS ?{0} "
+              "AND batch_size IS ? AND head_sha IS ?{0} AND decision='check'{0} AND started_at=? ")
+_CHECK = _CHECK_ROW.format("")
+_OPEN = _CHECK_ROW + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
 _BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
 
@@ -354,7 +355,7 @@ def shadow_digest(raw, line, tree, head):
 
 def _record_verification_shadow(db, row, stack, head, started, payload):
     """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
-    where = _OPEN + "AND after_check IS NOT NULL"
+    where = _OPEN.format("") + "AND after_check IS NOT NULL"
     return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
 
 
@@ -591,17 +592,14 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
         if shadow is not None:
             seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow)
         if seal and forecast:
-            where = _OPEN + "AND verification_shadow=? AND after_check=?"
+            where = _OPEN + "AND verification_shadow=?{0} AND after_check=?"
             args = rowid, *stack, head, now, seal, after
-            stored = _optional(db, _attach, "verification_forecast", forecast, where, args)
+            stored = _optional(db, _attach, "verification_forecast", forecast, where.format(""), args)
 
             def confirm(db):
-                # A trigger can change text that the column's collation still considers equal.
-                actual = db.execute(
-                    "SELECT line, run_id, tree_sha, members, batch_size, head_sha, decision, "
-                    f"verification_shadow, verification_forecast FROM landing_decisions {where}",
-                    args).fetchone()
-                if actual == (*stack, head, decision, seal, forecast):
+                # Only confirmation needs byte equality. Decoding can hide a trigger's UTF-16 rewrite.
+                exact = (where + " AND verification_forecast=?{0}").format(" COLLATE BINARY")
+                if db.execute(f"SELECT 1 FROM landing_decisions {exact}", (*args, forecast)).fetchone():
                     return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
 
             if stored and names:
