@@ -146,16 +146,16 @@ class CapacityAncestorMemory(Sandbox):
             self.check(want, (a[1], {kind: 4000, "current": 2000}), (a[3], dict(cap=500, current=490)), *self.strained(b, strain, kind),
                        peak=peak, at=src[3], trees=(a, b), during=lambda d=dst[3]: self.join(d), msg=(src[0].parent.name, strain, kind, peak))
         # One post-sample membership read drives both locators and walk: a move right after it cannot drop strain.
-        reading = Path.read_text
+        reading = host._cgroup_text
         for strain in ("swap", "pressure"):
             seen = [False, 0]
-            def read_mem(path, *ar, _s=seen, **kw):
-                out = reading(path, *ar, **kw)
-                if path == self.membership and _s[0]:
+            def read_mem(pid="self", *ar, _s=seen, **kw):
+                out = reading(pid, *ar, **kw)
+                if pid == "self" and _s[0]:
                     _s[1] += 1
                     self.join(b[3])
                 return out
-            with patch.object(Path, "read_text", read_mem):
+            with patch.object(host, "_cgroup_text", read_mem):
                 self.check(False, *self.strained(a, strain), *self.strained(b, strain), peak=500, at=a[3], trees=(a, b), during=lambda _s=seen: _s.__setitem__(0, True), msg=("single-read", strain))
             self.assertEqual(seen[1], 1, strain)
         # Unknown or unusable membership (including '.', '..' or NUL before user@<uid>.service, before or during CPU) keeps default AK fallback.

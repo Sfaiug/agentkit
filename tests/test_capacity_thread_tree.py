@@ -59,10 +59,9 @@ class CapacityThreadTree(unittest.TestCase):
         (self.proc / "16/task/16/stat").write_text("16 (cut) R 1\n")
         ro = self.group(self.cg / "ro/worker", [10])
         self.chmod_cleanup(ro, 0o555)
-        self.assertEqual(host._ready(sibling), {"10", "17"})
-        self.assertEqual(host._ready(self.group(self.cg / "empty")), set())
-        self.assertEqual(host._ready(self.group(self.cg / "empty-file", "")), set())
-        self.assertEqual(host._ready(ro.parent), {"10"})
+        self.assertEqual((host._ready(sibling), host._ready(self.group(self.cg / "empty")),
+                          host._ready(self.group(self.cg / "empty-file", "")),
+                          host._ready(ro.parent)), ({"10", "17"}, set(), set(), {"10"}))
 
         real_stat = host.proc_stat
         def migrate(src, dst, tid_hit, *, wake=False):

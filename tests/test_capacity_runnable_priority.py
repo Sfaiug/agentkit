@@ -4,10 +4,8 @@ import os, shutil, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 from fixtures.clock import Clock  # noqa: E402
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentkit import host  # noqa: E402
 
 MANAGER = f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
