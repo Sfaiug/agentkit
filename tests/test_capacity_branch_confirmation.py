@@ -57,13 +57,18 @@ class BranchConfirmation(Sandbox):
             "started_at": time.time() - 60, "pid": 999999999, "process_identity": None, **extra})
         return directory
 
+    def job(self, name, run_id):
+        (config.JOBS / name).mkdir(parents=True)
+        jobs.save_job(config.JOBS / name, {"job_id": name, "finished_at": None, "tasks": [
+            {"name": f"{run_id}.md", "state": "running", "run_id": run_id}]})
+
     def stop(self, run_id):
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(stop.cmd_stop([run_id]), 0)
         return out.getvalue()
 
     def test_a_stop_during_the_cleanup_waits_for_gits_deletion_that_every_stop_then_reports(self):
-        directory = self.running("fix")
+        directory = self.running("fix", launched_session="acme-api")
 
         def cleanup(wt, run_dir):
             self.assertEqual(self.stop("fix"), UNCONFIRMED)
@@ -75,15 +80,13 @@ class BranchConfirmation(Sandbox):
         during.assert_called_once()
         self.assertFalse(self.branch_exists("ak/fix"))
         state = record.read_state(directory)
-        self.assertEqual((state["branch_removed"], state["note"]), (True, "written meanwhile"))
+        self.assertEqual((state["branch_removed"], state["note"]), ("ak/fix", "written meanwhile"))
+        stop.release_session("acme-api")
         self.assertEqual(self.stop("fix"), "stopped fix: branch ak/fix removed\n")
 
     def test_a_job_stop_reports_its_runs_branch_removed_once_git_deleted_it(self):
         self.running("fix", job_id="batch")
-        batch = config.JOBS / "batch"
-        batch.mkdir(parents=True)
-        jobs.save_job(batch, {"job_id": "batch", "finished_at": None, "tasks": [
-            {"name": "fix.md", "state": "running", "run_id": "fix"}]})
+        self.job("batch", "fix")
 
         def cleanup(wt, run_dir):
             self.assertEqual(self.stop("fix"), UNCONFIRMED)
@@ -102,14 +105,23 @@ class BranchConfirmation(Sandbox):
         self.assertNotIn("branch", [call.args[1] for call in calls.call_args_list])
         self.assertEqual(self.stop("fix"), UNCONFIRMED)
 
-    def test_a_repo_git_cannot_read_leaves_the_branch_unconfirmed_past_a_seat_release(self):
+    def test_a_repo_git_cannot_read_leaves_the_branch_unconfirmed_whatever_a_release_marked(self):
         self.running("fix", launched_session="acme-api")
+        self.running("api", launched_session="acme-api", job_id="batch", state="error",
+                     finished_at=time.time() - 30)
+        self.job("batch", "api")
+        self.ended("old", state="stopped", stop_kept=False, branch="ak/old", branch_removed=True)
         self.repo.rename(self.root / "moved")
         self.assertEqual(self.stop("fix"), UNCONFIRMED)
         stop.release_session("acme-api")
+        self.assertIs(record.read_state(config.RUNS / "api")["branch_removed"], True)
         self.assertEqual(self.stop("fix"), UNCONFIRMED)
+        self.assertEqual(self.stop("batch"),
+                         "stopped api: branch ak/api removal unconfirmed\nstopped batch\n")
+        self.assertEqual(self.stop("api"), "stopped api: branch ak/api removal unconfirmed\n")
+        self.assertEqual(self.stop("old"), "stopped old: branch ak/old removal unconfirmed\n")
         (self.root / "moved").rename(self.repo)
-        self.assertTrue(self.branch_exists("ak/fix"))
+        self.assertTrue(self.branch_exists("ak/fix") and self.branch_exists("ak/api"))
 
     def test_a_deletion_git_refuses_or_never_answers_keeps_the_branch(self):
         self.running("fix")

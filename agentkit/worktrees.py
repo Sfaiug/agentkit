@@ -328,7 +328,8 @@ def stop_checkout(state, log, keep_branch=False):
     True when nothing asked to go is left: the worktree is gone and the branch is
     gone or kept on purpose.  Anything still on disk -- a live loop, a checkout
     under ~/code, a git that said no -- is a False the caller reports honestly.
-    A branch git deleted here marks `state` `branch_removed`, for a stop to say so.
+    A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
+    stop reports, where a seat's release marks only True (`stop.release_session`).
     """
     if not checkout_removable(state):
         return True
@@ -365,5 +366,5 @@ def stop_checkout(state, log, keep_branch=False):
         return True
     dropped = drop_local_branch(repo, branch, log)
     if dropped:
-        state["branch_removed"] = True
+        state["branch_removed"] = branch
     return dropped is not False

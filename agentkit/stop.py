@@ -325,8 +325,8 @@ def release_session(name):
             if not worktrees.drop_checkout(state, lambda _message: None, keep_branch=False):
                 continue
             # the branch went with the checkout: the status row reads this mark,
-            # since only a stop without `--keep` says so on its own -- and on such a
-            # stop the mark is git's word alone, which `stop_line` reports (`end`)
+            # since only a stop without `--keep` says so on its own -- and there the mark
+            # names the branch git deleted, which this one must not write over (`end`)
             try:
                 with run_record.recovery_lock(run_dir):
                     current = run_record.read_state(run_dir) or state
@@ -347,15 +347,16 @@ def stop_line(run_id, state):
 
     The `from:` line is only advertised while its branch exists to relaunch from;
     a removed branch leaves the run's name on the line and nothing unusable after it.
-    Removed is git's word, recorded by the stop that took it (`end`): until then -- that
-    stop still cleaning up, or a branch its lookup did not find -- the removal is unconfirmed.
+    Removed is git's word, the branch it deleted as the stop that took it recorded it
+    (`end`): until then -- that stop still cleaning up, a branch its lookup did not find, or
+    only a seat's release saying it went -- the removal is unconfirmed.
     """
     branch = state.get("branch")
     if not branch:
         return f"stopped {run_id}"
     if state.get("stop_kept"):
         return f"stopped {run_id}: branch {branch} kept; relaunch with from: {branch}"
-    if state.get("branch_removed"):
+    if state.get("branch_removed") == branch:
         return f"stopped {run_id}: branch {branch} removed"
     return f"stopped {run_id}: branch {branch} removal unconfirmed"
 
@@ -446,8 +447,8 @@ def end(run_dir, *, keep, why, log=None, extra=None, owner_check=False, only_if=
             with run_record.record(run_dir) as current:
                 if (current.get("finished_at"), current.get("branch")) == (
                         state["finished_at"], state.get("branch")):
-                    current.update({key: True for key in ("stop_kept", "branch_removed")
-                                    if state.get(key)})
+                    current.update({key: state[key] for key in ("stop_kept", "branch_removed")
+                                    if key in state})
         except (OSError, ValueError, TypeError):
             pass
     try:
