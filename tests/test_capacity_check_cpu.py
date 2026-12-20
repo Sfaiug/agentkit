@@ -309,9 +309,9 @@ class CheckCpuCeiling(unittest.TestCase):
         self.write(self.worker_dir, "cpu.max", "150000 100000\n")
         self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
         self.write(self.sibling_dir, "cpu.weight", "40\n")
-        with patch.object(host, "_cpu_rates", return_value={
-                self.runs_dir: 5.0, self.slice_dir: 5.0, self.cgroups: 5.0,
-                self.sibling_dir: 5.0}) as sample:
+        rates = host._Rates.fromkeys((self.runs_dir, self.slice_dir, self.cgroups, self.sibling_dir), 5.0)
+        rates.steady = set(rates)
+        with patch.object(host, "_cpu_rates", return_value=rates) as sample:
             self.assertEqual(gate.places(*COST), 3)
         self.assertEqual(sample.call_count, 1)
 

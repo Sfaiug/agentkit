@@ -77,30 +77,59 @@ class PrioritySample(unittest.TestCase):
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 
-        def check(used):
-            self.assertEqual(self.sample()["slice_cpu_used"], used)
-            with patch.dict(os.environ, AK_HOST_READINGS='{"slice_cpu_used":6}'), \
-                    patch.object(host, "_cpu_rates", return_value=self.rates):
-                injected = host.host_readings(cpu_dir=self.runs, priority=True)
-                self.assertEqual(injected["slice_cpu_used"], used)
-
         other = self.cg / "another.slice"
         busy = other / "busy.scope"
         self.weigh(other / "check.scope", MAX)
         self.weigh(busy, 50)
         self.join(other / "check.scope")
         self.rates[busy] = 2
-        check(6)
+        self.assertEqual(self.sample()["slice_cpu_used"], 6)
+        with patch.dict(os.environ, AK_HOST_READINGS='{"slice_cpu_used":6}'):
+            self.assertEqual(host.host_readings(cpu_dir=self.runs, priority=True)["slice_cpu_used"], 6)
 
         self.join(self.check)
         link = self.runs / busy.name
         link.symlink_to(busy)
-        self.rates[link] = self.rates[busy]
-        check(4)
-        link.unlink()
-        self.weigh(link, 50)
-        (link / "cpu.stat").symlink_to(busy / "cpu.stat")
-        check(4)
+        for snapshot in ("", '{"slice_cpu_used":6}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            self.assertEqual(self.sample()["slice_cpu_used"], 4)
+
+    def test_priority_needs_the_same_sibling_inside_the_slice_at_both_reads(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+
+        def move_parent():
+            self.runs.symlink_to(self.runs.rename(self.cg / "other.slice"))
+
+        for snapshot in ("", '{"slice_cpu_used":6}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            self.tree()
+            (self.run / "cpu.stat").touch()
+            for path in (self.run, self.run / "cpu.stat"):
+                saved = path.rename(self.cg / path.name)
+                path.symlink_to(saved)
+                self.assertEqual(self.sample()["slice_cpu_used"], 6)
+
+                def restore():
+                    path.unlink()
+                    saved.rename(path)
+                self.assertEqual(self.sample(restore)["slice_cpu_used"], 6)
+            self.assertEqual(self.sample(move_parent, cpu_dir=self.slice)["slice_cpu_used"], 8)
+
+    def test_priority_survives_losing_access_after_the_last_read(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+
+        def elapsed():
+            if self.clock:
+                self.run.chmod(0)
+            return self.clock
+
+        for snapshot in ("", '{"slice_cpu_used":6}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            try:
+                with patch.object(host.time, "monotonic_ns", elapsed):
+                    self.assertEqual(self.sample()["slice_cpu_used"], 4)
+            finally:
+                self.run.chmod(0o700)
 
     def test_one_window_with_or_without_pressure(self):
         for runs, weight, window in (("runs.slice", 40, None), ("mid.slice/runs.slice", 0, 0.25)):
