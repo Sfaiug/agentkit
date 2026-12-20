@@ -1,9 +1,13 @@
 """Whether one run's record can seed test maintenance: a change that passed its review and
 merged on a suite that ran on the very tree delivered."""
 
+from contextlib import closing
+import json
+from pathlib import Path
 import re
 
-from . import history, record, transitions
+from . import (batch_replay, care_claim, deliver, delivery_latency, history, record,
+               suite_maintenance, transitions)
 
 _ID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
@@ -19,6 +23,99 @@ def reviewed(state, cfg):
             and _ordinary(state) and _judged(state, review)
             and transitions.review_pass(state, cfg, ended=True)
             and _one_change(state, review, final))
+
+
+def candidate(state, cfg, now):
+    """Choose from this delivery's landing line. A caller must still check the remote, current
+    tip, permissions and prior requests before launching maintenance."""
+    return nominate(state, cfg, now, line=None, repository=None)
+
+
+def _landing(db, state, line):
+    lines = (line,)
+    if line is None:
+        origin, target = record.text(state, "delivery_origin"), record.text(state, "target")
+        if not origin or not target:
+            return None
+        # Deliver joins origin/<branch>. Try the recorded spelling only if that line has no decision.
+        upstream = "origin/" + target.removeprefix("origin/")
+        lines = (deliver.merge_lock_path(origin, name).name for name in dict.fromkeys((upstream, target)))
+    for name in lines:
+        if row := care_claim.ticket(db, name):
+            return dict(zip(care_claim._TICKET, row, strict=True))
+
+
+def nominate(state, cfg, now, line, repository, asked=()):
+    """The measured choice at the latest clean close for its last member, verified live.
+    With neither line nor repository supplied, read both in the same snapshot as the proof."""
+    try:
+        if (line is None) != (repository is None) or not reviewed(state, cfg):
+            return None
+        with closing(history._connect(readonly=True)) as db:
+            db.executescript("PRAGMA busy_timeout=0; BEGIN")
+            ticket = _landing(db, state, line)
+            if ticket and ticket["run_id"] == state["run_id"] and _live(db, state, now, ticket):
+                if repository is None:
+                    repository = json.loads(ticket["maintenance"])["repository_id"]
+                final = state["final_check"]
+                return suite_maintenance.offer(db, ticket["line"], repository, final["suite"],
+                                               final["tree_sha"], now, state["run_id"], asked)
+    except record.StopRequested:
+        raise
+    except Exception:   # An uncertain observation cannot justify maintenance.
+        return None
+
+
+def _live(db, state, now, ticket):
+    start, finish, live = state["started_at"], state["finished_at"], state["live_at"]
+    health, failures = state.get("health"), state.get("health_failures", 0)
+    repo = Path(state["repo"])
+    if not (batch_replay._in_order(start, ticket["started_at"], ticket["finished_at"], finish, live, now)
+            and (health is None or isinstance(health, dict) and list(health) == ["command"]
+                 and record.text(health, "command"))
+            and type(failures) is int and not failures
+            and (record.text(state, "deployed") and state.get("deployed_passed") is True
+                 if state.get("deployed") is not None else "deployed_passed" not in state)
+            and repo.is_absolute() and repo.name and "\0" not in state["repo"]):
+        return False
+    receipt = dict(start=start, finish=finish, live=live, now=now, run=record.text(state, "run_id"),
+                   repo=repo.name, kind=transitions.run_kind(state), merge=record.merge_sha(state),
+                   deployed=state.get("deployed"))
+    # A misbuilt index reads and filters other runs (a Column step).
+    for table, index in (("runs", "sqlite_autoindex_runs_1"), ("checks", "checks_run_id")):
+        if any(step[1] == "Column" for step in db.execute(
+                f"EXPLAIN SELECT rowid FROM {table} INDEXED BY {index} WHERE run_id = :run", receipt)):
+            return False
+    proven = delivery_latency.proven(db)
+    if not proven or not db.execute(
+            "SELECT 1 FROM runs AS attempts INDEXED BY sqlite_autoindex_runs_1 "
+            "WHERE run_id = :run AND repo = :repo AND kind = :kind AND verdict = 'PASS' "
+            "AND no_review IS 0 AND broke_after_merge IS '' AND finished_at = :finish "
+            # a queued run's history starts before its record does, never after
+            "AND started_at > 0 AND started_at <= :start "
+            f"AND live_at = :live AND merge_sha = :merge AND ({proven}) NOTNULL", receipt).fetchone():
+        return False
+    # Row order records starts, and kinds may start together. A slow pass can outlast a failure started
+    # inside it, but a start before the previous one, or no later than its kind's last on the same clock,
+    # shows the clock moved back: no pass before it outlasts a failure after.
+    previous, last, probes = 0, {}, {}
+    for kind, at, end, timed, passed in db.execute(
+            "SELECT kind, started_at, finished_at, 0 < started_at AND started_at <= finished_at "
+            "AND finished_at <= :now AND (requested_at IS NULL OR 0 < requested_at "
+            "AND requested_at <= started_at) AS timed, :finish <= started_at AND exit IS 0 "
+            "AND coalesce(narrow, 0) IS 0 AND (kind = 'health' OR command = :deployed) AS passed "
+            "FROM checks INDEXED BY checks_run_id WHERE run_id = :run AND kind IN ('health', 'deployed') "
+            "AND tree = :merge COLLATE NOCASE ORDER BY rowid", receipt):
+        if not timed:
+            return False
+        if at < previous or at <= last.get(kind, 0):
+            last = {}
+            probes = {name: (max(held, green), 0, red) for name, (held, green, red) in probes.items()}
+        previous = last[kind] = at
+        held, green, red = probes.get(kind, (0, 0, 0))
+        probes[kind] = (held, max(green, end), red) if passed else (0, green, max(red, end))
+    return ((receipt["deployed"] is None or "deployed" in probes)
+            and all(max(held, green) > red for held, green, red in probes.values()))
 
 
 def _ordinary(state):
