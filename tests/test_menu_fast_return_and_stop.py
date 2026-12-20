@@ -16,7 +16,6 @@ from pathlib import Path
 import sys
 import threading
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -122,17 +121,16 @@ class Recorded(Live):
 
     def test_a_seat_records_words_moving_under_the_stat_it_had_are_news(self):
         # a look's two writes in one tick of the filesystem's clock, the second on the inode the
-        # first freed, can leave all a stat says of the record as the last round saw it: here a
-        # tick of a second, the wall clock past it while the filesystem's has not moved
+        # first freed, can leave all a stat says of the record as the last round saw it, and a
+        # parse cache that trusts a stat at once, as any does on some clock, trusts this one
         seat, stat = config.STATE / f"seat-{SEAT}.json", os.stat
         replace(seat, '{"word": "working"}')
         before = stat(seat)
-        later = SimpleNamespace(time_ns=lambda: before.st_ctime_ns + 10**9 + 300_000)
 
         def same(path, *args, **kw):
             return before if os.path.basename(path) == seat.name else stat(path, *args, **kw)
 
-        with patch.object(os, "stat", same), patch.object(parsed, "time", later):
+        with patch.object(os, "stat", same), patch.object(parsed, "FRESH", 0):
             was = self.live.recorded()
             replace(seat, '{"word": "needs you"}')
             self.assertNotEqual(self.live.recorded(), was)

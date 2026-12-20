@@ -129,15 +129,6 @@ def rerun_on_tmpfs(at=None):
                                   *sys.argv[1:]]))
 
 
-def settled(paths):
-    """Wait until every one of `paths` reads as a file long left alone: a build trusts what it
-    parsed of a file whose stat is unchanged only once that stat is two seconds old, since a
-    filesystem's clock can give two writes in one tick the same times, a tick can be a second, and
-    that clock can be behind the wall clock as a second begins."""
-    while time.time_ns() - max(os.stat(path).st_ctime_ns for path in paths) <= 2e9:
-        time.sleep(0.05)
-
-
 def owner(pid):
     """The process identity `ak run` records for itself: the boot, and the process's start."""
     stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()

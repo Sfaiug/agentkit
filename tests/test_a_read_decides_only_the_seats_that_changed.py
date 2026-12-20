@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import sys
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -114,18 +113,17 @@ class AReadDecidesOnlyTheSeatsThatChanged(Sandbox):
 
     def test_a_records_words_moving_under_the_stat_it_had_show_on_the_next_read(self):
         # a look's two writes in one tick of the filesystem's clock, the second on the inode the
-        # first freed, can leave all a stat says of the record as the read before saw it: here a
-        # tick of a second, the wall clock past it while the filesystem's has not moved
+        # first freed, can leave all a stat says of the record as the read before saw it, and a
+        # parse cache that trusts a stat at once, as any does on some clock, trusts this one
         seat, stat = LIVE[0], os.stat
         path = os.fspath(config.seat_state_path(seat))
         watch.seat_write(seat, word="working")
         before = stat(path)
-        later = SimpleNamespace(time_ns=lambda: before.st_ctime_ns + 10**9 + 300_000)
 
         def same(name, *args, **kw):
             return before if name in (path, Path(path)) else stat(name, *args, **kw)
 
-        with patch.object(os, "stat", same), patch.object(parsed, "time", later):
+        with patch.object(os, "stat", same), patch.object(parsed, "FRESH", 0):
             self.assertEqual(self.decided(), {seat})
             watch.seat_write(seat, word="needs you")
             self.assertEqual(self.decided(), {seat})

@@ -25,7 +25,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, Home, settled
+from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.hookdrive import ROOT, Hooks
 
@@ -86,7 +86,10 @@ class JudgedWarm(unittest.TestCase):
         written.append(home.write(f".agentkit/runs/{PARKED}/run.json", {
             "run_id": PARKED, "launched_session": PARKS, "state": "pass", "verdict": "PASS",
             "started_at": ended - 600, "finished_at": ended, "handed_back": ended}, ago=7200))
-        settled(written)                 # as a run long over
+        # A read trusts what it parsed of a file only once its stat is a second old: a
+        # filesystem's clock can give two writes in one tick the same times.  As a run long over.
+        while time.time_ns() - max(run.stat().st_ctime_ns for run in written) <= 1e9:
+            time.sleep(0.05)
         self.reads = home.root / "reads"
         home.fake("python3", f"#!/bin/sh\ncase $1 in */agentkit/looker.py|*/agentkit/warm.py) "
                              f"exec {shlex.quote(sys.executable)} -c {shlex.quote(AUDIT)} \"$@\";; "

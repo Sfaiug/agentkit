@@ -25,7 +25,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, Home, settled
+from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.hookdrive import ROOT, Hooks
 
@@ -84,7 +84,10 @@ class Warm(unittest.TestCase):
                 "run_id": run_id, "launched_session": "docs-site", "state": "pass",
                 "verdict": "PASS", "finished_at": ended, "handed_back": ended}, ago=7200))
         self.resting = set(map(str, written))
-        settled(written)                 # as a run long over
+        # A read trusts what it parsed of a file only once its stat is a second old: a
+        # filesystem's clock can give two writes in one tick the same times.  As a run long over.
+        while time.time_ns() - max(run.stat().st_ctime_ns for run in written) <= 1e9:
+            time.sleep(0.05)
 
     def warm(self):
         """The warm server up in this Home, its looker listening: the looker's pid."""

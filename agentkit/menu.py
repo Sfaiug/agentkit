@@ -608,9 +608,9 @@ class Live:
         and so is what git says of a checkout, held as long (`orch.git_dirs`).
         The records are noted before every read, so one written while it reads is still news.
         Looking is a `stat` per file -- its inode as well as its mtime, since every write
-        replaces the file -- and each seat record's words as `parsed` keeps them (`recorded`);
-        nothing here captures a pane.  A read on news starts a look
-        only when a seat is listed that it has not met (`read`), once, and writes nothing else,
+        replaces the file -- and a read of each seat record (`recorded`); nothing here captures a
+        pane.  A read on news starts a look only when a seat is listed that it has not met
+        (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
         self._cold = bool(os.environ.get(warm.COLD))     # before `latest` takes it
@@ -700,22 +700,19 @@ class Live:
         too; and, once one is due again (`switches_due`), when the one it follows was asked: only a
         read asks for it, so a quiet reader's (`warm`) would else never come, and a throttled one
         that missed a whole cycle still sees the next as news."""
-        found = []
-        seats = [path for _, path in config.seat_files("seat")]
+        from . import watch   # here, not at the top: watch imports this module
+        found, seats = [], config.seat_files("seat")
         for path in [config.STATE / "usage.json", config.runs_moved_path(),
                      live_sync.seats_moved_path(), config.STATE / "watch.json", config.STATE /
-                     terminal.KEPT, *seats]:
+                     terminal.KEPT, *(path for _, path in seats)]:
             try:
                 stat = path.stat()
             except OSError:
                 continue
             found.append((path.name, stat.st_ino, stat.st_mtime_ns))
-        # A look writes a seat record twice, and two replaces in one tick of the filesystem's
-        # clock can leave all a stat says of it as it was, the second on the inode the first
-        # freed: what it holds, as `parsed` keeps it for its row too (`stamps`), tells them apart.
-        for path in seats:
-            with suppress(config.Error):    # unreadable now: its stat still moves when it does
-                found.append((path.name, config._read_json(path, shared=True)))
+        # what each seat record holds too, read as its row reads it: its stat can stand while its
+        # words move (`watch.seat_read`)
+        found += [(path.name, watch.seat_read(seat)) for seat, path in seats]
         with suppress(OSError):         # one that cannot be read now is read at the next round
             found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:
@@ -1888,8 +1885,8 @@ def stamps(cfg, found, mine, files):
     """Each listed seat's stamp of what its row is decided from (`v5o_groups`): its number and
     listing, its runs (`mine`), the config as it reads now and what the tick last found of logins
     and of its stalls, `files`' stats of its own under every name that leads to it
-    (`config.session_aliases`), and its record as its row reads it (`watch.seat_read`): two
-    replaces in one tick of the filesystem's clock can leave the record's stat as it was."""
+    (`config.session_aliases`), and its record as its row reads it, whose stat can stand while its
+    words move (`watch.seat_read`)."""
     from . import watch   # here, not at the top: watch imports this module
     leads, own = config.session_aliases(), {}
     for (name, entry), stat in files.items():
