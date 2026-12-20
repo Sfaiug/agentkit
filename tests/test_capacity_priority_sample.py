@@ -51,7 +51,7 @@ class PrioritySample(unittest.TestCase):
     def join(self, scope):
         self.membership.write_text(f"0::/{scope.relative_to(self.cg)}\n")
 
-    def sample(self, during=None, **kw):
+    def sample(self, during=None, *, sampled=True, **kw):
         def advance(delay):
             self.clock = round(delay * 1_000_000_000)
             for path, cores in self.rates.items():
@@ -67,7 +67,10 @@ class PrioritySample(unittest.TestCase):
             readings = host.host_readings(**{
                 "cgroup_file": self.membership, "cgroup_root": self.cg, "slice_dir": self.slice,
                 "cpu_dir": self.runs, "priority": True, **kw})
-        sleep.assert_called_once_with(kw.get("pressure_window") or 0.1)
+        if sampled:
+            sleep.assert_called_once_with(kw.get("pressure_window") or 0.1)
+        else:
+            sleep.assert_not_called()
         return readings
 
     def facts(self, **kw):
@@ -81,18 +84,52 @@ class PrioritySample(unittest.TestCase):
         busy = other / "busy.scope"
         self.weigh(other / "check.scope", MAX)
         self.weigh(busy, 50)
-        self.join(other / "check.scope")
         self.rates[busy] = 2
-        self.assertEqual(self.sample()["slice_cpu_used"], 6)
-        with patch.dict(os.environ, AK_HOST_READINGS='{"slice_cpu_used":6}'):
-            self.assertEqual(host.host_readings(cpu_dir=self.runs, priority=True)["slice_cpu_used"], 6)
-
-        self.join(self.check)
-        link = self.runs / busy.name
-        link.symlink_to(busy)
+        (self.runs / busy.name).symlink_to(busy)
+        linked = self.runs / "linked.scope"
+        self.weigh(linked, 50)
+        (linked / "cpu.stat").symlink_to(busy / "cpu.stat")
         for snapshot in ("", '{"slice_cpu_used":6}'):
             os.environ["AK_HOST_READINGS"] = snapshot
+            self.join(other / "check.scope")
+            self.assertEqual(self.sample(sampled=not snapshot)["slice_cpu_used"], 6)
+            self.join(self.check)
             self.assertEqual(self.sample()["slice_cpu_used"], 4)
+
+    def test_sibling_walk_must_start_at_the_slice_that_supplied_the_total(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        alias = self.slice / "view"
+        other = self.cg / "another.slice"
+        busy = other / self.run.name
+        self.weigh(busy, 40)
+        self.rates.update({self.run: 0, other: 6, busy: 2})
+        identity = host._cpu_identity(self.runs)
+        yielding = host._yielding
+        read = host._read_cgroup_file
+
+        def point(group):
+            alias.unlink(missing_ok=True)
+            alias.symlink_to(group)
+
+        def after_listing(*args, **kw):
+            siblings = yielding(*args, **kw)
+            point(other)
+            return siblings
+
+        def after_total(fd, name):
+            text = read(fd, name)
+            if name == "cpu.stat" and host._cpu_identity(None, fd) == identity:
+                point(other)
+            return text
+
+        for snapshot in ("", '{"slice_cpu_used":6}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            point(self.runs)
+            with patch.object(host, "_yielding", after_listing):
+                self.assertEqual(self.sample(cpu_dir=alias)["slice_cpu_used"], 6)
+            point(self.runs)
+            with patch.object(host, "_read_cgroup_file", after_total):
+                self.assertEqual(self.sample(lambda: point(self.runs), cpu_dir=alias)["slice_cpu_used"], 6)
 
     def test_priority_needs_the_same_sibling_inside_the_slice_at_both_reads(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))

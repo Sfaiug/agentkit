@@ -783,15 +783,19 @@ def _cpu_usec(path, stalled="full"):
     return _usec_read(path, stalled)[0]
 
 
-def _group_text(file, verify, within=None):
+def _group_text(file, verify=False, *, identities=None, within=None):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
-    if not verify:
+    if not verify and identities is None:
         return _read_counter(file), None
     if file.is_symlink():
         return _read_counter(file, "utf-8"), None
-    root, parts = within or (file.parent, ())
+    root, parts, expected = within or (file.parent, (), None)
     target = root.joinpath(*parts)
     for group, fd, _ in _cpu_path(root, parts):
+        # A slice alias can change between listing siblings, reading the total and this walk.
+        if within and group == root and not (
+                expected == identities.get(root) == _cpu_identity(root, fd)):
+            break
         if group == target:
             return _read_cgroup_file(fd, file.name), _cpu_identity(group, fd)
     return _read_counter(file, "utf-8"), None
@@ -809,7 +813,7 @@ def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
         file = path if pressure else path / "cpu.stat"
-        text, identity = _group_text(file, identities is not None, within)
+        text, identity = _group_text(file, identities=identities, within=within)
         if hold and identity is not None:
             identities.setdefault(file.parent, identity)
         same = identities is None or (identity is not None
@@ -1026,12 +1030,16 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None):
         # Walk from the measured slice without following links at either counter read.
         if within is not None:
             within = Path(within)
-            parts = path.parent.resolve(strict=True).relative_to(within.resolve(strict=True)).parts
+            root = within.resolve(strict=True)
+            parts = path.parent.resolve(strict=True).relative_to(root).parts
+            identity = _cpu_identity(root)
+            if identity is None:
+                return None
         siblings = [sibling for sibling in path.parent.iterdir()
                     if sibling.name != path.name and sibling.is_dir()]
     except (OSError, RuntimeError, ValueError):
         return None
-    return {sibling: (within, (*parts, sibling.name)) if within is not None else None
+    return {sibling: (within, (*parts, sibling.name), identity) if within is not None else None
             for sibling in siblings
             if (weight := read(sibling)) is not None and weight < CPU_WEIGHT_MAX}
 
