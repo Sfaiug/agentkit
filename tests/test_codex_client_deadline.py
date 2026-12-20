@@ -135,8 +135,8 @@ class Deadline(unittest.TestCase):
         self.chunks = [READY + ANSWER]
         client = codex.Client(self.path, deadline=101)
 
-        def decode(data):
-            message = json.loads(data)
+        def decode(data, **strict):
+            message = json.loads(data, **strict)
             self.now = 101
             return message
 
@@ -196,6 +196,17 @@ class Deadline(unittest.TestCase):
         with self.assertRaises(config.Error):
             codex.Client(self.path)
         self.assertEqual(self.sock.fileno(), -1)
+
+    def test_ambiguous_messages_are_invalid(self):
+        client = codex.Client(self.path)
+        for raw in (b'{"thread":{"id":"other","id":"main"}}', b'{"at":NaN}', b'{"at":Infinity}',
+                    b'{"at":-Infinity}', b'{"id":"main","thread":{"id":"main","at":1.5}}'):
+            self.chunks.append(bytes([129, len(raw)]) + raw)
+        for _ in range(4):
+            with self.assertRaises(config.Error):
+                client.receive()
+        # The same key in two objects is no repeat.
+        self.assertEqual(client.receive(), {"id": "main", "thread": {"id": "main", "at": 1.5}})
 
     def test_invalid_replies_and_eof(self):
         client = codex.Client(self.path)

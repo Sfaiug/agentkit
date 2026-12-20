@@ -27,11 +27,14 @@ import time
 import tomllib
 import uuid
 
-from .. import config, host
+from .. import config, host, waiter
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
 CAPTURE_ENV = "AGENTKIT_CODEX_CAPTURE"
 SOURCE = "codex-session-start"
+# One key or number json would read two ways: a repeated key keeps its last value, and int()
+# refuses NaN and Infinity, tokens json takes though JSON has none.
+STRICT_JSON = {"object_pairs_hook": waiter._strict, "parse_constant": int}
 # The owner, 8 Dec 2026, approved that "on the way back the main resumes its own original
 # conversation" (`orch.switch_orchestrator`), and on 10 Dec 2026 chose "Build Codex resume".
 # A thread a seat left in its own store opens again by id when its launch shares that store.
@@ -1130,7 +1133,7 @@ class Client:
                 if first & 128:
                     self.buffer = self.buffer[at:]
                     try:
-                        message = json.loads(fragments)
+                        message = json.loads(fragments, **STRICT_JSON)
                     except (ValueError, RecursionError) as exc:
                         raise config.Error("Invalid Codex app server message") from exc
                     _remaining(self.deadline)
@@ -1223,17 +1226,10 @@ def connection_socket(record, *, allow_untagged=False):
 
 
 def connection_file(home):
-    """Parsed `connection.json` in `home` with unique keys and a usable `socket`, or None."""
-    def unique(pairs):
-        seen = {}
-        for key, value in pairs:
-            if key in seen:
-                raise ValueError(f"duplicate key: {key}")
-            seen[key] = value
-        return seen
+    """Parsed strict `connection.json` in `home` with a usable `socket`, or None."""
     try:
         with (Path(home) / "connection.json").open() as fh:
-            data = json.load(fh, object_pairs_hook=unique)
+            data = json.load(fh, **STRICT_JSON)
     except (OSError, ValueError, RecursionError):
         return None
     sock = data.get("socket") if isinstance(data, dict) else None
