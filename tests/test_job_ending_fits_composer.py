@@ -109,7 +109,6 @@ class JobEndingFitsComposer(Sandbox):
         self.assertEqual((len(self.typed), self.cards), (1, []))
 
     def test_busy_pass(self):
-        config.rename_session(SEAT, "beta")
         marked = {"line": "marked", "seat": 1}
         waiting = {"line": "first", "seat": 1}
 
@@ -125,6 +124,11 @@ class JobEndingFitsComposer(Sandbox):
         later = pending("second", "beta")
         offers = []
 
+        def prepare(directory, line):
+            if directory == first:
+                config.rename_session(SEAT, "beta")
+            return line
+
         def offer(session, line, log, typed, receipt, **_kw):
             offers.append((session["name"], line, typed))
             if line == "first" and not typed:
@@ -133,7 +137,8 @@ class JobEndingFitsComposer(Sandbox):
 
         with patch.object(orch, "sessions", return_value=[{"name": "beta"}, {"name": "gamma"}]), \
                 patch.object(watch, "type_at_prompt", side_effect=offer):
-            jobs.deliver_job_handbacks(self.logs.append)
+            with patch.object(jobs, "seat_line", side_effect=prepare):
+                jobs.deliver_job_handbacks(self.logs.append)
             self.assertEqual(offers, [("beta", "first", None), ("beta", "marked", marked),
                                       ("gamma", "other", None)])
             self.assertEqual(jobs.read_job(later)["handback_pending"], "second")
@@ -143,6 +148,21 @@ class JobEndingFitsComposer(Sandbox):
             self.assertEqual(jobs.read_job(first)["handback_typed"], waiting)
             self.assertNotIn("handback_pending", jobs.read_job(later))
             self.assertEqual(self.cards, [])
+
+    def test_a_seat_forgotten_during_line_preparation_leaves_a_card(self):
+        config.rename_session("old", SEAT)
+        jobs.save_job(self.job_dir, {"seat": "old", "handback_pending": "done",
+                                     "handback_card": "job finished"})
+
+        def prepare(directory, line):
+            orch.drop_aliases(SEAT)
+            return line
+
+        with patch.object(jobs, "seat_line", side_effect=prepare):
+            jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(self.typed, [])
+        self.assertEqual(self.cards, ["job finished"])
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "needs")
 
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."

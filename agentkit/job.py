@@ -474,7 +474,7 @@ def seat_line(job_dir, line):
     return said + tail
 
 
-def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None):
+def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, busy=None):
     """Type a finished job's line into its seat: `sent`, `busy` or `gone`.
 
     The seat has to be found and typed into in the same world -- see `launcher_world` -- and
@@ -486,6 +486,17 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None):
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
     """
     seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
+    # A typed line waits for its own Enter, independently of whether the seat takes new lines.
+    fresh = busy is not None and not typed
+    if fresh and seat in busy:
+        return "busy"
+    answer = _offer_job_line(seat, line, log, typed, receipt)
+    if fresh and answer == "busy":
+        busy.add(seat)
+    return answer
+
+
+def _offer_job_line(seat, line, log, typed, receipt):
     refusal = watch.too_long(line)
     if refusal:
         log(f"WARN {line[:60]}… not handed to {seat}: {refusal}")
@@ -560,17 +571,11 @@ def deliver_job_handbacks(log):
             seat = (job or {}).get("seat")
             if not line or not seat or waits_live(job):
                 continue
-            typed = job.get("handback_typed")
-            resolved = config.resolve_session(seat)
-            if not typed and resolved in busy:
-                continue
             line = seat_line(job_dir, line)
-            answer = job_hand_back(resolved, line, log, typed,
-                                   lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark))
+            answer = job_hand_back(
+                seat, line, log, job.get("handback_typed"),
+                lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark), busy=busy)
             if answer == "busy":
-                # A line waiting for its own Enter says nothing about taking a fresh line.
-                if not typed:
-                    busy.add(resolved)
                 continue
             # the card says what the job's own card says, never the typed line: that one
             # names a path, and a path is the last thing a seat's row or a phone has room for
