@@ -3674,11 +3674,12 @@ def announce_state(session, cfg=None, look=False, **facts):
             try:
                 records = menu.seat_records(name)
             except (config.Error, OSError, ValueError):
+                # Retry here so the decision and the bar share a recovered census.
                 records = _health_records()
-            facts["records"] = records
+            facts["records"] = records if records is not None else []
         answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
         if records is None and mine is None:
-            return answer  # The decision may have retried, but the bar cannot share that reading.
+            return answer  # Leave the last publication intact until the runs can be read.
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]

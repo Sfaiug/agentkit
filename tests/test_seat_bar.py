@@ -85,6 +85,7 @@ class SeatBar(Sandbox):
     def working_bar(self, seat):
         answer = watch.announce_state(seat, cfg=self.cfg)
         self.assertEqual(answer["word"], "working")
+        self.assertEqual(watch.seat_read(seat["name"])["word"], "working")
         self.assertEqual(self.options["set-titles-string"], f"{seat['name']} · working")
         return re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.WHY])
 
@@ -105,12 +106,30 @@ class SeatBar(Sandbox):
                 patch.object(menu, "seat_records", wraps=menu.seat_records) as view:
             self.assertIn("■□□", self.working_bar(seat))
             view.assert_called_once_with("fix-api")
-            record.save_state(directory, state)
-            # Both scans fail. A retry in the decision still sees the executor.
-            scans = [OSError, OSError, [directory], [directory]]
-            with patch.object(record, "run_dirs", side_effect=scans):
-                self.assertIn("■□□", self.working_bar(seat))
         self.assertIn("■■□", self.working_bar(seat))
+
+    def test_a_failed_compact_lookup_still_draws_the_tasks(self):
+        seat = self.seat("fix-api")
+        self.going("work", "fix-api")
+        with patch.object(menu, "seat_records", side_effect=OSError):
+            self.assertIn("■□□", self.working_bar(seat))
+
+    def test_a_first_bar_uses_the_recovered_scan_even_if_the_run_then_finishes(self):
+        seat = self.seat("fix-api")
+        self.going("work", "fix-api")
+        directory = config.RUNS / "work"
+        finished = dict(record.read_state(directory), state="pass", verdict="PASS", finished_at=NOW)
+        decide = watch.session_state
+
+        def finish(*args, **facts):
+            answer = decide(*args, **facts)
+            record.save_state(directory, finished)
+            return answer
+
+        scans = [OSError, OSError, [directory], [directory]]
+        with patch.object(record, "run_dirs", side_effect=scans), \
+                patch.object(watch, "session_state", side_effect=finish):
+            self.assertIn("■□□", self.working_bar(seat))
 
     def test_a_failed_reopen_still_draws_the_cached_run(self):
         seat = self.seat("fix-api")
@@ -124,13 +143,22 @@ class SeatBar(Sandbox):
             return opening(path, *args, **kwargs)
 
         with patch.object(parsed, "FRESH", 0):
-            menu.run_records()
-            menu.seat_records("fix-api")
-            menu._RUN_RECORDS.close()
-            menu._RUN_RECORDS = None
-            parsed.forget(receipt, record._state)
+            self.assertIn("■□□", self.working_bar(seat))
             with patch.object(Path, "open", reopen):
                 self.assertIn("■□□", self.working_bar(seat))
+            record.save_state(receipt.parent, dict(record.read_state(receipt.parent), step="reviewer"))
+            self.assertIn("■■□", self.working_bar(seat))
+            with patch.object(Path, "open", reopen):
+                self.assertIn("■■□", self.working_bar(seat))
+            # A new process has just the saved summaries and the full census.
+            menu.run_records()
+            menu._RUN_RECORDS.close()
+            menu._SEAT_RECORDS.close()
+            menu._RUN_RECORDS = menu._SEAT_RECORDS = None
+            parsed.forget(receipt, record._state)
+            parsed.forget(receipt, record.seat_summary)
+            with patch.object(Path, "open", reopen):
+                self.assertIn("■■□", self.working_bar(seat))
 
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")

@@ -109,6 +109,19 @@ class SeatRecords(Sandbox):
         self.assertLessEqual(set(opened), {"build"})
         self.assertLessEqual(set(kept), {"build"})
 
+    def test_an_unreadable_peer_does_not_hide_the_seats_tasks(self):
+        peer = config.RUNS / "peer"
+        write(peer, session="web")
+        opening = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path == peer / "run.json":
+                raise PermissionError
+            return opening(path, *args, **kwargs)
+
+        with patch.object(Path, "open", denied):
+            self.assertEqual([task.run for task in menu.seat_tasks("api")], ["build"])
+
     def test_without_sqlite_peers_stay_compact_and_the_full_read_stays_whole(self):
         peer = config.RUNS / "peer"
         write(peer, session="web", merged=True, title="Fix")

@@ -275,28 +275,39 @@ def seat_summary(state):
     return {key: state.get(key) for key in _SEAT_FIELDS}
 
 
+class _SeatSummary(dict):
+    """Keep the seat's own run in memory with its summary. Only the fields go to SQLite."""
+
+    def __init__(self, whole):
+        super().__init__(seat_summary(whole))
+        self.whole = whole
+
+
 def seat_runs(prefetch, select):
     """If `select` needs more than `prefetch` predicted, start the census afresh.
     A new stall may already have a replacement in a new directory."""
     def summarize(text):
-        nonlocal whole
         whole = _parsed(text)
         if whole is not None:
+            if directory in needed or prefetch(whole):
+                return _SeatSummary(whole)
             return seat_summary(whole)
 
     needed = set()
     while True:
         runs = []
         for directory in run_dirs():
-            whole = None
             path = directory / "run.json"
             try:
                 state = parsed.read(path, seat_summary, from_text=summarize)
-                if state is not None and (directory in needed or prefetch(state)):
+                if isinstance(state, _SeatSummary):
                     needed.add(directory)
-                    state = whole if whole is not None else _state(path)
-            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError, RecursionError):
-                # Other I/O errors can still leave a matching whole record in the full census.
+                    state = state.whole
+                elif state is not None and (directory in needed or prefetch(state)):
+                    needed.add(directory)
+                    state = parsed.read(path, _state, from_text=_parsed)
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError,
+                    ValueError, RecursionError):
                 continue
             if state is not None:
                 runs.append((directory, state))

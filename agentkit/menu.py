@@ -3129,8 +3129,6 @@ def run_records(*, cache=True, rest_may_lag=False):
 
 def seat_records(name):
     """Whole runs for one seat and every peer's part in `supersession_index`."""
-    if look.passing():
-        return run_records()
     paths, seats = {}, {}
 
     def prefetch(state):
@@ -3149,9 +3147,15 @@ def seat_records(name):
         return shown, {d for d, _ in transitions.runs_by_seat(shown).get(name, [])}
 
     global _SEAT_RECORDS
-    with parsed.CENSUS_LOCK:
-        _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-        return record.seat_runs(prefetch, select)
+    try:
+        if look.passing():
+            return run_records()
+        with parsed.CENSUS_LOCK:
+            _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
+            return record.seat_runs(prefetch, select)
+    except OSError:
+        # A receipt that cannot reopen may still have a matching whole in the full census.
+        return run_records()
 
 
 def unread(prov, weekly, readable, now):
