@@ -87,6 +87,7 @@ def admission(run_dir=None):
     so under it only those changed since are parsed again (`run_record.unended`): a host keeps
     a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026)."""
     run_record.unended()
+    run_record.save_named_hints()
     with slot_lock(run_dir):
         yield
 

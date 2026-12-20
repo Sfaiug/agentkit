@@ -433,3 +433,11 @@ def keep(path, parse, stamp, value):
     with _LOCK:
         if key not in _KEPT:
             _store(key, entry)
+
+
+def confirmed(parse):
+    """Snapshot of `kept` by path for files this process parsed or matched."""
+    with _LOCK:
+        return {path: (entry.stamp, entry.value)
+                for (path, reader), entry in _KEPT.items()
+                if reader is parse and not entry.hint}
