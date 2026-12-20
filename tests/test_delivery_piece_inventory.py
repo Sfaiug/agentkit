@@ -111,14 +111,14 @@ class DeliveryPieceInventory(unittest.TestCase):
         return (self.root / "verification-times-0123456789ab.json").read_bytes()
 
     def test_a_clean_split_replaces_its_repositorys_one_cost_snapshot(self):
-        cost = self.inventory("PASS  tests/café.py (5s)\nPASS  shared (0.1s)\n",
-                              "PASS  shared (3.4s)\nPASS  b (0s)\n")
+        cost = self.inventory("PASS  tests/café.py (5s)\nPASS  shared\x1b[31m (0.1s)\n",
+                              "PASS  shared\x1b[31m (3.4s)\nPASS  b (0s)\n")
         self.assertEqual(self.observe("1" * 40, cost)["pieces"], 2)
         raw = self.snapshot()
         self.assertEqual(raw, json.dumps(
             {"v": 1, "repository_id": "0123456789ab", "tree": "1" * 40,
              "suite": hashlib.sha256(b"acme suite").hexdigest(), "pieces": 2,
-             "single": {"tests/café.py": 5.0, "b": 0.0}, "shared": {"shared": [2, 3.5]}},
+             "single": {"tests/café.py": 5.0, "b": 0.0}, "shared": {"shared\x1b[31m": [2, 3.5]}},
             ensure_ascii=False, separators=(",", ":")).encode())
         self.assertEqual(stat.S_IMODE((self.root / "verification-times-0123456789ab.json")
                                       .stat().st_mode), 0o600)
@@ -132,8 +132,8 @@ class DeliveryPieceInventory(unittest.TestCase):
         self.observe("1" * 40, ({"x": 1.0}, {}, 1.0, 2))
         # The longest label, escapes and wide characters included, whose snapshot is exactly
         # LIMIT bytes.
-        room, unit = 1 + verification_delta.LIMIT - len(self.snapshot()), '"\\é😀x'
-        fits = unit * (room // 11) + "x" * (room % 11)
+        room, unit = 1 + verification_delta.LIMIT - len(self.snapshot()), '"\\é😀x\x1b\n'
+        fits = unit * (room // 19) + "x" * (room % 19)
         self.observe("2" * 40, ({fits: 1.0}, {}, 1.0, 2))
         self.assertEqual(len(raw := self.snapshot()), verification_delta.LIMIT)
         # With one shared label, as many labels as a pattern may name.
@@ -141,12 +141,13 @@ class DeliveryPieceInventory(unittest.TestCase):
         for label, report in (("bytes", ({fits + "x": 1.0}, {}, 1.0, 2)),
                               ("characters", ({"x" * verification_delta.LIMIT: 1.0}, {}, 1.0, 2)),
                               ("labels", ({"y": 1.0, **many}, {"x": (2, 1.0)}, 2.0, 2)),
-                              ("control character", ({"a\x01": 1.0}, {}, 1.0, 2)),
                               ("not UTF-8", ({"\ud800": 1.0}, {}, 1.0, 2)),
                               ("not a number", ({"x": float("nan")}, {}, 1.0, 2)),
                               ("negative", ({}, {"x": (2, -2.0)}, 1.0, 2)),
                               ("more than every piece", ({}, {"x": (3, 2.0)}, 2.0, 2)),
                               ("no seconds", ({}, {"x": [2]}, 1.0, 2)),
+                              ("not a pair", ({}, {"x": {2: 1, 1: 2}}, 1.0, 2)),
+                              ("not text", ({1: 1.0}, {}, 1.0, 2)),
                               ("single and shared", ({"x": 1.0}, {"x": (2, 1.0)}, 2.0, 2))):
             with self.subTest(label), patch.object(json.JSONEncoder, "iterencode", autospec=True,
                                                    side_effect=json.JSONEncoder.iterencode) as made:

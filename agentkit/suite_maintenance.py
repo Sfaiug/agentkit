@@ -48,44 +48,49 @@ def _keep(repository, tree, suite, report):
         single, shared, _, pieces = report
         if len(single) + len(shared) > verification_patterns.MAX_TESTS:
             return
-        names = [*single, *shared]
-        costs = [*single.values(), *(cost for _, cost in shared.values())]
         # A piece reports a label once at most, and a cost spent is never negative.
         if not (type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
                 and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
-                and all(type(cost) in (int, float) and 0 <= cost < math.inf for cost in costs)
-                # Each character takes a byte at least, so more are refused before any is sized.
-                and sum(map(len, names)) <= verification_delta.LIMIT):
+                and all(type(cost) in (int, float) and 0 <= cost < math.inf
+                        for cost in [*single.values(), *(cost for _, cost in shared.values())])):
             return
         body = {"v": 1, "repository_id": repository, "tree": tree, "suite": suite,
                 "pieces": pieces, "single": single, "shared": shared}
         # Sized first, so no bytes are encoded only to be thrown away: a cut snapshot would
         # understate the spend.
-        if _size(body) <= verification_delta.LIMIT:
-            data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-            orch.replace_file(config.STATE / f"verification-times-{repository}.json", data)
+        _size(body, verification_delta.LIMIT)
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        orch.replace_file(config.STATE / f"verification-times-{repository}.json", data)
     except record.StopRequested:
         raise
     except Exception:
         pass    # an optional hint: the maintenance record stands without it
 
 
-def _size(value):
-    """The UTF-8 bytes of `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`."""
+def _size(value, room):
+    """The UTF-8 bytes of `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`,
+    counted without encoding it; ValueError as soon as they pass `room`."""
     if type(value) is str:
-        # Quoted, a backslash before each quote and backslash: a string's only escapes once
-        # control characters, which name no test, are refused.
-        if re.search(r"[\x00-\x1f]", value):
-            raise ValueError("a control character")
-        return len(value.encode()) + value.count('"') + value.count("\\") + 2
-    if type(value) in (int, float):
-        return len(repr(value))
-    # Each entry ends in a comma, the last in the closing bracket instead.
-    if type(value) is dict:
-        return max(2, 1 + sum(_size(key) + 1 + _size(item) + 1 for key, item in value.items()))
-    if type(value) in (list, tuple):
-        return max(2, 1 + sum(_size(item) + 1 for item in value))
-    raise TypeError(type(value))
+        # A character takes a byte at least, so a string already too long is never encoded.
+        if len(value) + 2 > room:
+            raise ValueError("over")
+        escapes = json.encoder.ESCAPE.findall(value)
+        size = len(value.encode()) + 2 + sum(len(json.encoder.ESCAPE_DCT[c]) - 1 for c in escapes)
+    elif type(value) in (int, float):
+        size = len(repr(value))
+    elif type(value) in (dict, list, tuple):
+        if type(value) is dict and not all(type(key) is str for key in value):
+            raise TypeError("JSON quotes every key")
+        # A colon follows each key, and a comma each value, the last the closing bracket instead.
+        size = 1
+        for item in (x for pair in value.items() for x in pair) if type(value) is dict else value:
+            size += _size(item, room - size) + 1
+        size = max(size, 2)
+    else:
+        raise TypeError(type(value))
+    if size > room:
+        raise ValueError("over")
+    return size
 
 
 def _file(name):
