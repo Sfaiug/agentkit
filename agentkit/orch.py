@@ -168,6 +168,7 @@ _SLICE = {}                # ... and what its slice says about itself, for the s
 _LITERAL = {}              # ... and the `systemd-run` a seat's scope runs, and with what
 _PROCESSES = {}            # the last reading of the process table, when, and how many hold it
 _PROCESSES_LOCK = threading.RLock()
+_FINDING = contextvars.ContextVar("_FINDING", default=None)   # the name `find` lists seats for
 _KEEP_OPENED_ERROR = contextvars.ContextVar("_KEEP_OPENED_ERROR", default=False)
 
 
@@ -1469,9 +1470,11 @@ def _processes():
     every = AGENT_LOOK_EVERY
     if look.passing() and "took" in _PROCESSES:
         every = max(every, min(open_runs.CEILING, _PROCESSES["took"] / open_runs.SHARE))
-    if "table" in _PROCESSES and (_PROCESSES.get("held")
-                                  or time.monotonic() - _PROCESSES["at"] < every):
-        return _PROCESSES["table"]
+    if "table" in _PROCESSES:
+        # A nested lookup may invalidate the reading during the clock read.
+        table, at = _PROCESSES["table"], _PROCESSES["at"]
+        if _PROCESSES.get("held") or time.monotonic() - at < every:
+            return table
     table, began = None, time.monotonic()
     try:
         proc = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="],
@@ -1493,21 +1496,31 @@ def agentless(socket, names):
     is kept.  A pane that reading has not seen either has ended, and runs nothing.
     What tmux or `ps` could not answer says nothing, and nothing is called agentless on it.
     """
-    if not names:
+    panes = live_panes(socket, names)
+    table = processes_of(_pane_pids(panes)) if panes else None
+    if table is None:
         return set()
+    return {name for name, pids in panes.items() if not agent_in(pids, table)}
+
+
+def live_panes(socket, names):
+    """{session: the pids of its live panes} of those sessions; None where tmux cannot say."""
+    if not names:
+        return {}
     rc, out = tmux_out("list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_dead}",
                        socket=socket)
     if rc != 0:
-        return set()
+        return None
     panes = {name: [] for name in names}
     for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[0] in panes and parts[1].isdigit() and parts[2] != "1":
             panes[parts[0]].append(int(parts[1]))
-    table = processes_of([pid for pids in panes.values() for pid in pids])
-    if table is None:
-        return set()
-    return {name for name, pids in panes.items() if not agent_in(pids, table)}
+    return panes
+
+
+def _pane_pids(panes):
+    return tuple(pid for pids in panes.values() for pid in pids)
 
 
 def pane_harness(pid):
@@ -1520,12 +1533,20 @@ def pane_harness(pid):
 def processes_of(pids):
     """`processes`, read again where its reading has not seen one of those: a pane started
     since it is judged by what it runs."""
+    pids = tuple(pids)   # finish the caller's iteration outside the lock
     with _PROCESSES_LOCK:
         table = processes()
-        if table is not None and any(pid not in table for pid in pids):
-            _PROCESSES.pop("table", None)
-            table = processes()
-        return table
+        return processes() if _invalidate(table, pids) else table
+
+
+def _invalidate(table, pids):
+    """Under the process lock, discard a reading missing a pane and say if it needs replacing.
+    A lookup delayed in tmux can only discard the reading it started with."""
+    if table is None or all(pid in table for pid in pids):
+        return False
+    if _PROCESSES.get("table") is table:
+        _PROCESSES.pop("table")
+    return True
 
 
 def agent_in(pids, table):
@@ -1649,25 +1670,37 @@ def tagged(socket, ids):
             if sid in ids and owner}
 
 
-def seated(socket, sessions):
+def seated(socket, sessions, finding=None):
     """Of one tmux server's sessions, each name with its id and mark, the names that are seats.
 
     A session agentkit did not start -- no mark and no record -- is a seat only while an agent
     runs in it, and never once a seat has tagged it (`tagged`): somebody's `tmux new` with a
     harness in it is one; a watcher loop an orchestrator left there is nobody's, and a session
     a seat started is that seat's, whatever runs in it, so neither is ever listed, carded or
-    counted, on any screen or bar.  The process table is read only when there is an untagged
-    such session to ask about.
+    counted, on any screen or bar.  A new pane in any untagged session can refresh the reading
+    that decides which server wins.  Where none can match `find`, leave that refresh to the
+    next reader, even if the pane closes in the meantime.
     """
     unmarked = {name: sid for name, (sid, mark) in sessions.items() if mark != "1"}
     records = config.session_records() if unmarked else {}
     strangers = {name: sid for name, sid in unmarked.items() if name not in records}
     owned = tagged(socket, set(strangers.values()))
     untagged = {name for name, sid in strangers.items() if sid not in owned}
-    return (set(sessions) - set(strangers)) | (untagged - agentless(socket, untagged))
+    seats = set(sessions) - set(strangers)
+    if not untagged:
+        return seats
+    if finding is None or named(finding, untagged) is not None:
+        return seats | (untagged - agentless(socket, untagged))
+    with _PROCESSES_LOCK:
+        table = _PROCESSES.get("table")
+    if table is not None:
+        pids = _pane_pids(live_panes(socket, untagged) or {})
+        with _PROCESSES_LOCK:
+            _invalidate(table, pids)
+    return seats
 
 
-def server_sessions(socket, marked_only, legacy):
+def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
     rc, out = tmux_out("list-sessions", "-F",
                        f"#{{session_name}}\t#{{session_path}}\t#{{session_created}}\t"
@@ -1690,7 +1723,7 @@ def server_sessions(socket, marked_only, legacy):
                       "attached": attached not in ("", "0"), "exited": False,
                       "legacy": legacy, "resumable": False})
         listed[name] = (sid, mark)
-    seats = seated(socket, listed)
+    seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]
     exited = dead(socket) if found else set()   # a second ask, and only where there is a seat
     for session in found:
@@ -1708,7 +1741,9 @@ def sessions():
     seats started before the toolkit had a server of its own.  Those are `legacy`; they attach
     where they are, and no new one is ever made there.
     """
-    ours = server_sessions(None, False, False)
+    finding = _FINDING.get()
+    _FINDING.set(None)   # taken before any ask, so a listing one of them starts is a whole one
+    ours = server_sessions(None, False, False, finding)
     names = {s["name"] for s in ours}
     legacy = [s for s in server_sessions("", True, True) if s["name"] not in names]
     return sorted(ours + legacy, key=lambda s: s["name"])
@@ -1717,11 +1752,23 @@ def sessions():
 def find(name):
     """The seat by that exact name.  tmux targets below are `=name` for the same reason."""
     name = config.normalize_session(name)
-    found = sessions()
-    exact = next((s for s in found if config.normalize_session(s["name"]) == name), None)
-    if exact or " " not in name:
+    token = _FINDING.set(name)
+    try:
+        found = sessions()
+    finally:
+        _FINDING.reset(token)
+    first = named(name, [s["name"] for s in found])
+    return next((s for s in found if s["name"] == first), None)
+
+
+def named(name, names):
+    """Of those session names, the one `find(name)` takes: the first that is `name` but for
+    whitespace, else, where `name` has spaces, the dashed one it was started under."""
+    exact = next((n for n in names if config.normalize_session(n) == name), None)
+    if exact is not None or " " not in name:
         return exact
-    return next((s for s in found if s["name"] == session_name(name)), None)
+    dashed = session_name(name)
+    return dashed if dashed in names else None
 
 
 def on_own_server(session):
