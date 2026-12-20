@@ -298,10 +298,26 @@ local_store() {
     '^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$' >/dev/null
   [ "$?" = 1 ]
 }
+# healthy COPY [imported], under its lock: resolving a commit doesn't read its old blobs.
+# Reuse a check only for the same local object files and set of tips, however many suites
+# pin each tip. After a strict import under this same lock, only connectivity needs checking.
+healthy() (
+  local_store "$1" && cd "$1" || exit 1
+  set -o pipefail
+  inventory=$({ git --git-dir=. for-each-ref --format='%(objectname)' &&
+    find objects -type f -exec cksum {} +; } | LC_ALL=C sort -u | cksum) || exit 1
+  [ -n "$inventory" ] || exit 1
+  if [ -e checked ]; then
+    printf '%s\n' "$inventory" | cmp -s - checked && exit 0
+    [ "$?" = 1 ] || exit 1
+  fi
+  git --git-dir=. fsck ${2:+--connectivity-only} --no-dangling --no-reflogs >/dev/null 2>&1 &&
+    printf '%s\n' "$inventory" >checked.part && mv -f checked.part checked
+)
 # known COPY, under the same lock as expiry: mark the copy in use for the coming prepare.
 known() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
-  local_store "$1" && touch -c "$1" || return 1
+  healthy "$1" && touch -c "$1" || return 1
   git -C "$1" rev-parse -q --verify refs/known/base || [ "$?" = 1 ]
 }
 # history KEY COPY, under the copy's lock: the parcel's history into the repository's copy. Refs
@@ -310,17 +326,30 @@ known() {
 # what the parcel left out: exit 3, and helper.py sends the whole history.
 history() {
   [ -e "$2" ] || [ -L "$2" ] || exit 3
-  local_store "$2" || exit 253
-  read -r tree base <"$ROOT/$1/heads" &&
-    { [ ! -e "$ROOT/$1/repo.bundle" ] ||
-      git -C "$2" bundle unbundle "$ROOT/$1/repo.bundle" >/dev/null; } &&
-    rm -f "$ROOT/$1/repo.bundle" && git -C "$2" cat-file -e "$tree^{commit}" &&
+  healthy "$2" || exit 253
+  read -r tree base <"$ROOT/$1/heads" || exit 3
+  bundle=$ROOT/$1/repo.bundle
+  if [ -e "$bundle" ]; then
+    # unbundle checks the header and prerequisites but runs index-pack without --strict.
+    # Let Git verify the header, then check each incoming object as the pack is read.
+    git -C "$2" bundle verify "$bundle" >/dev/null 2>&1 || exit 3
+    { while IFS= read -r line && [ -n "$line" ]; do :; done
+      git -C "$2" index-pack --stdin --fix-thin --strict; } <"$bundle" >/dev/null 2>&1 || {
+      # Some old trees (zero-padded modes) only warn in fsck. Drop the rejected temporary
+      # pack and let a full check decide before pinning the new commits.
+      rm -f "$2"/objects/pack/tmp_pack_* && git -C "$2" bundle unbundle "$bundle" >/dev/null ||
+        exit 3
+      healthy "$2" || exit 253
+    }
+  fi
+  rm -f "$bundle" && git -C "$2" cat-file -e "$tree^{commit}" &&
     git -C "$2" update-ref "refs/suites/$1/tree" "$tree" &&
     { [ -z "$base" ] || { git -C "$2" update-ref "refs/suites/$1/base" "$base" &&
       git -C "$2" update-ref refs/known/base "$base"; }; } || exit 3
   git -C "$2" for-each-ref --format='%(refname:lstrip=2)' refs/suites | while read -r ref; do
     [ -d "$ROOT/${ref%/*}" ] || git -C "$2" update-ref -d "refs/suites/$ref"; done
-  git -C "$2" -c gc.autoDetach=false gc --auto --quiet >/dev/null 2>&1
+  git -C "$2" -c gc.autoDetach=false gc --auto --quiet >/dev/null 2>&1 && healthy "$2" imported ||
+    exit 253
 }
 # fetch PROGRAM URLFILE, under its version's lock: a turn's harness program, unless a turn before
 # this one fetched it, whole or not at all: it stays outside the directory `turn` mounts until it
