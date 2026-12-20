@@ -51,15 +51,18 @@ class PrioritySample(unittest.TestCase):
     def join(self, scope):
         self.membership.write_text(f"0::/{scope.relative_to(self.cg)}\n")
 
+    def advance(self, delay):
+        self.clock = round(delay * 1_000_000_000)
+        for path, cores in self.rates.items():
+            total = 1000000 + round(cores * delay * 1000000)
+            if path.name in ("cpu", "cpu.pressure"):
+                path.write_text(f"some {ROW}full {ROW}".format(total))
+            else:
+                (path / "cpu.stat").write_text(f"usage_usec {total}\n")
+
     def sample(self, during=None, *, sampled=True, **kw):
         def advance(delay):
-            self.clock = round(delay * 1_000_000_000)
-            for path, cores in self.rates.items():
-                total = 1000000 + round(cores * delay * 1000000)
-                if path.name in ("cpu", "cpu.pressure"):
-                    path.write_text(f"some {ROW}full {ROW}".format(total))
-                else:
-                    (path / "cpu.stat").write_text(f"usage_usec {total}\n")
+            self.advance(delay)
             if delay and during:
                 during()
         advance(0)
@@ -183,6 +186,39 @@ class PrioritySample(unittest.TestCase):
             with patch.object(host, "_read_cgroup_file", start_delivery):
                 self.assertEqual(self.sample(lambda: self.weigh(self.run, 40))["slice_cpu_used"], 5)
             self.weigh(self.run, 40)
+
+    def test_caller_must_still_outrank_the_last_counter(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        self.enterContext(patch.object(gate.orch, "slice_cgroup", lambda: self.slice))
+        self.enterContext(patch.object(gate.orch, "run_slice_cgroup", lambda: self.runs))
+        self.enterContext(patch.object(host, "cpu_count", lambda: 2))
+        self.enterContext(patch.object(host, "_affinity_cpus", lambda: 2))
+        self.enterContext(patch.object(host.time, "sleep", self.advance))
+        self.rates.update({self.cg: 1.5, self.slice: 1.5, self.runs: 1.5, self.run: 1})
+        outside = self.slice / self.check.name
+        self.weigh(outside, MAX)
+        read, sibling = host._read_cgroup_file, host._cpu_identity(self.run)
+
+        def after_counter(fd, name):
+            text = read(fd, name)
+            if self.clock and name == "cpu.stat" and host._cpu_identity(None, fd) == sibling:
+                if change == "move":
+                    self.join(outside)
+                elif change == "demote":
+                    self.weigh(self.check, MAX - 1)
+            return text
+
+        self.enterContext(patch.object(host, "_read_cgroup_file", after_counter))
+        for snapshot in ("", '{"cpus":2,"slice_cpu_used":1.5}'):
+            os.environ["AK_HOST_READINGS"] = snapshot
+            for change, expected in (("move", (1.5, 1)), ("demote", (1.5, 1)), (None, (0.5, 3))):
+                self.join(self.check)
+                self.weigh(self.check, MAX)
+                self.advance(0)
+                with self.subTest(snapshot=snapshot, change=change):
+                    readings = gate._room_readings()
+                    places = gate.derived_heavy_limit(readings, 0, job_cpus=0.5, job_mem_mb=1)
+                    self.assertEqual((readings["slice_cpu_used"], places), expected)
 
     def test_priority_survives_losing_access_after_the_last_read(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
