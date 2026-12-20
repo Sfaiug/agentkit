@@ -122,14 +122,7 @@ def _state(path):
 
 
 def _parsed(text):
-    try:
-        state = json.loads(text)
-    except RecursionError:
-        # A deeper caller (such as a locked writer recheck) must see the same receipt.
-        # Retry the same text on a fresh stack without changing the process's recursion limit.
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(1) as pool:
-            state = pool.submit(json.JSONDecoder().decode, text).result()
+    state = json.loads(text)
     if isinstance(state, dict):
         _rename_policy(state)
         return state
@@ -477,10 +470,74 @@ def branches(repo):
 _GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
 
 
-def _git_user(state):
-    """A record's checkouts, their writer, and the line whose lander writes them too; None for
-    none."""
-    if state is None:
+def _git_record(text):
+    """Keep JSON containers on a list when the writer check has too little stack to read them."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        pass
+
+    decoder = json.JSONDecoder()
+    space = json.decoder.WHITESPACE.match
+    pos = space(text).end()
+
+    def take(token):
+        nonlocal pos
+        if text.startswith(token, pos):
+            pos = space(text, pos + 1).end()
+            return True
+        return False
+
+    def member():
+        nonlocal pos
+        if not text.startswith('"', pos):
+            raise ValueError
+        key, end = decoder.raw_decode(text, pos)
+        pos = space(text, end).end()
+        if not take(":"):
+            raise ValueError
+        return key
+
+    parents = []
+    while True:
+        if take("{"):
+            value = {}
+            if not take("}"):
+                parents.append((value, member()))
+                continue
+        elif take("["):
+            value = []
+            if not take("]"):
+                parents.append((value, None))
+                continue
+        else:
+            value, end = decoder.raw_decode(text, pos)
+            pos = space(text, end).end()
+        while parents:
+            parent, key = parents.pop()
+            if key is None:
+                parent.append(value)
+            else:
+                parent[key] = value
+            if take(","):
+                parents.append((parent, None if key is None else member()))
+                break
+            if not take("]" if key is None else "}"):
+                raise ValueError
+            value = parent
+        else:
+            if pos != len(text):
+                raise ValueError
+            return value
+
+
+def _git_user(text):
+    """A record's checkouts, their writer, and the line whose lander writes them too."""
+    try:
+        state = _git_record(text)
+    except ValueError:
+        return None
+    if not isinstance(state, dict):
         return None
     user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
     if "waiting_on" in state:
@@ -496,8 +553,7 @@ def git_users():
     users = []
     for directory in _run_paths():
         try:
-            user = parsed.read(os.path.join(directory, "run.json"), _git_user,
-                               from_text=lambda text: _git_user(_parsed_or_none(text)))
+            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=_git_user)
         except (OSError, UnicodeDecodeError, RecursionError):
             continue
         if user is not None:

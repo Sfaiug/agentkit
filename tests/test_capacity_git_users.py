@@ -2,7 +2,8 @@
 records each opened again only once its file changed, however many repositories it decides."""
 
 from contextlib import nullcontext
-import json, os, subprocess, sys, time, unittest
+from itertools import product
+import json, os, subprocess, sys, threading, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -89,7 +90,8 @@ class GitUsers(Sandbox):
             self.assertEqual(self.look(), (self.checkouts("unknown", "reused", "gone"), opened))
         self.assertEqual({reader for _, reader in parsed._KEPT}, {record._git_user})
 
-    def test_every_readable_writer_survives_discovery_and_locked_rechecks(self):
+    @patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread"))
+    def test_every_readable_writer_survives_discovery_and_locked_rechecks(self, _start):
         self.table[101] = LIVE
         path = self.user("deep", pid=101, process_identity=LIVE, nested=0)
         text = path.read_text()
@@ -103,18 +105,33 @@ class GitUsers(Sandbox):
             middle = (low + high) // 2
             nested(middle)
             low, high = (middle, high) if record.read_state(path.parent) else (low, middle)
-        for depth, fresh in ((high, False), (low, False), (low, True), (low - 1, False), (low - 1, True)):
+        # Another caller's extra frame must not make a valid writer disappear.
+        expected = self.checkouts("deep")
+        for depth, fresh in product((high, low, low - 1), (False, True)):
             nested(depth)
-            expected = self.checkouts("deep") if depth <= low else set()
-            self.assertEqual(bool(record.read_state(path.parent)), bool(expected), depth)
+            self.assertEqual(bool(record.read_state(path.parent)), depth <= low, depth)
             self.ns = path.stat().st_ctime_ns if fresh else 1 << 62
             with parses() as opened:
-                self.assertEqual(bool(record.git_users()), bool(expected), depth)
+                self.assertTrue(record.git_users(), depth)
                 self.ns = 1 << 62
                 self.assertEqual(gc.git_busy_paths(), expected, depth)
                 self.assertEqual(gc.git_busy_paths(), expected, depth)
-            if expected:
-                self.assertEqual(opened, ["deep"] * (2 if fresh else 1))
+            self.assertEqual(opened, ["deep"] * (2 if fresh else 1))
+
+    def test_deep_metadata_must_still_be_valid_json(self):
+        self.table[101] = LIVE
+        path = self.user("deep", pid=101, process_identity=LIVE)
+        depth = 1 << 14
+        start = '{"metadata": ' + '{"items": [' * depth
+        end = ']}' * depth + ', ' + path.read_text()[1:]
+        valid = start + '0, {}, [], "]}"' + end
+        path.write_text(valid)
+        self.assertEqual(gc.git_busy_paths(), self.checkouts("deep"))
+        for broken in ('0,', '0 1', '{"x" 1}', '{1: 2}', '0}'):
+            path.write_text(start + broken + end)
+            self.assertEqual(gc.git_busy_paths(), set(), broken)
+        path.write_text(valid + "0")
+        self.assertEqual(gc.git_busy_paths(), set())
 
     def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
         path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])
