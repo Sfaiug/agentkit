@@ -553,7 +553,7 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual((retry(), resend()), ([CARD] * 2, [CARD] * 3))
         # A decision that fails outright holds back this card alone, and no rule dropping it:
         # the pass goes on, and an install since drops the card on that same pass, as it would any.
-        with patch.object(watch, "session_state", side_effect=[RecursionError, ValueError]):
+        with patch.object(watch, "session_state", side_effect=[RecursionError, TypeError]):
             self.assertEqual(retry(), [CARD] * 3)
             (config.STATE / "installed-at").write_text(str(self.now))
             self.assertEqual(retry(), [CARD] * 3)
