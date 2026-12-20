@@ -392,6 +392,46 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
                         self.assertEqual([was["conversation"] for was in moved["left"]], [main, nxt])
                         self.assertEqual(main_path.resolve(), Path(moved["left"][0]["transcript"]))
 
+    def test_resume_uses_the_receipt_that_proved_the_thread(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        rollout = self.rollout("main")
+        link = self.root / "linked.jsonl"
+        link.symlink_to(rollout)
+        read = codex_plugin.read
+        for name, cwd in (("acme", self.cwd), ("acme-moved", replacement)):
+            with self.subTest(cwd=cwd):
+                config.save_session(self.cfg, name, "astra", ["opus"], {"cwd": str(self.cwd)})
+                old = codex_plugin.prepare(name, self.cwd, None)
+                codex_plugin.capture(old, {"hook_event_name": "SessionStart", "source": "startup",
+                                           "session_id": "main", "transcript_path": str(link),
+                                           "cwd": str(self.cwd)})
+                original = json.loads(old.read_text())
+
+                def read_once(record, **kw):
+                    receipt = read(record, **kw)
+                    old.unlink(missing_ok=True)
+                    return receipt
+
+                with patch.object(codex_plugin, "read", side_effect=read_once) as reads, \
+                        patch.object(codex_plugin, "proven", wraps=codex_plugin.proven) as proofs:
+                    new = codex_plugin.prepare(name, cwd, "main")
+                waiting = json.loads(new.read_text())
+                for key in ("remote", "cwd", "home"):
+                    self.assertEqual(waiting[key], original[key])
+                self.assertEqual(waiting["expected"], "main")
+                self.assertNotIn("event", waiting)
+                seat = config.session_records()[name]
+                self.assertEqual(seat["transcript"], str(rollout.resolve()))
+                self.assertEqual(codex_plugin.conversation(seat), "main")
+                reads.assert_called_once()
+                proofs.assert_called_once()
+
+                new.unlink()
+                with self.assertRaises(config.Error):
+                    codex_plugin.prepare(name, cwd, "main")
+                self.assertEqual(config.session_records()[name], seat)
+
     def test_resume_records_its_own_first_start(self):
         for replacement in (False, True):
             with self.subTest(replacement=replacement):
