@@ -189,6 +189,8 @@ class CapacityResumeOwner(ResumeSandbox):
         for name, extra in (
             ("null-history", dict(round_summaries=None)), ("bad-summary", dict(round_summaries=[{**GOOD_ROUND, "summary": []}])), ("missing-check", dict(round_summaries=[{k: v for k, v in GOOD_ROUND.items() if k != "done_when"}])),
             ("final-check-str", dict(final_check="failed")), ("done-when-row", dict(done_when_failure={"every": [["test -f done"]]})), ("final-check-line", dict(final_check={"where": "round", "outcome": "failed", "line": ["bad"]})),
+            ("history-str", dict(done_when_failure="unreadable")), ("flat-history-row", dict(done_when_failure=[None])),
+            ("flat-history-command", dict(done_when_failure=[[None, "file missing"]])),
         ):
             with self.subTest(guard=name):
                 self.check_untouched([(d := self.receipt(name, worktree=gone, scope="none", **extra)).name], d, d, "worktree .* is gone")
