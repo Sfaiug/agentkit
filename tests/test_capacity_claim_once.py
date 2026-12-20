@@ -73,7 +73,7 @@ class ClaimOnce(Sandbox):
             self.assertEqual(sorted(gate.slot_queue()[5].values()), [(0, ("dead",)), (1, ("second",))])
             self.assertFalse(gate.claim_slot(second, 8, LARGE))
             self.assertEqual(second["slot_wait_reason"], "waiting for a slot · 1 ahead")
-            self.peak.assert_called_once_with()
+            self.peak.assert_called_once_with({})
 
     def test_same_lock_and_menu_look_still_see_arrivals_reused_pids_and_departures(self):
         with look.one_look(), gate.admission():
@@ -129,7 +129,7 @@ class ClaimOnce(Sandbox):
     def test_reentrant_claim_sees_a_departure_without_changing_the_outer_owners(self):
         self.put("old", 1)
 
-        def during_peak():
+        def during_peak(by_repo=None):
             self.put("old", 1, state="pass")
             with patch.object(history, "recent_peak_rss_mb", return_value=1024):
                 self.assertTrue(gate.claim_slot(dict(self.me), 8, LARGE))
