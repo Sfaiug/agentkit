@@ -9,11 +9,12 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, config, gate, land, record, run
-from agentkit import release_batch, status
+from agentkit import release_batch, status, update
 
 
 class QueuedCheck(Future):
@@ -667,6 +668,180 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                 "members": [member.name for member in batch], "trees": batch_trees})
         self.assertEqual(json.loads(cache.read_text())["passed"]["older-code"]["at"], 1_000_050)
         self.assert_cleaned()
+
+    def live_batch(self):
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/live.sh").write_text("exit 0\n")
+        self.commit("release gate")
+        members = self.members(count=4)
+        with patch.object(land, "_code", return_value="d" * 40):
+            land.check_line(self.turn)
+        trees = [self.wait(member)["land"] for member in members]
+        self.green = land.passed(self.turn, trees[-1])["at"]
+        self.tips = [run.git(self.repo, "commit-tree", tree, "-p", "HEAD", "-m", "delivered")
+                     for tree in trees]
+        self.measurement = config.STATE / "live-check-passed"
+        changed = self.stack.enter_context
+        changed(patch.object(update, "agentkit_dir", return_value=self.repo))
+        changed(patch.object(update, "may_push", return_value=True))
+        self.lapse = changed(patch.object(update.lend, "first_lapse", return_value=None))
+        self.launch = changed(patch.object(update.orch, "start_in_slice"))
+        self.clock = changed(patch.object(update, "time", wraps=time)).monotonic
+        self.clock.return_value, update.time.time.return_value = 0, self.green
+
+    def starts_live(self, position=1, age=15):
+        tip = self.tips[position - 1]
+        run.git(self.repo, "update-ref", "refs/remotes/origin/main", tip)
+        self.launch.reset_mock()
+        self.logs = []
+        update.live_tick(self.logs.append, self.green + age, fetched=True)
+        if self.launch.called:
+            argv = self.launch.call_args.args[0]
+            self.assertEqual(argv[5], tip)
+            os.rmdir(argv[3])
+        return self.launch.called
+
+    def starts_hooked(self, *, on_read=None, on_pread=None, on_scan=None, on_lstat=None, on_listdir=None, age=15):
+        git, read, pread, lstat, listdir = update._git, os.read, os.pread, os.lstat, os.listdir
+        scans, fired, same = 0, False, lambda fd: os.path.samestat(os.fstat(fd), self.measurement.stat())
+        def fire(fn, *args):
+            nonlocal fired
+            fired = fired or (bool(fn) and bool(fn(scans, *args)))
+        def w_git(cmd, *a, **kw):
+            nonlocal scans
+            scans += cmd == "for-each-ref"
+            on_scan and scans == 2 and on_scan()
+            return git(cmd, *a, **kw)
+        with patch.object(update, "_git", side_effect=w_git), \
+                patch.object(os, "read", lambda fd, n: (raw := read(fd, n), same(fd) and fire(on_read))[0]), \
+                patch.object(os, "pread", lambda fd, *a: (same(fd) and fire(on_pread), pread(fd, *a))[1]), \
+                patch.object(os, "lstat", lambda p, *a, **kw: (fire(on_lstat, p), lstat(p, *a, **kw))[1]), \
+                patch.object(os, "listdir", lambda fd, *a, **kw: (
+                    isinstance(fd, int) and fire(on_listdir, fd), listdir(fd, *a, **kw))[1]):
+            return self.starts_live(age=age), fired
+
+    def test_a_new_live_check_waits_only_within_budgets_holds_and_recovery(self):
+        self.live_batch()
+        self.assertTrue(self.starts_live())
+        valid = json.dumps([self.green, update.LIVE_CAP])
+        for raw in (*(json.dumps([e, t]) for e, t in (
+                (0, 360), (True, 360), (self.green + 16, 360), (1, "360"),
+                (1, float("inf")), (1, update.LIVE_CAP + 1), (1, 200))), valid.ljust(4096)):
+            self.measurement.write_text(raw)
+            self.assertTrue(self.starts_live())
+        other = self.root / "other"
+        other.write_text(valid)
+        self.measurement.unlink()
+        self.measurement.symlink_to(other)
+        self.assertTrue(self.starts_live())
+        other.replace(self.measurement)
+        self.assertFalse(self.starts_live())
+        for began, ended in ((self.green - 119, self.green + 1), (self.green - 361, self.green - 1)):
+            self.measurement.write_text(json.dumps([self.green - 21, 360]))
+            self.lapse.side_effect = lambda b=began, e=ended: update._note_pass("live", b, e)
+            self.assertTrue(self.starts_live())
+        self.lapse.side_effect = None
+        for took, pos, age, starts in ((360, 1, 15, False), (360, 4, 15, True), (360, 3, 15, True),
+                                       (360, 1, -1, True), (360, 1, 89, False), (360, 1, 90, True),
+                                       (480, 2, 59, False), (480, 2, 60, True)):
+            self.measurement.write_text(json.dumps([self.green - 1, took]))
+            self.assertEqual(self.starts_live(pos, age), starts)
+        self.lapse.side_effect = lambda: setattr(self.clock, "return_value", 1)
+        self.assertTrue(self.starts_live(2, age=59))
+        pending, held, now = release_batch.pending, config.STATE / "live-check-held", self.green + 59
+        pending_file, put_back = config.STATE / update.PENDING, config.TMP / update.PUT_BACK
+        keep, tmp_mode = update.versions.keep_link(), config.TMP.stat().st_mode
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        git, ref = update._git, update.FAILED + self.tips[0]
+        path = self.repo / ".git" / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        def clean():
+            self.lapse.side_effect, self.lapse.return_value, self.clock.return_value = None, None, 0
+            for folder, mode in ((config.TMP, tmp_mode), (path.parent.parent, 0o700), (path.parent, 0o700)):
+                folder.chmod(mode)
+            for item in (held, pending_file, keep, path):
+                item.unlink(missing_ok=True)
+            if os.path.lexists(put_back):
+                (update.shutil.rmtree if put_back.is_dir() else put_back.unlink)(put_back)
+        clean()
+        def changed(*args):
+            hint = pending(*args)
+            self.clock.return_value += 1
+            update.time.time.return_value, self.lapse.return_value = now + 1, (now + lifetime, "acme")
+            update._note_pass("live", now - 1 - took, now - 1)
+            return hint
+        for position, before, lifetime, took, starts in (
+                (2, 60, 3600, 480, True), (2, 960, 960, 480, False),
+                (1, 3600, 60, 480, False), (1, 1000, 1000, 1200, False)):
+            self.measurement.write_text(json.dumps([self.green, 480]))
+            update.time.time.return_value, self.lapse.return_value = now, (now + before, "acme")
+            with patch.object(release_batch, "pending", side_effect=changed):
+                self.assertEqual(self.starts_live(position, age=59), starts)
+            if not starts:
+                self.assertTrue(self.logs == [held.read_text()] and "acme" in self.logs[0])
+                self.lapse.return_value = None
+                self.assertTrue(self.starts_live(age=60) and not held.exists())
+            clean()
+        # Any slow post-probe lookup must re-evaluate login margin before launching.
+        later = self.green + 89
+        delay = lambda: (setattr(self.clock, "return_value", 2), setattr(update.time.time, "return_value", later + 2))
+        self.measurement.write_text(json.dumps([self.green - 1, 360]))
+        for hooks in ({"on_scan": delay}, {"on_read": lambda s: s == 1 and (delay() or True)},
+                      *({"on_lstat": lambda s, p, fn=fn: s == 1 and p == put_back and (delay() or fn() or True)}
+                        for fn in (lambda: None, put_back.mkdir))):
+            update.time.time.return_value, self.lapse.return_value = later, (later + 721, "acme")
+            self.assertFalse(self.starts_hooked(age=89, **hooks)[0])
+            self.assertEqual(self.logs, [held.read_text()])
+            clean()
+        self.measurement.write_text(json.dumps([self.green, 480]))
+        def mutate_ref(kind):
+            if kind == "corrupt":
+                path.write_text("truncated\n")
+            else:
+                run.git(self.repo, "update-ref", ref, self.tips[0])
+                if kind != "mark":
+                    (path.parent if kind == "failed" else path.parent.parent).chmod(0o300)
+        for during_probe, mutate in (
+                *((True, fn) for fn in (pending_file.touch, put_back.touch, put_back.mkdir,
+                    lambda: (put_back.mkdir(), config.TMP.chmod(0o600)) and None,
+                    lambda: (keep.symlink_to(self.repo), config.TMP.chmod(0o600)) and None)),
+                *((m, lambda k=k: mutate_ref(k)) for m in (False, True)
+                  for k in ("mark", "corrupt", "failed", "release"))):
+            try:
+                self.lapse.side_effect = mutate if during_probe else mutate()
+                self.assertTrue(self.starts_live())
+            finally:
+                clean()
+        with patch.object(update, "_git", side_effect=lambda c, *a, **kw: (1, "") if c == "for-each-ref" else git(c, *a, **kw)):
+            self.assertTrue(self.starts_live())
+        # Changes during final read, pread, recovery check or ref-dir scan must disable deferral.
+        faster = lambda: update._note_pass("live", self.green - 121, self.green - 1)
+        for hooks in (*({"on_read": lambda s, fn=fn: s == 2 and (fn() or True)}
+                        for fn in (faster, pending_file.touch, put_back.mkdir)),
+                      *({"on_pread": lambda s, fn=fn: s == 2 and (fn() or True)}
+                        for fn in (pending_file.touch, put_back.mkdir, lambda: keep.symlink_to(self.repo))),
+                      {"on_lstat": lambda s, p: s == 2 and p == keep and (faster() or True)},
+                      {"on_listdir": lambda s, fd: s == 2 and os.path.samestat(
+                          os.fstat(fd), path.parent.stat()) and (mutate_ref("mark") or True)}):
+            self.measurement.write_text(json.dumps([self.green - 21, 1200]))
+            self.assertEqual(self.starts_hooked(**hooks), (True, True))
+            clean()
+        check = config.STATE / update.LIVE / f"{self.tips[0]}-{int(self.green) - 100}"
+        check.mkdir()
+        (check / "exit").write_text("0")
+        os.utime(check / "exit", (self.green - 1, self.green - 1))
+        with patch.object(update, "_alive", return_value=False):
+            self.assertTrue(self.starts_live(2))
+        run.git(self.repo, "update-ref", "refs/remotes/origin/main", self.tips[-1])
+        waits = lambda tip, up="origin/main": bool(
+            (f := release_batch.wait_budget(self.repo, up, tip, 360, 180, self.green + 15)) and f(0))
+        self.assertEqual((waits(self.tips[0]), waits(self.tips[0], "origin/other"), waits("origin/main")),
+                         (True, False, False))
+        with patch.object(release_batch, "pending", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            waits(self.tips[0])
+        run.git(self.repo, "remote", "remove", "origin")
+        self.assertFalse(waits(self.tips[0]))
 
     def delivery_records(self):
         members = self.members(count=3)

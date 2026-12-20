@@ -32,6 +32,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,7 @@ VERSION = re.compile(r"\d+\.\d+\.\d+[^\s()]*")
 PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0"}
 STEP_CAP = 30 * 60          # an upgrade that is not done in half an hour is not going to be
 LIVE_CAP = 2 * 60 * 60      # the gate makes real model calls and waits out two retry backoffs
+WATCH_INTERVAL = 3 * 60     # install.sh's */3 cron line
 E2E_CAP = 90 * 60           # a fresh account, three harness installs and one real merged run
 FETCH_CAP = 60              # the tick's look at origin, a client's at its home: one not back
                             # by then is offline
@@ -623,16 +625,17 @@ def behind(timeout=START_WAIT):
                 and _git("merge-base", "--is-ancestor", head[0], "HEAD")[0])
 
 
-def _git(*args, timeout=60, env=None):
+def _git(*args, timeout=60, env=None, strict=False):
     """One git command in that checkout, `env` set over its environment: its exit code and
-    output, 1 when it could not run."""
+    output, 1 when it could not run or a successful command wrote to stderr under `strict`."""
     try:
         proc = subprocess.run(["git", "-C", str(agentkit_dir()), *args], capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout,
                               env={**config.child_env(), **PINS, **(env or {})})
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
-    return proc.returncode, proc.stdout.strip()
+    code = 1 if strict and not proc.returncode and proc.stderr else proc.returncode
+    return code, proc.stdout.strip()
 
 
 def left_as_is():
@@ -1143,9 +1146,48 @@ def live_target():
     return next((commit for commit in newer if commit in passed), "")
 
 
-def _failed():
+def _failed_refs_snapshot(common):
+    """Snapshot loose files under `FAILED` and `packed-refs`, or None on unreadable ref dirs."""
+    from . import release_batch
+    stamp, flags, seen = release_batch._stamp, release_batch._READ | os.O_DIRECTORY, {}
+    def walk(path, parent, mode, parts, prefix=()):
+        fd = os.open(path, mode, dir_fd=parent)
+        try:
+            os.stat(".", dir_fd=fd)
+            if parts:
+                with suppress(FileNotFoundError):
+                    return walk(parts[0], fd, flags, parts[1:])
+                return True
+            for name in os.listdir(fd):
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    seen[prefix, name] = stamp(info)
+                elif not (stat.S_ISDIR(info.st_mode) and walk(name, fd, flags, (), (*prefix, name))):
+                    return False
+            return True
+        finally:
+            os.close(fd)
+    try:
+        base = agentkit_dir() / common
+        if not walk(base, None, flags & ~os.O_NOFOLLOW, tuple(FAILED.strip("/").split("/"))):
+            return None
+        packed = None
+        with suppress(FileNotFoundError):
+            packed = os.lstat(base / "packed-refs")
+        return None if packed and not stat.S_ISREG(packed.st_mode) else (packed and stamp(packed), seen)
+    except OSError:
+        return None
+
+
+def _failed(*, strict=False):
     """Each commit put back (back.py), which no move goes to again: a ref under `FAILED`."""
-    return set(_git("for-each-ref", "--format=%(objectname)", FAILED)[1].split())
+    # Git can warn on a broken ref or skip an unreadable ref directory quietly.
+    if strict:
+        code, common = _git("rev-parse", "--git-common-dir", strict=True)
+        if (before := None if code or not common else _failed_refs_snapshot(common)) is None:
+            return None
+    code, refs = _git("for-each-ref", "--format=%(objectname)", FAILED, strict=strict)
+    return None if strict and (code or _failed_refs_snapshot(common) != before) else set(refs.split())
 
 
 def _hold():
@@ -1231,6 +1273,36 @@ def may_push():
     return last == "true"
 
 
+def _batch_measurement(now):
+    """Only an unchanged measured pass with no recovery or hold can buy a poll."""
+    from . import release_batch
+    stamp, flags = release_batch._stamp, release_batch._READ
+    try:
+        with ExitStack() as opened:
+            state = os.open(config.STATE, flags | os.O_DIRECTORY)
+            opened.callback(os.close, state)
+            fd = os.open("live-check-passed", flags, dir_fd=state)
+            opened.callback(os.close, fd)
+            info = os.fstat(fd)
+            if (not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 256)
+                    or len(raw := os.read(fd, info.st_size + 1)) != info.st_size
+                    or os.pread(fd, len(raw) + 1, 0) != raw):
+                return None
+            for marker in (config.STATE / "live-check-held", config.STATE / PENDING,
+                           config.TMP / PUT_BACK, versions.keep_link()):
+                with suppress(FileNotFoundError):
+                    os.lstat(marker)
+                    return None
+            if (stamp(os.stat("live-check-passed", dir_fd=state, follow_symlinks=False)) != (file_stamp := stamp(info))
+                    or stamp(os.stat(config.STATE, follow_symlinks=False)) != stamp(os.fstat(state))):
+                return None
+        ended, took = json.loads(raw.decode())
+    except (OSError, TypeError, ValueError):
+        return None
+    return ((ended, took, file_stamp) if run_record.finite_number(ended) and 0 < ended <= now
+            and run_record.finite_number(took) and 0 < took <= LIVE_CAP else None)
+
+
 def live_tick(log, now, fetched):
     """The tick's half of tests/live.sh: it starts the checks and ends them at their cap.
 
@@ -1240,8 +1312,8 @@ def live_tick(log, now, fetched):
     worktree and all, only once nothing of it runs.  One the cap ends, or that ended with no
     exit code in time, is `stopped` before anything is signalled: red from then on, whatever
     it says later.  While origin/main has a `tests/live.sh` and no check of it passed, one is
-    started, detached, as soon as none runs; a red one is started again on
-    `watch.RETRY_BACKOFF` from its end.  The newest red
+    started, detached, once none runs, unless a delivering batch can afford another poll.
+    A red one is started again on `watch.RETRY_BACKOFF` from its end.  The newest red
     check no later check passed is handed back (`live_hand_back`), wherever main went since,
     once it is the second red in a row (a first red is only logged and waits for its retry),
     unless an older one's notice was typed or told already.
@@ -1255,7 +1327,8 @@ def live_tick(log, now, fetched):
     for origin/main throughout and checks with no model turn: only a host that may push moves
     `live` (`go_live`), so it takes what passed where the turns were paid.
     """
-    from . import watch     # here, not at the top: watch imports this module
+    from . import release_batch, watch     # both reach this module
+    began = time.monotonic()
     pushes = may_push()
     if not pushes:
         fetched = fetched and not _git("fetch", "--quiet", "origin",
@@ -1350,8 +1423,26 @@ def live_tick(log, now, fetched):
         if tip != head and now < ended + watch.RETRY_BACKOFF[
                 min(len(mine), len(watch.RETRY_BACKOFF)) - 1]:
             return
-    if _waits_for_login("live", "tests/live.sh", margin("live"), log, now):
+    # Finish the batch lookup before probing logins; recheck recovery, rollback refs and
+    # the measurement before deferring, and re-probe logins if any post-probe lookup ran.
+    can_wait = None
+    measured = _batch_measurement(now) if pushes and not done else None
+    if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
+        can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
+                                             WATCH_INTERVAL, now)
+    need_margin = margin("live")
+    if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
+    if can_wait and can_wait(time.monotonic() - began):
+        checked, rescanned = (time.monotonic(), time.time()), False
+        if _batch_measurement(now) == measured and can_wait(time.monotonic() - began):
+            rescanned, failed = True, _failed(strict=True)
+            if (failed is not None and tip not in failed and _batch_measurement(now) == measured
+                    and can_wait(time.monotonic() - began)):
+                return
+        if ((rescanned or (time.monotonic(), time.time()) != checked or margin("live") > need_margin)
+                and _waits_for_login("live", "tests/live.sh", margin("live"), log, now)):
+            return
     gitcall.no_auto_gc(agentkit_dir())
     log(f"checking agentkit at {tip[:12]} with tests/live.sh before it goes live")
     check = config.STATE / LIVE / f"{tip}-{int(now)}"
