@@ -11,6 +11,10 @@ import subprocess
 from . import config, delivery_latency, gitcall, local_objects, record
 
 _REGULAR = ("100644", "100755")
+# What no log the inventory reads can name: a NUL, U+FFFD, or a surrogate UTF-8 cannot hold.
+_UNREAD = re.compile(r"[\x00\ud800-\udfff\ufffd]")
+# Each code point past 7, 11 and 16 bits takes one more UTF-8 byte.
+_WIDER = tuple(map(re.compile, (r"[^\x00-\x7f]", r"[^\x00-\u07ff]", r"[^\x00-\uffff]")))
 
 
 def observation(cwd, tree, clean_timings):
@@ -50,13 +54,14 @@ def _keep(repository, tree, suite, report):
             return
         # A piece reports a label once at most, and a cost spent is never negative.
         if not (type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
+                and not any(map(_UNREAD.search, [*single, *shared]))
                 and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
                 and all(type(cost) in (int, float) and 0 <= cost < math.inf
                         for cost in [*single.values(), *(cost for _, cost in shared.values())])):
             return
         body = {"v": 1, "repository_id": repository, "tree": tree, "suite": suite,
                 "pieces": pieces, "single": single, "shared": shared}
-        # Sized first, so no bytes are encoded only to be thrown away: a cut snapshot would
+        # Sized first, so nothing is encoded but a snapshot that fits: a cut one would
         # understate the spend.
         _size(body, verification_delta.LIMIT)
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
@@ -69,13 +74,14 @@ def _keep(repository, tree, suite, report):
 
 def _size(value, room):
     """The UTF-8 bytes of `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`,
-    counted without encoding it; ValueError as soon as they pass `room`."""
+    counted without encoding anything; ValueError as soon as they pass `room`."""
     if type(value) is str:
-        # A character takes a byte at least, so a string already too long is never encoded.
+        # A character takes a byte at least, so a string already too long is never read.
         if len(value) + 2 > room:
             raise ValueError("over")
         escapes = json.encoder.ESCAPE.findall(value)
-        size = len(value.encode()) + 2 + sum(len(json.encoder.ESCAPE_DCT[c]) - 1 for c in escapes)
+        size = (len(value) + 2 + sum(len(wider.findall(value)) for wider in _WIDER)
+                + sum(len(json.encoder.ESCAPE_DCT[c]) - 1 for c in escapes))
     elif type(value) in (int, float):
         size = len(repr(value))
     elif type(value) in (dict, list, tuple):

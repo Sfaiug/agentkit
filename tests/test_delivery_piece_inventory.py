@@ -132,8 +132,8 @@ class DeliveryPieceInventory(unittest.TestCase):
         self.observe("1" * 40, ({"x": 1.0}, {}, 1.0, 2))
         # The longest label, escapes and wide characters included, whose snapshot is exactly
         # LIMIT bytes.
-        room, unit = 1 + verification_delta.LIMIT - len(self.snapshot()), '"\\é😀x\x1b\n'
-        fits = unit * (room // 19) + "x" * (room % 19)
+        room, unit = 1 + verification_delta.LIMIT - len(self.snapshot()), '"\\é∑😀x\x1b\n'
+        fits = unit * (room // 22) + "x" * (room % 22)
         self.observe("2" * 40, ({fits: 1.0}, {}, 1.0, 2))
         self.assertEqual(len(raw := self.snapshot()), verification_delta.LIMIT)
         # With one shared label, as many labels as a pattern may name.
@@ -142,6 +142,8 @@ class DeliveryPieceInventory(unittest.TestCase):
                               ("characters", ({"x" * verification_delta.LIMIT: 1.0}, {}, 1.0, 2)),
                               ("labels", ({"y": 1.0, **many}, {"x": (2, 1.0)}, 2.0, 2)),
                               ("not UTF-8", ({"\ud800": 1.0}, {}, 1.0, 2)),
+                              ("NUL", ({}, {"a\x00": (2, 1.0)}, 1.0, 2)),
+                              ("U+FFFD", ({"a\ufffd": 1.0}, {}, 1.0, 2)),
                               ("not a number", ({"x": float("nan")}, {}, 1.0, 2)),
                               ("negative", ({}, {"x": (2, -2.0)}, 1.0, 2)),
                               ("more than every piece", ({}, {"x": (3, 2.0)}, 2.0, 2)),
