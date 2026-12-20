@@ -98,6 +98,16 @@ class ProcStat(unittest.TestCase):
         self.assertIsNone(host.proc_stat(44, self.root))
         self.assertIsNone(host.proc_stat(45, self.root))
 
+    def test_stat_fields_keep_the_default_text_encoding(self):
+        # A UTF-8 nonbreaking space before the parent pid is junk in the C locale.
+        (self.root / "49").mkdir()
+        line = stat_line(49, "worker", "R", "\u00a07", 123)
+        (self.root / "49/stat").write_bytes(line.encode())
+        with patch.object(host.locale, "getpreferredencoding", return_value="ascii"):
+            self.assertIsNone(host.proc_stat(49, self.root))
+        with patch.object(host.locale, "getpreferredencoding", return_value="utf-8"):
+            self.assertEqual(host.proc_stat(49, self.root), host.ProcStat("R", 7, 123, 0))
+
     def test_resident_bytes_are_statm_pages(self):
         self.write(46, "statm", "100 25 3 1 0 20 0\n")
         self.assertEqual(host.resident_bytes(46, self.root), 25 * os.sysconf("SC_PAGE_SIZE"))

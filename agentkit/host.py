@@ -117,7 +117,8 @@ def environ_span(pid):
 def _stat_fields(process, *parts):
     """The fields of a process's stat after its name, counted after the last `)` (`proc_stat`)."""
     with open(os.path.join(process, *parts, "stat"), "rb", buffering=0) as stream:
-        return stream.read().rsplit(b")", 1)[1].decode(errors="replace").split()
+        fields = stream.read().rsplit(b")", 1)[1]
+    return fields.decode(locale.getpreferredencoding(False), errors="replace").split()
 
 
 def parents():
