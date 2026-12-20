@@ -608,8 +608,8 @@ class Live:
         and so is what git says of a checkout, held as long (`orch.git_dirs`).
         The records are noted before every read, so one written while it reads is still news.
         Looking is a `stat` per file -- its inode as well as its mtime, since every write
-        replaces the file -- and a read of each seat record's words (`recorded`); nothing here
-        captures a pane.  A read on news starts a look
+        replaces the file -- and each seat record's words as `parsed` keeps them (`recorded`);
+        nothing here captures a pane.  A read on news starts a look
         only when a seat is listed that it has not met (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
@@ -712,10 +712,10 @@ class Live:
             found.append((path.name, stat.st_ino, stat.st_mtime_ns))
         # A look writes a seat record twice, and two replaces in one tick of the filesystem's
         # clock can leave all a stat says of it as it was, the second on the inode the first
-        # freed: no clock tells them apart, so its words are read, every round.
+        # freed: what it holds, as `parsed` keeps it for its row too (`stamps`), tells them apart.
         for path in seats:
-            with suppress(OSError):         # gone: its stat says so
-                found.append((path.name, config.read_regular(path)))
+            with suppress(config.Error):    # unreadable now: its stat still moves when it does
+                found.append((path.name, config._read_json(path, shared=True)))
         with suppress(OSError):         # one that cannot be read now is read at the next round
             found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:

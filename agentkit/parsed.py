@@ -2,8 +2,9 @@
 
 ak writes its state files whole, so a file whose stat reads as it did when it was parsed still
 holds what was parsed from it, and a screen open all day reads only the files that moved.  A file
-changed within the second before it is read is read again next time: a filesystem's clock can
-give two writes in one tick the same times.  A directory is a file too, its listing its parse.
+changed within the two seconds before it is read is read again next time: a filesystem's clock can
+give two writes in one tick the same times, a tick can be a second, and that clock can be behind
+`time.time_ns` as a second begins.  A directory is a file too, its listing its parse.
 What comes back is every caller's: read it, never change it in place.
 """
 
@@ -49,7 +50,7 @@ class _CensusLock:
         return owner is not None and owner != threading.get_ident()
 
 
-FRESH = 1_000_000_000      # ns since its last change in which a file vouches for no parse
+FRESH = 2_000_000_000      # ns since its last change in which a file vouches for no parse
 _KEPT = {}                 # (path, parse): _Entry
 _LISTINGS = set()          # one _Watch per read in progress
 _ABSENT = FileNotFoundError, NotADirectoryError, IsADirectoryError  # a file gone, unlike any stamp
