@@ -470,17 +470,33 @@ def branches(repo):
 _GIT_USER_FIELDS = ("repo", "worktree", "pid", "process_identity", "started_at")
 
 
+class _Unkept(Exception):
+    """A git user only the read that decoded it may use (`_git_user`)."""
+
+
+def _beneath(text):
+    return json.loads(text)
+
+
 def _git_user(text):
-    """What git housekeeping keeps of a record's text (`git_users`), None for none: its
-    checkouts, their writer, and the line whose lander writes them too."""
+    """What git housekeeping keeps of a record's text (`git_users`), None for none."""
     # Decoded here, as `_parsed` decodes for `read_state`: `git_users`, `parsed.read` and its
     # `_read` stand where the whole list's loop, `read_state` and `_state` stood, so a record
     # nested near the recursion limit reads as it did.  Its policy, which `_parsed` renames,
     # is not kept.
     try:
-        state = json.loads(text)
+        # Kept only if it also decodes a frame beneath, where housekeeping's locked recheck
+        # (`gc.git_busy_paths`) reads.
+        state = _beneath(text)
+    except RecursionError:
+        raise _Unkept(_git_user_of(json.loads(text)))
     except ValueError:
         return None     # unlike RecursionError, the same for the same file: kept as none
+    return _git_user_of(state)
+
+
+def _git_user_of(state):
+    """A record's checkouts, their writer, and the line whose lander writes them too."""
     if not isinstance(state, dict):
         return None
     user = {key: state[key] for key in _GIT_USER_FIELDS if key in state}
@@ -493,11 +509,14 @@ def _git_user(text):
 
 def git_users():
     """Every readable record's `_git_user`, in `run_dirs` order: the runs listed and each
-    record's stat asked now, its file parsed again only once it changed, and none kept whole."""
+    record's stat asked now, its file parsed again only once it changed (or at every look, one
+    `_Unkept`), and none kept whole."""
     users = []
     for directory in _run_paths():
         try:
             user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=_git_user)
+        except _Unkept as unkept:
+            user = unkept.args[0]
         except (OSError, ValueError, RecursionError):
             continue
         if user is not None:

@@ -89,7 +89,7 @@ class GitUsers(Sandbox):
             self.assertEqual(self.look(), (self.checkouts("unknown", "reused", "gone"), opened))
         self.assertEqual({reader for _, reader in parsed._KEPT}, {record._git_user})
 
-    def test_a_record_nested_near_the_recursion_limit_reads_as_the_whole_list_read_it(self):
+    def test_a_record_nested_near_the_recursion_limit_reads_as_the_whole_lists_read_it(self):
         path = self.user("deep", nested=0)
         text = path.read_text()
 
@@ -97,20 +97,29 @@ class GitUsers(Sandbox):
             path.write_text(text.replace('"nested": 0', '"nested": ' + "[" * depth + "0" + "]" * depth))
             parsed._KEPT.clear()
 
-        def whole():    # as each list git housekeeping built read a record
+        def whole():    # as housekeeping's list read a record
             return [record.read_state(run) for run in record.run_dirs()] != [None]
 
         def compact():  # from the same depth
             return record.git_users() != []
 
+        def recheck(read):  # as git_busy_paths' list, a frame beneath
+            return read()
+
+        def reads(read):    # discovery, then two locked rechecks
+            return [read(), recheck(read), recheck(read)]
+
         low, high = 1, 1 << 16
-        while low + 1 < high:   # low, the deepest the whole read takes from here
+        while low + 1 < high:   # low, the deepest discovery's whole read takes
             middle = (low + high) // 2
             nested(middle)
-            low, high = (middle, high) if whole() else (low, middle)
-        for depth, readable in ((low, True), (high, False)):
+            low, high = (middle, high) if reads(whole)[0] else (low, middle)
+        for depth in (high, low, low - 1):
             nested(depth)
-            self.assertEqual((compact(), whole()), (readable, readable), depth)
+            expected = reads(whole)
+            with parses() as opened:
+                self.assertEqual(reads(compact), expected, depth)
+        self.assertEqual(opened, ["deep"])  # a frame further from the limit, it is kept
 
     def test_a_wait_that_is_no_mapping_is_refused_as_before_keeping_only_its_truth(self):
         path = self.user("restored", state="pass", waiting_on=[{"report": "acme " * 1000}])
