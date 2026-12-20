@@ -840,13 +840,16 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
         kind = wait_kind or "count"
         stall = f" · {state['slot_stall']}" if state.get("slot_stall") else ""
         line = f"waited {minutes} min for a slot ({kind}){stall}\n"
-        # Preflight and a detached waiter's stdout already live here. Keep the waiting
-        # receipt first, without replacing the inode the background child's stdout owns.
+        # Reserve space on the inode shared with stdout. Move only the bytes before
+        # our receipt: later appends by the watchdog don't advance this handle's offset.
         path = run_dir / "log.txt"
-        with path.open("r+", encoding="utf-8") as fh:
-            content = fh.read()
+        receipt = line.encode("utf-8")
+        with path.open("r+b") as fh, path.open("ab") as tail:
+            tail.write(receipt)
+            tail.flush()
+            content = fh.read(tail.tell() - len(receipt))
             fh.seek(0)
-            fh.write(line + content)
+            fh.write(receipt + content)
         print(line.rstrip(), flush=True)
     handback.redress_seat(state.get("launched_session"))
     return state

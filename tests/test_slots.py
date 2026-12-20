@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, handback, history, host, run  # noqa: E402
-from agentkit import record
+from agentkit import record, watch
 
 
 HEALTHY = {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -224,7 +224,7 @@ class Slots(unittest.TestCase):
             with self.assertRaisesRegex(record.StopRequested, "another process"):
                 gate.wait_for_slot(directory)
 
-    def test_wait_log_names_memory_reason(self):
+    def test_wait_log_names_memory_reason_and_keeps_a_concurrent_freeze(self):
         with tempfile.TemporaryDirectory(prefix=".ak-test-slots-", dir=REPO) as temp:
             root = Path(temp)
             runs = root / "runs"
@@ -236,15 +236,33 @@ class Slots(unittest.TestCase):
                     patch.object(run, "redress_seat"), patch.object(handback, "redress_seat"):
                 directory = runs / "r"
                 directory.mkdir()
-                (directory / "log.txt").write_text("started\n")
+                log = directory / "log.txt"
+                log.write_text("started · acme\n")
+                opening = Path.open
+
+                def open_log(path, mode="r", *args, **kwargs):
+                    stream = opening(path, mode, *args, **kwargs)
+                    if path == log and "+" in mode:
+                        read = stream.read
+
+                        def snapshot(*args):
+                            content = read(*args)
+                            watch.note_freeze(directory, "acme.scope", time.time())
+                            return content
+
+                        stream.read = snapshot
+                    return stream
+
                 history.start_run("r", repo="/home/fixture/code/acme")
                 record.save_state(directory, {"run_id": "r", "state": "queued",
                                             "slot_waiting": True, "queued_at": time.time(),
                                             "pid": os.getpid(), "run_depth": 0})
-                gate.wait_for_slot(directory)
-                content = (directory / "log.txt").read_text()
-                self.assertRegex(content.splitlines()[0],
-                                 r"^waited \d+ min for a slot \(memory\)$")
+                with patch.object(Path, "open", open_log):
+                    gate.wait_for_slot(directory)
+                receipt, started, freeze = log.read_text().splitlines()
+                self.assertRegex(receipt, r"^waited \d+ min for a slot \(memory\)$")
+                self.assertEqual(started, "started · acme")
+                self.assertRegex(freeze, r"^\[([\d:]+)\] host frozen since \1; stall clock paused$")
                 # the history row keeps the wait its waiter counted
                 self.assertGreater(history.get("r")["slot_wait_seconds"], 0)
 
