@@ -176,6 +176,22 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         self.assertEqual(self.committed(repo), ["app.py", "venv"])
         self.assertEqual(run.git(repo, "diff", "--cached", "--name-only", "HEAD", "--"), "")
 
+    def test_the_callers_pathspec_settings_commit_exactly_the_work(self):
+        (self.root / "fold").touch()
+        if (self.root / "FOLD").exists():
+            self.skipTest("this filesystem cannot hold two paths differing only in case")
+        for setting in ({"GIT_LITERAL_PATHSPECS": "1"}, {"GIT_ICASE_PATHSPECS": "1"},
+                        {"GIT_GLOB_PATHSPECS": "1", "GIT_NOGLOB_PATHSPECS": "1"}):
+            with self.subTest(**setting):
+                repo = self.repo()
+                (repo / "app.py").write_text("value = 2\n")
+                (repo / "APP.py").write_text("done-when output\n")
+                with patch.dict(os.environ, setting):
+                    gitcall.commit_leftovers(repo, self.logs.append, {"APP.py"},
+                                             {"title": "fix api"})
+                self.assertEqual(self.committed(repo), ["app.py"])
+                self.assertEqual(run.git(repo, "show", "HEAD:app.py"), "value = 2")
+
     def test_every_checkout_sandbox_is_a_named_top_level_one(self):
         sites = checkout_sandboxes()
         self.assertGreater(len(sites), 100)
