@@ -4,6 +4,7 @@ The stat fields are counted after the command name's last `)`, since the name ma
 anything. Offline: a fixture /proc tree under a temporary directory, and this process.
 """
 
+import io
 import os
 from pathlib import Path
 import sys
@@ -51,6 +52,28 @@ class ProcStat(unittest.TestCase):
             (child / "cgroup.threads").write_text(" ".join(map(str, range(8, 17))))
             self.assertEqual(host._ready(group), 4)
             self.assertEqual(paths.call_count, first)
+
+    def test_count_workers_without_wrapping_every_stat_in_text(self):
+        group = self.root / "group"
+        group.mkdir()
+        (group / "cgroup.threads").write_text("8\n9\n10\n")
+        for tid, state in ((8, "R"), (9, "S"), (10, "R")):
+            task = self.root / str(tid) / "task" / str(tid)
+            task.mkdir(parents=True)
+            line = stat_line(tid, "name", state, 7, 123, 6).encode()
+            (task / "stat").write_bytes(line.replace(b"name", b"api) S 9 (\xc3"))
+            self.assertEqual(host.proc_stat(tid, task.parent), host.ProcStat(state, 7, 123, 6))
+
+        streams = []
+
+        def observe(*args, **kw):
+            stream = open(*args, **kw)
+            streams.append(type(stream))
+            return stream
+
+        with patch.object(host, "PROC", self.root), patch.object(host, "open", observe, create=True):
+            self.assertEqual(host._ready(group), 2)
+        self.assertEqual(streams, [io.FileIO] * 3)
 
     def test_a_command_name_holding_spaces_and_parens_keeps_its_fields(self):
         self.write(41, "stat", stat_line(41, "x) S 9 (y", "R", 7, 12345, 40))
