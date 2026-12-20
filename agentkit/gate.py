@@ -33,7 +33,7 @@ from . import record as run_record
 
 _GATE_HELD = threading.local()     # the gate turn this thread holds now, if any
 _CPU_STARVED = threading.local()   # nominal CPUs from a real _starved_reason refusal on this thread
-_CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"
+_CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"  # a front pickup's wait, named as the code it moves from wrote it
 
 
 try:
@@ -697,7 +697,8 @@ def _sleep_poll(cpus):
 
 
 def _take_cpu_handoff(run_id, eligible):
-    """Carry an early-recheck deadline and wait cursor across a version pickup exec."""
+    """The wait cursor and the poll's end a front pickup carried across its exec: that end is
+    past unless the CPUs' wake cut the poll short."""
     if threading.current_thread() is not threading.main_thread():
         return None, None
     raw = os.environ.pop(_CPU_RETRY_ENV, "").rsplit(" ", 4)
@@ -748,10 +749,12 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
             waiting_behind = behind_first(run_dir.name)
             if between is not None:
-                handoff = (retry_deadline is not None and not waiting_behind and validate is None
-                           and threading.current_thread() is threading.main_thread())
+                # A pickup at the front execs this launch again: what it waited so far and when the
+                # poll ends go along, or the time it spends picking up is counted by no process.
+                handoff = not waiting_behind and threading.current_thread() is threading.main_thread()
                 if handoff:
-                    os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {retry_deadline} {counted[0]} {counted[1]}"
+                    ends = counted[1] if retry_deadline is None else retry_deadline
+                    os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {ends} {counted[0]} {counted[1]}"
                 try:
                     between(counted if waiting_behind else None)
                 except run_record.StopRequested:
