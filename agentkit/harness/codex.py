@@ -257,6 +257,10 @@ def claimed(record, receipt=None):
         receipt = read(record)
     if path := saved_transcript(record):
         return record.get("conversation"), path, receipt.get("cwd")
+    return _first_start(record, receipt)
+
+
+def _first_start(record, receipt):
     event = receipt.get("event")
     # A second start marked a receipt doubtful before a seat followed its own (`follow`).
     if receipt.get("ambiguous") or not isinstance(event, dict):
@@ -1006,6 +1010,8 @@ def capture(path, event):
             if not receipt.get("event") and event.get("source") in ("startup", "resume") and proven(
                     event.get("session_id"), event.get("transcript_path"), receipt.get("cwd")):
                 receipt["event"] = event
+                # Older launches could inherit an event from their predecessor.
+                receipt["event_launch"] = receipt.get("launch")
             # The callback runs under the TUI's actual login, including CODEX_HOME.
             receipt["home"] = str(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).resolve())
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError):
@@ -1119,16 +1125,21 @@ def _main_target(name, expected, deadline, confirm):
 
     seen = {}
     record = config.session_record(name, read=lambda path: decode(local(path)))
-    if (not record or record.get("transcript") is not None
-            or record.get("conversation") not in (None, expected)
+    if (not record or record.get("conversation") not in (None, expected)
             or record.get("id_source") not in (None, SOURCE)
             or config.current_model(record.get("orchestrator"), read=local)[0] != "codex"):
         return None
     _remaining(deadline)
     receipt = read(record, blocking=False, load=lambda fh: decode(bounded(fh.buffer)))
-    found = claimed(record, receipt)
-    if (not found or found[0] != expected or receipt.get("expected", ...) is not None
-            or receipt["event"]["source"] != "startup"):
+    found = _first_start(record, receipt)
+    if not found or found[0] != expected:
+        return None
+    saved = record.get("transcript")
+    if saved is None:
+        if receipt["expected"] is not None or receipt["event"]["source"] != "startup":
+            return None
+    elif (record.get("id_source") != SOURCE or receipt["expected"] != expected
+          or receipt["event"]["source"] != "resume" or receipt.get("event_launch") != receipt["launch"]):
         return None
     sock = _launch_socket(receipt, read=local)
     if not sock or receipt.get("socket", sock) != sock:
@@ -1137,7 +1148,8 @@ def _main_target(name, expected, deadline, confirm):
     remote = receipt["remote"]
     link = remote_home(remote) / "sessions"
     sessions, rollout = link.resolve(strict=True), Path(path).resolve(strict=True)
-    if ("\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
+    if (saved is not None and saved != str(rollout)
+            or "\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
             or not rollout.parent.is_relative_to(sessions)):
         return None
 
@@ -1197,7 +1209,7 @@ class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
     def main_target(name, expected, deadline=None, *, confirm=None):
-        """Local evidence for a fresh launch's first startup, without connecting."""
+        """Local evidence for the current launch's first startup or resume, without connecting."""
         try:
             return _main_target(name, expected, deadline, confirm)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):

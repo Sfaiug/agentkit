@@ -1,4 +1,4 @@
-"""Local evidence for a fresh Codex seat survives ordinary rollout appends."""
+"""Local evidence for a Codex seat's first start survives ordinary rollout appends."""
 import contextlib
 import fcntl
 import json
@@ -83,6 +83,57 @@ class MainTarget(FreshStart):
                        {"id_source": codex.SOURCE, "transcript": str(self.path)}, {"transcript": []}):
             config.update_session("acme", **fields)
             self.assertIsNone(target("acme", "main"), fields)
+
+    def test_current_resume(self):
+        before = target("acme", "main")
+        event = self.event | {"source": "resume"}
+        receipt = codex.prepare("acme", self.root / "elsewhere", "main")
+        launch = json.loads(receipt.read_text())
+        old = self.connection.read_text()
+        self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch["launch"]}))
+        self.assertIsNone(target("acme", "main"))
+
+        # Older launches copied the last event. A later hook cannot vouch for it.
+        receipt.write_text(json.dumps(launch | {"event": event}))
+        self.assertIsNone(target("acme", "main"))
+        codex.capture(receipt, event)
+        self.assertIsNone(target("acme", "main"))
+        receipt.write_text(json.dumps(launch))
+        codex.capture(receipt, event)
+        resumed = json.loads(receipt.read_text())
+        self.assertEqual(resumed["event"], self.event | {"source": "resume"})
+        current = before._replace(launch=launch["launch"])
+        self.assertEqual(target("acme", "main"), current)
+
+        other = self.path.with_name("copy.jsonl")
+        other.write_bytes(self.path.read_bytes())
+        for fields in ({"conversation": None}, {"conversation": "side"}, {"id_source": None},
+                       {"id_source": "other"}, {"transcript": None}, {"transcript": str(other)}):
+            config.update_session("acme", **fields)
+            self.assertIsNone(target("acme", "main"), fields)
+            config.update_session("acme", conversation="main", id_source=codex.SOURCE, transcript=str(self.path))
+        for fields in ({"expected": None}, {"expected": "side"}, {"ambiguous": True},
+                       {"event_launch": before.launch},
+                       *({"event": event | change} for change in (
+                           {"source": "startup"}, {"session_id": "side"}, {"cwd": "/other"},
+                           {"transcript_path": str(other)}))):
+            receipt.write_text(json.dumps(resumed | fields))
+            self.assertIsNone(target("acme", "main"), fields)
+        receipt.write_text(json.dumps({k: v for k, v in resumed.items() if k != "expected"}))
+        self.assertIsNone(target("acme", "main"))
+        receipt.write_text(json.dumps(resumed | {"event": event | {"transcript_path": str(self.path)}}))
+        self.assertEqual(target("acme", "main"), current)
+
+        def switch(candidate):
+            self.assertEqual(candidate, current)
+            config.update_session("acme", transcript=str(other))
+            return True
+
+        self.assertIsNone(target("acme", "main", confirm=switch))
+        self.assertEqual(config.session_record("acme")["transcript"], str(other))
+        config.update_session("acme", transcript=str(self.path))
+        self.connection.write_text(old)
+        self.assertIsNone(target("acme", "main"))
 
     def test_sessions_directory(self):
         other = codex.seat_conversations("other") / "sessions"
