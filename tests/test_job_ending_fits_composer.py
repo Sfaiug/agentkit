@@ -112,22 +112,27 @@ class JobEndingFitsComposer(Sandbox):
         marked = {"line": "marked", "seat": 1}
         waiting = {"line": "first", "seat": 1}
 
-        def pending(line, seat, **marks):
-            directory = config.JOBS / line
+        def pending(name, seat, **marks):
+            directory = config.JOBS / name
             directory.mkdir()
-            jobs.save_job(directory, {"seat": seat, "handback_pending": line, **marks})
+            jobs.save_job(directory, {"seat": seat, "handback_pending": name, **marks})
             return directory
 
         first = pending("first", SEAT)
+        long_line = f"job long: BLOCKED: {REASON}. Result: x"
+        deferred = pending("long", "beta", handback_pending=long_line)
+        (deferred / "ending.txt").mkdir()
         pending("marked", "beta", handback_typed=marked)
         pending("other", "gamma")
         later = pending("second", "beta")
         offers = []
 
+        seat_line = jobs.seat_line
+
         def prepare(directory, line):
             if directory == first:
                 config.rename_session(SEAT, "beta")
-            return line
+            return seat_line(directory, line)
 
         def offer(session, line, log, typed, receipt, **_kw):
             offers.append((session["name"], line, typed))
@@ -141,6 +146,7 @@ class JobEndingFitsComposer(Sandbox):
                 jobs.deliver_job_handbacks(self.logs.append)
             self.assertEqual(offers, [("beta", "first", None), ("beta", "marked", marked),
                                       ("gamma", "other", None)])
+            self.assertEqual(jobs.read_job(deferred)["handback_pending"], long_line)
             self.assertEqual(jobs.read_job(later)["handback_pending"], "second")
             offers.clear()
             jobs.deliver_job_handbacks(self.logs.append)

@@ -571,7 +571,11 @@ def deliver_job_handbacks(log):
             seat = (job or {}).get("seat")
             if not line or not seat or waits_live(job):
                 continue
-            line = seat_line(job_dir, line)
+            try:
+                line = seat_line(job_dir, line)
+            except OSError as exc:
+                log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
+                continue
             answer = job_hand_back(
                 seat, line, log, job.get("handback_typed"),
                 lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark), busy=busy)
