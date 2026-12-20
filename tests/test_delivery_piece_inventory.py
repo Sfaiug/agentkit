@@ -130,19 +130,29 @@ class DeliveryPieceInventory(unittest.TestCase):
 
     def test_an_oversize_or_unusable_split_leaves_the_last_snapshot_whole(self):
         self.observe("1" * 40, ({"x": 1.0}, {}, 1.0, 2))
-        # The longest label whose snapshot is exactly LIMIT bytes.
-        fits = "x" * (1 + verification_delta.LIMIT - len(self.snapshot()))
+        # The longest label, escapes and wide characters included, whose snapshot is exactly
+        # LIMIT bytes.
+        room, unit = 1 + verification_delta.LIMIT - len(self.snapshot()), '"\\é😀x'
+        fits = unit * (room // 11) + "x" * (room % 11)
         self.observe("2" * 40, ({fits: 1.0}, {}, 1.0, 2))
         self.assertEqual(len(raw := self.snapshot()), verification_delta.LIMIT)
         # With one shared label, as many labels as a pattern may name.
         many = {str(n): 0.0 for n in range(verification_patterns.MAX_TESTS - 1)}
         for label, report in (("bytes", ({fits + "x": 1.0}, {}, 1.0, 2)),
+                              ("characters", ({"x" * verification_delta.LIMIT: 1.0}, {}, 1.0, 2)),
                               ("labels", ({"y": 1.0, **many}, {"x": (2, 1.0)}, 2.0, 2)),
+                              ("control character", ({"a\x01": 1.0}, {}, 1.0, 2)),
                               ("not UTF-8", ({"\ud800": 1.0}, {}, 1.0, 2)),
-                              ("not a number", ({"x": float("nan")}, {}, 1.0, 2))):
-            with self.subTest(label):
+                              ("not a number", ({"x": float("nan")}, {}, 1.0, 2)),
+                              ("negative", ({}, {"x": (2, -2.0)}, 1.0, 2)),
+                              ("more than every piece", ({}, {"x": (3, 2.0)}, 2.0, 2)),
+                              ("no seconds", ({}, {"x": [2]}, 1.0, 2)),
+                              ("single and shared", ({"x": 1.0}, {"x": (2, 1.0)}, 2.0, 2))):
+            with self.subTest(label), patch.object(json.JSONEncoder, "iterencode", autospec=True,
+                                                   side_effect=json.JSONEncoder.iterencode) as made:
                 self.assertEqual(self.observe("3" * 40, report)["pieces"], 2)
                 self.assertEqual(self.snapshot(), raw)
+                made.assert_not_called()
         self.observe("4" * 40, (many, {"x": (2, 1.0)}, 1.0, 2))
         self.assertEqual(json.loads(self.snapshot())["tree"], "4" * 40)
 
