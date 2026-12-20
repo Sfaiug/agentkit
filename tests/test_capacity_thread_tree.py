@@ -50,10 +50,10 @@ class CapacityThreadTree(unittest.TestCase):
         self.addCleanup(path.chmod, restore)
 
     def test_distinct_runnable_threads_migration_and_injected_readings(self):
-        sibling = self.group(self.cg / "sibling", [10, 11, 12, 13, 14, 15, 16])
+        sibling = self.group(self.cg / "sibling", [0, 0, 10, 11, 12, 13, 14, 15, 16])
         child = self.group(sibling / "child", [])
         leaf = self.group(sibling / "mid/leaf", [17, 17])     # mid has no cgroup.threads
-        for tid, state in zip(range(10, 18), "RSDTZXRR"):
+        for tid, state in ((0, "R"), *zip(range(10, 18), "RSDTZXRR")):
             self.task(tid, state=state)
         (self.proc / "16/task/16/stat").write_text("16 (cut) R 1\n")
         ro = self.group(self.cg / "ro/worker", [10])
@@ -178,7 +178,7 @@ class CapacityThreadTree(unittest.TestCase):
             "bad-utf8": lambda f: f.write_bytes(b"\xff\n"),
             "unreadable": lambda f: (f.write_text("50\n"), self.chmod_cleanup(f, 0, 0o600)),
             **{repr(b): (lambda f, b=b: f.write_text(b)) for b in (
-                "50\nbad\n", "../50\n", "0\n", "050\n", "-50\n",
+                "50\nbad\n", "../50\n", "00\n", "050\n", "-50\n",
                 "5_0\n", "50\x00\n", "\u00b2\n", "50\u00a050\n")},
         }
         for index, (label, make) in enumerate(makers.items()):

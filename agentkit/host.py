@@ -1277,6 +1277,8 @@ def _ready(cgroup):
                     if threads is None or not threads.isascii():
                         return 0
                     for thread in threads.split():
+                        if thread == "0":
+                            continue    # Linux emits 0 for threads outside this PID namespace
                         if not thread.isdigit() or thread[0] == "0":
                             return 0
                         if thread not in ready:
