@@ -1,7 +1,8 @@
 """A check keeps the host's memory reserve when its turn files fill the descriptor table."""
 
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import errno
+import fcntl
 from itertools import product
 import os
 from pathlib import Path
@@ -98,16 +99,37 @@ class ReserveBeforeSlots(unittest.TestCase):
             self.settings.write_text("min_free_mb = 1930\n")
             return seconds and len(polls) > 1
 
-        with self.request() as rival, descriptors(16 + 1):
-            hold = gate._acquire_gate_turn(None, self.root / "gate.log", None, shared.SUITE,
-                                           self.root, context={"repo": str(self.root)},
-                                           until=until)
-            try:
-                self.assertEqual((len(rival.slots), polls), (1, [gate.GATE_POLL, 0]))
-                self.assertEqual(len(hold.slots) if hold else 0, 1)
-            finally:
-                if hold:
-                    hold.release()
+        with self.request() as rival, descriptors(16 + 1), \
+                self.request(wait=True, until=until) as hold:
+            self.assertEqual((len(rival.slots), polls), (1, [gate.GATE_POLL, 0]))
+            self.assertEqual(len(hold.slots) if hold else 0, 1)
+
+    def test_turns_given_back_to_an_older_check_leave_the_table_as_they_found_it(self):
+        self.idle_files(12)
+        self.settings.write_text("min_free_mb = 1930\n")
+        self.sample(HOST["total"], 8000)
+        polls = []
+
+        def until(seconds):
+            polls.append(seconds)
+            if seconds:    # the rival's turn and the older check go
+                fcntl.flock(rival, fcntl.LOCK_UN)
+                older.unlink()
+            return len(polls) > 2
+
+        with ExitStack() as stack:
+            stack.enter_context(gate.landing_wait(True, 1, "older-check", True, False))
+            older = next(gate.config.RUNS.glob(".landing-wait-*"))
+            rival = stack.enter_context(gate.gate_lock(None, 0).open("a"))
+            fcntl.flock(rival, fcntl.LOCK_EX)
+            with descriptors(13), self.request(wait=True, until=until) as hold:
+                taken = len(hold.slots)
+                hold.shed()
+                self.sample(**HOST)
+                hold.slots += hold.more(hold.slots, 0, shared.COST)[0]
+                # eleven of twelve, a descriptor left for the next look, and one cleanup for all
+                self.assertEqual((polls, taken, len(hold.slots), len(hold.files._exit_callbacks)),
+                                 ([gate.GATE_POLL, 0], 11, 2, 1))
 
 
 if __name__ == "__main__":

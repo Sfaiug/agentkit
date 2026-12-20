@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 from collections import Counter, deque
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fractions import Fraction
 from pathlib import Path
@@ -1829,10 +1829,26 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             # ranks it by this marker, and must rank it by the same start.
             _seed_landing_wait(run_dir, me_since)
         waiting.enter_context(landing_wait(is_landing, me_since, self_id, line, False))
-        # Only turns once granted stay open between looks, one handle each until release: probes
-        # left open filled the table the next look read the minimum in, and a look re-probes the
-        # very handle a shed overlapping it unlocks.
+        # Only turns granted stay open between looks, one handle each: probes left open filled
+        # the table the next look read the minimum in, and a look re-probes the very handle a shed
+        # overlapping it unlocks.
         seen_slots, owned = 0, {}
+
+        def close_owned():
+            with ExitStack() as handles:    # each closes, whichever raises
+                for fh in owned.values():
+                    handles.enter_context(fh)
+        files.callback(close_owned)
+
+        def give_back(turns):
+            """Turns no hold has yet, so no shed unlocks them: closed, a waiting look leaves the
+            table as it found it."""
+            for fh in turns:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
+                    owned.pop(fh.name).close()
+            return []
+
         def admit(mine=(), idle=0, cost=cost, seen=None):
             """`idle` of `mine` run no piece: they are of those the headroom fits, not running."""
             nonlocal seen_slots
@@ -1903,8 +1919,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                                 candidates.remove(new[-1])
                     for fh in candidates:
                         _say_cost(fh, cost)
-                        if fh in opened:
-                            owned[fh.name] = files.enter_context(fh)
+                        owned[fh.name] = fh
                     probes.difference_update(candidates)
                     return candidates, new_limit, held
                 finally:
@@ -1922,9 +1937,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             if not wait:
                 files.close()
                 return None
-            for fh in slot:
-                fcntl.flock(fh, fcntl.LOCK_UN)
-            slot = []
+            slot = give_back(slot)
             began = time.monotonic()
             counted = (time.time(), began)
             said = f"waiting for a heavy suite turn · {held} running · {max(0, limit - held)} more fit"
@@ -1964,9 +1977,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                                                         is_landing, line, False):
                         turnless = bool(until and until(0))
                         break
-                    for fh in slot:
-                        fcntl.flock(fh, fcntl.LOCK_UN)
-                    slot = []
+                    slot = give_back(slot)
             finally:
                 if run_dir:
                     mark_gate_wait(run_dir, None)
