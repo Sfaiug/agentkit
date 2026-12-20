@@ -1,6 +1,6 @@
 """Costly-file evidence can borrow objects, never fetch them."""
 
-import itertools, json
+import hashlib, itertools, json
 import os
 from pathlib import Path
 import shlex, shutil, subprocess, tempfile, unittest
@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import (config, delivery_latency, gate, gitcall, record, verification_checkout as vc,
-                      verification_worker as vw, worker)
+                      verification_patterns, verification_service as vs, verification_worker as vw, worker)
 from agentkit.suite_maintenance import expensive
 
 
@@ -342,6 +342,109 @@ class LocalObjects(Sandbox):
         self.assertEqual(declined + [vw.check(self.source, head, "origin/main", inherited), list(config.TMP.iterdir()),
                                      (self.source / "x").exists(), git(self.source, "status", "--porcelain")],
                          [None] * 5 + [[], False, "M AGENTS.md"])
+
+    def test_verification_worker_selected_runs_pinned_selection_with_isolated_guards(self):
+        def version(command):
+            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
+            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        files = ["dir/test", "[case]"]
+        (start := self.root / "start").write_text("exit 3\n")
+        inherited = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "2/3", "AK_ONLY": str(start),
+                     "AK_TIMES": str(start), "AK_RAN": str(start), "AK_FAILED": str(start),
+                     "AK_FLAKY": str(start), "AK_NOT_THERE": str(start), "BASH_ENV": str(start),
+                     "ENV": str(start), "CDPATH": "/", "GIT_DIR": str(self.source / ".git"),
+                     "GIT_ALLOW_PROTOCOL": ""}
+        prefix = (f'touch {shlex.quote(str(self.source))}/x 2>/dev/null; '
+                  f'test -z "$AK_TIMES$CDPATH$GIT_DIR" && test "$AK_ONLY" != {shlex.quote(str(start))}'
+                  f' && test "$AK_RAN" != {shlex.quote(str(start))}'
+                  ' && test "$AK_SHARD $AK_HEAVY_TURN $GIT_ALLOW_PROTOCOL" = "1/1 1 file"'
+                  ' && test "$(cat "$AK_ONLY")" = "$(printf \'dir/test\\n[case]\\n\')"'
+                  " && test \"$(sed 1,2d /proc/net/dev | cut -d: -f1 | tr -d ' ')\" = lo || exit 127; ")
+        run_all = prefix + 'cat "$AK_ONLY" > "$AK_RAN"'
+        ok = version(run_all)
+        bad = version(run_all + '; echo dir/test::case | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1')
+        (fixture := self.root / "fixture").write_bytes(b"x" * (1 << 20))
+        cut = f"git cat-file blob {git(self.source, 'hash-object', '-w', str(fixture))} | head -c 1 >/dev/null"
+        unknowns = [version(cmd) for cmd in (
+            prefix + 'echo dir/test > "$AK_RAN"',
+            prefix + "true",
+            prefix + 'printf "dir/test::case\\n[case]\\n" > "$AK_RAN"',
+            run_all + '; echo other/test >> "$AK_RAN"',
+            run_all + '; echo other/test >> "$AK_RAN"; echo dir/test > "$AK_FAILED"; exit 1',
+            run_all + '; echo dir/test > "$AK_FAILED"',
+            run_all + "; exit 1",
+            run_all + '; echo dir/test::miss > "$AK_FAILED"; exit 1',
+            run_all + '; echo dir/test > "$AK_FLAKY"',
+            run_all + '; echo dir/test > "$AK_NOT_THERE"',
+            run_all + "; echo x > dir/test",
+            run_all + '; echo x > dir/test; echo dir/test > "$AK_FAILED"; exit 1',
+            run_all + "; git ls-tree HEAD~99 >/dev/null 2>&1; true",
+            run_all + f"; {cut}")]
+        slow = version(prefix + "sleep 30")
+        flood = version(run_all + '; seq -f "dir/test::%g" 1 257 | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1')
+        # CRLF and blank separator lines match gate.check_suite_pieces; non-LF separators,
+        # duplicates, bad UTF-8 and symlinks are never split, deduplicated or silently cleared.
+        formatted = [
+            (version(prefix + 'printf "dir/test\\r\\n[case]\\r\\n" > "$AK_RAN"'), "pass", 2, []),
+            (version(prefix + 'printf "dir/test\\n \\f\\n[case]\\n\\302\\240\\r\\n" > "$AK_RAN"; printf "dir/test\\r\\n" > "$AK_FAILED"; exit 1'),
+             "fail", 2, [sha("dir/test")])]
+        bad_reports = [version(cmd) for cmd in (
+            prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(\"dir/test\\u2028[case]\\n\".encode())'",
+            prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(b\"dir/test\\r[case]\\n\")'",
+            prefix + "python3 -c 'import os; b=\"dir/test\\u2028[case]\\n\".encode(); open(os.environ[\"AK_RAN\"],\"wb\").write(b); open(os.environ[\"AK_FAILED\"],\"wb\").write(b)'; exit 1",
+            prefix + "python3 -c 'import os; open(os.environ[\"AK_RAN\"],\"wb\").write(b\"dir/test\\n[case]::\\xff\\n\")'",
+            run_all + '; echo dir/test >> "$AK_RAN"',
+            run_all + '; printf "dir/test\\ndir/test\\n" > "$AK_FAILED"; exit 1',
+            run_all + '; ln -sf /dev/null "$AK_FAILED"')]
+        whole, wrong_var = version("true"), version("FOO_AK_SHARD=1 true")
+
+        passed = vw.selected(self.source, ok, "origin/main", inherited, files)
+        self.assertEqual(
+            {k: passed[k] for k in ("kind", "outcome", "reported", "asked", "labels", "flaky", "absent",
+                                    "commit", "rules", "tree", "command_sha256")},
+            {"kind": "selected", "outcome": "pass", "reported": 2, "asked": sorted(map(sha, files)),
+             "labels": [], "flaky": [], "absent": [], "commit": ok,
+             "rules": git(self.source, "rev-parse", f"{ok}:AGENTS.md"),
+             "tree": git(self.source, "rev-parse", f"{ok}^{{tree}}"),
+             "command_sha256": sha(json.dumps([run_all], separators=(",", ":")))})
+        self.assertTrue(isinstance(passed["seconds"], float) and passed["seconds"] >= 0)
+        self.assertTrue({"box_cpu_seconds", "peak_mb"} <= passed.keys())
+
+        failed = vw.selected(self.source, bad, "origin/main", inherited, files)
+        self.assertEqual((failed["kind"], failed["outcome"], failed["reported"], failed["labels"]),
+                         ("selected", "fail", 3, [sha("dir/test::case")]))
+        # Selected results are never accepted as whole observations or paid coverage.
+        for oid, reply in ((ok, passed), (bad, failed)):
+            obs, cov = vs.observe(self.source, None, oid, None, lambda *_, r=reply: r)
+            self.assertEqual((obs["outcome"], obs["unanswered"], cov["unanswered"]),
+                             ("unknown", [[oid, reply["tree"]]], [[oid, reply["tree"]]]))
+
+        for oid in unknowns:
+            got = vw.selected(self.source, oid, "origin/main", inherited, files)
+            self.assertEqual((got["kind"], got["outcome"]), ("selected", "unknown"), oid)
+        with patch.object(delivery_latency, "TARGETS", (1,)):
+            self.assertEqual(vw.selected(self.source, slow, "origin/main", inherited, files)["outcome"], "unknown")
+        for oid, want, reported, labels in formatted:
+            got = vw.selected(self.source, oid, "origin/main", inherited, files)
+            self.assertEqual((got["kind"], got["outcome"], got["reported"], got["labels"]),
+                             ("selected", want, reported, labels), oid)
+        for oid in (flood, *bad_reports):
+            self.assertIsNone(vw.selected(self.source, oid, "origin/main", inherited, files), oid)
+
+        # Invalid requests and non-split suites are declined before opening a checkout or box.
+        bad_only = ([], None, ("dir/test",), ["dir/test", "dir/test"], ["dir/test::case"], ["./dir/test"],
+                    ["dir/test\n"], [f"f{i}" for i in range(verification_patterns.MAX_OUTPUT + 1)])
+        with patch.object(vc, "opened", wraps=vc.opened) as opened, patch.object(worker, "boxed", wraps=worker.boxed) as runs:
+            declined = [vw.selected(self.source, ok, "origin/main", inherited, req) for req in bad_only]
+            declined += [vw.selected(self.source, oid, "origin/main", inherited, files) for oid in (whole, wrong_var)]
+        self.assertEqual((declined, opened.call_count, runs.call_count), ([None] * (len(bad_only) + 2), 0, 0))
+        self.assertEqual(vw.check(self.source, whole, "origin/main", inherited)["kind"], "whole")
+        with patch.object(worker, "boxed", side_effect=gitcall.Stopped("stop")), self.assertRaises(gitcall.Stopped):
+            vw.selected(self.source, ok, "origin/main", inherited, files)
+        self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
 
 
 if __name__ == "__main__":
