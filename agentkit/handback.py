@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -582,10 +582,40 @@ def redress_seat(session):
 def publish_seat(session):
     """`redress_seat`'s job: that seat's bar, if tmux still holds it on agentkit's own server.
     Under the lock of that very name, which a rename of the seat takes: a rename between finding
-    the seat and announcing it would write its seat file back under the name it retired."""
+    the seat and announcing it would write its seat file back under the name it retired.
+
+    A burst of a run's moves sends one job per move, and each would read the seat again in turn.
+    Each move empties the name's lock file, its mark of a move nobody has read, and the one
+    publisher waiting for the name covers the rest, which leave at once.  It gives up its place
+    and marks the file read before reading, so a move during its read or announcement, failed or
+    not, takes a turn of its own, and a publisher whose turn finds the mark has nothing to read.
+    The line only spares readings: a publisher the disk or its descriptors refuse a step of it
+    reads under the name lock alone, as before the line, and a mark it cannot read or write
+    costs a reading, never a move.
+    The place is no seat lock file (`config.SEAT_LOCK_SUFFIXES`): the collector holds one a
+    moment to test it, and a publisher would take that hold for another in line.  So cleanup
+    may remove it while held, and the next publisher waits as well; the mark, in a lock nothing
+    removes while held or written to in the last day, still leaves one reading.  The place's
+    name is the name lock's length, so it fits."""
     from . import watch  # here, not at the top: it reaches run
     session = config.normalize_session(session)
-    with notify.name_lock(session):
+    mark = config.notify_path(session).with_suffix(".lock")    # `notify.name_lock`'s file
+    config.ensure_dirs()
+    with ExitStack() as held:
+        try:
+            with suppress(FileNotFoundError):     # none yet: the name lock makes it empty
+                os.truncate(mark, 0)
+            with config.seat_file_lock(mark.with_suffix(".next"), wait=False) as in_line:
+                if not in_line:
+                    return
+                held.enter_context(notify.name_lock(session))
+        except OSError:
+            held.enter_context(notify.name_lock(session))
+        else:
+            with suppress(OSError):
+                if mark.stat().st_size:
+                    return
+                mark.write_bytes(b"read\n")
         seat = orch.find(session)
         # that seat alone: `find` falls back to the name's slug, another seat's lock
         if (seat is not None and config.normalize_session(seat["name"]) == session
