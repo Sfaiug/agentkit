@@ -1,4 +1,4 @@
-"""host._ready counts distinct runnable threads in a readable sibling subtree only.
+"""host._ready returns distinct runnable threads in a readable sibling subtree only.
 
 Offline: temporary cgroup trees and a stand-in /proc (host.PROC), with hooks on os.open,
 _read_cgroup_file and proc_stat to trigger concurrent tree and thread changes.
@@ -58,9 +58,10 @@ class CapacityThreadTree(unittest.TestCase):
         (self.proc / "16/task/16/stat").write_text("16 (cut) R 1\n")
         ro = self.group(self.cg / "ro/worker", [10])
         self.chmod_cleanup(ro, 0o555)
-        self.assertEqual((host._ready(sibling), host._ready(self.group(self.cg / "empty")),
-                          host._ready(self.group(self.cg / "empty-file", "")),
-                          host._ready(ro.parent)), (2, 0, 0, 1))
+        self.assertEqual(host._ready(sibling), {"10", "17"})
+        self.assertEqual(host._ready(self.group(self.cg / "empty")), set())
+        self.assertEqual(host._ready(self.group(self.cg / "empty-file", "")), set())
+        self.assertEqual(host._ready(ro.parent), {"10"})
 
         real_stat = host.proc_stat
         def migrate(src, dst, tid_hit, *, wake=False):
@@ -73,13 +74,13 @@ class CapacityThreadTree(unittest.TestCase):
                 return res
             return hook
         with patch.object(host, "proc_stat", side_effect=migrate(sibling, child, 10)):
-            self.assertEqual(host._ready(sibling), 2)
+            self.assertEqual(host._ready(sibling), {"10", "17"})
         for path, text in ((sibling, "11\n"), (child, ""), (leaf, "")):
             (path / "cgroup.threads").write_text(text)
         c1, c2 = self.group(self.cg / "cross/a", [10]), self.group(self.cg / "cross/b", [])
         for target, src, dst, tid, wake in ((sibling, sibling, child, 11, True), (c1.parent, c1, c2, 10, False)):
             with patch.object(host, "proc_stat", side_effect=migrate(src, dst, tid, wake=wake)):
-                self.assertEqual(host._ready(target), 1)
+                self.assertEqual(host._ready(target), {str(tid)})
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({"cpus": 4, "cpu_wanted": 1})}), \
                 patch.object(host, "_ready", side_effect=AssertionError("walked cgroups")):
             self.assertEqual(host.cpu_room(), 3)
@@ -95,7 +96,7 @@ class CapacityThreadTree(unittest.TestCase):
                 sibling = self.group(self.cg / f"perm-{index}")
                 self.group(sibling / "worker", [20])
                 (sibling / "alias").symlink_to(make_target(sibling), target_is_directory=True)
-                self.assertEqual(host._ready(sibling), 1)
+                self.assertEqual(host._ready(sibling), {"20"})
 
     def test_listed_directory_replaced_or_unlinked_before_visit(self):
         self.task(30, 31)
@@ -115,13 +116,13 @@ class CapacityThreadTree(unittest.TestCase):
                 with patch.object(host, "_read_cgroup_file",
                                   side_effect=lambda fd, n, _c=child, _o=once: (
                                       real_read(fd, n), _o and _o.pop()(_c))[0]):
-                    self.assertEqual(host._ready(sibling), 0)
+                    self.assertEqual(host._ready(sibling), set())
 
         sibling = self.group(self.cg / "rep-unlinked", [30])
         child = self.group(sibling / "child")
         with patch.object(host.os, "open", side_effect=lambda p, *a, **k: (
                 real_open(p, *a, **k), p == "child" and child.rmdir())[0]):
-            self.assertEqual(host._ready(sibling), 0)
+            self.assertEqual(host._ready(sibling), set())
 
     def test_child_or_root_mutated_while_reading_last_thread(self):
         self.task(40, 41)
@@ -142,7 +143,7 @@ class CapacityThreadTree(unittest.TestCase):
                 with patch.object(host, "proc_stat", side_effect=lambda tid, r=host.PROC,
                                   _s=sibling, _c=child, _t=target, _m=mutate: (
                                       real_stat(tid, r), tid == _t and _m(_s, _c))[0]):
-                    self.assertEqual(host._ready(sibling), 0)
+                    self.assertEqual(host._ready(sibling), set())
 
     def test_unreadable_child_invalid_root_and_broken_threads(self):
         self.task(50)
@@ -152,7 +153,7 @@ class CapacityThreadTree(unittest.TestCase):
                 sibling = self.group(self.cg / f"unr-{label}")
                 self.group(sibling / "good", [50])
                 self.chmod_cleanup(self.group(sibling / rel, [50]), mode)
-                self.assertEqual(host._ready(sibling), 0)
+                self.assertEqual(host._ready(sibling), set())
 
         real, locked = self.group(self.cg / "real", [50]), self.group(self.cg / "root-locked", [50])
         link, reg, fifo = (self.cg / f"root-{n}" for n in ("link", "file", "fifo"))
@@ -162,14 +163,14 @@ class CapacityThreadTree(unittest.TestCase):
         self.chmod_cleanup(locked, 0)
         for bad_root in (link, f"{link}/", self.cg / "missing", reg, fifo, locked):
             with self.subTest(root=bad_root):
-                self.assertEqual(host._ready(bad_root), 0)
+                self.assertEqual(host._ready(bad_root), set())
 
         real_open, seen = os.open, []
         with self.subTest("open-flags"):
             with patch.object(host.os, "open", side_effect=lambda p, f, *a, **k: (
                     os.fspath(p) == "cgroup.threads" and seen.append((f, k.get("dir_fd"))),
                     real_open(p, f, *a, **k))[1]):
-                self.assertEqual(host._ready(real), 1)
+                self.assertEqual(host._ready(real), {"50"})
             self.assertEqual([(f & (os.O_NONBLOCK | os.O_NOFOLLOW), fd is not None) for f, fd in seen],
                              [(os.O_NONBLOCK | os.O_NOFOLLOW, True)])
 
@@ -186,13 +187,13 @@ class CapacityThreadTree(unittest.TestCase):
                 sibling = self.group(self.cg / f"thr-{index}")
                 self.group(sibling / "good", [50])
                 make(sibling / "cgroup.threads")
-                self.assertEqual(host._ready(sibling), 0)
+                self.assertEqual(host._ready(sibling), set())
 
         sibling, real_read = self.group(self.cg / "thr-vanished", [50]), host._read_cgroup_file
         self.group(sibling / "good", [50])
         with patch.object(host, "_read_cgroup_file", side_effect=lambda fd, n: (
                 (sibling / "cgroup.threads").unlink(True), real_read(fd, n))[1]):
-            self.assertEqual(host._ready(sibling), 0)
+            self.assertEqual(host._ready(sibling), set())
 
     def test_descriptors_bounded_by_depth_and_released(self):
         fds = lambda: len(os.listdir("/proc/self/fd"))
@@ -206,7 +207,7 @@ class CapacityThreadTree(unittest.TestCase):
             calls, peak = calls + 1, max(peak, fds() - baseline)
             return real_stat(tid, proc_root)
         with patch.object(host, "proc_stat", side_effect=track):
-            self.assertEqual(host._ready(wide), 40)
+            self.assertEqual(len(host._ready(wide)), 40)
         self.assertEqual((calls, fds()), (40, baseline))
         self.assertLessEqual(peak, 4)
 
@@ -215,14 +216,14 @@ class CapacityThreadTree(unittest.TestCase):
         for prep, want in ((lambda: None, 1), (lambda: self.chmod_cleanup(cur, 0), 0),
                            (lambda: (cur.chmod(0o700), self.group(cur, "x\n")), 0)):
             prep()
-            self.assertEqual((host._ready(deep), fds()), (want, baseline))
+            self.assertEqual((len(host._ready(deep)), fds()), (want, baseline))
         self.group(cur, [100])
         depth, frame, old_limit = 0, sys._getframe(), sys.getrecursionlimit()
         while frame:
             depth, frame = depth + 1, frame.f_back
         try:
             sys.setrecursionlimit(depth + 20)
-            got = host._ready(deep)
+            got = len(host._ready(deep))
         finally:
             sys.setrecursionlimit(old_limit)
         self.assertEqual((got, fds()), (1, baseline))
@@ -233,7 +234,7 @@ class CapacityThreadTree(unittest.TestCase):
                     raise _e
                 return real_open(path, *args, **kw)
             with patch.object(host.os, "open", side_effect=opener):
-                self.assertEqual((host._ready(deep), fds()), (0, baseline))
+                self.assertEqual((len(host._ready(deep)), fds()), (0, baseline))
         with patch.object(host, "proc_stat", side_effect=RuntimeError("boom")), \
                 self.assertRaises(RuntimeError):
             host._ready(deep)

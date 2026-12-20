@@ -44,13 +44,13 @@ class ProcStat(unittest.TestCase):
             state = "S" if tid % 2 else "R"
             (task / "stat").write_text(stat_line(tid, "api) job", state, 1, 123))
         with patch.object(host, "PROC", self.root), patch.object(host, "Path", wraps=Path) as paths:
-            self.assertEqual(host._ready(group), 1)
+            self.assertEqual(host._ready(group), {"8"})
             first = paths.call_count
             paths.reset_mock()
             # A second look sees new and vanished threads, still building paths by group.
             (self.root / "8/task/8/stat").unlink()
             (child / "cgroup.threads").write_text(" ".join(map(str, range(8, 17))))
-            self.assertEqual(host._ready(group), 4)
+            self.assertEqual(host._ready(group), {"10", "12", "14", "16"})
             self.assertEqual(paths.call_count, first)
 
     def test_count_workers_without_wrapping_every_stat_in_text(self):
@@ -72,7 +72,7 @@ class ProcStat(unittest.TestCase):
             return stream
 
         with patch.object(host, "PROC", self.root), patch.object(host, "open", observe, create=True):
-            self.assertEqual(host._ready(group), 2)
+            self.assertEqual(host._ready(group), {"8", "10"})
         self.assertEqual(streams, [io.FileIO] * 3)
 
     def test_a_command_name_holding_spaces_and_parens_keeps_its_fields(self):

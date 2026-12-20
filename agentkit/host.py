@@ -171,7 +171,8 @@ def _cgroup_text(pid="self", cgroup_file=None):
         cgroup_file = (os.environ.get("AK_CGROUP_FILE") or OWN_CGROUP
                        if pid == "self" else PROC / str(pid) / "cgroup")
     try:
-        return Path(cgroup_file).read_text()
+        with Path(cgroup_file).open(newline="") as membership:
+            return membership.read()
     except (OSError, ValueError, TypeError):
         return None
 
@@ -180,9 +181,12 @@ def process_cgroup(pid="self", cgroup_file=None):
     """The unified cgroup holding a process, relative to the cgroup root, or None."""
     if pid == "self" and (pinned := _PINNED_CGROUP.get()) is not ... and cgroup_file in (None, pinned[0]):
         return pinned[1]
-    text = _cgroup_text(pid, cgroup_file)
-    return next((row[3:] for row in (text or "").splitlines()
-                 if row.startswith("0::")), None)
+    return _unified(_cgroup_text(pid, cgroup_file))
+
+
+def _unified(text):
+    """The unified cgroup a membership's text names, or None."""
+    return next((row[3:] for row in (text or "").split("\n") if row.startswith("0::")), None)
 
 
 def _usable_cgroup(relative):
@@ -201,9 +205,13 @@ def cgroup_contains(name, pid="self"):
 def user_manager_holds():
     """Whether this user's systemd manager holds this process: its membership lies under
     `user@<uid>.service`.  One whose membership cannot be read is held by none."""
+    return _manager_holds((_cgroup_text() or "").split("\n"))
+
+
+def _manager_holds(rows):
     # A whole component: a system unit `backup-user@<uid>.service` only ends like the manager's.
     unit = f"user@{os.getuid()}.service"
-    return any(unit in row.split("/") for row in (_cgroup_text() or "").split("\n"))
+    return any(unit in row.split("/") for row in rows)
 
 
 def cgroup_path(relative="", cgroup_root=None):
@@ -1064,22 +1072,22 @@ def _building(runs, observed=None):
     return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
 
 
-def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None):
+def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, own=None):
     """Map yielding siblings to their paths from `within`, or None for a host-wide count.
     Return None where this process takes no CPU from its siblings.
 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
     top weight gets nearly all the CPU its lower-weighted siblings would use; siblings at its
     own weight share alike, and nothing outside its parent yields.  None at any lower own
-    weight, or where the cgroups cannot be read.
+    weight, or where the cgroups cannot be read.  `own` names this process's cgroup as a caller
+    has read it at the top weight.
     """
-    own = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
-    if not own:
-        return None
-    path = cgroup_path(own, cgroup_root)
     read = _cpu_weight if weights is None else functools.partial(_cpu_weight, weights=weights)
-    if read(path) != CPU_WEIGHT_MAX:
-        return None
+    if own is None:
+        own = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
+        if not own or read(cgroup_path(own, cgroup_root)) != CPU_WEIGHT_MAX:
+            return None
+    path = cgroup_path(own, cgroup_root)
     try:
         # Walk from the measured slice without following links at either counter read.
         if within is not None:
@@ -1158,13 +1166,12 @@ def cpu_room():
     """The host's cores less the threads that want one now, or None where it shows no such count.
 
     The threads on a CPU or ready for one on the whole host (`/proc/stat`'s `procs_running`),
-    but those of the scopes that yield to this process (`_yielding`), the mean of five looks
-    over a second: work waiting for a core costs more CPU, and fails more, the more threads
-    wait, while CPU used never passes the cores.  None below the top CPU weight, where this
-    process yields itself, or where the cgroups cannot be read, but where every thread counts
-    (`_counts_every_thread`).  Injected readings give the threads as `cpu_wanted`, with no look;
-    without it, as their `procs_running` where every thread counts for an injected membership
-    (AK_CGROUP_FILE), as an injected snapshot never reads the real machine's.
+    but those of the scopes yielding to this process on both sides of each look
+    (`_yielding_now`), the mean of five looks over a second: work waiting for a core costs more
+    CPU, and fails more, the more threads wait, while CPU used never passes the cores.  Injected
+    readings give the threads as `cpu_wanted`, with no look; without it, as their
+    `procs_running` where every thread counts for an injected membership (AK_CGROUP_FILE), as an
+    injected snapshot never reads the real machine's.
     """
     readings = _injected()
     if readings is not None:
@@ -1173,20 +1180,59 @@ def cpu_room():
             name = "procs_running"
         wanted = _reading(readings, name)
         return None if wanted is None else (_reading(readings, "cpus", "nproc") or 1) - wanted
-    yielding = _yielding()
-    if yielding is None:
-        if not _counts_every_thread():
-            return None
-        yielding = []
     wanted = []
     for look in range(5):
         if look:
             time.sleep(0.25)
-        running = _procs_running()
-        if running is None:
+        if (before := _yielding_now()) is None or (running := _procs_running()) is None:
             return None
-        wanted.append(max(0, running - sum(map(_ready, yielding))))
-    return cpu_count() - sum(wanted) / len(wanted)
+        threads = {scope: _ready(scope, identity) for scope, (_, identity) in before.items()}
+        if (after := _yielding_now()) is None:
+            return None
+        # A thread can appear in two siblings during migration. Either can still yield.
+        steady = before.items() & after.items()
+        ready = set().union(*(threads[scope] for scope, _ in steady))
+        wanted.append(max(0, running - len(ready)))
+    # One division of whole numbers: the cores less a mean already rounded leave float dust.
+    return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
+
+
+def _yielding_now():
+    """Map each yielding sibling to the caller and sibling identities at their weight reads.
+    An empty map counts every thread. A managed caller below top weight or unable to list
+    its siblings at top weight leaves the count unknown."""
+    def caller():
+        text, weights = _cgroup_text() or "", {}
+        own = _usable_cgroup(_unified(text))
+        path = cgroup_path(own) if own else None
+        weight = _cpu_weight(path, weights) if path else None
+        after = _cgroup_text() or ""
+        scope = None
+        if weight == CPU_WEIGHT_MAX and weights[path] and _unified(after) == own:
+            scope = own, weights[path][1]
+        # On a move the closing unified row names the destination, not the group weighed.
+        # A separate manager row could have held the caller when its weight fell.
+        legacy = (row for row in after.split("\n") if not row.startswith("0::"))
+        held = _manager_holds(text.split("\n")) or _manager_holds(legacy)
+        return scope, held, weight is not None and weight < CPU_WEIGHT_MAX
+
+    scope, held, below = caller()
+    weights = {}
+    # The hierarchy root has no siblings, even if its mount point does.
+    lower = _yielding(weights=weights, own=scope[0]) if scope and scope[0] != "/" else {}
+    last, now_held, now_below = caller()
+    if (held and below) or (now_held and now_below):
+        return None
+    if not scope or last != scope:
+        return {}
+    # A linked ancestor can preserve both inodes without showing direct membership.
+    path = cgroup_path(scope[0])
+    if not any(group == path and _cpu_identity(group, fd) == scope[1]
+               for group, fd, _ in _cpu_path(cgroup_path(), Path(scope[0]).parts[1:])):
+        return {}
+    if lower is None:
+        return None if held or now_held else {}
+    return {sibling: (scope, weights[sibling][1]) for sibling in lower if weights[sibling]}
 
 
 def _counts_every_thread():
@@ -1249,8 +1295,9 @@ def idle_reading():
     return IdleReading.of(readings)
 
 
-def _ready(cgroup):
-    """Distinct runnable threads in `cgroup` and its real descendants; 0 if the walk breaks."""
+def _ready(cgroup, identity=None):
+    """The distinct runnable threads in `cgroup` and its real descendants; none if the walk breaks
+    or `cgroup` is not the group of `identity`."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     ready, stack = set(), []
     try:
@@ -1262,9 +1309,9 @@ def _ready(cgroup):
             if before is None:
                 before = os.fstat(fd)
                 parent = stack[-2][2] if len(stack) > 1 else None
-                if before.st_nlink == 0 or (parent is not None and (
-                        before.st_dev != parent.st_dev or before.st_ino != name[1])):
-                    return 0
+                expected = identity if parent is None else (parent.st_dev, name[1])
+                if before.st_nlink == 0 or (expected and expected != (before.st_dev, before.st_ino)):
+                    return set()
                 has_threads, kids = False, []
                 with os.scandir(fd) as entries:
                     for entry in entries:
@@ -1275,12 +1322,12 @@ def _ready(cgroup):
                 if has_threads:
                     threads = _read_cgroup_file(fd, "cgroup.threads")
                     if threads is None or not threads.isascii():
-                        return 0
+                        return set()
                     for thread in threads.split():
                         if thread == "0":
                             continue    # Linux emits 0 for threads outside this PID namespace
                         if not thread.isdigit() or thread[0] == "0":
-                            return 0
+                            return set()
                         if thread not in ready:
                             # /proc/<id>/task holds the threads of that id's group, so <id>'s own entry is there
                             task = proc_stat(thread, os.path.join(PROC, thread, "task"))
@@ -1294,11 +1341,11 @@ def _ready(cgroup):
                 parent_fd = stack[-2][0] if len(stack) > 1 else None
                 after = os.lstat(target) if parent_fd is None else os.lstat(name[0], dir_fd=parent_fd)
                 if not os.path.samestat(before, after):
-                    return 0
+                    return set()
                 os.close(stack.pop()[0])
-        return len(ready)
+        return ready
     except (OSError, RecursionError):
-        return 0
+        return set()
     finally:
         while stack:
             os.close(stack.pop()[0])
