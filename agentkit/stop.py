@@ -325,12 +325,14 @@ def release_session(name):
             if not worktrees.drop_checkout(state, lambda _message: None, keep_branch=False):
                 continue
             # the branch went with the checkout: the status row reads this mark,
-            # since only a stop without `--keep` says so on its own
+            # since only a stop without `--keep` says so on its own -- and there the mark
+            # names the branch git deleted, which this one must not write over (`end`)
             try:
                 with run_record.recovery_lock(run_dir):
                     current = run_record.read_state(run_dir) or state
-                    current["branch_removed"] = True
-                    run_record.save_state(run_dir, current)
+                    if not run_record.branch_gone(current):
+                        current["branch_removed"] = True
+                        run_record.save_state(run_dir, current)
             except (OSError, ValueError, TypeError):
                 pass
     try:
@@ -339,17 +341,24 @@ def release_session(name):
         pass
 
 
-def stop_line(run_id, branch, kept):
-    """The one line a stop prints: what ended, and -- when kept -- the `from:` line.
+def stop_line(run_id, state):
+    """The one line a stop prints of the run as `state` records it: what ended, and -- when
+    kept -- the `from:` line.
 
     The `from:` line is only advertised while its branch exists to relaunch from;
     a removed branch leaves the run's name on the line and nothing unusable after it.
+    Removed is git's word, the branch it deleted as the stop that took it recorded it
+    (`end`): until then -- that stop still cleaning up, a branch its lookup did not find, or
+    only a seat's release saying it went -- the removal is unconfirmed.
     """
+    branch = state.get("branch")
     if not branch:
         return f"stopped {run_id}"
-    if not kept:
+    if state.get("stop_kept"):
+        return f"stopped {run_id}: branch {branch} kept; relaunch with from: {branch}"
+    if state.get("branch_removed") == branch:
         return f"stopped {run_id}: branch {branch} removed"
-    return f"stopped {run_id}: branch {branch} kept; relaunch with from: {branch}"
+    return f"stopped {run_id}: branch {branch} removal unconfirmed"
 
 
 def _stop_processes(run_id, state, log):
@@ -425,17 +434,21 @@ def end(run_dir, *, keep, why, log=None, extra=None, owner_check=False, only_if=
         except (OSError, ValueError, KeyError, TypeError):
             pass
         state = current
-    if not keep and not worktrees.stop_checkout(state, log):
-        # The checkout is still there -- a live loop, or a git that said no --
-        # so the branch stays with it, and the record says kept: `from:` carries
-        # that committed work into a relaunch the same way `--keep` does. Read
-        # back under the lock: the dict above predates the kill by whole seconds.
-        state["stop_kept"] = True
+    if not keep:
+        # A checkout still there -- a live loop, or a git that said no -- keeps the
+        # branch with it, and the record says kept: `from:` carries that committed
+        # work into a relaunch the same way `--keep` does.  It says removed only where
+        # git deleted the branch (`stop_checkout`).
+        if not worktrees.stop_checkout(state, log):
+            state["stop_kept"] = True
         try:
-            with run_record.recovery_lock(run_dir):
-                current = run_record.read_state(run_dir) or state
-                current["stop_kept"] = True
-                run_record.save_state(run_dir, current)
+            # read back under the lock, onto this stop of this branch: the dict above
+            # predates the kill by whole seconds
+            with run_record.record(run_dir) as current:
+                if (current.get("finished_at"), current.get("branch")) == (
+                        state["finished_at"], state.get("branch")):
+                    current.update({key: state[key] for key in ("stop_kept", "branch_removed")
+                                    if key in state})
         except (OSError, ValueError, TypeError):
             pass
     try:
@@ -494,7 +507,7 @@ def stop_job(job_dir, keep, *, why, owner_check=False, only_if=None, say=print):
         elif stoppable(state):
             state = end(run_dir, keep=keep, why=why, owner_check=owner_check)
             if state:
-                say(stop_line(run_dir.name, state.get("branch"), state.get("stop_kept", False)))
+                say(stop_line(run_dir.name, state))
     say(f"{job_dir.name} is already stopped" if stopped else f"stopped {job_dir.name}")
     return True
 
@@ -526,7 +539,7 @@ def cmd_stop(argv):
         raise config.Error(f"{run_id}: cannot read {run_dir / 'run.json'}")
     config.check_stop_owner(state.get("launched_session") or state.get("session"))
     if state.get("state") == "stopped" and not stoppable(state):
-        print(stop_line(run_id, state.get("branch"), state.get("stop_kept", False)))
+        print(stop_line(run_id, state))
         return 0
     if not stoppable(state):
         raise config.Error(f"{run_id} is already {state.get('state')}; "
@@ -536,5 +549,5 @@ def cmd_stop(argv):
     if state is None:
         raise config.Error(f"{run_id} is already {(run_record.read_state(run_dir) or {}).get('state')}; "
                            "only unfinished work can be stopped")
-    print(stop_line(run_id, state.get("branch"), state.get("stop_kept", False)))
+    print(stop_line(run_id, state))
     return 0

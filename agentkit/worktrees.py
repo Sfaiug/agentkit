@@ -74,18 +74,20 @@ def disposable_workspace(directory, state):
 def drop_local_branch(repo, branch, log):
     """Delete the run's local `ak/` branch once nothing has it checked out.
 
-    A branch that is already gone is the outcome the caller wanted.
-    The `ak/` prefix is the guard: the repo it lives in is the owner's checkout
+    True only when git deleted it, the one proof the branch is gone.  None when there was
+    nothing to delete: not an `ak/` branch, or a lookup that found none -- the branch already
+    gone, which is the outcome the caller wanted, or a repo git could not read, which proves
+    nothing.  The `ak/` prefix is the guard: the repo it lives in is the owner's checkout
     under ~/code, and the branch is the only thing that goes. False, with its WARN,
     when git kept the branch: a ref lock, a checkout elsewhere that holds it, or a
     git that never answered whether it is there.
     """
     if not isinstance(branch, str) or not branch.startswith("ak/"):
-        return True
+        return None
     try:
         if not run.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}",
                        check=False):
-            return True
+            return None
         code, out = run.git_out(repo, "branch", "-D", branch)
     except run.Stopped as exc:
         log(f"WARN could not delete branch {branch}: {exc}")
@@ -326,6 +328,8 @@ def stop_checkout(state, log, keep_branch=False):
     True when nothing asked to go is left: the worktree is gone and the branch is
     gone or kept on purpose.  Anything still on disk -- a live loop, a checkout
     under ~/code, a git that said no -- is a False the caller reports honestly.
+    A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
+    stop reports, where a seat's release marks only True (`stop.release_session`).
     """
     if not checkout_removable(state):
         return True
@@ -358,4 +362,9 @@ def stop_checkout(state, log, keep_branch=False):
     if code != 0 and retention.present(wt):
         log(f"WARN could not remove worktree {wt}: {out}")
         return False
-    return keep_branch or drop_local_branch(repo, branch, log)
+    if keep_branch:
+        return True
+    dropped = drop_local_branch(repo, branch, log)
+    if dropped:
+        state["branch_removed"] = branch
+    return dropped is not False

@@ -1615,7 +1615,7 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
     except run_record.StopRequested:
         if not fresh:
             raise
-        print(stop.stop_line(run_dir.name, None, False))
+        print(stop.stop_line(run_dir.name, {}))
         return None
     except (Stopped, config.Error, OSError) as exc:
         # The launch receipt is already visible to `r`; a launch refused at its receipt (another
@@ -3708,7 +3708,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
         except run_record.StopRequested:
             # A stop landed during preflight: the receipt already says so, and the
             # stopper printed the line -- this end names it and stands down alike.
-            print(stop.stop_line(run_dir.name, None, False))
+            print(stop.stop_line(run_dir.name, {}))
             return 1
         if flags["--bg"]:
             try:
@@ -3727,7 +3727,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
                     run_record.save_state(run_dir, {**(run_record.read_state(run_dir) or {}),
                                          "launch_reviewer": reviewer})
                 except run_record.StopRequested:
-                    print(stop.stop_line(run_dir.name, None, False))
+                    print(stop.stop_line(run_dir.name, {}))
                     return 1
             rc = spawn_bg(run_dir, argv)
             if (reviewer or run_record.review_off(receipt)) and title and launch_session(run_dir):
@@ -3961,7 +3961,7 @@ def main(argv):
             try:
                 executor, reviewer = preset_models(cfg, opts, logger(run_dir), run_dir)
             except run_record.StopRequested:
-                print(stop.stop_line(run_dir.name, None, False))
+                print(stop.stop_line(run_dir.name, {}))
                 return 1
             rc = spawn_bg(run_dir, argv)
             if executor and launch_session(run_dir):
