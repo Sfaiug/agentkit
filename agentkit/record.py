@@ -4,6 +4,7 @@ One process never takes over another run's record (its pid, its stop, its ending
 verdict in that record and wakes its owner to act.
 """
 
+import contextvars
 import copy
 import fcntl
 import hashlib
@@ -22,6 +23,7 @@ from . import config, host, look, parsed
 SILENCE_MINUTES = 20            # no command output or harness event for this long is a death
 CEILING_HOURS = 6               # the whole done-when list, even if it keeps printing
 _RECOVERY_HELD = threading.local()   # the recovery locks this thread is already inside
+_SHARED = contextvars.ContextVar("record._SHARED", default=None)   # `share_strings`' pool
 _RUN_TEMP = "run.tmp"
 DELIVERY_TEMP = "delivery.tmp"
 RECOVERY_LOCK = "recovery.lock"
@@ -121,8 +123,36 @@ def _state(path):
     return _parsed(path.read_text())
 
 
+@contextmanager
+def share_strings():
+    """Records parsed meanwhile on this thread keep each equal key and string once between them.
+    A pool kept past this read would hold every old history's text."""
+    token = _SHARED.set({})
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
+def _loads(text):
+    pool = _SHARED.get()
+    if pool is not None:
+        def shared(value):
+            if isinstance(value, str):
+                return pool.setdefault(value, value)
+            if isinstance(value, list):     # the parser's own; each dict in it is already shared
+                value[:] = map(shared, value)
+            return value
+        try:
+            return json.loads(text, object_pairs_hook=lambda pairs: {
+                pool.setdefault(key, key): shared(value) for key, value in pairs})
+        except RecursionError:
+            pass  # the hook's frames on top of the parser's: a plain parse may still reach so deep
+    return json.loads(text)
+
+
 def _parsed(text):
-    state = json.loads(text)
+    state = _loads(text)
     if isinstance(state, dict):
         _rename_policy(state)
         return state

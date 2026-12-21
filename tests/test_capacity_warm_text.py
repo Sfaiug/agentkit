@@ -1,0 +1,111 @@
+"""The warm reader's first read keeps equal text once across its records, and no container."""
+
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import unittest
+
+import test_capacity_warm_archive as archive
+from agentkit import record
+
+DETAIL = {"steps": [["built", ["tested", {"note": "built"}]]], "note": "tested"}
+
+
+def parts(value):
+    """`value`, then every key and value within it."""
+    yield value
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from parts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from parts(item)
+
+
+def serve():
+    """The archive's server, its reader telling what its first read's records share."""
+    from agentkit import menu
+    log = os.open(Path.home() / "events", os.O_WRONLY | os.O_APPEND)
+
+    def first(*, cache=True, rest_may_lag=False, original=menu.run_records):
+        records = original(cache=cache, rest_may_lag=rest_may_lag)
+        if not cache and not rest_may_lag:
+            found = [part for _, state in records for part in parts(state)]
+            texts = [part for part in found if isinstance(part, str)]
+            containers = [part for part in found if isinstance(part, (dict, list))]
+            if len(records) == 2 and len(set(map(id, texts))) == len(set(texts)):
+                os.write(log, f"{os.getpid()} equal text once\n".encode())
+            if len(set(map(id, containers))) == len(containers):
+                os.write(log, f"{os.getpid()} no container twice\n".encode())
+        return records
+
+    menu.run_records = first
+    archive.serve()
+
+
+class SharedText(archive.WarmProcesses):
+    script = __file__
+
+    def setUp(self):
+        super().setUp()
+        self.write("other", self.archive.with_name("20261221-0200-fix-web"))
+
+    def write(self, title, run=None):
+        run = run or self.archive
+        run.mkdir(exist_ok=True)
+        new = run / "next.json"
+        new.write_text(json.dumps({"state": "pass", "title": title, "repo": str(self.archive),
+                                   "detail": DETAIL}))
+        new.replace(run / "run.json")
+
+    def test_first_read_keeps_equal_text_once_and_a_change_reads_anew(self):
+        self.shared()
+        self.assertEqual(self.pids("equal text once", "no container twice"), [self.reader] * 2)
+        self.write("second")
+        self.assertEqual(self.heard("reader second"), self.reader)
+        self.assertEqual(self.heard("looker second"), self.looker)
+
+
+def shared():
+    first, second = (record._parsed('{"note": [["built the api"]]}')["note"][0][0] for _ in "ab")
+    return first is second
+
+
+class Pool(unittest.TestCase):
+    def test_the_pool_lasts_only_its_read_and_only_on_its_thread(self):
+        self.assertFalse(shared())
+        with record.share_strings():
+            self.assertTrue(shared())
+            elsewhere = []
+            thread = threading.Thread(target=lambda: elsewhere.append(shared()))
+            thread.start()
+            thread.join()
+            self.assertEqual(elsewhere, [False])
+        self.assertFalse(shared())
+        with self.assertRaises(KeyError), record.share_strings():
+            raise KeyError
+        self.assertFalse(shared())
+
+    def test_a_record_as_deep_as_a_plain_parse_reads_while_sharing(self):
+        def nested(depth):
+            return '{"steps": ' + "[" * depth + "]" * depth + "}"
+
+        low, high = 1, 100_000     # a depth a plain parse reaches, and one it may not
+        while high - low > 1:
+            middle = (low + high) // 2
+            try:
+                record._parsed(nested(middle))
+                low = middle
+            except RecursionError:
+                high = middle
+        with record.share_strings():
+            self.assertIsInstance(record._parsed(nested(low)), dict)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["serve"]:
+        serve()
+    unittest.main()
