@@ -340,7 +340,8 @@ def held(launched, payload, records=None):
     # ak's third-stop question is no fact of the seat's own. Once the seat can end on one,
     # retire that question before asking it to repeat its still-unanswered questions in chat.
     pending = questions.pending(seat)
-    asked = (questioned(payload) or told(seat, turn)
+    transcript_asked = questioned(payload)
+    asked = (transcript_asked or told(seat, turn)
              or any(not q.startswith(STUCK) for q in pending))
     ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
     if any(q.startswith(STUCK) for q in pending):
@@ -348,17 +349,18 @@ def held(launched, payload, records=None):
             notify.clear(seat, prefix=STUCK, wait=False)
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed
-    pending = [q for q in questions.pending(seat) if q.startswith(STUCK)]
-    delivery = questions.reminder(seat, last_message(payload))
-    if pending:
-        for question in pending:
-            delivery = delivery.replace("\n\n" + question, "", 1)
-        if "\n\n" not in delivery:
-            delivery = ""
+    owed = [q for q in questions.pending(seat) if not q.startswith(STUCK)]
+    delivery = questions.reminder(seat, last_message(payload), owed=owed)
     if not delivery and lifecycle.waits_on(payload):
         return ""
     if not delivery and last_message(payload) is None:
         return ""    # nothing it said can be read; nothing here can judge the turn
+    # A skip, answer, resolution or new keep may happen between the reads above; re-check so
+    # a question that went away never counts as an ending for unfinished work.
+    now_asked = transcript_asked or bool(owed) or told(seat, turn)
+    if now_asked != asked:
+        asked = now_asked
+        ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
     if ends and not delivery:
         live = not asked and not record.get("live_back") and live_unrecorded(launched)
         if live:
