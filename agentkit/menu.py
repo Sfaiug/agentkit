@@ -2118,11 +2118,11 @@ def v5o_column_widths(infos, term_width):
                   for info in infos] + [0])
     count_w = max([terminal.cells(terminal.state_text(info["count"]))
                    for info in infos] + [1])
-    # Keep up to seven cells of each label beside the state; otherwise it goes below the
-    # row so the name and orchestrator can use its space.  Seven, as at 40 columns the longest
-    # state then stands beside any number: a page with one line for a row keeps its state.
+    # Keep up to eight cells of the name and six of the orchestrator beside the state; otherwise
+    # it goes below the row so they can use its space.  Six, as at 40 columns the longest state
+    # then stands beside any number: a page with one line for a row keeps its state.
     state_w = 2 + count_w
-    if 2 + num_w + 2 + min(name_w, 7) + 2 + min(orch_w, 7) + state_w > room:
+    if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 6) + state_w > room:
         count_w = state_w = 0
     # The return-to name gives way first, then the running model's effort (`_orchestrator`).
     fits = room - (2 + num_w + 2 + name_w + 2 + state_w)

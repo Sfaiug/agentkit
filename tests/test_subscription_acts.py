@@ -90,7 +90,7 @@ class SubscriptionActs(Sandbox):
                 reading["resets"] = 1
             return key
         for name, fake in (("usage_rows", lambda _cfg, **_kw: [("anthropic", "Claude", dict(reading),
-                                                                  None)]),
+                                                                None)]),
                            ("login_notes", lambda _subs, *_a: [(None, None, None)]),
                            ("config_spend_reset", lambda *_a: spent.append("Claude")),
                            ("config_remove_provider", lambda *_a: removed.append("Claude"))):
