@@ -281,9 +281,12 @@ def seat_full(seat, launches):
     it holds one.  Seats launched everything at once, so the queue outgrew what the host could
     check and a seat's urgent work sat behind its own; a host admitting more runs lets more wait.
     The reason names the run to `ak wait` for: the one that has held its slot longest, else the
-    oldest waiting."""
+    oldest waiting. A busy seat raises RecordBusy so the launch can release the host lock."""
     holding, waiting = [], []
-    for directory, other in transitions.runs_by_seat(run_record.unended()).get(seat, []):
+    runs = run_record.unended()
+    with config.locked_session_name(seat, wait=False) as seat:
+        mine = transitions.runs_by_seat(runs).get(seat, [])
+    for directory, other in mine:
         place = slot_place(other)
         if place == "holding":
             holding.append((transitions.slot_started(other), directory.name))
