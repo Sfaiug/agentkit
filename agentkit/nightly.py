@@ -17,7 +17,7 @@ import json
 import shlex
 import time
 
-from . import config, gitcall, handback, orch, run, task as taskfile
+from . import config, gate, gitcall, handback, orch, run, task as taskfile
 
 EVERY = 3600    # how often a checkout's night is read
 CEILING = 60    # a read still running then fails
@@ -96,6 +96,8 @@ def _start(checkout, started, names, tests):
     rivals = run.already_under_way(task, repo, title, commands)
     if refusal or rivals:
         raise config.Error(refusal or f"{rivals[0]['id']} is under way")
+    # Each night's AK_ONLY path gives the same suite a fresh command with no measured cost.
+    gate.inherit_suite_cost(commands[0], tests, checkout)
     defaults = config.run_defaults(cfg)
     workers = defaults["workers"] or [defaults["orchestrator"]]
     directory = handback.free_run_dir(gitcall.slugify(title))
