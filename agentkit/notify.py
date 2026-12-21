@@ -1410,6 +1410,10 @@ def _queue_notice_open(session, card):
     return not set(ids).isdisjoint(notice_question_ids(notice))
 
 
+# A sole SQLite question's and a sole native form's [id, at], each carried apart once delivered.
+DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form"}
+
+
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
@@ -1420,9 +1424,10 @@ def _carry_card(session, card):
         open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
-    # The last current question Discord took: [id, at] names one question, so it is never news again.
-    if question := went.get("current_question") or card.get("delivered_question"):
-        carried["delivered_question"] = question
+    # The last current question of each source Discord took: [id, at] names one, so it is never news again.
+    for current, delivered in DELIVERED.items():
+        if question := went.get(current) or card.get(delivered):
+            carried[delivered] = question
     return carried
 
 
@@ -1613,10 +1618,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     question_ids, candidates = confirmed
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
-    question = answer.get("current_question") if asking else None
     if (candidates and isinstance(delivered, list)
             and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
-            or question and question == card.get("delivered_question")):
+            or asking and any(answer.get(current) and answer[current] == card.get(field)
+                              for current, field in DELIVERED.items())):
         return 0
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)
@@ -1637,7 +1642,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 event["form_ids"] = forms
             if sole := _sole_question(answer):
                 event["sole_question"] = sole
-            for field in ("wait_origin", "current_question"):
+            for field in ("wait_origin", *DELIVERED):
                 if field in answer:
                     event[field] = answer[field]
             _write_event(event)
@@ -1778,11 +1783,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
-    # Only a wholly new group starts another minute: forms by their ids, a sole SQLite call by
-    # [id, at]. A look without ids proves no change, and the episode's own start still decides
-    # which replies answer it.
+    # Only a wholly new group starts another minute. A look without ids proves no
+    # change, and the episode's own start still decides which replies answer it.
     displayed = card.get("displayed", {})
-    ids = answer.get("question_ids") or ([current] if (current := answer.get("current_question")) else None)
+    ids = [current] if (current := answer.get("current_question")) else answer.get("question_ids")
     prior = displayed.get("ids")
     if ids and ids != prior:
         displayed = dict(displayed, ids=ids)

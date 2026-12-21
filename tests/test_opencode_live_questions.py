@@ -269,8 +269,7 @@ class OpencodeLiveQuestions(Sandbox):
         for pane in (QUESTION, finished):
             forms.write_text(json.dumps({SESSION: [color]}))
             got = self.look(pane, looked=pane == finished)
-            self.assertEqual((got["word"], "question_ids" in got, state(True).get("current_question")),
-                             ("needs you", False, ["frm_1", 10_005.0]))
+            self.assertEqual((got["word"], "question_ids" in got, "current_question" in state(True)), ("needs you", False, False))
             forms.write_text(json.dumps({SESSION: [color, other]}))
             self.assertEqual(state(True)["question_ids"], ["frm_1"])
             # Even identical words and first sight cannot identify a form this look never saw.
@@ -520,15 +519,19 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
 
     def test_form_read_error(self):
-        """A form Discord took, seen again after a read of its unchanged list failed, is no news;
-        another id with the same text, or the same id asked afresh, is."""
+        """A sole form Discord took, seen again after a read of its unchanged list failed, is no
+        news; another id with the same text, the same id asked afresh, or a form the look saw
+        beside another, is.  A form's delivery leaves the SQLite question's on record."""
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         plain = opencode._plain
         self.write_hook("UserPromptSubmit")
 
+        def put(*listed):
+            forms.write_text(json.dumps({SESSION: [{"id": fid, "text": "Which size?", "at": when} for fid, when in listed]}))
+
         def ask(fid, at):
-            forms.write_text(json.dumps({SESSION: [{"id": fid, "text": "Which size?", "at": at}]}))
+            put((fid, at))
             return self.look(CLIPPED)["word"], self.card_pass()
 
         def unreadable(path):
@@ -548,6 +551,17 @@ class OpencodeLiveQuestions(Sandbox):
         for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 4)):
             self.assertEqual((ask(fid, when), gap(), ask(fid, when), gap()),
                              (("needs you", [CARD] * sent), ("working", [CARD] * sent)) * 2)
+        put(("frm_b", at + 1), ("frm_c", at))
+        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        put(("frm_b", at + 1), ("frm_d", at))
+        self.assertEqual(self.card_pass(), [CARD] * 5)
+        # A list in no shape the plugin writes falls back to SQLite's call, delivered before frm_e.
+        self.write_db(OPEN)
+        for listed, word, sent in (([], "working", 5), (1, "needs you", 6), ([], "working", 6),
+                                   ([{"id": "frm_e", "text": "Which edge?", "at": at}], "needs you", 7),
+                                   ([], "working", 7), (1, "needs you", 7)):
+            forms.write_text(json.dumps({SESSION: listed}))
+            self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
