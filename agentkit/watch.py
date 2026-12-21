@@ -3709,7 +3709,7 @@ def announce_state(session, cfg=None, look=False, **facts):
         if (look and answer["word"] == "needs you" and answer.get("question")
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
-            notify.observe_displayed(name, ids, now=facts.get("now"))
+            notify.observe_displayed(name, ids)
         statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
                           mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:

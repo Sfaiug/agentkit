@@ -251,18 +251,35 @@ class CodexLiveQuestions(Sandbox):
         poll = lambda pane="counting": self.assertEqual(run(
             lambda: notify.transition(SEAT, now=self.now, seat=seat), pane), 0)
 
-        # Published lone replacement starts its hold immediately; repeat draws keep replaced_at;
-        # +59 holds, +60 delivers once and later polls do not repeat.
+        # Published lone replacement starts its hold at publication time (even with an earlier pass
+        # `now`), leaves deferred clears queued, keeps replaced_at on repeat draws, holds at +59,
+        # and delivers once at +60 without repeating.
         keep(a), self.assertEqual(self.looked("counting")[0], "needs you")
         watch.seat_write(SEAT, unasked=None)
         self.now += notify.CARD_WAIT
         poll("worked-on"), self.assertIsNone(self.card_event())
         self.now += 1
         keep(b)
+        notify.record(SEAT, "needs", "Stuck: check sample.", watcher=True)
+        with notify.session_lock(SEAT):
+            notify.clear(SEAT, prefix="Stuck:", wait=False)
+        clear_req, = notify.outbox().glob("*.clear")
+        notice_path = config.notify_path(SEAT)
+        saved_notice = notice_path.read_bytes()
+        started = self.now
+        def slow_pane(_seat):
+            self.now = started + 5
+            return "\n".join(PANES["counting"]) + "\n"
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", side_effect=slow_pane):
+            self.assertEqual(watch.announce_state(
+                seat, cfg=self.cfg, look=True, now=started, auth_out={}, gh_out={}, token_out={})["word"], "needs you")
         pub = self.now
-        self.assertEqual((publish(), watch.seat_read(SEAT)["queued_questions"],
-                          notify._card_read(SEAT)["displayed"], self.card_event(), len(self.posts)),
-                         ("needs you", [b], {"ids": [b], "replaced_at": pub}, None, 0))
+        self.assertEqual((pub, watch.seat_read(SEAT)["queued_questions"], notify._card_read(SEAT)["displayed"],
+                          notify._card_read(SEAT).get("answered_at"), clear_req.exists(),
+                          notice_path.read_bytes() == saved_notice, self.card_event(), len(self.posts)),
+                         (started + 5, [b], {"ids": [b], "replaced_at": pub}, None, True, True, None, 0))
+        clear_req.unlink(), notice_path.unlink()
         self.now += 30
         self.assertEqual((publish(), notify._card_read(SEAT)["displayed"]), ("needs you", {"ids": [b], "replaced_at": pub}))
         self.now = pub + notify.CARD_WAIT - 1

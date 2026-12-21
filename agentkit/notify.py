@@ -435,14 +435,7 @@ def has_pending_clear(session):
 
 
 @contextmanager
-def session_lock(session, wait=True):
-    """Serialize repeat checks, posts, acknowledgement and project votes across concurrent ak processes.
-
-    `wait=False` is for a caller that must never wait on it -- a harness hook, which a delivery
-    holding this lock may be typing the prompt for: it gets None at once while another has it.
-    A thread waiting for one it holds already holds it on, as a switch lifts a seat's text and
-    respawns it in one hold.
-    """
+def _session_lock(session, wait=True, *, drain=True):
     if wait and _name_now(session) in _HELD.names:
         yield _name_now(session)
         return
@@ -456,13 +449,25 @@ def session_lock(session, wait=True):
                 continue       # a rename won while this writer waited for the lock
             _HELD.names.add(session)
             try:
-                for path, prefix in _pending_clears(session):
-                    clear(session, prefix=prefix)
-                    path.unlink(missing_ok=True)
+                if drain:
+                    for path, prefix in _pending_clears(session):
+                        clear(session, prefix=prefix)
+                        path.unlink(missing_ok=True)
                 yield session
             finally:
                 _HELD.names.discard(session)
             return
+
+
+def session_lock(session, wait=True):
+    """Serialize repeat checks, posts, acknowledgement and project votes across concurrent ak processes.
+
+    `wait=False` is for a caller that must never wait on it -- a harness hook, which a delivery
+    holding this lock may be typing the prompt for: it gets None at once while another has it.
+    A thread waiting for one it holds already holds it on, as a switch lifts a seat's text and
+    respawns it in one hold.
+    """
+    return _session_lock(session, wait)
 
 
 def name_lock(name, wait=True):
@@ -1768,14 +1773,15 @@ def _update_displayed(card, answer, now, *, disjoint_only=False):
     return dict(card, displayed={**displayed, "ids": ids, **({"replaced_at": now} if disjoint else {})})
 
 
-def observe_displayed(session, ids, now=None):
+def observe_displayed(session, ids):
     """Record a published lone queue replacement on an existing unsent needs-you card."""
     if (os.environ.get("AK_RUN_ROLE") == "worker"
             or not (isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0])):
         return
     from . import watch
     try:
-        with session_lock(session, wait=False) as name:
+        # Never drain deferred clears from a read/publish path: only update `displayed`.
+        with _session_lock(session, wait=False, drain=False) as name:
             if not name:
                 return
             pending = _pending_question_ids(name)
@@ -1786,7 +1792,7 @@ def observe_displayed(session, ids, now=None):
                     or not (isinstance(card.get("episode"), str) and card["episode"])
                     or _read_event(_card_key(card["episode"])) is not None):
                 return
-            updated = _update_displayed(card, {"question_ids": ids}, time.time() if now is None else now, disjoint_only=True)
+            updated = _update_displayed(card, {"question_ids": ids}, time.time(), disjoint_only=True)
             if updated is not card:
                 _card_write(name, updated)
     except (OSError, ValueError, TypeError, config.Error):
