@@ -421,14 +421,20 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _sample(delta, impact, prices):
-    """Keep every direct and unpriced file, then alternate related and pattern matches."""
-    # Even a tiny excess over the target must survive summing the decimal prices.
+def _sample(delta, impact, prices, split=None):
+    """Keep every direct and unpriced file, then alternate related and pattern matches. A priced
+    label the pieces of `split` (suite_maintenance.shared_costs) shared costs what they all spent."""
+    hint, shared = split or (None, {})
+
+    def cost(name):
+        # Even a tiny excess over the target must survive summing the decimal prices.
+        return Fraction(str(max(prices[name], shared.get(name, 0))))
+
     budget = Fraction(str(min(delivery_latency.TARGETS)))
     chosen = dict.fromkeys((*delta["names"], *delta["unpriced"]))
     if len(chosen) > verification_patterns.MAX_OUTPUT:
         return None
-    known = sum((Fraction(str(prices[name])) for name in chosen if name in prices), Fraction(0))
+    known = sum((cost(name) for name in chosen if name in prices), Fraction(0))
     if known > budget:
         return None
     for name in chain.from_iterable(zip_longest(impact["related"], impact["patterns"])):
@@ -436,17 +442,19 @@ def _sample(delta, impact, prices):
             break
         if name is None or name in chosen:
             continue
-        cost = Fraction(str(prices[name]))
-        if known + cost <= budget:
+        if known + (spent := cost(name)) <= budget:
             chosen[name] = None
-            known += cost
+            known += spent
     if not chosen or any(not name.strip() or not suite_maintenance._file(name)
                          or name.splitlines() != [name] for name in chosen):
         return None
-    return tuple(chosen), {"files": _digests(chosen), "known_seconds": float(known)}
+    panel = {"files": _digests(chosen), "known_seconds": float(known)}
+    if hint:
+        panel["split_hint"] = hint
+    return tuple(chosen), panel
 
 
-def _forecast(scratch, base, tree, *, with_names=False):
+def _forecast(scratch, base, tree, commands=(), *, with_names=False):
     """Price independent comparisons before any command can change the timing record."""
     started = time.monotonic()
     none = (None, None) if with_names else None
@@ -472,7 +480,7 @@ def _forecast(scratch, base, tree, *, with_names=False):
     data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
-    sample = _sample(delta, impact, prices)
+    sample = _sample(delta, impact, prices, suite_maintenance.shared_costs(scratch, base, commands))
     data["elapsed"] = time.monotonic() - started
     if sample is not None:
         names, panel = sample
@@ -633,7 +641,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
         try:
             payload = _shadow_payload(line, tree, head, shadow)
             if payload and scratch is not None:
-                forecast, names = _forecast(scratch, shadow[0], tree, with_names=True)
+                forecast, names = _forecast(scratch, shadow[0], tree, shadow[2], with_names=True)
         except (gitcall.Stopped, record.StopRequested):
             raise
         except Exception:
