@@ -1543,7 +1543,14 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual(notify._pending_question_ids(SEAT), [])
 
         ask("first", "Which shape?", 1)
-        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        lock, failed = watch.seat_lock, []
+        def fail_first_lock_after_answer(name):
+            if not failed and notify.last(name) is None:
+                failed.append(True)
+                raise OSError("no locks available")
+            return lock(name)
+        with patch.object(watch, "seat_lock", side_effect=fail_first_lock_after_answer):
+            self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
         self.assertIsNone(notify.last(SEAT))
         self.assertNotIn("delivered_question_ids", notify._card_read(SEAT))
         self.now += 2
