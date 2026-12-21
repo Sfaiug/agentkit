@@ -142,10 +142,11 @@ class MainTarget(FreshStart):
         self.assertIs(route("claude"), False)
         self.assertEqual(route(), "main")
         launch = self.receipt.read_text()
-        with codex._locked_receipt(self.receipt):
+        with codex._locked_receipt(self.receipt), harness.strictly():
             self.assertIsNone(route())
-        self.receipt.write_text(json.dumps(json.loads(launch) | {"ambiguous": True}))
-        self.assertIsNone(route())
+        for doubt in ('{"ambiguous": true, ', '{"event": {"session_id": "other"}, '):
+            self.receipt.write_text(doubt + launch[1:])
+            self.assertIsNone(route(), doubt)
         self.receipt.unlink()
         self.assertIsNone(route())
         os.mkfifo(self.receipt)

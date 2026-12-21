@@ -1552,7 +1552,11 @@ def result_thread(record):
     launch from before `prepare` marked it.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
-    found = _first_start(record, read(record, blocking=False))
+    try:    # `read` raises inside `harness.strictly`; a route only waits
+        found = _first_start(record, read(record, blocking=False,
+                                          load=lambda fh: json.load(fh, **STRICT_JSON)))
+    except (OSError, ValueError, RecursionError):
+        return None
     return found[0] if found else None
 
 
