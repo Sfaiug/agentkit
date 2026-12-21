@@ -110,6 +110,10 @@ class SeatBar(Sandbox):
                                  (dict(mine=mine), {"runs", "supersession_index"}),
                                  (dict(index=index), {"runs", "own_runs"})):
                 self.assertEqual(self.reading(seat, **facts), (word, reads))
+            # a second scan's runs decide it, and no scan is no evidence the wait is over
+            for facts, failures, after in (({}, 1, word), (dict(mine=mine), 1, word), ({}, 2, "out of usage")):
+                with patch.object(menu, "run_records", side_effect=[OSError] * failures + [records]):
+                    self.assertEqual(watch.announce_state(seat, cfg=self.cfg, **facts)["word"], after)
 
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")

@@ -4298,13 +4298,16 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     """
     from . import status as status_mod    # status imports run, which imports this module
     from . import plan as plan_mod
-    census = records      # None while unread: what reads it then reads for itself, and fails
+    # Runs it could not read are no evidence of an empty seat: `work_live` and `done_unprompted`
+    # never decide on them.
+    unread = mine is None and records is None
     if records is None and (mine is None or index is None):
-        try:
-            records = census = menu_mod.run_records()
-        except (config.Error, OSError, ValueError):
-            records = []
-    unread = mine is None and census is None      # a failed read is no evidence of an empty seat
+        for _ in range(2):      # a scan that failed may read on a second try
+            try:
+                records, unread = menu_mod.run_records(), False
+                break
+            except (config.Error, OSError, ValueError):
+                records = []
     if mine is None:
         mine = own_runs(name, records)
     # 1. a login expired: the seat cannot move and only he can move it.  What decides it for
@@ -4356,7 +4359,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # usage would continue, so it keeps its own word.  The owner, 2 Nov 2026: "Out of usage should
     # be when there is no more usage from the provider to continue."
     if (waiting and waiting.get("until") and not waiting.get("continue")
-            and work_live(name, census, None if unread else mine, index)
+            and not unread and work_live(name, records, mine, index)
             and not _news_owed(name, mine, bool(found.get("authority")), record)[1]):
         waiting = None
     if harness and not gone and found.get("state") == "asking":
@@ -4447,9 +4450,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
 
+    def done():
+        """`done_unprompted`, which runs it could not read never prove"""
+        return not unread and done_unprompted(name, records, mine, cfg, harness, found, index)
+
     def usage():
         """3b. its subscription ran out and ak resumes it, or moves it to another account"""
-        if waiting and not done_unprompted(name, records, mine, cfg, harness, found, index):
+        if waiting and not done():
             until = waiting.get("until")
             return {"word": "out of usage" if until else "working", "reason": waiting["reason"],
                     "since": waiting["since"], "resumes_at": until}
@@ -4463,7 +4470,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         if (error and not gone and not session.get("legacy")
                 and not seat_closed_by_owner(name) and not stall.get("told")
                 and not (seat_read(name).get("usage_refusal") or {}).get("told")
-                and not done_unprompted(name, records, mine, cfg, harness, found, index)):
+                and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
 
