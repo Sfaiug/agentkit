@@ -4,7 +4,7 @@ An alternate login also needs the seat's trust in its own config directory; it r
 login's settings through a link (adapters/claude.sh's `share`).
 """
 
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 import codecs
 import json
@@ -902,6 +902,13 @@ def session_title(record):
     return title
 
 
+def _launch_transcript(cwd, conversation, account, exists=Path.exists):
+    path = transcript_path({"cwd": cwd, "account": account}, conversation)
+    if not exists(path.parents[1]):    # the launch links it to the usual login's (`share`)
+        path = transcript_path({"cwd": cwd}, conversation)
+    return path
+
+
 def opened(cwd, conversation, account=None):
     """Has Claude Code written that conversation down yet, where the login `account` keeps them?
 
@@ -911,10 +918,29 @@ def opened(cwd, conversation, account=None):
     nothing to resume, and `--resume` on it is an error rather than a conversation.  A login
     reads only its own projects/, so the login asked is the one launched on.
     """
-    path = transcript_path({"cwd": cwd, "account": account}, conversation)
-    if not path.parents[1].exists():    # the launch links it to the usual login's (`share`)
-        path = transcript_path({"cwd": cwd}, conversation)
-    return path.exists()
+    return _launch_transcript(cwd, conversation, account).exists()
+
+
+@contextmanager
+def hold_history(cwd, conversation, source, target):
+    from .. import config
+    # Only the new launch can create a projects link. Hold the old login's actual file
+    # open so even removing its last name cannot free its inode for a replacement.
+    path = transcript_path({"cwd": cwd, "account": source}, conversation)
+    with ExitStack() as files:
+        try:
+            original = files.enter_context(config.open_regular(path))
+        except FileNotFoundError:
+            yield None
+            return
+
+        def same_history():
+            # `share` can create a missing projects link, but cannot replace a dangling one.
+            destination = _launch_transcript(cwd, conversation, target, exists=os.path.lexists)
+            with config.open_regular(destination) as current:
+                return os.path.sameopenfile(original.fileno(), current.fileno())
+
+        yield same_history
 
 
 def _write(path, data):

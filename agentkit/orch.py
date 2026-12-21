@@ -2831,53 +2831,58 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         with for_seat(name):
             return bool(opened(harness, ran_in, recorded, login))
 
-    had = bool(continuing)
-    if guarded and not had:
-        try:
-            had = any((opened_on(guarded[0]), opened_on(guarded[1])))
-        except Exception as exc:
-            raise Kept(f"{name}: could not check {harness} conversation history: {exc}") from exc
-    with scratch(dry_run):
-        if recorded:
-            token = _KEEP_OPENED_ERROR.set(bool(guarded))
+    with ExitStack() as stack:
+        if guarded:
+            source, target = guarded
             try:
-                cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
-                                                    seat=name, account=account, line=line)
-            finally:
-                _KEEP_OPENED_ERROR.reset(token)
-            if guarded and had and not resumed:
-                raise Kept(f"{name}: {harness} conversation {recorded} has no history to resume; kept")
-            if resumed:
-                cmd = login_move(cmd, harness, record, account, line)
-            conversation = recorded
-        else:
-            cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
-            line = resumed = None
-    if guarded:
-        caller_still = still
+                same_history = stack.enter_context(
+                    harness_plugin(harness).hold_history(ran_in, recorded, source, target))
+                needs_resume = (continuing or any((opened_on(source), opened_on(target)))
+                                or same_history is not None)
+            except Exception as exc:
+                raise Kept(f"{name}: could not check {harness} conversation history: {exc}") from exc
+        with scratch(dry_run):
+            if recorded:
+                token = _KEEP_OPENED_ERROR.set(bool(guarded))
+                try:
+                    cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
+                                                        seat=name, account=account, line=line)
+                finally:
+                    _KEEP_OPENED_ERROR.reset(token)
+                if guarded and needs_resume and not resumed:
+                    raise Kept(f"{name}: {harness} conversation {recorded} has no history to resume; kept")
+                if resumed:
+                    cmd = login_move(cmd, harness, record, account, line)
+                conversation = recorded
+            else:
+                cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
+                line = resumed = None
+        if guarded:
+            caller_still = still
 
-        def still(pane):
-            if not caller_still(pane):
-                return False
-            try:
-                return (opened_on(guarded[1]) if resumed
-                        else not (opened_on(guarded[0]) or opened_on(guarded[1])))
-            except Exception:
-                return False
-    where = "in the same window" if session else f"in {cwd}"
-    log(f"orch: resuming {name} on {orchestrator} {where}"
-        + (f" (conversation {recorded})" if recorded
-           else f" ({harness_plugin(harness).fresh_words})"))
-    if dry_run:
-        print(shlex.join(cmd))
-        return 0
-    moved = ({} if orchestrator == selection["orchestrator"] else
-             {"orchestrator": orchestrator, "home_account": account, "back_to": None} if home else {
-                 "orchestrator": orchestrator, "auto_moved_at": time.time(),
-                 "back_to": selection.get("back_to") or selection["orchestrator"]})
-    saved = []
-    save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
-    launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
+            def still(pane):
+                if not caller_still(pane):
+                    return False
+                try:
+                    if resumed:
+                        return opened_on(target) and (same_history is None or same_history())
+                    return not (opened_on(source) or opened_on(target))
+                except Exception:
+                    return False
+        where = "in the same window" if session else f"in {cwd}"
+        log(f"orch: resuming {name} on {orchestrator} {where}"
+            + (f" (conversation {recorded})" if recorded
+               else f" ({harness_plugin(harness).fresh_words})"))
+        if dry_run:
+            print(shlex.join(cmd))
+            return 0
+        moved = ({} if orchestrator == selection["orchestrator"] else
+                 {"orchestrator": orchestrator, "home_account": account, "back_to": None} if home else {
+                     "orchestrator": orchestrator, "auto_moved_at": time.time(),
+                     "back_to": selection.get("back_to") or selection["orchestrator"]})
+        saved = []
+        save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
+        launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
     save()
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
