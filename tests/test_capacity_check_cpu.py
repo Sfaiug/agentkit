@@ -442,6 +442,64 @@ class CheckCpuCeiling(unittest.TestCase):
                 finally:
                     os.sched_setaffinity(0, orig)
 
+    def test_spare_capacity_charges_each_price_and_confirms_what_it_sampled(self):
+        pin, mb = config.HOME / config.CONFIG_NAME, 1024 ** 2
+        pin.write_text("max_gates = 3\n")
+        for group in (self.worker_dir, *self.worker_dir.parents):
+            if group.is_relative_to(self.cgroups):
+                self.write(group, "cpu.stat", "usage_usec 1000000\n")
+
+        def fits(*others, change=lambda: None):
+            allows = gate.spare_capacity(COST)
+            change()
+            return allows(list(others))
+
+        # The 2-CPU affinity holds it beside two at 0.5; not beside 1.6, an unknown price or the
+        # pinned 3, nor once the pin falls to 0 after the sample, nor a poll after it.
+        self.assertTrue(fits((*COST, None), (*COST, None)))
+        for others in ([(1.6, 1, None)], [None], [(0.1, 1, None)] * 3):
+            self.assertFalse(fits(*others))
+        self.assertFalse(fits(change=lambda: pin.write_text("max_gates = 0\n")))
+        pin.write_text("max_gates = 3\n")
+        allows, late = gate.spare_capacity(COST), gate.time.monotonic() + gate.GATE_POLL + 1
+        with patch.object(gate.time, "monotonic", return_value=late):
+            self.assertFalse(allows([]))
+        # Memory under a ceiling is charged too; `max` and a missing controller set none, while a
+        # ceiling unread, unlike one, or in a group its walk cannot reach leaves no room known.
+        self.write(self.runs_dir, "memory.current", "0\n")
+        self.write(self.runs_dir, "memory.max", f"{1000 * mb}\n")
+        self.assertEqual((fits((*COST, None)), fits((*COST, None), (*COST, None))), (True, False))
+        self.write(self.runs_dir, "memory.max", "max\n")
+        self.assertTrue(fits())
+        self.write(self.runs_dir, "memory.max", None)
+        (self.runs_dir / "memory.max").symlink_to(self.root / "nowhere")
+        self.assertFalse(fits())
+        (self.runs_dir / "memory.max").unlink()
+        self.write(self.runs_dir, "cpu.max", "lots\n")
+        self.assertFalse(fits())
+        self.write(self.runs_dir, "cpu.max", None)
+        self.membership.write_text("0::/gone.scope\n")
+        self.assertFalse(fits())
+        self.membership.write_text(f"0::{self.worker_rel}\n")
+        # A cap set after the sample, or a capped parent's own use, leaves no room.
+        read = gate._run_readings
+
+        def capped(**modes):
+            sampled = read(**modes)
+            self.write(self.slice_dir, "cpu.max", "100000 100000\n")
+            return sampled
+
+        with patch.object(gate, "_run_readings", capped):
+            self.assertFalse(fits())
+        self.assertTrue(fits())
+        with patch.object(host.time, "sleep", side_effect=lambda _: self.write(
+                self.slice_dir, "cpu.stat", "usage_usec 1600000\n")), \
+                patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]):
+            self.assertFalse(fits())
+        with patch.object(host, "_cpu_rates", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            gate.spare_capacity(COST)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -140,14 +140,14 @@ RULES = [
     # Every provider word counts, in code or comment, but none of ak's own names: the
     # `quota_dry` mark and its `QuotaDry` stop, the tests' `.run-quota-` dirs, the cgroup CPU
     # quota (`cpu_quota`, systemd's `CPUQuota`, the user unit's `unit_quota`), the
-    # usage-limit reset and its credits as the name of a feature, and
-    # GitHub's hourly API allowance (gh's `api rate_limit` endpoint and the
-    # `github_rate_limit` key that waits on it).
+    # usage-limit reset and its credits as the name of a feature, a spare check's room
+    # (`spare_capacity`), and GitHub's hourly API allowance (gh's `api rate_limit` endpoint and
+    # the `github_rate_limit` key that waits on it).
     {"name": "provider failure words",
      "flags": ("-i",),
      "pattern": "rate[ _-]?limit|quota|capacity|overload|usage[ _-]?limit",
      "names": r"quota[_-]?dry|run-quota|(cpu|unit)[ _]?quota|usage[ -]limit (reset|credit)"
-              r"|(\"api\", \"|github_)rate_limit",
+              r"|(\"api\", \"|github_)rate_limit|spare_capacity",
      "home": ("adapters/", "agentkit/harness/"),
      "max": 56},
     # The run loop, admission and a stop write run.json through its one writer.

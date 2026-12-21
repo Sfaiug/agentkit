@@ -861,6 +861,32 @@ def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
     return min(limits, default=None)
 
 
+# What each ceiling's control file says where it sets one; `max` sets none.
+_CEILINGS = {"cpu.max": _parse_cpu_max, "cpuset.cpus.effective": _parse_cpuset_effective,
+             "memory.high": str.isdigit, "memory.max": str.isdigit}
+
+
+def ceiling_files(slice_dir, cpu_dir):
+    """This process's affinity and each CPU and memory ceiling's file around it and the runs'
+    `cpu_dir()` in `slice_dir()`, as read; {} under an injected snapshot.  None where its own
+    group cannot be walked or such a file is there but unread or unlike any ceiling, which the
+    readers here take for none: only a missing controller sets none."""
+    if _injected() is not None:
+        return {}
+    said, own = {None: _affinity_cpus()}, process_cgroup()
+    for walk in (_check_cpu_groups(None, None), _runs_cpu_groups(slice_dir(), cpu_dir(), None)):
+        for group, fd, _ in walk:
+            said[group] = _cpu_identity(group, fd)
+            for name, sets in _CEILINGS.items():
+                if (text := _read_cgroup_file(fd, name)) is None:
+                    if os.path.lexists(group / name):
+                        return None
+                elif text.split()[:1] != ["max"] and not sets(text.strip()):
+                    return None
+                said[group, name] = text
+    return said if own is None or cgroup_path(own) in said else None
+
+
 def _cpu_usec(path, stalled="full"):
     """Cumulative microseconds, or None where unread: a cgroup's on a CPU (`cpu.stat`
     `usage_usec`), or, for a cgroup's `cpu.pressure`, those it stood still for want of one
