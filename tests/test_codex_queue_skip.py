@@ -359,6 +359,74 @@ class CodexQueueSkip(Sandbox):
         self.assertTrue(promote())
         self.assertEqual((notify.questions(notify.last(SEAT)), notify.notice_question_ids(notify.last(SEAT))), ([color], [fresh]))
 
+    def test_numbered_pair(self):
+        q0, q1 = codex.question_id("call-pair", 0), codex.question_id("call-pair", 1)
+        ids, line = [q0, q1], codex.question_line({"title": "Which color?", "options": ["Red", "Blue"]})
+        pair = {"questions": [{"id": q0, "text": line}, {"id": q1, "text": line}]}
+        f_first, f_one = FULL[8], FULL[8].split("   \x1b[1mshift+←")[0] + "   "
+        f_second = f_one.replace("main prompt", "prev question")
+        card = lambda pos, foot, title="Which color?", opts=("Red", "Blue"), other="Other": [
+            FULL[0], *([pos] if pos is not None else ()), f"  \x1b[38;5;75m{title}\x1b[39m   ", FULL[3],
+            f"  \x1b[1;7m› 1. {opts[0]}    \x1b[0m  ", f"    2. {opts[1]}   ", f"    3. {other}   ", FULL[7], foot, FULL[9]]
+        first, second, one = card("  \x1b[2m1 of 2\x1b[0m   ", f_first), card("  \x1b[2m2 of 2\x1b[0m   ", f_second), card(None, f_one)
+        for order, start, rem, after in (
+                ([q0, q1], first, one, {"queued_questions": ids}),
+                ([q1, q0], second, card(None, f_one, other="Orange"), {"queued_questions": [], "queued_group": {"question_ids": ids, "drawn": 1}})):
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            self.seat(unasked=pair, queued_questions=ids)
+            rec = config.session_record(SEAT)
+            self.assertEqual((bool(self.observe(start)), codex_skip.skipped(rec, pair)), (True, order[:1]))
+            for bad in (first, second, card("  \x1b[2m1 of 2\x1b[0m   ", f_one), card(None, f_first), card(None, f_second)):
+                self.assertIsNone(self.observe(bad))
+            for st in ({}, {"clipped_questions": ids}, {"queued_group": {"question_ids": ids, "drawn": 2}}, {"queued_group": {"question_ids": [q0], "drawn": 1}}):
+                self.seat(unasked=pair, **st)
+                self.assertIsNone(self.observe(one))
+            self.seat(unasked=pair, **after)
+            self.assertEqual((bool(self.observe(rem)), codex_skip.skipped(rec, pair), self.observe(one)), (True, order, None))
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "blocks": 0})
+            self.assertEqual(turn_end.judge(SEAT, json.dumps({"hook_event_name": "Stop", "last_assistant_message": "Done."}), []), "")
+            with notify.session_lock(SEAT):
+                self.assertFalse(notify.ask_kept(SEAT))
+            self.assertEqual((notify.last(SEAT), watch.seat_read(SEAT).get("unasked")), (None, None))
+        self.receipt = codex.prepare(SEAT, self.root, None)
+        for st in ({}, {"clipped_questions": ids}, {"queued_questions": [q0]}, {"queued_group": {"question_ids": ids, "drawn": 1}}):
+            self.seat(unasked=pair, **st)
+            self.assertIsNone(self.observe(first))
+        self.seat(unasked=pair, queued_questions=ids)
+        for bad in (one, card("  1 of 2   ", f_first), card("  \x1b[38;5;75m1 of 2\x1b[0m   ", f_first), card("  \x1b[2m1 of 3\x1b[0m   ", f_first),
+                    card("  \x1b[2m1 of 2\x1b[0m   ", f_second), card("  \x1b[2m2 of 2\x1b[0m   ", f_first),
+                    card("  \x1b[2m1 of 2\x1b[0m   ", f_first, opts=("Green", "Yellow")), [*first[:6], "    3. Green   ", "    4. Other   ", *first[7:]],
+                    [first[0], first[1], "  ", *first[2:]]):
+            self.assertIsNone(self.observe(bad))
+        for qs in ([pair["questions"][1], pair["questions"][0]], [*pair["questions"], {"text": "Extra?"}],
+                   [{"id": codex.question_id("call-a", 0), "text": line}, {"id": codex.question_id("call-b", 1), "text": line}]):
+            self.seat(unasked={"questions": qs}, queued_questions=[q["id"] for q in qs if "id" in q])
+            self.assertIsNone(self.observe(first))
+        for recorded, other in ((["Red", "Blue", "Orange"], "Orange"), (["Red", "Blue", "Other"], "Other"),
+                                (["Red", "Blue", "Ice" + 513 * " " + "Blue"], "Ice Blue")):
+            rec_line = codex.question_line({"title": "Which color?", "options": recorded})
+            self.seat(unasked={"questions": [{"id": q, "text": rec_line} for q in ids]}, queued_questions=ids)
+            self.assertIsNone(self.observe(card("  \x1b[2m1 of 2\x1b[0m   ", f_first, other=other)))
+        self.seat(unasked=pair, queued_questions=ids)
+        with self.receipt.open("r+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertIsNone(self.observe(first))
+        for title, opts, other in (("Which color?", ("Red", "Blue"), "Orange"), ("Which color?", ("Red", "Other"), "Other (write an answer)"),
+                                   ("Pick Options: 1. A", ("Red · 2. Blue", "Café"), "Other")):
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            lit = codex.question_line({"title": title, "options": list(opts)})
+            lit_pair = {"questions": [{"id": q0, "text": lit}, {"id": q1, "text": lit}]}
+            self.seat(unasked=lit_pair, queued_questions=ids)
+            self.assertEqual((bool(self.observe(card("  \x1b[2m1 of 2\x1b[0m   ", f_first, title, opts, other))),
+                              codex_skip.skipped(config.session_record(SEAT), lit_pair)), (True, [q0]))
+        mixed = {"questions": [{"id": q0, "text": line}, {"text": line}]}
+        self.seat(unasked=mixed, queued_questions=[q0])
+        self.assertEqual((bool(self.observe(one)), codex_skip.skipped(config.session_record(SEAT), mixed)), (True, [q0]))
+        self.receipt.unlink()
+        os.mkfifo(self.receipt)
+        self.seat(unasked=pair, queued_questions=ids)
+        self.assertIsNone(self.observe(first))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
