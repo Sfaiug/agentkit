@@ -41,7 +41,7 @@ import stat
 import tempfile
 import time
 
-from . import (batch_replay, delivery_latency, gitcall, history, landing_history, record,
+from . import (batch_replay, config, delivery_latency, gitcall, history, landing_history, record,
                suite_times, verification_patterns, verification_repair)
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
@@ -87,6 +87,8 @@ def _regular(checkout, name):
 
 def _repair_alerts(lp, line, now, times, excluded, remaining):
     """A shared label ties the repair to the batch. Any other alert is only a reason to rerun."""
+    from . import prompts
+
     wait = lp.state.get("waiting_on")
     if remaining <= 0 or not isinstance(wait, dict) or wait.get("fixed") is not True:
         return []
@@ -102,7 +104,11 @@ def _repair_alerts(lp, line, now, times, excluded, remaining):
     labels = set(verification_repair.labels(wait["line"], lp.state["run_id"], line, now))
     if labels.isdisjoint(anchors):
         return []
-    skip = excluded | _files(excused)
+    # A generated file can reappear where HEAD removed a test.
+    changed = prompts.changed_paths(lp, "HEAD")
+    if len(changed) > verification_patterns.MAX_CHANGED:
+        return []
+    skip = excluded | _files(excused) | set(changed)
     ranked = sorted((cost, name) for name, cost in times.items()
                     if name not in skip and record.finite_number(cost) and cost > 0
                     and len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
@@ -157,7 +163,7 @@ def _path_matches(times, edited_paths, excluded):
 
 
 def _publish(context, decided_at, repository_id, line, budget, proposals, path_matches=(), pattern_matches=()):
-    """Atomically publish one selection proposal per round and head, leaving the first intact."""
+    """Keep the first proposal unless a retry adds repair alerts missing from its receipt."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
     at, budget_seconds = _finite(decided_at), _finite(budget, non_negative=True)
     if (at is None or budget_seconds is None
@@ -174,8 +180,14 @@ def _publish(context, decided_at, repository_id, line, budget, proposals, path_m
             items.append({"name": name, "reason": reason,
                           "estimated_seconds": _finite(cost, non_negative=True)})
     try:
-        if os.path.lexists(dest):
-            return
+        refresh = os.path.lexists(dest)
+        if refresh:
+            alerts = [item for item in items if item["reason"] == "repair_batch_alert"]
+            if not alerts:
+                return
+            previous = json.loads(config.read_regular(dest, verification_patterns.MAX_BYTES))
+            if all(item in previous["tests"] for item in alerts):
+                return
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
@@ -193,9 +205,11 @@ def _publish(context, decided_at, repository_id, line, budget, proposals, path_m
                 mode="w", encoding="utf-8", delete=False) as fh:
             tmp = fh.name
             fh.write(body)
-        with contextlib.suppress(FileExistsError):
+        if refresh:
+            os.replace(tmp, dest)
+        else:
             os.link(tmp, dest)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, KeyError, RecursionError):
         return
     finally:
         if tmp is not None:
@@ -316,23 +330,24 @@ def chosen(lp):
             tests.append(name)
             proposals.append((name, "past_shared_edit", times[name]))
             break
-    excluded = held | moved | origins.keys() | set(tests) | _files(taken)
-    if (sharded and lp.state.get("waiting_on") and budget.is_finite()
-            and len(origins) <= verification_patterns.MAX_CHANGED):
+    extra = []
+    if sharded and lp.state.get("waiting_on") and budget.is_finite():
         try:
+            covered_paths = {os.path.normpath(name) for name in _files(taken)}
             # Keep even the smallest float price when subtracting from the largest (1e-324 to 1e308).
             with localcontext(prec=650):
                 remaining = budget - sum(taken.values())
-                extra = _repair_alerts(lp, line, decided_at, times, excluded, remaining)
+                extra = _repair_alerts(lp, line, decided_at, times, held | covered_paths, remaining)
         except (gitcall.Stopped, record.StopRequested):
             raise
         except Exception:
-            extra = []
+            pass
         tests += extra
         proposals += [(name, "repair_batch_alert", times[name]) for name in extra]
-        excluded.update(extra)
     if context is not None:
         try:
+            excluded = (held | moved | origins.keys() | set(tests)
+                        | _files(name for name, why, _ in proposals if why != "edited"))
             matches = _path_matches(times, origins.keys(), excluded)
         except (gitcall.Stopped, record.StopRequested):
             raise
@@ -342,7 +357,7 @@ def chosen(lp):
             head = context[4]
             ready = (tree and isinstance(context[0], str) and context[0]
                      and isinstance(head, str) and _HEX_SHA.fullmatch(head)
-                     and not os.path.lexists(Path(context[0]) / f"selection-{head}.json"))
+                     and (extra or not os.path.lexists(Path(context[0]) / f"selection-{head}.json")))
             patterns = (verification_patterns.matches(
                 lp.wt, tree, times, origins.keys(), held | moved) if ready else ())
         except (gitcall.Stopped, record.StopRequested):
