@@ -1708,11 +1708,10 @@ def server_sessions(socket, marked_only, legacy, finding=None):
     if rc != 0:
         return []
     found, listed = [], {}
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) != 6:
-            continue
-        name, path, created, attached, mark, sid = parts
+    # tmux prints a path as it is, tabs and newlines too, and a name with neither: a row's path
+    # ends at the first tab after which four fields with neither end the line.
+    for name, path, created, attached, mark, sid in re.findall(
+            r"^([^\t\n]*)\t(.*?)" + r"\t([^\t\n]*)" * 4 + "$", out, re.M | re.S):
         if marked_only and mark != "1":
             continue
         try:

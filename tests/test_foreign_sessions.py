@@ -147,6 +147,16 @@ class ForeignSessions(unittest.TestCase):
                 self.assertTrue(found[name]["exited"])
         self.assertNotIn("watcher", found)
 
+    def test_c2_a_seat_whose_path_holds_a_tab_or_a_newline_is_listed_with_it(self):
+        paths = {}
+        for name, mid in (("fix-api", "-"), ("fix-api-tab", "\t"), ("fix-api-newline", "\n")):
+            paths[name] = self.root / f"acme{mid}checkout"
+            paths[name].mkdir()
+            self.tmux("new-session", "-d", "-s", name, "-c", str(paths[name]), LOOP)
+            self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")
+        self.assertEqual({s["name"]: s["path"] for s in orch.sessions()},
+                         {name: str(path) for name, path in paths.items()})
+
     def test_d_a_gone_sessions_card_goes_and_what_went_out_stays(self):
         self.tmux("new-session", "-d", "-s", "other-watch", LOOP)
         self.tmux("new-session", "-d", "-s", "chlog-deploy-watch", LOOP)
