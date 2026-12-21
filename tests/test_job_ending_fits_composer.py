@@ -289,6 +289,46 @@ class JobEndingFitsComposer(Sandbox):
         self.assertEqual(jobs.read_job(self.job_dir), first)
         self.assertEqual(self.cards, [])
 
+    def test_declined_mark(self):
+        """A mark the job refuses, as one moved on since, stops what goes on from it: the line it
+        marks gets no Enter, from the tick or the job's own loop, and a retry answering a line of
+        one task or of several fails, the record as it was; a mark kept lets each go on."""
+        merged = [{"name": "a.md", "state": "merged", "after": [], "verdict_line": "a.md: PASS"}]
+
+        def said():
+            done = jobs.read_job(self.job_dir)
+            return "handback_pending" not in done, "card_sent" in done
+
+        for refused in (True, False):
+            moved = patch.object(jobs.handback, "same_attempt", return_value=False)
+            with self.subTest(refused=refused), moved if refused else nullcontext():
+                self.typed.clear()
+                (self.job_dir / "job.json").unlink(missing_ok=True)
+                jobs.run_job_loop({}, self.job_dir, {"job_id": "job-acme", "seat": SEAT,
+                                                     "tasks": merged})
+                self.assertEqual(said(), (not refused, not refused))
+                jobs.save_job(self.job_dir, {"seat": SEAT, "tasks": [], "finished_at": 9990,
+                                             "handback_pending": "done"})
+                jobs.deliver_job_handbacks(self.logs.append)
+                self.assertEqual(said(), (not refused, not refused))
+                self.assertEqual(len(self.typed), 0 if refused else 2, self.typed)
+                for told in (["a.md"], ["a.md", "b.md"]):
+                    tasks = [{"name": name, "state": "blocked", "run_id": name} for name in told]
+                    jobs.save_job(self.job_dir, {"seat": SEAT, "tasks": tasks,
+                                                 "finished_at": 9990, "handback_pending": "x"})
+                    before = jobs.read_job(self.job_dir)
+                    if refused:
+                        with self.assertRaises(config.Error):
+                            jobs.answer_job_line({"run_id": "a.md"})
+                        self.assertEqual(jobs.read_job(self.job_dir), before)
+                        continue
+                    jobs.answer_job_line({"run_id": "a.md"})
+                    after = jobs.read_job(self.job_dir)
+                    self.assertEqual(after.get("handback_answered"),
+                                     ["a.md"] if told[1:] else None)
+                    self.assertEqual("card_sent" in after, not told[1:])
+        self.assertEqual(self.cards, [])
+
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."
         self.assertEqual(jobs.job_hand_back(SEAT, line, self.logs.append), "busy")
