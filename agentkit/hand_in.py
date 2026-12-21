@@ -167,6 +167,15 @@ class Review:
     records: list
     handed_findings: list = field(default_factory=list)
     handed_disputes: list = field(default_factory=list)
+    # History-only observations indexed by position in `records`, never written to reports,
+    # `findings.json`, `run.json`, or worker handoff channels.
+    submission_excerpts: dict = field(default_factory=dict)
+
+    @property
+    def history_records(self):
+        return [{**row, "same_submission_excerpt": self.submission_excerpts[index]}
+                if index in self.submission_excerpts else row
+                for index, row in enumerate(self.records)]
 
     @property
     def closing(self):

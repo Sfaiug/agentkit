@@ -1266,6 +1266,7 @@ class HistoryTests(unittest.TestCase):
             return {**row, **(extra or {})}
 
         submitted_rows = [
+            {"kind": "concede", "path": "api.py", "line": 3, "why": "agreed"},
             *(rec("finding", line, cmd, handed) for cmd, line, handed, *_ in finding_cases),
             rec("finding", 3, quote="changed = 'r2'"),
             rec("follow-up", 1, "followup-kept", (2, shared, False), before_proof="unchanged = 1"),
@@ -1273,9 +1274,9 @@ class HistoryTests(unittest.TestCase):
             {"kind": "done"},
         ]
         replayed = [
-            (rec("finding", 3, "replay-fail", (2, shared, False), extra={"same_submission_excerpt": 1}),
+            (rec("finding", 3, "replay-fail", (2, shared, False)),
              {"run": "replay-fail", "commit": head, "returncode": 2, "output": shared, "killed": False}, True),
-            (rec("finding", 3, "replay-fixed", (2, shared, False), extra={"same_submission_excerpt": 1}),
+            (rec("finding", 3, "replay-fixed", (2, shared, False)),
              {"run": "replay-fixed", "commit": head, "returncode": 0, "output": "ok\n", "killed": False}, False),
         ]
         with patch.object(prompts, "proof_on", side_effect=fake_proof):
@@ -1283,9 +1284,7 @@ class HistoryTests(unittest.TestCase):
                                            since=prev, replayed=replayed)
         # Candidate+base per command finding, plus since for down-outside and follow-up checks only.
         self.assertEqual(len(proof_calls), len(finding_cases) * 2 + 1 + 1 + 2)
-        for row in weighed.records:
-            if row.get("replayed"):
-                self.assertNotIn("same_submission_excerpt", row)
+        self.assertTrue(all("same_submission_excerpt" not in row for row in weighed.records))
         with patch.object(prompts, "proof_on", side_effect=fake_proof):
             same_verdict = prompts.weigh_review(
                 lp, hand_in.Review([rec("finding", 3, "base-pass-ne", (2, c_only, False)), {"kind": "done"}]), head)
@@ -1293,7 +1292,19 @@ class HistoryTests(unittest.TestCase):
                 lp, hand_in.Review([rec("finding", 3, "base-pass-ne", (2, h_only, False)), {"kind": "done"}]), head)
         self.assertEqual((same_verdict.verdict, same_verdict.text()),
                          (diff_verdict.verdict, diff_verdict.text()))
+        self.assertEqual(same_verdict.records, diff_verdict.records)
         self.assertNotIn(h_only.strip(), json.dumps(weighed.records, default=str))
+        # The observation stays out of findings.json, run.json review_records, and fixer handoff.
+        review_dir, fixer_dir = run_dir / "round-2" / "reviewer", run_dir / "round-3" / "fixer"
+        fixer_dir.mkdir(parents=True)
+        prompts.record_findings(lp, review_dir, diff_verdict)
+        record.save_state(run_dir, lp.state)
+        exported = review_dir / hand_in.FINDINGS_FILE
+        fixer = hand_in.start(fixer_dir, wt, role="fixer", findings=exported)
+        for saved in (json.loads(exported.read_text())[0],
+                      record.read_state(run_dir)["review_records"][0],
+                      hand_in.read(fixer, strict=True).handed_findings[0]):
+            self.assertNotIn("same_submission_excerpt", saved)
 
         dispute = {"kind": "dispute", "path": "api.py", "line": 3, "what": "w", "why": "y",
                    "evidence": {"run": "dispute-cmd", "commit": head, "returncode": 0, "output": "ok\n"},
@@ -1302,7 +1313,7 @@ class HistoryTests(unittest.TestCase):
         own = hand_in.Review([row for row in weighed.records if not row.get("replayed")])
         history.record_review("r1", "rev-2", **review, blocking=len(own.findings),
                               followup=len(own.preexisting), note=len(own.notes), round=2,
-                              verdict=weighed.verdict, records=[*weighed.records, dispute])
+                              verdict=weighed.verdict, records=[*weighed.history_records, dispute])
         history.record_review("r1", "rev-2", **review, blocking=99, followup=99, note=99,
                               round=2, verdict="PASS", records=[dispute])
         lp.scratch = True
@@ -1313,7 +1324,8 @@ class HistoryTests(unittest.TestCase):
                 {"kind": "done"},
             ]))
         history.record_review("r1", "rev-3", **review, blocking=2, followup=0, note=0, round=3,
-                              verdict=scratch_weighed.verdict, records=scratch_weighed.records)
+                              verdict=scratch_weighed.verdict,
+                              records=scratch_weighed.history_records)
         shutil.rmtree(run_dir)
 
         rows = history.run_findings("r1")
