@@ -123,6 +123,9 @@ def import_errors(root):
                 errors.append(f"{path.relative_to(root)}: invalid Python 3.11: {exc}")
                 continue
             package = ".".join(path.relative_to(root).parts[:-1])
+            # Only a module's own .py file is its owner; a script beside it is a caller.
+            own = f"{package}.{path.stem}" if path.suffix == ".py" else None
+            recovery = {}   # line: owners of the helpers it from-imports
             for node in _import_nodes(tree):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
@@ -133,14 +136,17 @@ def import_errors(root):
                             "." * node.level + (node.module or ""), package)
                     except ImportError:   # past the top-level package: it names no module
                         module = None
-                    helpers = owners.get(module, ()) if module != f"{package}.{path.stem}" else ()
-                    errors += [f"{path.relative_to(root)}:{line}: from-imports a recovery helper "
-                               f"{module} owns"
-                               for line in sorted({a.lineno for a in node.names if a.name in helpers})]
+                    helpers = owners.get(module, ()) if module != own else ()
+                    for alias in node.names:
+                        if alias.name in helpers:
+                            recovery.setdefault(alias.lineno, set()).add(module)
                 for name in names:
                     if name.split(".")[0] not in allowed:
                         errors.append(f"{path.relative_to(root)}:{node.lineno}: import {name} "
                                       "is outside the standard library and repository")
+            errors += [f"{path.relative_to(root)}:{line}: from-imports a recovery helper owned by "
+                       f"{' and '.join(sorted(modules))}"
+                       for line, modules in sorted(recovery.items())]
     return errors
 
 

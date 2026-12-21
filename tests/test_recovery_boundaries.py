@@ -12,7 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from every_file import import_errors
 
 TREE = {
-    "tools/acme_sweep.py": "from agentkit.worktrees import run_repo_cleanup as sweep\n",
+    "tools/acme_sweep.py": "from agentkit.watch import wait_over; "
+                           "from agentkit.worktrees import run_repo_cleanup as sweep\n",
+    "agentkit/job": "#!/usr/bin/env python3\n"
+                    "from agentkit.job import save_job; from agentkit.job import spawn_job_bg\n",
     "agentkit/panel.py": "import os\nfrom .watch import wait_mark\nwait_mark = os.getpid\n",
     "agentkit/view/rows.py": "from ..job import (\n    load_job,\n    save_job,\n"
                              "    run_job_loop as loop, spawn_job_bg,\n)\n",
@@ -26,11 +29,12 @@ TREE = {
                           "job.save_job(watch.wait_over)\n",
     "tests/test_acme.py": "from agentkit.watch import wait_mark\n",
 }
-FOUND = [f"{where}: from-imports a recovery helper {owner} owns" for where, owner in (
+FOUND = [f"{where}: from-imports a recovery helper owned by {owners}" for where, owners in (
+    ("agentkit/job:2", "agentkit.job"),
     ("agentkit/panel.py:2", "agentkit.watch"),
     ("agentkit/view/rows.py:3", "agentkit.job"),
     ("agentkit/view/rows.py:4", "agentkit.job"),
-    ("tools/acme_sweep.py:1", "agentkit.worktrees"),
+    ("tools/acme_sweep.py:1", "agentkit.watch and agentkit.worktrees"),
 )]
 
 
@@ -50,7 +54,7 @@ class Recovery(unittest.TestCase):
                 subprocess.run(["git", *args], cwd=root, env=env, check=True)
             self.assertEqual(import_errors(root), FOUND)
             (root / "agentkit/panel.py").write_text("pass\n")
-            self.assertEqual(import_errors(root), FOUND[1:])
+            self.assertEqual(import_errors(root), FOUND[:1] + FOUND[2:])
 
 
 if __name__ == "__main__":
