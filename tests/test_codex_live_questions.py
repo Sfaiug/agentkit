@@ -235,6 +235,71 @@ class CodexLiveQuestions(Sandbox):
         show(d)     # both changes overlap the immediately preceding group
         self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (2, [d]))
 
+    def test_lone_replacement(self):
+        self.status, seat = "delivered", {"name": SEAT, "attached": False}
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        a, b, c, d, e, f = (codex.question_id(f"call_{n}", 0) for n in "abcdef")
+        keep = lambda *ids: (watch.seat_write(SEAT, unasked=None),
+                             [watch.keep(SEAT, f"Which {n}?", question_id=q) for n, q in enumerate(ids)])
+        def run(fn, pane="counting"):
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(watch, "pane_text", return_value="\n".join(PANES[pane]) + "\n"):
+                return fn()
+        publish = lambda pane="counting", auth=None: run(lambda: watch.announce_state(
+            seat, cfg=self.cfg, look=True, auth_out=auth or {}, gh_out={}, token_out={}), pane)["word"]
+        poll = lambda pane="counting": self.assertEqual(run(
+            lambda: notify.transition(SEAT, now=self.now, seat=seat), pane), 0)
+
+        # Published lone replacement starts its hold at publication time (even with an earlier pass
+        # `now`), leaves deferred clears queued, keeps replaced_at on repeat draws, holds at +59,
+        # and delivers once at +60 without repeating.
+        keep(a), self.assertEqual(self.looked("counting")[0], "needs you")
+        watch.seat_write(SEAT, unasked=None)
+        self.now += notify.CARD_WAIT
+        poll("worked-on"), self.assertIsNone(self.card_event())
+        self.now += 1
+        keep(b)
+        notify.record(SEAT, "needs", "Stuck: check sample.", watcher=True)
+        with notify.session_lock(SEAT):
+            notify.clear(SEAT, prefix="Stuck:", wait=False)
+        clear_req, = notify.outbox().glob("*.clear")
+        notice_path = config.notify_path(SEAT)
+        saved_notice = notice_path.read_bytes()
+        started = self.now
+        def slow_pane(_seat):
+            self.now = started + 5
+            return "\n".join(PANES["counting"]) + "\n"
+        with patch.object(watch, "hook_facts", return_value=self.fact), \
+                patch.object(watch, "pane_text", side_effect=slow_pane):
+            self.assertEqual(watch.announce_state(
+                seat, cfg=self.cfg, look=True, now=started, auth_out={}, gh_out={}, token_out={})["word"], "needs you")
+        pub = self.now
+        self.assertEqual((pub, watch.seat_read(SEAT)["queued_questions"], notify._card_read(SEAT)["displayed"],
+                          notify._card_read(SEAT).get("answered_at"), clear_req.exists(),
+                          notice_path.read_bytes() == saved_notice, self.card_event(), len(self.posts)),
+                         (started + 5, [b], {"ids": [b], "replaced_at": pub}, None, True, True, None, 0))
+        clear_req.unlink(), notice_path.unlink()
+        self.now += 30
+        self.assertEqual((publish(), notify._card_read(SEAT)["displayed"]), ("needs you", {"ids": [b], "replaced_at": pub}))
+        self.now = pub + notify.CARD_WAIT - 1
+        poll(), self.assertEqual((self.card_event(), len(self.posts)), (None, 0))
+        for self.now in (pub + notify.CARD_WAIT, pub + 2 * notify.CARD_WAIT):
+            poll(), self.assertEqual((self.card_event()["question_ids"], len(self.posts)), ([b], 1))
+
+        # Busy lock, preflight look, login override, multi-id and unreadable card all skip cleanly.
+        self.looked("worked-on"), keep(c), self.assertEqual(self.looked("counting")[0], "needs you")
+        keep(d)
+        self.now += 5
+        with notify.session_lock(SEAT):
+            self.assertEqual(publish(), "needs you")
+        run(lambda: watch.live_state(seat, "codex", "\n".join(PANES["counting"]) + "\n", cfg=self.cfg))
+        self.assertEqual(publish(auth={"codex": {"ok": False, "at": self.now}}), "needs you")
+        keep(e, f), self.assertEqual(publish("queued"), "needs you")
+        card_path, saved = config.card_path(SEAT), config.card_path(SEAT).read_text()
+        card_path.write_text("{"), keep(d), self.assertEqual(publish(), "needs you")
+        card_path.write_text(saved), self.assertEqual(notify._card_read(SEAT)["displayed"], {"ids": [c]})
+
     def test_stale_first(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

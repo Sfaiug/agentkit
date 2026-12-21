@@ -3654,6 +3654,14 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     return answer
 
 
+def _lone_queue(found):
+    """Single confirmed screen queue id on `found`, else []."""
+    ok = (found.get("state") == "asking" and found.get("authority") == "screen"
+          and found.get("rule") == notify.QUEUED_RULE)
+    ids = _question_ids(found.get("queued_questions")) if ok else []
+    return ids if len(ids) == 1 else []
+
+
 def announce_state(session, cfg=None, look=False, **facts):
     """Decide what that seat is, write down when that word began, and publish it.
 
@@ -3698,6 +3706,10 @@ def announce_state(session, cfg=None, look=False, **facts):
             seat_write(name, word=answer["word"], reason=answer["reason"],
                        unsent=answer.get("unsent", ""), word_since=answer["since"],
                        word_from=decided, **({"looked_from": decided} if looked else {}))
+        if (look and answer["word"] == "needs you" and answer.get("question")
+                and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
+                and (ids := _lone_queue(facts["live"]))):
+            notify.observe_displayed(name, ids)
         statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
                           mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:
