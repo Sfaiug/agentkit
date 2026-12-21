@@ -47,16 +47,10 @@ def _keep(repository, tree, suite, report):
     mix trees. This keeps the split's own measured spend: a cost hint, not a complete list.
     """
     try:
-        from . import orch, verification_delta, verification_patterns
+        from . import orch, verification_delta
 
         single, shared, _, pieces = report
-        if len(single) + len(shared) > verification_patterns.MAX_TESTS:
-            return
-        # A piece reports a label once at most, and a cost spent is never negative.
-        if not (type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
-                and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
-                and all(type(cost) in (int, float) and 0 <= cost < math.inf
-                        for cost in [*single.values(), *(cost for _, cost in shared.values())])):
+        if not _usable(single, shared, pieces):
             return
         body = {"v": 1, "repository_id": repository, "tree": tree, "suite": suite,
                 "pieces": pieces, "single": single, "shared": shared}
@@ -64,11 +58,30 @@ def _keep(repository, tree, suite, report):
         # understate the spend.
         _size(body, verification_delta.LIMIT)
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-        orch.replace_file(config.STATE / f"verification-times-{repository}.json", data)
+        orch.replace_file(_snapshot(repository), data)
     except record.StopRequested:
         raise
     except Exception:
         pass    # an optional hint: the maintenance record stands without it
+
+
+def _snapshot(repository):
+    return config.STATE / f"verification-times-{repository}.json"
+
+
+def _usable(single, shared, pieces):
+    """A piece reports a label once at most, and a cost spent is never negative."""
+    from . import verification_patterns
+    return (len(single) + len(shared) <= verification_patterns.MAX_TESTS
+            and type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
+            and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
+            and all(map(_spent, [*single.values(), *(cost for _, cost in shared.values())])))
+
+
+def _spent(cost):
+    # -0.0 equals 0 yet is negative: JSON reads -1e-400 as it. Only a zero's sign is read, as
+    # copysign overflows on an int past every float.
+    return type(cost) in (int, float) and 0 <= cost < math.inf and (cost > 0 or math.copysign(1, cost) > 0)
 
 
 def _size(value, room):
