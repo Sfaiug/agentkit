@@ -402,6 +402,30 @@ def _name_now(session):
         return config.resolve_session(session)
 
 
+def _clear_paths():
+    return outbox().glob("*.clear")
+
+
+def _pending_clears(session):
+    for path in _clear_paths():
+        request = config._read_json(path)
+        if request and _name_now(request["session"]) == session:
+            yield path, request["prefix"]
+
+
+def has_pending_clear(session):
+    if not any(_clear_paths()):
+        return False
+    # A rename holds both record locks from publishing the new record until
+    # the old name points to it. Scan again for clears queued during the wait.
+    while True:
+        with config._record_lock(config.session_path(session)):
+            name = _name_now(session)
+            if name == session:
+                return any(_pending_clears(session))
+        session = name
+
+
 @contextmanager
 def session_lock(session, wait=True):
     """Serialize repeat checks, posts, acknowledgement and project votes across concurrent ak processes.
@@ -424,11 +448,9 @@ def session_lock(session, wait=True):
                 continue       # a rename won while this writer waited for the lock
             _HELD.names.add(session)
             try:
-                for path in outbox().glob("*.clear"):
-                    request = config._read_json(path)
-                    if request and _name_now(request["session"]) == session:
-                        clear(session, prefix=request["prefix"])
-                        path.unlink(missing_ok=True)
+                for path, prefix in _pending_clears(session):
+                    clear(session, prefix=prefix)
+                    path.unlink(missing_ok=True)
                 yield session
             finally:
                 _HELD.names.discard(session)

@@ -14,7 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, orch, run
+from agentkit import config, notify, orch, run
 from agentkit import record as run_record
 
 
@@ -116,6 +116,65 @@ class SeatProjectFiled(Sandbox):
         for args in ([], ["fix-api", "acme", "extra"]):
             with self.subTest(args=args), self.assertRaisesRegex(config.Error, "usage:"):
                 orch.main(["project", *args])
+
+    def test_a_filed_launch_passes_a_busy_bar_but_settles_a_deferred_clear(self):
+        self.file("bramble")
+        config.session_path("old-api").write_text('{"renamed": "fix-api"}\n')
+        config.save_session(self.cfg, "parse-api", "fable", ["opus"])
+        with notify.name_lock("fix-api"), notify.name_lock("parse-api"):
+            notify.clear("parse-api", prefix="ended", wait=False)
+            other, = notify.outbox().glob("*.clear")
+            with patch.object(notify, "name_lock", side_effect=AssertionError):
+                self.assertEqual(run.join_session_project("old-api"), str(self.bramble))
+            notify.clear("old-api", prefix="ended", wait=False)
+        self.assertEqual(len(list(notify.outbox().glob("*.clear"))), 2)
+        self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
+
+    def test_a_launch_settles_a_clear_queued_before_the_first_filing_appears(self):
+        notify.record("fix-api", "needs", "ended: continue?")
+        record = config.session_record
+
+        def file_before_read(session, **kwargs):
+            with notify.name_lock(session, wait=False) as free:
+                if free:
+                    notify.clear(session, prefix="ended", wait=False)
+                    config.update_session(session, repo=str(self.bramble), filed=True)
+            return record(session, **kwargs)
+
+        with patch.object(config, "session_record", file_before_read):
+            self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertIsNone(notify.last("fix-api"))
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [])
+
+    def test_a_filed_launch_settles_a_clear_across_a_rename(self):
+        self.check_rename_clear("fix-api")
+
+    def test_a_launch_under_the_new_name_settles_the_old_names_clear(self):
+        self.check_rename_clear("parse-api")
+
+    def check_rename_clear(self, launch):
+        self.file("bramble")
+        notify.record("fix-api", "needs", "ended: continue?")
+        with notify.name_lock("index-api"):
+            notify.clear("index-api", prefix="ended", wait=False)
+        other, = notify.outbox().glob("*.clear")
+        # The new record is visible before the old name points to it.
+        config.session_path("parse-api").write_bytes(config.session_path("fix-api").read_bytes())
+        lock = config._record_lock
+
+        def finish_rename_before_lock(path):
+            if config.resolve_session("fix-api") == "fix-api":
+                with notify.name_lock("fix-api"), patch.object(config, "_record_lock", lock):
+                    notify.clear("fix-api", prefix="ended", wait=False)
+                    config.rename_session("fix-api", "parse-api")
+            return lock(path)
+
+        with patch.object(config, "_record_lock", finish_rename_before_lock):
+            self.assertEqual(run.join_session_project(launch), str(self.bramble))
+        self.assertEqual(config.resolve_session("fix-api"), "parse-api")
+        self.assertIsNone(notify.last("parse-api"))
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
 
     def test_filed_seat_stays_whatever_its_runs_vote(self):
         self.file("bramble")
