@@ -398,7 +398,14 @@ def _kept(cached, fresh, now):
         asked = {name: at for name, at in _meter_asked(cached).items()
                  if any(m.get("name") == name for m in meters)}
         asked.update(_meter_asked(fresh))
-        return {**fresh, "meters": meters, "fetched_at": _taken(cached),
+        # Clamp retained ages from a faster pre-step-back clock so corrected-time turns can win.
+        kept_at = _taken(cached)
+        if kept_at is not None and kept_at > now:
+            kept_at = now
+        meters = [{**m, "measured_at": now}
+                  if m.get("retained") and (at := _number(m.get("measured_at"))) is not None
+                  and at > now else m for m in meters]
+        return {**fresh, "meters": meters, "fetched_at": kept_at,
                 "measured_at": _taken(fresh), "probed_meters": asked}
     since = _number(cached.get("stale_since")) if cached.get("probe_error") else None
     keys = ("meters", "fetched_at", "probed_meters", "resets", "reset_kinds", "credits",
@@ -1630,13 +1637,16 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     if logout_at is not None and measured <= logout_at:
         return False
     # The measurement, not the ask: a refused probe's `probed_at` is fresh and its
-    # reading is not, so `fetched_at` is the age where there is one.
+    # reading is not, so `fetched_at` is the age where there is one; on a `_beside` merge,
+    # freshly probed (non-retained) meters carry their own `measured_at` age.
     stood = _number(cached.get("fetched_at"))
     if stood is None:
         stood = _number(cached.get("probed_at"))
+    probed_at = _number(cached.get("measured_at")) if "measured_at" in cached else stood
     # Each meter is as old as the turn that wrote it, else as the reading, and one it lacks has
     # none: a turn newer on one window leaves another open to an older turn's reading of it.
-    old = [{**m, "measured_at": _number(m.get("measured_at")) or stood}
+    old = [{**m, "measured_at": (at if (at := _number(m.get("measured_at"))) is not None
+                                 else stood if m.get("retained") else probed_at)}
            for m in (cached.get("meters") if isinstance(cached.get("meters"), list) else [])
            if isinstance(m, dict) and isinstance(m.get("name"), str)]
     held = {_key(m): m["measured_at"] for m in old}
@@ -1673,9 +1683,10 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
             prov.setdefault("via", via)
         except config.Error:
             pass
-    prov.update(meters=merged, probed_at=max(measured, stood or 0), probed_meters=probed,
-                error=None, pace=max((m["pace"] for m in merged if m.get("pace") is not None),
-                                     default=None))
+    prov.update(meters=merged,
+                probed_at=max(at for at in (measured, stood, probed_at) if at is not None),
+                probed_meters=probed, error=None,
+                pace=max((m["pace"] for m in merged if m.get("pace") is not None), default=None))
     for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since",
                 "logged_in"):
         prov.pop(key, None)
