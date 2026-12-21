@@ -481,6 +481,21 @@ class _BeforePublishError(Exception):
     """Carries a pre-publication hook error past `shaped`'s persistence catch."""
 
 
+def _run_before_publish(before_publish, on_abort=None):
+    if before_publish is None:
+        return
+    try:
+        proceed = before_publish()
+    except BaseException as exc:
+        if on_abort is not None:
+            on_abort()
+        raise _BeforePublishError() from exc
+    if proceed is False:
+        if on_abort is not None:
+            on_abort()
+        raise _PublishAborted()
+
+
 def record(session, kind, text, *, _before_publish=None, _on_temp_write_error=None, **extra):
     """Remember the last thing a session said, so the menu can show it as the session's state."""
     config.ensure_dirs()
@@ -502,15 +517,7 @@ def record(session, kind, text, *, _before_publish=None, _on_temp_write_error=No
         if _on_temp_write_error is not None:
             _on_temp_write_error(exc)
         raise
-    if _before_publish is not None:
-        try:
-            proceed = _before_publish()
-        except BaseException as exc:
-            discard()
-            raise _BeforePublishError() from exc
-        if proceed is False:
-            discard()
-            raise _PublishAborted()
+    _run_before_publish(_before_publish, discard)
     tmp.replace(path)
 
 
@@ -2217,6 +2224,8 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, wai
     nothing is recorded here but the question, in the seat's record, which `ask_kept` turns
     into this notice when that turn has ended."""
     if worker_blocked(kind, dry_run):
+        if before_publish is not None:
+            before_publish()
         return 0
     if paths:
         raise config.Error("--file was removed: notification cards carry no attachments")
@@ -2297,12 +2306,14 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     # Two waits started at the same instant share an event id even on different targets.
     if (event_id and previous and previous.get("source") == event_id
             and (wait_origin is None or watch.same_wait(wait_origin, previous.get("wait_origin")))):
+        _run_before_publish(before_publish)
         return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
         # The seat's own question outranks a watcher's alert: its owner is asked already, and
         # the seat's screen says what the alert would.  Taken in its place, the question was
         # lost once the alert was retracted, though nobody had answered it.
+        _run_before_publish(before_publish)
         return previous
     if wait_origin is not None:
         extra["wait_origin"] = wait_origin
@@ -2614,6 +2625,8 @@ def main(argv):
     if not kind or len(rest) != 1 or rest[0].startswith("-") or not rest[0].strip():
         raise config.Error(USAGE)
     if worker_blocked(kind, dry_run):
+        if before_publish is not None:
+            before_publish()
         return 0                          # before the question's shape: a worker asks nothing
     asks_first(rest[0])
     own = config.current_session()

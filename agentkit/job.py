@@ -709,9 +709,11 @@ def _offer_owner_notice(job_dir, job, seat, card, log, *, clear_before=False):
     if aborted:
         return True
     if rc == 0:
+        if clear_before and not cleared:
+            mark_job_delivery(job_dir, job, **LINE_STRUCK)
         mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
                                                    "at": job.get("finished_at")},
-                          **({} if cleared else LINE_STRUCK))
+                          **({} if clear_before else LINE_STRUCK))
         return True
     warning = ("WARN job card was not accepted; retry required" if clear_before
                else f"WARN job {Path(job_dir).name}: its card was not accepted; retry required")
@@ -719,8 +721,9 @@ def _offer_owner_notice(job_dir, job, seat, card, log, *, clear_before=False):
         log(warning)
         return False
     if clear_before:
-        mark_job_delivery(job_dir, job, card_pending=True,
-                          **({} if cleared else LINE_STRUCK))
+        if not cleared:
+            mark_job_delivery(job_dir, job, **LINE_STRUCK)
+        mark_job_delivery(job_dir, job, card_pending=True)
         log(warning)
     else:
         log(warning)

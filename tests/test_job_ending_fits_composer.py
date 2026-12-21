@@ -485,8 +485,8 @@ class JobEndingFitsComposer(Sandbox):
                    "verdict_line": "a.md: FAIL"}]
         real_write_text, real_replace = Path.write_text, Path.replace
         real_save_job, real_offer = jobs.save_job, jobs._offer_owner_notice
-        env = {"AK_RUN_ROLE": "orchestrator", "AGENTKIT_DISCORD_WEBHOOK": "",
-               "AGENTKIT_DISCORD_USER_ID": "", "AK_NOTIFY_SINK": "off"}
+        env = {"AK_RUN_ROLE": "orchestrator", "AK_RUN_LOG": "", "AGENTKIT_DISCORD_WEBHOOK": "",
+               "AGENTKIT_DISCORD_USER_ID": "", "AK_NOTIFY_SINK": "off", "AK_NOTIFY_SINK_LOG": ""}
 
         def reset():
             self.typed.clear()
@@ -659,6 +659,47 @@ class JobEndingFitsComposer(Sandbox):
                         self.assertEqual(rc, 1 if via == "launcher" else 0)
                         self.assertTrue(saved.get("card_pending"))
                         self.assertEqual(notice_path.exists(), case != "rename_error")
+
+        # 4. Launcher still durably clears handback_pending before desktop send or final mark
+        # on repeated, suppressed, and generic lock-refusal paths.
+        lock_path = notice_path.with_suffix(".lock")
+        for mode in ("repeat", "suppressed", "generic"):
+            with self.subTest(launcher_clear=mode):
+                reset()
+                if lock_path.is_dir():
+                    lock_path.rmdir()
+                else:
+                    lock_path.unlink(missing_ok=True)
+                desktop, fail_key = [], "card_pending" if mode == "generic" else "card_sent"
+
+                def fail_final_mark(path, contents, *args, **kwargs):
+                    if (path == jobs.receipt_path(self.job_dir).with_suffix(".tmp")
+                            and fail_key in json.loads(contents)):
+                        raise enospc
+                    return real_write_text(path, contents, *args, **kwargs)
+
+                def capture_terminal(*_a, **_kw):
+                    desktop.append(bool(jobs.read_job(self.job_dir).get("handback_pending")))
+                    return True
+
+                with ExitStack() as stack:
+                    if mode == "repeat":
+                        stack.enter_context(patch.object(jobs.time, "time", return_value=9990))
+                        notify.record(SEAT, "needs", "job job-acme: all 1 tasks finished",
+                                      source="job:job-acme:9990", watcher=False)
+                    elif mode == "generic":
+                        lock_path.mkdir()
+                    stack.enter_context(patch.object(notify, "terminal_notice",
+                                                     side_effect=capture_terminal))
+                    stack.enter_context(patch.object(Path, "write_text", fail_final_mark))
+                    with self.assertRaises(OSError) as raised:
+                        run_caller("launcher", merged,
+                                   role="worker" if mode == "suppressed" else "orchestrator")
+                if lock_path.is_dir():
+                    lock_path.rmdir()
+                self.assertEqual(raised.exception.errno, errno.ENOSPC)
+                self.assertFalse(jobs.read_job(self.job_dir).get("handback_pending"))
+                self.assertEqual(desktop, [False] if mode == "repeat" else [])
 
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."
