@@ -592,11 +592,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         run_id = None
     if output is not None:
         kwargs["stdout"] = subprocess.PIPE
-    try:
-        proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
-    finally:
-        if on_spawn is not None:
-            on_spawn()
+    proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
     expired, finished = threading.Event(), threading.Event()
 
     def end():
@@ -651,10 +647,12 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
             quiet.append(max(longest, time.monotonic() - last))
 
     monitor = None
-    if limit is not None or silence is not None or abort is not None:
-        monitor = threading.Thread(target=watch_output)
-        monitor.start()
     try:
+        if on_spawn is not None:
+            on_spawn()
+        if limit is not None or silence is not None or abort is not None:
+            monitor = threading.Thread(target=watch_output)
+            monitor.start()
         if output is None:
             out, _ = proc.communicate()
         else:
@@ -673,6 +671,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
             proc.communicate(timeout=KILL_GRACE)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             pass
+        if proc.stdout is not None:
+            proc.stdout.close()
         raise
     finally:
         finished.set()
