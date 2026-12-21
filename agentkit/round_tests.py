@@ -1,5 +1,6 @@
 """The project's own tests a round runs once its reviewer passed it (`roundloop.chosen_tests`):
-those its change edits, those that stopped the most landings, and up to one linked by a past edit.
+those its change edits, those that stopped the most landings, up to one linked by a past edit,
+and on a landing repair, alerts from the failed batch that fit the time left.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -28,7 +29,7 @@ whole-repository checks, neither guaranteed by this set.
 
 from collections import Counter
 import contextlib
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import hashlib
 import json
 import math
@@ -36,10 +37,12 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import stat
 import tempfile
 import time
 
-from . import batch_replay, gitcall, history, landing_history, record, suite_times, verification_patterns
+from . import (batch_replay, delivery_latency, gitcall, history, landing_history, record,
+               suite_times, verification_patterns, verification_repair)
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
@@ -67,6 +70,47 @@ def _finite(value, non_negative=False):
     except (OverflowError, ValueError):
         return None
     return number if math.isfinite(number) and (not non_negative or number >= 0) else None
+
+
+def _regular(checkout, name):
+    path = Path(checkout)
+    try:
+        for part in name.split("/"):
+            path /= part
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                return False
+        return stat.S_ISREG(mode)
+    except OSError:
+        return False
+
+
+def _repair_alerts(lp, line, now, times, excluded, remaining):
+    """A shared label ties the repair to the batch. Any other alert is only a reason to rerun."""
+    wait = lp.state.get("waiting_on")
+    if remaining <= 0 or not isinstance(wait, dict) or wait.get("fixed") is not True:
+        return []
+    fix = wait.get("fix")
+    if not isinstance(fix, dict) or fix.get("command") != line:
+        return []
+    tests, excused = fix.get("tests"), fix.get("excused", [])
+    if (not isinstance(tests, list) or not tests or not isinstance(excused, list)
+            or max(len(tests), len(excused), len(times)) > verification_patterns.MAX_TESTS
+            or any(not isinstance(s, str) or len(s) > landing_history._TEST_BYTES for s in excused)):
+        return []
+    anchors = landing_history._digests(tests)
+    labels = set(verification_repair.labels(wait["line"], lp.state["run_id"], line, now))
+    if labels.isdisjoint(anchors):
+        return []
+    skip = excluded | _files(excused)
+    ranked = sorted((cost, name) for name, cost in times.items()
+                    if name not in skip and record.finite_number(cost) and cost > 0
+                    and len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
+                    and not re.search(r"[\s:\\]", name)
+                    and hashlib.sha256(name.encode()).hexdigest() in labels)
+    files = (name for _, name in ranked if _regular(lp.wt, name))
+    cap = Decimal(str(min(delivery_latency.TARGETS)))
+    return landing_history._related(files, times, min(remaining, cap))
 
 
 def _path_matches(times, edited_paths, excluded):
@@ -232,8 +276,8 @@ def chosen(lp):
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
     # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
-    budget = Decimal(str(piece if piece is not None and gate.names_shard(line)
-                         else max(times.values())))
+    sharded = gate.names_shard(line)
+    budget = Decimal(str(piece if piece is not None and sharded else max(times.values())))
 
     def candidates(failures):
         stops = {}
@@ -250,9 +294,9 @@ def chosen(lp):
                     and os.path.isfile(os.path.join(lp.wt, file))):
                 yield name, cost
 
-    spent, taken = Decimal(0), []
+    spent, taken = Decimal(0), {}
     for name, cost in candidates((test, red["landings"]) for test, red in reds.items()):
-        taken.append(name)
+        taken[name] = cost
         spent += cost
     recent = [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
     tests += recent
@@ -266,15 +310,29 @@ def chosen(lp):
     # Don't replace a chosen case with its file. Only runner names split at ::, since
     # a renamed test's literal Git path can also contain ::.
     covered = set(tests) | _files(taken)
-    for name, _ in candidates(past.items()):
+    for name, cost in candidates(past.items()):
         if name not in covered:
+            taken[name] = cost
             tests.append(name)
             proposals.append((name, "past_shared_edit", times[name]))
             break
+    excluded = held | moved | origins.keys() | set(tests) | _files(taken)
+    if (sharded and lp.state.get("waiting_on") and budget.is_finite()
+            and len(origins) <= verification_patterns.MAX_CHANGED):
+        try:
+            # Keep even the smallest float price when subtracting from the largest (1e-324 to 1e308).
+            with localcontext(prec=650):
+                remaining = budget - sum(taken.values())
+                extra = _repair_alerts(lp, line, decided_at, times, excluded, remaining)
+        except (gitcall.Stopped, record.StopRequested):
+            raise
+        except Exception:
+            extra = []
+        tests += extra
+        proposals += [(name, "repair_batch_alert", times[name]) for name in extra]
+        excluded.update(extra)
     if context is not None:
         try:
-            excluded = (held | moved | origins.keys() | set(tests)
-                        | _files(name for name, why, _ in proposals if why != "edited"))
             matches = _path_matches(times, origins.keys(), excluded)
         except (gitcall.Stopped, record.StopRequested):
             raise

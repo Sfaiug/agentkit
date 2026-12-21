@@ -1,4 +1,4 @@
-"""Optional path_matches observations on selection receipts leave test selection unchanged."""
+"""Path matches on selection receipts and exact batch alerts on landing repairs."""
 
 import json
 import math
@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from test_delivery_past_edits import BEFORE, SINCE
 import test_delivery_selection_evidence as evidence
-from agentkit import config, history, land, round_tests, suite_times
+from agentkit import (config, delivery_latency, history, land, landing_history, record, round_tests,
+                      suite_times, verification_patterns, verification_repair)
 
 
 class PathMatches(evidence.SelectionEvidence):
@@ -22,15 +23,85 @@ class PathMatches(evidence.SelectionEvidence):
     def receipt(self, head=None):
         return evidence.strict_json(self.round_dir / f"selection-{head or self.head()}.json")
 
-    def choose(self, times, *, red=(), head=None, line=None, audit=None):
+    def choose(self, times, *, red=(), head=None, line=None, audit=None, lp=None):
         raw = json.dumps(times, allow_nan=True)
+        lp = lp or self.loop(head=head)
         with (patch.object(suite_times, "snapshot", return_value=("repoid123456", raw)),
               patch.object(land, "red_tests", return_value=red)):
             if line is None and audit is None:
-                return round_tests.chosen(self.loop(head=head))
+                return round_tests.chosen(lp)
             with (patch.object(round_tests.gitcall, "declared_suite", return_value=line),
                   patch.object(history, "test_audit", return_value=audit)):
-                return round_tests.chosen(self.loop(head=head))
+                return round_tests.chosen(lp)
+
+    def test_batch_alerts_only_add_exact_uncovered_files_in_price_order(self):
+        self.commit_file("whole_edit.py")
+        self.git(self.wt, "mv", "other.py", "moved.py")
+        self.git(self.wt, "commit", "-qm", "move test")
+        (self.wt / "other.py").touch()
+        (self.wt / "link").symlink_to("part.py")
+        (self.wt / "dir").symlink_to(".")
+        (self.wt / "folder").mkdir()
+        for name in ("bad name", "bad#1", "bad::case", "bad\\name", "folder/good.py"):
+            (self.wt / name).touch()
+        anchor, past = "recent.py::a", "linked.py::b"
+        lp = self.loop()
+        lp.state["waiting_on"] = dict(line="queue", fixed=True, fix=dict(
+            command=evidence.SHARDED, tests=["another", anchor], excused=["case_edit.py::x"]))
+        times = dict.fromkeys(("other.py", "recent.py", "linked.py", "case_edit.py", "link",
+                               "dir/part.py", "folder", "absent", "./part.py", "folder/../part.py",
+                               "bad name", "bad#1", "bad::case", "bad\\name"), 0.1)
+        times.update({anchor: 0.2, past: 0.3, "whole_edit.py": 80, "dot_edit.py": 0,
+                      "part.py": 1.1, "limit.py": 1.1, "folder/good.py": 0.6, "api.py": 0.1})
+        labels = landing_history._digests(times.keys() - {"api.py"} | {"api.py::case"})
+        audit = ({anchor: {"landings": {"r"}}}, 3.3, 1)
+        with (patch.object(verification_repair, "labels", return_value=labels) as read,
+              patch.object(landing_history, "past_edits", return_value={past: {"p"}})):
+            before = ["moved.py", "whole_edit.py", anchor, past]
+            extra = ["folder/good.py", "limit.py", "part.py"]
+            self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
+                             (evidence.SHARDED, before + extra))
+            read.assert_called_once_with("queue", "edit", evidence.SHARDED, evidence.NOW)
+            self.assertEqual(self.receipt()["tests"][-3:], [
+                dict(name=name, reason="repair_batch_alert", estimated_seconds=times[name])
+                for name in extra])
+            with patch.object(verification_patterns, "MAX_OUTPUT", 2):
+                self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
+                                 (evidence.SHARDED, before + extra[:2]))
+            with patch.object(delivery_latency, "TARGETS", (300, 1.6)):
+                self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
+                                 (evidence.SHARDED, before + extra[:1]))
+            times.update({"folder/good.py": 1e-28, "limit.py": 2.8, "part.py": math.inf})
+            self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
+                             (evidence.SHARDED, before + extra[:1]))
+            with patch.object(verification_patterns, "MAX_TESTS", len(times) - 1):
+                self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
+                                 (evidence.SHARDED, before))
+
+    def test_repair_needs_a_named_sharded_fix_and_matching_evidence(self):
+        lp = self.loop()
+        fix = dict(command=evidence.SHARDED, tests=["recent.py::a"])
+        lp.state["waiting_on"] = wait = dict(line="queue", fixed=1, fix=fix)
+
+        def choose():
+            return self.choose({"part.py": 1}, line=fix["command"], audit=({}, 2, 1), lp=lp)
+
+        with patch.object(verification_repair, "labels") as read:
+            self.assertIsNone(choose())
+            wait["fixed"], fix["command"] = True, evidence.LINE
+            self.assertIsNone(choose())
+            fix["command"], fix["tests"] = evidence.SHARDED, "recent.py::a"
+            self.assertIsNone(choose())
+            read.assert_not_called()
+            fix["tests"] = ["recent.py::a"]
+            read.return_value = landing_history._digests(["recent.py", "part.py"])
+            self.assertIsNone(choose())
+            read.side_effect = RuntimeError("unavailable")
+            self.assertIsNone(choose())
+            for stop in (record.StopRequested, round_tests.gitcall.Stopped):
+                read.side_effect = stop("stop")
+                with self.assertRaises(stop):
+                    choose()
 
     def test_no_selection_real_edit_extensions_missing_files_and_common_dir(self):
         self.commit_file("pkg/sync_128bit.ts", "export const x = 1\n")
