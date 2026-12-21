@@ -343,10 +343,14 @@ class AnIndependentRedIsNarrowedOneProbeAtATime(unittest.TestCase):
                 self.assertIsNone(self.step(replies))
 
     def test_a_revision_off_before_s_rule_is_never_asked(self):
-        self.ids += [self.commit(SPLIT, "note: revised\n"), self.commit("sh suite.sh"), self.commit(SPLIT)]
-        self.assertEqual(self.step([], 0, 3), dict(check=self.ids[0]))
-        self.assertIsNone(self.step([self.answer(0)], 0, 3))     # another rule blob, same command
-        self.assertIsNone(self.step([], 4, 5))                   # a suite no probe can split
+        # ids 3: another rule blob, same command; 5 and 6: a suite no probe can split
+        self.ids += [self.commit(SPLIT, "note: revised\n"), self.commit(SPLIT),
+                     self.commit("sh suite.sh"), self.commit("sh suite.sh")]
+        ok, red = self.answer(0), self.answer(4, self.labels)
+        self.assertEqual(self.step([ok, red], 0, 4), dict(check=self.ids[2]))
+        for replies, before, tip in (([ok, red, self.answer(2)], 0, 4), ([], 0, 3), ([], 5, 6)):
+            with self.subTest(before=before, tip=tip, replies=len(replies)):
+                self.assertIsNone(self.step(replies, before, tip))
 
     def test_no_search_without_its_window_files_or_labels(self):
         for before, tip in ((0, 0), (2, 0)):
