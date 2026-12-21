@@ -1521,6 +1521,47 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual([r[0] for r in history.owner(0, self.now + 1) if r[1] == "paged"],
                              [at for _, at in seen])
 
+    def test_release_notice_ids(self):
+        self.status, ids = "delivered", [codex.question_id("call_one", i) for i in range(2)]
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(watch.time, "time", side_effect=lambda: self.now))
+
+        def ask(turn, text, posts):
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            questions = [(f"{text} {i}?", qid) for i, qid in enumerate(ids)]
+            self.assertTrue(watch.keep_questions(SEAT, questions, (native, False)))
+            self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+            self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (posts, posts))
+            self.assertEqual(self.card_event()["question_ids"], ids)
+            self.assertEqual(self.looked("worked-on")[0], "working")
+            self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], ids)
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                self.assertTrue(notify.ask_kept(SEAT, ended=True))
+            self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids)
+            self.assertEqual(notify._pending_question_ids(SEAT), [])
+
+        ask("first", "Which shape?", 1)
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        self.assertIsNone(notify.last(SEAT))
+        self.assertNotIn("delivered_question_ids", notify._card_read(SEAT))
+        self.now += 2
+        ask("second", "Which size?", 2)
+        reply = self.now + 1
+        card = {**notify._card_read(SEAT), "since": reply + 10}
+        notify._card_write(SEAT, card)
+        with patch.object(notify, "record", side_effect=OSError("disk")), self.assertRaises(OSError):
+            notify.answered(SEAT, reply, replies=ids[:1])
+        self.assertEqual(notify._card_read(SEAT), card)
+        self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
+        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
+        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:]})
+        self.now = reply + 2
+        self.assertTrue(watch.keep(SEAT, "Which port?", question_id=ids[1]))
+        self.assertTrue(notify.answered(SEAT, self.now, typed=reply, replies=ids[1:]))
+        self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], ids[1:])
+
     def test_release_answered_ids(self):
         self.status, ids, other = "delivered", [codex.question_id("call_one", i) for i in range(2)], codex.question_id("other", 0)
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
