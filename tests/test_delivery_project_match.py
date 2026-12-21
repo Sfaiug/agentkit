@@ -176,7 +176,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
     def test_locked_claim_uses_current_source_and_saved_receipt(self):
         changing = self.write_task("changing.md", self.alpha)
         alpha_other = self.o_md
-        with patch.object(run, "check_seat_queue",
+        with patch.object(run, "require_project_contract",
                           side_effect=lambda _: self.write_task("changing.md", self.beta)):
             self.assertEqual(run.main([str(changing), "--bg"]), 0)
         run_dir, = record.run_dirs()

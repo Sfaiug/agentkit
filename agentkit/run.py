@@ -1461,6 +1461,10 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         repo = (receipt_repo(receipt, path) if "scratch" in receipt
                 else task_repo(meta, path, task_file))
     with gate.admission():
+        if run_dir is None and not job_id and not url:
+            # One decision with the first receipt so simultaneous fresh launches from one seat
+            # cannot both take its one waiting place.
+            check_seat_queue(1)
         if match:
             plan_line, plan_check = claim_plan_match(
                 session_at_launch, Path(task_file), cmds,
@@ -4022,7 +4026,6 @@ def main(argv):
                       f"{rival_advice()}", file=sys.stderr)
                 return 2
         require_project_contract(checkout)
-        check_seat_queue(1)
         run_dir = prepare(None, opts, None, cfg, task_file=task_path, printed=True)
         if run_dir is None:
             return 1
