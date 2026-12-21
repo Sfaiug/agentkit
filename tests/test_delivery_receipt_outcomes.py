@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import gate, history, landing_history, suite_care, verification_patterns, verification_result
+from agentkit import (batch_replay, gate, history, landing_history, suite_care, verification_patterns,
+                      verification_result)
 
 SUITE = "python3 tests/landing.py"
 PIECE = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
@@ -228,6 +229,59 @@ class DeliveryReceipts(Sandbox):
                 db.execute("ALTER TABLE checks DROP COLUMN box_cpu_seconds")
             self.assertIsNone(verification_result.split_cost(1))
             self.assertEqual(verification_result.reference(1), prior)
+
+    def test_same_tree_cost_prices_only_the_newest_check_of_that_tree_among_recent_decisions(self):
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        tree = "b" * 40
+
+        def newest():
+            return verification_result.same_tree_cost("main", tree)
+
+        with closing(sqlite3.connect(history.path())) as db:
+            self.measure_pieces(db)
+            expected = dict(verification_result.split_cost(1), decision=1)
+            self.assertIsNone(newest())  # without the index, unavailable
+            db.execute(landing_history._REPLAY_INDEX)
+            self.assertEqual(newest(), expected)
+            for line, asked in (("Main", tree), ("main", "c" * 40), ("other", tree), ("", tree),
+                                (b"main", tree), ("\ud800", tree), ("main", tree[1:]),
+                                ("main", tree.upper()), ("main", None)):
+                with self.subTest(line=line, tree=asked):
+                    self.assertIsNone(verification_result.same_tree_cost(line, asked))
+            for read in (verification_result.clean_split, verification_result.reference,
+                         verification_result.split_cost, verification_result.comparison):
+                self.assertIsNone(read(("main", tree)))
+            for rowid, found in ((0, None), (1, expected)):
+                with db:
+                    db.execute("UPDATE landing_decisions SET rowid=?", (rowid,))
+                self.assertEqual(newest(), found)
+
+            def add(*rows):
+                with db:
+                    db.executemany("INSERT INTO landing_decisions(line, tree_sha, decision) VALUES (?, ?, ?)",
+                                   rows)
+
+            def check_again_before_pieces(sql):
+                if "FROM checks" in sql:
+                    add(("main", tree, "check"))
+
+            reader = history._connect(readonly=True)
+            reader.set_trace_callback(check_again_before_pieces)
+            with patch.object(history, "_connect", return_value=reader) as connect:
+                self.assertEqual(newest(), expected)
+            connect.assert_called_once_with(readonly=True)
+            self.assertIsNone(newest())  # the open check is the newest: no older one stands in
+            with db:
+                db.execute("DELETE FROM landing_decisions WHERE rowid>1")
+            # Holds count toward the bound; other lines and decisions do not. Neither can a tree too
+            # long to load hide the match.
+            big = "d" * (4 * verification_result.TEXT + 1)
+            add(("other", tree, "check"), ("main", tree, "probe"), ("main", "c" * 40, "check"),
+                ("main", big, "check"), ("main", big, "hold"),
+                *[("main", tree, "hold")] * (batch_replay.LIMIT - 4))
+            self.assertEqual(newest(), expected)
+            add(("main", tree, "hold"))
+            self.assertIsNone(newest())
 
     def test_a_recovered_failure_inside_a_passing_piece_is_still_visible(self):
         self.sealed_split(evidence=([], ["test_api"], [[0], [1, 0]]))

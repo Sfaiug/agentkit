@@ -3,18 +3,19 @@
 `complete` sees only the rows its caller supplies. `clean_split` supplies the sealed decision's
 matching landing checks. `reference` also sees retries within a piece in the same snapshot.
 `split_cost` measures only a clean reference with supervised readings on one machine.
+`same_tree_cost` prices only the newest check of one tree among its line's recent decisions.
 `comparison` pairs `reference` with the decision's matching focused trial in that snapshot.
 These observations neither confirm defects nor authorize release.
 """
 
-from contextlib import closing
+from contextlib import closing, suppress
 import hashlib
 import json
 import math
 import re
 import sqlite3
 
-from . import history, landing_history, suite_maintenance, verification_patterns
+from . import batch_replay, history, landing_history, suite_maintenance, verification_patterns
 
 PIECES = 1024       # a larger set is refused unread, so its caller abstains
 TEXT = 1 << 16      # maximum command or alert length
@@ -112,6 +113,14 @@ def reference(decision_id):
 def split_cost(decision_id):
     """Total box CPU and the largest piece CPU, duration and reported process peak."""
     return _read(decision_id, "cost")
+
+
+def same_tree_cost(line, tree):
+    """split_cost of the newest check of exactly `tree` within the last batch_replay.LIMIT holds
+    and checks of `line`, and its id as `decision`. An older check never stands in for it."""
+    if type(line) is str and line and landing_history._oid(tree):
+        return _read(None, "cost", newest=(line, tree))
+    return None
 
 
 def comparison(decision_id):
@@ -234,8 +243,23 @@ def _cost(split, head, digest, rows):
                 max_box_cpu_seconds=max(cpus), max_seconds=seconds, peak_mb=peak)
 
 
-def _read(decision_id, view):
-    if type(decision_id) is not int or decision_id <= 0:
+def _newest(db, line, tree):
+    # Holds count toward the bound. A positive id is newer than any other, so it keeps the bound.
+    recent = db.execute("SELECT rowid FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+                        f"WHERE line=? AND {landing_history.REPLAY} AND rowid>0 ORDER BY rowid DESC LIMIT ?",
+                        (line, batch_replay.LIMIT)).fetchall()
+    for rowid, in recent:
+        # One row at a time: a value too long to load is no tree id, so it cannot hide an older match.
+        with suppress(sqlite3.DataError):
+            if db.execute("SELECT 1 FROM landing_decisions WHERE rowid=? AND decision='check' AND tree_sha=?",
+                          (rowid, tree)).fetchone():
+                return rowid
+    return None
+
+
+def _read(decision_id, view, newest=None):
+    """`view` of the check `decision_id`, or of the one `newest`, a (line, tree), picks in the same read."""
+    if not newest and (type(decision_id) is not int or decision_id <= 0):
         return None
     # Once validated, the alert survives even if the split proof exhausts its read budget.
     observation = compared = None
@@ -247,7 +271,8 @@ def _read(decision_id, view):
             return None
         observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
         if view == "cost":
-            return _cost(split, head, digest, rows) if observation["clean"] else None
+            cost = _cost(split, head, digest, rows) if observation["clean"] else None
+            return dict(cost, decision=decision_id) if cost and newest else cost
         if view == "comparison":
             return _compare(observation, *compared) if compared is not None else None
         return observation
@@ -259,6 +284,8 @@ def _read(decision_id, view):
             db.set_progress_handler(True.__bool__, 50_000)
             db.execute("PRAGMA busy_timeout=0")
             db.execute("BEGIN")
+            if newest:
+                decision_id = _newest(db, *newest)
             # The lander adds these columns only when it first records each observation.
             extra = ("verification_alert, verification_forecast, verification_trial" if view == "comparison"
                      else "NULL, NULL, NULL" if view == "split" else "verification_alert, NULL, NULL")
@@ -304,5 +331,6 @@ def _read(decision_id, view):
                 rows.append(row)
         pieces = [row[:-3] for row in rows] if measures else rows
         return result(complete(pieces, digest, began, ended))
-    except (OSError, sqlite3.Error, OverflowError, MemoryError):
+    # A lone surrogate in a line cannot be bound.
+    except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeEncodeError):
         return result()
