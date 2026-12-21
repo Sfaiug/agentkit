@@ -179,6 +179,24 @@ class AliasRead(Sandbox):
         self.assertIsNone(config.resolved_record("fix api"))
         self.assertEqual(config.followed_session("fix api")[0], "fix-api")
 
+    def test_a_rename_back_between_pointer_reads_is_not_a_loop(self):
+        record = config.resolved_record("old")
+        read = config._strict_session_json
+
+        def rename_back(path):
+            data = read(path)
+            if path == self.pointer and config._rename_pointer(data):
+                with patch.object(config, "_strict_session_json", read):
+                    config.rename_session("current", "old")
+            return data
+
+        with patch.object(config, "_strict_session_json", rename_back):
+            self.assertEqual(config.resolved_record("old"), record)
+        self.assertEqual(config.followed_session("current"), ("old", record))
+        self.pointer.write_text('{"renamed":"current"}')
+        with self.assertRaisesRegex(config.Error, "rename chain loops"):
+            config.resolved_record("old")
+
     def test_damage_on_disk_survives_a_later_disk_failure(self):
         for contents in ("null", "[]", "{", '{"renamed":"first"}', '{"renamed":1}'):
             self.end.write_text(contents)

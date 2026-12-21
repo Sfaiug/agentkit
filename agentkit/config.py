@@ -2189,6 +2189,10 @@ def followed_session(name):
     return _lookup_session(name, _strict_session_json)
 
 
+class _RenameChainError(Error):
+    """Even fresh pointers can form a loop or exceed the hop limit across a rename."""
+
+
 def _lookup_session(name, retry, *, slug=True):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
@@ -2207,7 +2211,7 @@ def _lookup_session(name, retry, *, slug=True):
     except Error as exc:
         # Damage read from the disk just now stands; in a pass it may be an earlier read's.
         known = exc if retry is _strict_session_json and not isinstance(exc.__cause__, OSError) else None
-        if known and not look.passing():
+        if known and not look.passing() and not isinstance(known, _RenameChainError):
             raise
     try:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
@@ -2237,9 +2241,9 @@ def _followed(name, read):
             return name, data
         name = normalize_session(data["renamed"])
         if name in seen:
-            raise Error(f"{session_path(seen[0])}: the rename chain loops through {' -> '.join(seen)}")
+            raise _RenameChainError(f"{session_path(seen[0])}: the rename chain loops through {' -> '.join(seen)}")
         seen.append(name)
-    raise Error(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
+    raise _RenameChainError(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
 
 
 def _follow_readable_renames(name):
