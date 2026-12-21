@@ -1,0 +1,231 @@
+"""A stopped Codex seat trusts verified main-thread activity over a conflicting busy indicator."""
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from test_codex_client_deadline import LocalPeer, frame, unframe
+from test_codex_main_target import FreshStart
+from test_codex_seat_states import tail
+from agentkit import config, harness, watch
+from agentkit.harness import codex
+
+SEAT = {"name": "acme", "legacy": False}
+
+NARROW_OVERLAY = "\n".join([
+    "\x1b[2m• \x1b[0mChecking the local config",
+    "\x1b[2m◦ Working (2s • \x1b[0;1mesc\x1b[0;2m to interrupt)\x1b[0m",
+    "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m",
+    "  \x1b[1m?\x1b[0m for shortcuts",
+]) + "\n"
+
+WIDE_SPLIT = "\n".join([
+    "  \x1b[2m• Main finished the refactor.          \x1b[0m│ \x1b[2m• Checking an unrelated question\x1b[0m",
+    "  \x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything           \x1b[0m│ \x1b[2m◦ Working (4s • \x1b[0;1mesc\x1b[0;2m to interrupt)\x1b[0m",
+    "    GPT-6-Luna low · /home/acme/app     │ \x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m",
+    "    \x1b[1m?\x1b[0m for shortcuts                     │   side · \x1b[1m?\x1b[0m for shortcuts",
+]) + "\n"
+
+MAIN_WITH_BAR = "\n".join([
+    "  \x1b[2m• Comparing options:\x1b[0m",
+    "  Name │ Status",
+    "  api  │ ready",
+    "\x1b[2m◦ Working (5s • \x1b[0;1mesc\x1b[0;2m to interrupt)\x1b[0m",
+    "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m",
+    "  GPT-6-Luna low · /home/acme/app",
+]) + "\n"
+
+
+class CodexMainActivity(LocalPeer, FreshStart):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(watch.time, "monotonic", side_effect=lambda: self.now))
+        self.hook("Stop", at=9990.0)
+
+    def hook(self, event, *, at=9990.0, **extra):
+        config.hook_facts_path("acme").write_text(json.dumps({
+            "session": "acme", "event": event, "at": at, **extra}))
+
+    def serve_thread(self, status="idle", **changes):
+        sock = self.serve(self.listener)
+        reply = {"id": "main", "ephemeral": False, "path": str(self.path),
+                 "status": {"type": status}, **changes}
+        self.chunks.append(frame({"id": 2, "result": {"thread": reply}}))
+        return sock
+
+    def observe(self, pane, *, now=10000.0):
+        live = watch.live_state(SEAT, "codex", pane=pane, cfg=self.cfg, now=now)
+        decision = watch.session_state(
+            "acme", now=now, session=SEAT, cfg=self.cfg, records=[], live=live,
+            harness="codex", auth_out={}, gh_out=None, token_out={}, stalls={}, mine=[])
+        return live, decision
+
+    def test_idle_main_overrules_side_spinner_without_authorizing_keys(self):
+        approved = tail("approved")
+        self.assertEqual(watch.composer_draft("codex", approved), "")
+        self.assertEqual(watch.composer_draft("codex", NARROW_OVERLAY), "")
+        # classify stays pure: no server call, screen rule still wins there.
+        with patch.object(harness.Harness, "main_activity") as activity:
+            pure = watch.classify("codex", approved, watch.hook_facts("acme"), None, {}, 10000.0)
+        self.assertEqual((pure["state"], pure["authority"], pure["rule"]),
+                         ("working", "screen", "working.interrupt"))
+        activity.assert_not_called()
+
+        for label, pane in (("approved", approved), ("narrow-overlay", NARROW_OVERLAY),
+                            ("wide-split", WIDE_SPLIT)):
+            with self.subTest(pane=label):
+                sock = self.serve_thread("idle")
+                live, decision = self.observe(pane)
+                self.assertEqual(sock.fileno(), -1)
+                self.assertEqual([unframe(p) for p in self.sent[3:]], [{
+                    "id": 2, "method": "thread/read",
+                    "params": {"threadId": "main", "includeTurns": False}}])
+                self.assertEqual((live["state"], live["authority"], live["rule"]),
+                                 ("at_prompt", "hook", "Stop"))
+                self.assertEqual(decision["word"], "idle")
+                self.assertFalse(watch._free("codex", live))
+                # Even when every read returns idle, an ambiguous busy pane cannot authorize keys.
+                with patch.object(watch, "pane_text", return_value=pane), \
+                        patch.object(harness.load("codex"), "main_activity", return_value="idle"):
+                    self.assertFalse(watch.at_prompt(SEAT, cfg=self.cfg, pane=pane))
+                    self.assertFalse(watch.takes_line(SEAT, cfg=self.cfg, pane=pane))
+                    self.assertFalse(watch.quiet_prompt(SEAT, "acme", cfg=self.cfg))
+
+        # Held Stop (kind="held") also resolves via verified main activity without allowing keys.
+        self.hook("Stop", at=9991.0, kind="held")
+        sock = self.serve_thread("idle")
+        live, decision = self.observe(approved)
+        self.assertEqual(sock.fileno(), -1)
+        self.assertEqual((live["hooked_event"], live["state"], decision["word"],
+                          watch._free("codex", live)),
+                         ("Stop/held", "at_prompt", "idle", False))
+
+        # Once the busy indicator clears, typing is allowed again without calling the server.
+        clean = tail("sub-agent-done")
+        with patch.object(harness.Harness, "main_activity") as activity:
+            live, decision = self.observe(clean)
+            with patch.object(watch, "pane_text", return_value=clean):
+                self.assertTrue(watch._free("codex", live))
+                self.assertTrue(watch.quiet_prompt(SEAT, "acme", cfg=self.cfg))
+        self.assertEqual(decision["word"], "idle")
+        activity.assert_not_called()
+
+    def test_active_main_with_vertical_bar_overrides_stale_stop(self):
+        for label, pane in (("main-with-bar", MAIN_WITH_BAR), ("wide-split", WIDE_SPLIT)):
+            with self.subTest(pane=label):
+                sock = self.serve_thread("active")
+                live, decision = self.observe(pane)
+                self.assertEqual(sock.fileno(), -1)
+                self.assertEqual((live["state"], live["authority"], live["rule"]),
+                                 ("working", "screen", "working.interrupt"))
+                self.assertEqual(decision["word"], "working")
+                self.assertFalse(watch._free("codex", live))
+
+    def test_unreadable_mismatched_and_slow_server_stay_conservative(self):
+        pane = tail("approved")
+        for bad in ({"id": "side"}, {"ephemeral": True}):
+            with self.subTest(bad=bad):
+                sock = self.serve_thread("idle", **bad)
+                live, decision = self.observe(pane)
+                self.assertEqual(sock.fileno(), -1)
+                self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+
+        # Bounded deadline: a stalled local server times out within the conflict budget.
+        sock = self.serve_thread("idle")
+        self.tick = 1
+        live, decision = self.observe(pane)
+        self.assertEqual(sock.fileno(), -1)
+        self.assertTrue(self.exchanges)
+        self.assertTrue(all(limit <= watch.MAIN_ACTIVITY_WAIT for _, limit in self.exchanges))
+        self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+
+        # The same budget starts before local receipt lookup: a slow receipt read leaves no socket work.
+        original_read = codex.read
+        for delay, expect_state, expect_exchanges in ((0.6, "working", False), (0.3, "at_prompt", True)):
+            with self.subTest(receipt_delay=delay):
+                self.serve_thread("idle")
+                delayed = False
+
+                def slow_read(*args, **kwargs):
+                    nonlocal delayed
+                    if kwargs.get("blocking") is False and not delayed:
+                        self.now += delay
+                        delayed = True
+                    return original_read(*args, **kwargs)
+
+                with patch.object(codex, "read", slow_read):
+                    live, _ = self.observe(pane)
+                self.assertEqual(live["state"], expect_state)
+                self.assertEqual(bool(self.exchanges), expect_exchanges)
+                if expect_exchanges:
+                    self.assertTrue(all(limit <= watch.MAIN_ACTIVITY_WAIT - delay + 1e-9
+                                        for _, limit in self.exchanges))
+
+        # Oversized damaged receipt stays conservative without reading or opening a socket.
+        saved = self.receipt.read_bytes()
+        with self.receipt.open("r+") as out:
+            out.truncate(128 << 20)
+        self.serve_thread("idle")
+        live, decision = self.observe(pane)
+        self.assertEqual((live["state"], decision["word"], self.exchanges),
+                         ("working", "working", []))
+        self.receipt.write_bytes(saved)
+
+        # Unreadable / missing socket
+        os.unlink(self.sock)
+        live, decision = self.observe(pane)
+        self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+
+    def test_unrelated_states_and_harnesses_never_consult_server(self):
+        with patch.object(harness.Harness, "main_activity") as activity:
+            for name, state, word in (("question-up", "asking", "needs you"),
+                                      ("hooks-review-0160", "asking", "needs you"),
+                                      ("draft", "draft", "idle"),
+                                      ("sub-agent-done", "at_prompt", "idle")):
+                live, decision = self.observe(tail(name))
+                self.assertEqual((live["state"], decision["word"]), (state, word), name)
+
+            # Genuine working hook and Interrupt never consult server.
+            self.hook("UserPromptSubmit", at=9995.0)
+            live, decision = self.observe(MAIN_WITH_BAR)
+            self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+            self.hook("Interrupt", at=9996.0)
+            self.serve_thread("idle")
+            live, decision = self.observe(tail("approved"))
+            self.assertEqual((live["state"], live["rule"], self.exchanges),
+                             ("working", "working.interrupt", []))
+
+            # Another harness with Stop + busy pane never enters queue lookup or server reads.
+            config.save_session(self.cfg, "other", "opus", ["astra"], {"cwd": str(self.root)})
+            config.hook_facts_path("other").write_text(json.dumps({
+                "session": "other", "event": "Stop", "at": 9990.0}))
+            claude = harness.load("claude")
+            with patch.object(claude, "queues_on", wraps=claude.queues_on) as route:
+                other = watch.live_state({"name": "other", "legacy": False}, "claude",
+                                         pane="esc to interrupt\n", cfg=self.cfg, now=10000.0)
+            self.assertEqual((other["state"], route.call_count), ("working", 0))
+
+            # Unprepared launch (no codex_queues) never consults server.
+            self.hook("Stop", at=9990.0)
+            config.update_session("acme", codex_queues=None)
+            live, decision = self.observe(tail("approved"))
+            self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+            activity.assert_not_called()
+
+    def test_hook_racing_idle_read_is_not_overruled(self):
+        plugin = harness.load("codex")
+        seen_deadline = []
+
+        def racing(name, expected, deadline=None):
+            seen_deadline.append((name, expected, deadline))
+            self.hook("UserPromptSubmit", at=9999.0)
+            return "idle"
+
+        with patch.object(plugin, "main_activity", side_effect=racing):
+            live, decision = self.observe(tail("approved"))
+        self.assertEqual(seen_deadline, [("acme", "main", self.now + watch.MAIN_ACTIVITY_WAIT)])
+        self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+
+
+if __name__ == "__main__":
+    unittest.main()
