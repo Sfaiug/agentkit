@@ -87,6 +87,7 @@ class RecoveredSeat(Sandbox):
                     self.assertTrue(peer in view and view[peer]["run_id"] == "peer" and "detail" not in view[peer]
                                     and "peer" not in retained() and corrupt not in view and uncensused not in view)
                 with db_lock("EXCLUSIVE"), unreadable(worker, peer, uncensused):
+                    self.assertEqual(menu.seat_tasks("other"), [])     # a peer's look its summary serves keeps it
                     for (failed, call), code in product([(worker / "run.json", "stat")] + [
                             (config.session_path(alias), c) for c in ("stat", "read_regular") if alias], (errno.EIO, errno.ENXIO)):
                         parsed.forget(failed, config._json)     # read, not kept
@@ -105,6 +106,8 @@ class RecoveredSeat(Sandbox):
         with self.first_recovery():
             self.assertEqual(([t.run for t in menu.seat_tasks("api")], held()), (["build"], [("build", "executor")]))
             with db_lock("EXCLUSIVE"):
+                with unreadable():     # a readable look keeps it for an unreadable one after
+                    self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
                 self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
                 write(worker, launched_session="api", state="pass", step="executor")
                 self.assertEqual((menu.seat_tasks("api"), held(), parsed.kept(worker / "run.json", record._state)), ([], [], None))
@@ -125,15 +128,16 @@ class RecoveredSeat(Sandbox):
             self.assertEqual(([(t.run, *t) for t in menu.seat_tasks("web")], held()), ([("build", 1, "moving")], [("build", "reviewer")]))
         shutil.rmtree(worker)
         self.assertEqual((menu.seat_tasks("web"), held()), ([], []))
-        for change, at in [*product((errno.ENOENT, errno.ELOOP), (1, 2, 3)), ("another file", 2), ("another file", 3)]:
-            with self.subTest(change=change, at=at), self.first_recovery():     # the read's, recovery's or confirmation's
+        for change, at in product((errno.ENOENT, errno.ELOOP, "another file"), (1, 2, 3)):
+            with self.subTest(change=change, at=at), self.first_recovery():     # its open's, recovery's or confirmation's
                 self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
+                touch = lambda real, n=iter(range(1, 9)): lambda p, *a, **kw: real(p, *a, **kw) if (     # one count for both
+                    p != worker / "run.json" or next(n) != at) else real(Path(__file__), *a, **kw) if change == "another file" else (
+                    _ for _ in ()).throw(OSError(change, "changed"))
                 with db_lock("EXCLUSIVE"):
-                    with patch.object(os, "stat", lambda p, *a, stats=iter(range(1, 9)), stat=os.stat, **kw: stat(p, *a, **kw)
-                                      if p != worker / "run.json" or next(stats) != at else stat(__file__) if change == "another file"
-                                      else (_ for _ in ()).throw(OSError(change, "changed"))):
-                        self.assertEqual((menu.seat_tasks("api"), held()), ([], []))   # stat alone sees it so (a read's
-                    self.assertEqual((menu.seat_tasks("api"), held()), ([], []))     # own stamp tells nobody), then as it was
+                    with patch.object(Path, "open", touch(Path.open)), patch.object(os, "stat", touch(os.stat)):
+                        self.assertEqual((menu.seat_tasks("api"), held()), ([], []))   # one touch alone sees it so,
+                    self.assertEqual((menu.seat_tasks("api"), held()), ([], []))     # then as it was
 
     def first_recovery(self):
         self.reset_caches(wipe=True)

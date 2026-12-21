@@ -3044,9 +3044,8 @@ class _RunRecords:
 
     @classmethod
     def _rows(cls, db, only=None):
-        query = f"SELECT name, value FROM {cls.table}"
-        rows = db.execute(query) if only is None else db.execute(query + " WHERE name = ?", (only,))
-        with closing(rows):
+        query, args = (" WHERE name = ?", (only,)) if only is not None else ("", ())
+        with closing(db.execute(f"SELECT name, value FROM {cls.table}{query}", args)) as rows:
             for name, value in rows:
                 try:
                     stamp, state = json.loads(value)
@@ -3102,31 +3101,24 @@ class _SeatRecords(_RunRecords):
     table = "seat_records"
     parse = staticmethod(record.seat_summary)
     validate = staticmethod(record.valid_seat_summary)
-
     recovered = {}    # directory: (stamp, a seat's own record) as a look proved it, replaced whole by the next
 
     def recover(self, directory, proof, candidates, error):
-        """This look's candidate for a run.json whose read failed as a disk may: `proof`, what it held, else
-        `parsed`'s or the census's whole row, at the stamp a stat after each lookup reads (a run can end)."""
-        if error.errno in _GONE:
-            return None     # what was proved of it goes, whatever a later stat finds
-
+        """A failed read's candidate: `proof`, else `parsed`'s or the census's whole row, at its stamp after each."""
         def held():
             yield from filter(None, (proof, parsed.kept(directory / "run.json", record._state)))
             with suppress(sqlite3.Error, UnicodeError), closing(sqlite3.connect(
                     (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
                 yield from ((stamp, state) for _, stamp, state in _RunRecords._rows(db, directory.name))
 
-        for found in held():
+        for found in held() if error.errno not in _GONE else ():     # gone: no proof of it stands, whatever stat finds
             if found[1] is not None and (now := _receipt(directory)) in (None, found[0]):
                 candidates[directory] = found       # unshown while a stat fails as a disk may
                 return found[1] if now else None
 
     def confirm(self, shown, mine, candidates, seat, damaged):
-        """`select`'s (shown, mine): a recovered run is `seat`'s once a walk strict at every hop after selection
-        ends there and then its stamp holds, else a peer.  A proof outlives reads that may pass, no damaged chain."""
+        """`select`'s (shown, mine), a recovered run `seat`'s once a strict walk after selection then its stamp hold."""
         names = dict.fromkeys(damaged, False)
-
         def owner(state):     # where its walk ends; None: a read that may pass failed, False: for good
             if (name := transitions.launched_name(state)) not in names:
                 try:
@@ -3137,8 +3129,7 @@ class _SeatRecords(_RunRecords):
 
         held, self.recovered, stale, mine = self.recovered, {}, set(), set(mine)
         for directory, proof in candidates.items():
-            was = held.get(directory) is proof
-            at = owner(proof[1]) if was or directory in mine else None
+            at = owner(proof[1]) if (was := held.get(directory) is proof) or directory in mine else None
             if at != seat:
                 mine.discard(directory)
             if (now := _receipt(directory)) != proof[0]:

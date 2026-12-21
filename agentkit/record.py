@@ -320,17 +320,23 @@ def seat_runs(prefetch, select, census, seat, damaged):
         for directory in run_dirs():
             whole, path, proof = None, directory / "run.json", candidates.pop(directory, None)
             try:
-                state = parsed.read(path, seat_summary, from_text=summarize)
-                if state is not None and (directory in needed or prefetch(state)):
+                if proof is not None:       # held: its own open looks first, no `parsed` stat it never sees
+                    with path.open("rb") as source:     # the proof stands for the very file it proved
+                        proof = proof if parsed._stamp(os.fstat(source.fileno())) == proof[0] else None
+                if proof is not None:
+                    candidates[directory], state = proof, proof[1]
+                elif (state := parsed.read(path, seat_summary, from_text=summarize)) is not None and (
+                        directory in needed or prefetch(state)):
                     needed.add(directory)
                     state = whole if whole is not None else _state(path)
             except (ValueError, RecursionError):
                 continue
             except OSError as error:
-                if (state := census.recover(directory, proof, candidates, error)) is not None and prefetch(state):
-                    needed.add(directory)
+                state = census.recover(directory, proof, candidates, error)
             if state is None:
                 continue
+            if directory in candidates and prefetch(state):     # whole from the census
+                needed.add(directory)
             runs.append((directory, state))
         shown, mine = select(runs)
         if mine <= needed:
