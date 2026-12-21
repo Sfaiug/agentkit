@@ -17,7 +17,7 @@ TAKEN = {"lost birth": lambda s: s.update(process_identity=None), "still waiting
          # what a started run's loop reads, gone or broken
          "rounds gone": lambda s: s.pop("rounds"), "round history gone": lambda s: s.pop("round_summaries"),
          "null round history": lambda s: s.update(round_summaries=None), "executor gone": lambda s: s.pop("executor"),
-         "broken depth": lambda s: s.update(run_depth=["acme"])}
+         "broken depth": lambda s: s.update(run_depth=["acme"]), "broken birth time": lambda s: s.update(started_at="invalid")}
 # where the version entered may meet a change: right after each of these returns
 WINDOWS = {"drive": (run, "started_on"), "admission": (gate, "wait_for_slot"), "requeue": (record, "save_state"), "config": (config, "load"),
            "unit": (run, "own_unit"), "won": (gate.handback, "redress_seat")}   # its slot won and saved
@@ -89,17 +89,19 @@ class GrantedEntry(PinnedReturn):
                 owner and state.update(state="queued", slot_waiting=True, resume_from="interrupted", **owner)
             broken[fault]()
             self.seen.append((self.path.read_bytes(), self.log_path.read_bytes()))
-        for fault, asks_again, owner in (*itertools.product(broken, (False, True), [self.other_owner]), ("lock", False, None)):
-            with self.subTest(fault=fault, asks_again=asks_again, owner=owner):
-                ended = self.entered(self.member if asks_again else None, unit=lambda: failing(fault, owner))
+        for fault, asks_again in itertools.product(broken, (False, True)):
+            with self.subTest(fault=fault, asks_again=asks_again):
+                self.assertEqual(self.entered(self.member if asks_again else None, unit=lambda: failing(fault, self.other_owner)), 1)
                 lock.is_dir() and lock.rmdir()
-                if owner:
-                    self.assertEqual(ended, 1)
-                    self.untouched(*self.seen[0])
+                self.untouched(*self.seen[0])
+        won = lambda case=None: (case and self.take(case), (_ for _ in ()).throw(OSError("acme seat")))
+        self.assertEqual(self.entered(self.member, won=lambda: won("broken birth time")), 1)    # nor, its slot won, one broken since
+        self.untouched(*self.seen[0])
         # its own slot's failure is its own, before it won its slot or after, asking again
-        self.assertEqual((ended, record.read_state(self.target)["state"]), (2, "error"))
-        self.assertEqual(self.entered(self.member, won=lambda: (_ for _ in ()).throw(OSError("acme seat"))), 2)
-        self.assertEqual((record.read_state(self.target)["state"], (self.target / "result.md").exists()), ("error", True))
+        for asks_again, at in ((False, dict(unit=lambda: failing("lock", None))), (True, dict(won=won))):
+            self.assertEqual(self.entered(self.member if asks_again else None, **at), 2)
+            lock.is_dir() and lock.rmdir()
+            self.assertEqual((record.read_state(self.target)["state"], (self.target / "result.md").exists()), ("error", True))
 
     def test_another_birth_of_its_pid_takes_up_nothing(self):
         def reborn():   # the word, receipt and pid agree, but this process was born after the slot was won

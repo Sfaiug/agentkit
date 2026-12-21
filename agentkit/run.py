@@ -888,7 +888,7 @@ def depth_refused():
 
 
 # A replacement, relaunch or different checkout changes the grant. Notes, freezes and thaws can land beside it.
-GRANTED = ("run_id", "state", "pid", "process_identity", "slot_started_at", "slot_waiting", "launch_pending",
+GRANTED = ("run_id", "state", "pid", "process_identity", "started_at", "slot_started_at", "slot_waiting", "launch_pending",
            "ak_checkout", "worktree", "scratch", "repo", "review_pr", "branch", "base", "base_sha", "target")
 
 
@@ -2648,8 +2648,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
         started_on()
     except Exception:
         pass
-    # one that must prove the receipt still its own (`validate`) weighs its unit on that receipt: none taken between
-    with run_record.recovery_lock(run_dir) if validate else nullcontext():
+    with run_record.recovery_lock(run_dir) if validate else nullcontext():    # its unit weighed on the receipt it proved
         existing = run_record.read_state(run_dir)
         if existing is not None and existing.get("state") == "stopped":
             return 1  # a stop landed before this attempt started; the record stands as left
