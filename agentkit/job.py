@@ -545,20 +545,26 @@ def mark_job_delivery(job_dir, job, **marks):
     keeps writing it while the tick is here.  A whole save from this side would put a copy of
     the tasks from before back over them, and a job resumed since this copy was taken is no
     more this delivery's to mark than a resumed run is.  A mark given as None is removed.
+
+    Read under both locks, in the loop's order, so no save lands between the read and the
+    write.  A receipt that cannot be read is no attempt to mark: the caller's copy written in
+    its place would recreate a removed job or put an old attempt over a newer one.  The
+    caller's copy takes the marks only once they are saved.  False when nothing was written.
     """
-    with handback.delivery_lock(job_dir):
-        current = read_job(job_dir)
-        if current is None:
-            current = dict(job)
-        elif not handback.same_attempt(job, current):
-            return False
+    def onto(receipt):
         for key, value in marks.items():
             if value is None:
-                current.pop(key, None)
-                job.pop(key, None)
+                receipt.pop(key, None)
             else:
-                current[key] = job[key] = value
+                receipt[key] = value
+
+    with handback.delivery_lock(job_dir), record.recovery_lock(job_dir):
+        current = read_job(job_dir)
+        if current is None or not handback.same_attempt(job, current):
+            return False
+        onto(current)
         save_job(job_dir, current)
+        onto(job)
         return True
 
 
