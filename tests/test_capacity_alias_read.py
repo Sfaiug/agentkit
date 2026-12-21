@@ -62,8 +62,9 @@ class AliasRead(Sandbox):
             self.assertEqual(config.resolve_session("first"), "current")
         with fail_on(os, "stat", self.end, lambda n: n % 2):
             self.assertIsNone(self.failure())
-            with fail_on(os, "lstat", self.end, lambda n: n > 1):   # it saw the link, then fails
-                self.assertIsNone(self.failure())
+        # lstat sees the link, then fails: damage, which a retry failing on the disk cannot hide
+        with fail_on(os, "stat", self.end, lambda n: n != 2), fail_on(os, "lstat", self.end, lambda n: n == 2):
+            self.assertIsNone(self.failure())
 
     def test_the_disk_error_after_a_repair_supersedes_cached_damage(self):
         saved = self.pointer.read_bytes()
