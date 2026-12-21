@@ -1410,8 +1410,16 @@ def _queue_notice_open(session, card):
     return not set(ids).isdisjoint(notice_question_ids(notice))
 
 
-# A sole SQLite question's and a sole native form's [id, at], each carried apart once delivered.
+# Keep the last SQLite and native form deliveries separately.
 DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form"}
+
+
+def _covered(current, delivered):
+    """One [id, at] or a list of them. A delivery still covers any forms left open."""
+    if isinstance(delivered, list) and delivered and isinstance(delivered[0], list):
+        pairs = current if isinstance(current[0], list) else [current]
+        return all(pair in delivered for pair in pairs)
+    return current == delivered
 
 
 def _carry_card(session, card):
@@ -1424,7 +1432,6 @@ def _carry_card(session, card):
         open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
-    # The last current question of each source Discord took: [id, at] names one, so it is never news again.
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
@@ -1620,7 +1627,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
             and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
-            or asking and any(answer.get(current) and answer[current] == card.get(field)
+            or asking and any(answer.get(current) and _covered(answer[current], card.get(field))
                               for current, field in DELIVERED.items())):
         return 0
     with ExitStack() as after, outbox_lock():
