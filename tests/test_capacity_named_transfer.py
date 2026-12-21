@@ -111,16 +111,19 @@ class NamedTransfer(unittest.TestCase):
                 self.assertIs(stamp[2], stamp[3])
 
     def test_deep_non_ascii_archive_under_tight_memory(self):
-        repo = "acme/" + "component/" * 75 + "widgets-🌱"
-        for i in range(7790):
-            self.put(f"run-{i:04}", state=record.ENDED[i % len(record.ENDED)], repo=repo)
-        record.prewarm_unended()
-        self.assertTrue(self.hint.is_file())
-        for extra_mb in (22, 36):
-            with self.subTest(extra_mb=extra_mb):
-                args = [sys.executable, __file__, "--probe", "restored", str(extra_mb), repo]
-                got = json.loads(subprocess.check_output(args, env=self.env))
-                self.assertEqual(got, [7790, True])
+        for repo in ("acme/" + "component/" * 75 + "widgets-🌱",
+                     "acme/" + "コンポーネント/" * 40 + "widgets-🌱"):
+            self.hint.unlink(missing_ok=True)
+            with patch.dict(parsed._KEPT, clear=True), patch.object(record, "_PRIMED_NAMED", set()):
+                for i in range(7790):
+                    self.put(f"run-{i:04}", state=record.ENDED[i % len(record.ENDED)], repo=repo)
+                record.prewarm_unended()
+            self.assertTrue(self.hint.is_file())
+            for extra_mb in (22, 36):
+                with self.subTest(repo_bytes=len(repo.encode()), extra_mb=extra_mb):
+                    args = [sys.executable, __file__, "--probe", "restored", str(extra_mb), repo]
+                    got = json.loads(subprocess.check_output(args, env=self.env))
+                    self.assertEqual(got, [7790, True])
 
     def test_restored_run_keeps_its_archived_name(self):
         self.seed(10)
