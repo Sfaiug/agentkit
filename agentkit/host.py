@@ -599,8 +599,8 @@ def _parse_cpuset_effective(text):
     return total
 
 
-def _read_regular(name, dir_fd, flags, encoding):
-    """Open without waiting for a FIFO writer, then check the descriptor we read."""
+def _read_regular(name, dir_fd, flags, encoding, limit=-1):
+    """Open without waiting for a FIFO writer, then check the descriptor; None past `limit`."""
     fd = -1
     try:
         fd = os.open(name, os.O_RDONLY | flags | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
@@ -609,7 +609,8 @@ def _read_regular(name, dir_fd, flags, encoding):
             return None
         with os.fdopen(fd, "r", encoding=encoding, newline="") as file:
             fd = -1
-            return file.read()
+            text = file.read(limit + 1 if limit >= 0 else -1)
+            return None if 0 <= limit < len(text) else text
     except (OSError, UnicodeDecodeError):
         return None
     finally:
@@ -617,9 +618,9 @@ def _read_regular(name, dir_fd, flags, encoding):
             os.close(fd)
 
 
-def _read_cgroup_file(dir_fd, name):
+def _read_cgroup_file(dir_fd, name, limit=-1):
     """Read a direct control file under `dir_fd` without following links."""
-    return _read_regular(name, dir_fd, os.O_NOFOLLOW, "utf-8")
+    return _read_regular(name, dir_fd, os.O_NOFOLLOW, "utf-8", limit)
 
 
 def _read_counter(path, encoding=None):
@@ -1532,7 +1533,8 @@ def _wsl_host_drive():
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
                   cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
-                  check=False, priority=False, memory_only=False, shared_memory=False, units=()):
+                  check=False, priority=False, memory_only=False, shared_memory=False, units=(),
+                  task_peers=()):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -1548,7 +1550,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
     would charge a check what runs outside them and read the same use twice;
     `shared_memory` reads, as `check` does, each group a new run shares (with its use), from the
-    runs slice for one in its own scope there, one of `units` (`_memory_groups`);
+    runs slice for one in its own scope there, one of `units` (`_memory_groups`), and the thread
+    budget shared with `task_peers`, `(index, pid, units)` per other run, as `task_room`;
     `memory_only` skips CPU sampling when the caller has already looked for CPU room;
     `priority` counts lower-weighted siblings' CPU use as this process's own (`_yielding`) in
     the same sample window, so neither CPU nor memory headroom goes stale across a second sleep.
@@ -1577,10 +1580,16 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
             sl, cd = (sl() if callable(sl) else sl), (cd() if callable(cd) else cd)
             cd = sl if cd is None else cd
             memory = (cgroup_file, cgroup_root, sl, cd, all_limits, check, shared_memory, units)
-            return _memory_readings(*memory) if read else (sl, cd, memory)
+            if not read:
+                return sl, cd, memory
+            found = _memory_readings(*memory)
         finally:
             if shared_memory:
                 _PINNED_CGROUP.reset(token)
+        # Unpinned: each pass confirms the memberships it reads afresh.
+        room = shared_memory and task_peers and _task_room(cgroup_file, cgroup_root, cd, units,
+                                                           task_peers)
+        return {**found, "task_room": room} if room else found
 
     if memory_only:
         return locate(read=True)
@@ -1776,6 +1785,80 @@ def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, c
     if check:
         readings["memory_groups"] = groups
     return readings
+
+
+def _task_count(dir_fd, name):
+    """A pids counter or finite ceiling under `dir_fd` as the kernel writes it, else None."""
+    text = _read_cgroup_file(dir_fd, name, 21) or ""
+    return int(text) if re.fullmatch(r"[0-9]{1,20}\n?", text) and int(text) < 2 ** 64 else None
+
+
+def _task_room(cgroup_file, cgroup_root, runs, run_units, peers):
+    """(the fewest tasks any pids.max of the runs slice `runs` or an ancestor leaves, the tasks of
+    this process's unit directly in it, one of `run_units`, and (tasks, [indices]) per other unit
+    there holding `peers` (index, pid, units) named in their units), or None without all three."""
+    root = cgroup_path("", cgroup_root)
+    try:
+        prefix = "/" + "/".join(parts := Path(runs).relative_to(root).parts) + "/"
+    except (TypeError, ValueError):
+        return None
+
+    def unit(relative):
+        """The unit in the runs slice holding `relative`, and what lies below it."""
+        relative = _usable_cgroup(relative) or ""
+        return (relative[len(prefix):] if relative.startswith(prefix) else "").partition("/")[::2]
+
+    def running(pid):
+        """Whether `pid`'s leader or another of its threads runs: a zombie keeps its membership
+        until reaped, and a leader gone by pthread_exit is one while the rest run."""
+        task, live = PROC / str(pid) / "task", lambda info: info is not None and not info.exited
+        try:
+            return live(proc_stat(pid, PROC)) or any(live(proc_stat(tid, task))
+                                                     for tid in os.listdir(task))
+        except OSError:
+            return False
+
+    def holders():
+        """This process's unit, then (unit, index) for each running peer in another, or None."""
+        own, below = unit(process_cgroup(cgroup_file=cgroup_file))
+        return None if below or own not in run_units else (own, [
+            (name, index) for index, pid, units in peers
+            if (name := unit(process_cgroup(pid))[0]) in units and name != own and running(pid)])
+
+    def walk(names, confirm=None):
+        """(the fewest tasks a pids.max from the root to `runs` leaves, each group's identity there
+        by depth, and `names`' (identity, tasks) directly under `runs`), counts from `confirm`."""
+        left, found = [], {}
+        for level, (_, fd, _) in enumerate(_cpu_path(root, parts)):
+            found[level] = _cpu_identity(None, fd)
+            pair = [None] if confirm else [_task_count(fd, n) for n in ("pids.max", "pids.current")]
+            left += [] if None in pair else [pair[0] - pair[1]]
+            for name in names if level == len(parts) else ():
+                with _cpu_child(fd, name) as child:
+                    if child is not None and (tasks := confirm.get(name, (0, 0))[1] if confirm
+                                              else _task_count(child, "pids.current")):
+                        found[name] = _cpu_identity(None, child), tasks
+        return min(left, default=None), found
+
+    # The path and units read alike around the headroom, placings alike before, between and after,
+    # then retraced through no link to each unit still where it was counted: a group made again or
+    # moved, a count traded at equal headroom, a holder come or gone or the controller moved passes
+    # again, three times at most, so two runs ending together leave the rest measured.
+    for _ in range(3):
+        if not (held := holders()):
+            return None
+        found = walk(names := dict.fromkeys([held[0], *dict(held[1])]))[1]
+        if (held[0] in found and holders() == held and (sample := walk(names))[1] == found
+                and holders() == held and walk(names, confirm=found)[1] == found):
+            headroom = sample[0]
+            rows = {}
+            for name, index in held[1]:
+                if name in found:
+                    rows.setdefault(name, (found[name][1], []))[1].append(index)
+            if rows and headroom is not None:
+                return headroom, found[held[0]][1], [*rows.values()]
+            return None
+    return None
 
 
 def memory_events(path):
