@@ -11,7 +11,7 @@ including renames or leading spaces, without leaving stale server options or tmu
 import shlex
 import sys
 
-from . import config, guard, orch, versions
+from . import config, orch, versions
 from .popup_swap import tmux_word
 
 # The owner, 21 Dec 2026: "I want some kind of easy key binding system to swtich between
@@ -22,18 +22,14 @@ DIRECTION = {name: step for _, name, step in STEPS}
 TARGET_OPTION = "@ak_switch_"
 
 
+def _entry(*args):
+    return shlex.join([sys.executable, "-S", str(versions.live() / "bin" / "ak"), "seat-switch", *args])
+
+
 def detach_cleanup():
     """`client-detached` hook job pruning any `@ak_switch_<pid>` whose client is no longer
     attached; `if-shell -b` so tmux waits for it on exit without blocking interactive detaches."""
-    tmux = shlex.quote(guard.real("tmux"))
-    body = (f'o=$({tmux} show-options -s 2>/dev/null '
-            f'| sed -n "s/^\\({TARGET_OPTION}[0-9]*\\) .*/\\1/p"); '
-            f'[ -z "$o" ] && exit 0; '
-            f'live=$({tmux} list-clients -F "#{{client_pid}}" 2>/dev/null); '
-            f'for k in $o; do '
-            f'printf "%s\\n" "$live" | grep -qx "${{k#{TARGET_OPTION}}}" '
-            f'|| {tmux} set-option -squ "$k"; done; true')
-    return "if-shell -b " + tmux_word(orch.tmux_format_literal(body)) + " ''"
+    return "if-shell -b " + tmux_word(orch.tmux_format_literal(f"{_entry('prune')} >/dev/null 2>&1; true")) + " ''"
 
 
 def bindings():
@@ -48,7 +44,7 @@ def bindings():
     replacement client reusing the same terminal), and runs `switch-client -c` inside tmux's
     repeat context only if that session still exists with a live pane, unsetting in both branches.
     """
-    ak = shlex.join([sys.executable, "-S", str(versions.live() / "bin" / "ak"), "seat-switch"])
+    ak = _entry()
     opt = f"{TARGET_OPTION}#{{client_pid}}"
     alive = "##{W:##{P:##{?##{pane_dead},,1}}}"
     exists = f"##{{?##{{S:##{{?##{{&&:##{{==:##{{session_id}},##{{{opt}}}}},{alive}}},1,}}}},1,0}}"
@@ -100,6 +96,25 @@ def _open_ordered():
     return ordered
 
 
+def prune():
+    """Unset any staged `@ak_switch_<pid>` option whose client is no longer attached."""
+    rc, out = orch.tmux_out("show-options", "-s")
+    if rc != 0:
+        return
+    staged = [opt for line in out.splitlines()
+              if (opt := line.split(" ", 1)[0]).startswith(TARGET_OPTION)
+              and opt[len(TARGET_OPTION):].isdigit()]
+    if not staged:
+        return
+    rc, clients = orch.tmux_out("list-clients", "-F", "#{client_pid}")
+    if rc != 0:
+        return
+    live = set(clients.splitlines())
+    for opt in staged:
+        if opt[len(TARGET_OPTION):] not in live:
+            orch.tmux_out("set-option", "-squ", opt)
+
+
 def pick(direction, current_id, client, client_pid):
     """Stage the target seat's `session_id` in `@ak_switch_<client_pid>` on ak's own tmux server,
     verifying in the same tmux call that `(client_pid, client)` is still attached (and unsetting
@@ -122,6 +137,9 @@ def pick(direction, current_id, client, client_pid):
 
 
 def main(argv):
+    if argv == ["prune"]:
+        prune()
+        return 0
     if len(argv) == 4 and pick(argv[0], argv[1], argv[2], argv[3]):
         return 0
     return 1
