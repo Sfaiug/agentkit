@@ -280,6 +280,53 @@ def entries(path):
         return
 
 
+@contextlib.contextmanager
+def input_receipt(name, sent):
+    """Append one typing receipt to `name`'s input file on its own line, readable before the
+    send runs, and yield `retract` to restore the exact prior bytes if the send explicitly
+    refuses.  The caller serializes the seat."""
+    path = config.seat_file("input", name)
+    row = json.dumps(sent, ensure_ascii=False).encode("utf-8") + b"\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY, 0o666)
+    closed = retracted = False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+        before = info.st_size
+        # Inspect only the trailing byte so an unterminated final record stays readable beside ours.
+        if before and os.pread(fd, 1, before - 1) != b"\n":
+            row = b"\n" + row
+
+        def truncate():
+            try:
+                os.ftruncate(fd, before)
+            except OSError:
+                os.ftruncate(fd, before)
+
+        try:
+            if os.write(fd, row) != len(row):
+                raise OSError(errno.EIO, "short write", os.fspath(path))
+        except BaseException:
+            truncate()
+            raise
+
+        def retract():
+            nonlocal retracted
+            if retracted:
+                return
+            if closed:
+                raise ValueError("input receipt is closed")
+            truncate()
+            retracted = True
+
+        yield retract
+    finally:
+        closed = True
+        os.close(fd)
+
+
 def objects(path, *, check_lines=False):
     """`entries`, but FileNotFoundError where none of the record's names is there.
     With `check_lines`, every finished line must hold a JSON object."""
