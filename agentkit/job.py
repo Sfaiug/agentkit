@@ -1872,8 +1872,7 @@ def run_job_loop(cfg, job_dir, job):
             log("WARN job card was not accepted; retry required")
             orch.stop_scope(job.get("scope"), log, wait=False)
             return 1
-        job["card_sent"] = {"kind": "needs", "at": job["finished_at"]}
-    save()
+        mark_job_delivery(job_dir, job, card_sent={"kind": "needs", "at": job["finished_at"]})
     orch.stop_scope(job.get("scope"), log, wait=False)
     return 1 if undelivered else 0
 
