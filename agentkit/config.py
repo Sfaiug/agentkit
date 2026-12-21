@@ -2589,8 +2589,8 @@ def change_session(name, change):
     falls back in the file as it does in a read.  `change` raises Error to leave the record as
     it was; a model it takes on runs at its entry's efforts as of now (own_efforts).  The record
     as written, or None for a seat with no record."""
-    path = session_path(name)
-    with _record_lock(path):
+    with locked_session_name(name) as name:
+        path = session_path(name)
         data = _read_json(path)
         if not isinstance(data, dict) or "renamed" in data:
             return None
@@ -2626,6 +2626,21 @@ def change_session(name, change):
         if written != data:
             _write_json(path, written, prepare=False)
     return changed
+
+
+def seat_first(record):
+    """Read the mark from the record that resolved the seat so a rename cannot split the two."""
+    return (record or {}).get("seat_first") is True
+
+
+def set_seat_first(name, first):
+    def change(record, cfg):
+        if first:
+            record["seat_first"] = True
+        else:
+            record.pop("seat_first", None)
+        return record
+    return change_session(name, change)
 
 
 def own_efforts(models, name, data):
