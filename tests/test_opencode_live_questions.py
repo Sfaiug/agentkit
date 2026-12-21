@@ -557,14 +557,17 @@ class OpencodeLiveQuestions(Sandbox):
         check(3, shape, color, size)
         check(3, size, shape)
         check(4, shape, dict(size, at=self.now))
-        check(5, shape, color)    # only the last delivery counts
+        check(5, color)    # only the last delivery counts
+        check(6, color, opened=shape)
+        check(6, color)    # the partial card still asked for the same sole form
+        check(7, shape, color)
         # A form opening between look and send leaves a partial card. Only delivery supersedes the group.
         self.status = "pending"
-        check(6, shape, color, opened=size)
-        check(6, shape, color)
-        self.status = "delivered"
-        check(7, shape, color, opened=size)
+        check(8, shape, color, opened=size)
         check(8, shape, color)
+        self.status = "delivered"
+        check(9, shape, color, opened=size)
+        check(10, shape, color)
 
     def test_form_read_error(self):
         """A sole form Discord took, seen again after a read of its unchanged list failed, is no
