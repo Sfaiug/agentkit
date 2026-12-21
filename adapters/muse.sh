@@ -417,7 +417,7 @@ login)
     [ -s "$stage/muse/auth.json" ] || exit 1
     python3 -I "$stage_py" check-json muse "$stage/muse/auth.json" providers.meta.user_email || exit 1
     home || exit 2
-    python3 -I "$stage_py" commit "$stage/muse/auth.json" "$AUTH"
+    python3 -I "$stage_py" commit "$stage/muse/auth.json" "$AUTH" --json providers.meta.user_email
     exit $?
   fi
   if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then echo "muse: already logged in"; exit 0; fi
