@@ -1526,11 +1526,11 @@ class CodexLiveQuestions(Sandbox):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         for mod in (watch, notify):
             self.stack.enter_context(patch.object(mod.time, "time", side_effect=lambda: self.now))
-        def ask(turn, text):
+        def ask(turn, text, qids=ids):
             self.now += 1
             native = ["acme", turn]
             config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
-            self.assertTrue(watch.keep_questions(SEAT, [(text, qid) for qid in ids], (native, False)))
+            self.assertTrue(watch.keep_questions(SEAT, [(text, qid) for qid in qids], (native, False)))
         def deliver(posts):
             self.assertEqual(([self.looked("queued")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count,
                               self.card_event()["question_ids"], self.looked("worked-on")[0], notify._card_read(SEAT)["delivered_question_ids"]),
@@ -1563,14 +1563,27 @@ class CodexLiveQuestions(Sandbox):
             self.now = replied_at
             ask("fourth", "Which port?"), deliver(4)
             self.assertEqual((notify.answer_written(SEAT, at=self.now + 1), notify._card_read(SEAT)["delivered_question_ids"], [self.looked("queued")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count), (False, ids, ["needs you"] * 2, 4, 4))
+        # Delayed reply whose Stop promotion collapses duplicate next-turn questions still releases the unasked id; card errors stay safe.
         self.looked("worked-on")
+        delayed = self.now + 1
+        self.now = delayed
+        ask("fifth", "Which size?")
+        self.now += 1
+        watch.turn_ended(SEAT)
+        with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": delayed, "replies": ids}]):
+            self.assertEqual((notify.answer_written(SEAT, at=self.now), notify._pending_question_ids(SEAT), notify.notice_question_ids(notify.last(SEAT)), notify._card_read(SEAT)["delivered_question_ids"]), (True, [], ids[1:], ids[1:]))
+        ask("sixth", "Which host?", [ids[0]])
+        self.assertEqual(([self.looked("counting")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count), (["needs you"] * 2, 5, 5))
+        notify.clear(SEAT, notice="Which size?")
+        self.assertEqual((self.looked("worked-on")[0], notify._card_read(SEAT)["delivered_question_ids"]), ("working", [ids[0]]))
         with patch.object(notify, "_card_write", side_effect=OSError("disk")):
-            self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._pending_question_ids(SEAT), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1]], ids))
+            self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._pending_question_ids(SEAT), notify._card_read(SEAT)["delivered_question_ids"]), (True, [], [ids[0]]))
         with notify.session_lock(SEAT):
             notify._said(SEAT, "needs", "Other?", at=self.now)
+        watch.keep(SEAT, "Nested?", question_id=other)
         depth = notify.sys.getrecursionlimit() * 100
         config.card_path(SEAT).write_text('{"word":"working","detail":' + "[" * depth + "0" + "]" * depth + "}")
-        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[1]]), notify._pending_question_ids(SEAT), notify.last(SEAT)["text"]), (True, [], "Other?"))
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[other]), notify._pending_question_ids(SEAT), notify.last(SEAT)["text"]), (True, [], "Other?"))
         watch.keep(SEAT, "Corrupt?", question_id=other)
         config.card_path(SEAT).write_text("{")
         self.assertEqual((notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[other]), notify._pending_question_ids(SEAT)), (True, []))

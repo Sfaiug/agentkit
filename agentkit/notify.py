@@ -580,9 +580,10 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
             return []
         remaining = [q for q in kept if q not in found]
         watch._seat_put(name, data, {"unasked": watch._kept(remaining)})
-    still_pending = {qid for q in remaining if isinstance(qid := q.get("id"), str) and qid}
-    if _prune_delivered(name, found, still_pending) and after is not None:
-        after.callback(_prune_delivered, name, found, still_pending)
+    removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
+    still = [q for q in remaining if isinstance(qid := q.get("id"), str) and qid in removed]
+    if _prune_delivered(name, removed, still) and after is not None:
+        after.callback(_prune_delivered, name, removed, still, recheck=True)
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
         notice, [reply], at, renewed, before if first and answers(reply, first) else -math.inf, renewed_at)]
@@ -597,20 +598,26 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
     return found
 
 
-def _prune_delivered(session, took, still_pending):
+def _prune_delivered(session, removed, still, *, recheck=False):
     """Forget carried delivery ids `_answered_kept` removed unless still pending or noticed."""
-    removed = {qid for q in took if isinstance(qid := q.get("id"), str) and qid} - still_pending
     try:
         card = _card_read(session) if removed else {}
         delivered = card.get("delivered_question_ids")
         if not isinstance(delivered, list) or not any(isinstance(q, str) and q in removed for q in delivered):
             return False
-        noticed = set(notice_question_ids(config._read_json(config.notify_path(session), shared=True)))
-        kept = [q for q in delivered if not (isinstance(q, str) and q in removed - noticed)]
+        if recheck and still:
+            from . import watch
+            seat = config._read_json(config.seat_state_path(session))
+            bare = lambda q: {k: v for k, v in q.items() if k != "ended"}
+            current = [bare(q) for q in watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)]
+            still = [q for q in still if bare(q) in current]
+        open_ids = ({q["id"] for q in still}
+                    | set(notice_question_ids(config._read_json(config.notify_path(session), shared=True))))
+        kept = [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]
         if kept != delivered:
             _card_write(session, {**card, "delivered_question_ids": kept} if kept
                         else {k: v for k, v in card.items() if k != "delivered_question_ids"})
-        return bool(removed & noticed)
+        return bool(removed & open_ids)
     except (OSError, ValueError, RecursionError, config.Error):
         return False
 
