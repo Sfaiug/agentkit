@@ -95,6 +95,24 @@ class LaunchRivals(Sandbox):
         self.assertEqual(got, want)
         return got, opened
 
+    def test_ticking_a_plan_line_reopens_a_queued_repeat_but_not_its_settled_peers(self):
+        from agentkit import plan, stop
+
+        settled = self.archive(4, states=record.ENDED)
+        record.prewarm_unended()
+        again = next(iter(settled))
+        repeat = self.put(again, "Retry", ["make test"], state="queued",
+                          slot_waiting=True, followup={"check": "make test"})
+        with patch.object(stop, "end") as end, parses() as opened:
+            plan.retire(self.repo, {"what": "the fix", "check": "make test"}, "abc")
+        self.assertEqual(set(opened), {again})
+        self.assertEqual(end.call_count, 1)
+        self.assertEqual(end.call_args.args, (repeat,))
+        repeats = end.call_args.kwargs["only_if"]
+        state = record.read_state(repeat)
+        self.assertTrue(repeats(state))
+        self.assertFalse(repeats(dict(state, slot_started_at=1)))
+
     def test_warm_plan_lines_and_repeated_checks_reopen_no_archived_histories(self):
         ended = self.archive(200, 4000, states=record.ENDED)
         non_active = [
