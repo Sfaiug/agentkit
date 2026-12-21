@@ -179,6 +179,7 @@ exec /bin/cat "$@"''')
         self.assertEqual(self.deleted.read_text(), "ak-helper:old\nak-helper-other:old\n")
         self.assertFalse(self.expired.exists())
 
+    @patch.dict(os.environ, SHELLOPTS="pipefail")
     def test_expired_mirror_has_a_pinned_tag(self):
         self.pin.write_text("ak-helper-other:old\n")
         self.assertEqual(self.prepare("first")[0], 0)
