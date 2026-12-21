@@ -1208,7 +1208,15 @@ def _seat_read_strict(session):
         return {}
     except (OSError, config.Error):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    wait = data.get("wait")
+    if wait is not None and not (
+            isinstance(wait, dict) and isinstance(wait.get("on"), str) and wait["on"].strip()
+            and isinstance(wait.get("at"), (int, float))
+            and not isinstance(wait.get("at"), bool) and math.isfinite(wait["at"])):
+        return None
+    return data
 
 
 def _wait_unsendable(event, session):
