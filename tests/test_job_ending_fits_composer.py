@@ -59,9 +59,9 @@ class JobEndingFitsComposer(Sandbox):
              veto=lambda _name: False, typed=lambda: None, prepare=None, **_kw):
         """The confirmed send, minus tmux: the real lock is taken and the real veto read."""
         with guard() as held:
-            if veto(held if held is not None else session["name"]):
-                return False
             with prepare or nullcontext(typed) as publish:
+                if veto(held if held is not None else session["name"]):
+                    return False
                 self.typed.append(text)
                 publish()
         return True

@@ -5203,7 +5203,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
     told the moment the text is in the composer, `entered` each time tmux takes its Enter;
-    `prepare`, when given, wraps the literal send and yields its `typed` callback.
+    `prepare`, when given, prepares before the final `veto` and literal send and yields its
+    `typed` callback.
     `pending` sends only its locked Enter.
     The owner can type in the seat: each Enter goes only while `composer_holds`, under the
     guard right after the gap, reads the composer as the line -- whitespace never compared, and
@@ -5238,17 +5239,19 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         return composer_holds(held, seat, text, exact=pending, harness=harness) == "line"
 
     with guard() as held:
-        kept_asked_first(seat, harness, held=held is not None)
-        if veto(held if held is not None else name):
-            return False
-        if not pending:
-            with prepare or nullcontext(typed) as publish:
+        who = held if held is not None else name
+        with (nullcontext() if pending else prepare or nullcontext(typed)) as publish:
+            kept_asked_first(seat, harness, held=held is not None)
+            if veto(who):
+                return False
+            if not pending:
                 sent = _send_line(seat, text, log, publish, source=source,
                                   receipt_fields=receipt_fields)
-            if not sent:
-                return sent
+                if not sent:
+                    return sent
+        if not pending:
             time.sleep(KEY_GAP)
-        if (not _wait_alone(alone, held if held is not None else name, text, log)
+        if (not _wait_alone(alone, who, text, log)
                 or not _send_enter(seat, log)):
             return False
         entered()
@@ -6123,8 +6126,9 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
     line is delivered only once its composer reads empty with no unread terminal input, the
     first pass's as a mark's: one the owner edited while its Enter was confirmed no longer
     reads whole there, and is still theirs to send.
-    For literal keys, `prepare(mark)` can stage the receipt under the send lock and yield
-    the callback that publishes it in place of `receipt` once the text is in.
+    For literal keys, `prepare(mark)` can stage the receipt under the send lock before the
+    final prompt check and yield the callback that publishes it in place of `receipt` once the
+    text is in.
     Text left standing in a seat launched with ak's editor holds none of it back: the line goes
     in through that editor, which sets the text aside and gives it back (`_past_text`), and a
     mark naming the pane it went into is that editor's to read (`_line_left`).

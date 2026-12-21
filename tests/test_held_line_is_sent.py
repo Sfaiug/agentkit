@@ -153,12 +153,41 @@ class HeldLineIsSent(Seats):
         self.assertEqual(jobs.read_job(directory), pending)
         self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
 
+        drafted = []
+
+        def draw_on_stage(path, text, *args, **kwargs):
+            written = write(path, text, *args, **kwargs)
+            if path == tmp and "handback_typed" in json.loads(text):
+                drafted.append(True)
+                self.draw(OWNER)
+            return written
+
+        (directory / "job.json").unlink()
+        with patch.object(Path, "write_text", draw_on_stage), redirect_stdout(io.StringIO()):
+            jobs.run_job_loop({}, directory, {"job_id": directory.name, "seat": SEAT, "tasks": []})
+            pending = jobs.read_job(directory)
+            self.assertEqual(pending["handback_pending"], line)
+            self.assertNotIn("handback_typed", pending)
+            self.assertNotIn("card_sent", pending)
+            self.assertEqual(drafted, [True])
+            self.assertFalse(tmp.exists())
+            self.assertIn(OWNER, self.pane)
+            self.pane = self.base
+            tick()
+        self.assertEqual(drafted, [True, True])
+        self.assertFalse(tmp.exists())
+        self.assertIn(OWNER, self.pane)
+        self.assertEqual(jobs.read_job(directory), pending)
+        self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
+        self.pane = self.base
+        staged = dict(pending, handback_typed=mark)
+
         refused = []
 
         def reject(*args, **kwargs):
             if args[0] == "send-keys" and "-l" in args:
                 self.assertEqual(jobs.read_job(directory), pending)
-                self.assertEqual(json.loads(tmp.read_text()), attempts[0])
+                self.assertEqual(json.loads(tmp.read_text()), staged)
                 refused.append(args[-1])
                 return 1, "refused"
             return self.tmux(*args, **kwargs)
@@ -171,7 +200,7 @@ class HeldLineIsSent(Seats):
         self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
 
         tick()
-        self.assertEqual(jobs.read_job(directory), attempts[0])
+        self.assertEqual(jobs.read_job(directory), staged)
         self.draw(*self.undrawn)
         tick()    # Enter the newly drawn line
         tick()    # confirm it left
