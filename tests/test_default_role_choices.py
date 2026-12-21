@@ -170,6 +170,50 @@ class DefaultRoleChoices(ChoiceFiles):
         self.assertEqual(config.load_session(config.load(), "acme")["efforts"]["a"]["effort"], "high")
         self.assertEqual(self.reopened("executor"), {**A, "b": ["high"]})
 
+    def test_previous_scalar(self):
+        marks = {"orchestrator": "a", "workers": ["a"], "reviewers": ["a", "b"]}
+        (shipped := self.root / "shipped.toml").write_text(config.dump({**self.cfg, "defaults": marks}))
+        self.stack.enter_context(patch.object(config, "DEFAULT_CONFIG_NAME", shipped))
+        self.listed(["xhigh"])      # a runs high, which its listing dropped
+        deep = {"b": ["high", "deep"]}  # b ran high only as a reviewer
+        for start, text in (("no file", None), ("settings", "max_runs = 3\n"),
+                            ("full", shipped.read_text())):
+            for role in config.ROLE_EFFORTS:
+                with self.subTest(start=start, role=role):
+                    self.path.unlink(missing_ok=True)
+                    if text:
+                        self.path.write_text(text)
+                    cfg = config.load()
+
+                    def save(a, choices):
+                        models = {**cfg["models"], "a": {**cfg["models"]["a"], **a}}
+                        config.save({**cfg, "models": models},
+                                    {**marks, "workers": ["a", "b"], FIELD: {role: choices}})
+                    self.refused(save, {"effort": "low"}, {"a": ["low", "xhigh"]}, message="'low'")
+                    self.refused(save, {"model": "acme-b"}, {"a": ["high", "balanced"]},
+                                 message="'high'")
+                    pair = {"a": ["high", "xhigh"]}
+                    if role == "reviewer":
+                        pair = {**pair, **deep}
+                    else:
+                        self.refused(save, {}, deep, message="'high'")
+                    save({}, pair)
+                    self.assertEqual(self.reopened()["defaults"][FIELD], {role: pair})
+        orchestrate = lambda cfg: config.save(cfg, {**marks, FIELD: {"orchestrator": {"a": ["high", "xhigh"]}}})
+        self.write({**marks, FIELD: {"orchestrator": {"b": ["balanced"]}}})     # b orchestrated
+        self.refused(orchestrate, {**self.cfg, "models": {"a": self.cfg["models"]["a"]}}, message="'high'")
+        bolt = {**self.cfg["models"]["b"], "provider": "bolt"}  # a orchestrated while b was dormant
+        self.write({**marks, FIELD: {"orchestrator": {"b": ["balanced"]}}}, models={**self.cfg["models"], "b": bolt})
+        orchestrate({**self.cfg, "providers": {"acme": {}, "bolt": {}}})
+        self.assertEqual(self.reopened("orchestrator"), {"a": ["high", "xhigh"]})
+        for text in (config.dump({**self.cfg, "defaults": {**marks, FIELD: "broken"}}),
+                     config.dump({**self.cfg, "defaults": {**marks, FIELD: {"executor": "broken"}}}),
+                     shipped.read_text().replace('orchestrator = "a"', f"orchestrator = 0x{'f' * 4000}")):
+            self.path.write_text(text)      # load() refused it: it showed no effort
+            self.refused(config.save, self.cfg, {**marks, FIELD: {"executor": {"a": ["high", "xhigh"]}}},
+                         message="'high'")
+        config.save(self.cfg, marks)
+        self.assertEqual(self.reopened()["defaults"], marks)
 
 if __name__ == "__main__":
     unittest.main()
