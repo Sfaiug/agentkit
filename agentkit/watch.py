@@ -4820,15 +4820,8 @@ def wait_over(cfg, log):
     for name, wait in waiting.items():
         session = live.get(name)
         closed = session is None or any(session.get(key) for key in orch.CLOSED)
-        if wait.get("kind") not in WAIT_KINDS:
-            # the record `ak wait <session>` wrote before waits named a pull request or run:
-            # no fact can end it, so it is over, and there is nothing to type
-            if wait_mark(name, wait, over="a wait on a session, from before ak wait named a "
-                         "pull request or run", told=time.time()):
-                log(f"{name}: its wait on {wait['on']} named a session; ended, as ak waits only "
-                    "on a pull request or run")
-            continue
-        if not wait.get("over"):
+        known_kind = wait.get("kind") in WAIT_KINDS
+        if known_kind and not wait.get("over"):
             over, reason, run = wait_fact(wait)
             if not over and (done := work_live(name)):
                 # a stray wait no longer holds a seat whose own work is done (24 Oct)
@@ -4862,13 +4855,21 @@ def wait_over(cfg, log):
         typed = wait.get("typed")
         if jobs._direct(typed):
             # Even a damaged offer rules out a second send. Only its own turn can confirm it.
-            if not (0 < (_stamp(typed.get("at")) or 0) < math.inf
+            if not (wait.get("over") and 0 < (_stamp(typed.get("at")) or 0) < math.inf
                     and all(isinstance(typed.get(key), str) and typed[key].strip()
                             for key in ("harness", "conversation", "text", "message_id"))):
                 continue
             if (jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
                     and wait_mark(name, wait, expected_typed=typed, told=time.time())):
                 log(f"{name}: told that {wait['over']}; its wait is over")
+            continue
+        if not known_kind:
+            # the record `ak wait <session>` wrote before waits named a pull request or run:
+            # no fact can end it, so it is over, and there is nothing to type
+            if wait_mark(name, wait, over="a wait on a session, from before ak wait named a "
+                         "pull request or run", told=time.time()):
+                log(f"{name}: its wait on {wait['on']} named a session; ended, as ak waits only "
+                    "on a pull request or run")
             continue
         if wait.get("kind") == "job":
             job = jobs.read_job(config.JOBS / wait["on"])

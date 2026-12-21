@@ -326,7 +326,9 @@ class Wait(Sandbox):
         wait = {"kind": "until", "on": "approval", "at": NOW - 60, "until": "2026-01-01",
                 "over": "the date came", "typed": mark}
         later = wait | {"typed": mark | {"message_id": "message-2"}}
-        watch.seat_write(SEAT, wait=wait)
+        recovered = wait.copy()
+        del recovered["kind"]     # losing the kind cannot turn an offer into a legacy wait
+        watch.seat_write(SEAT, wait=recovered)
         watch.seat_write(OTHER, wait=later)
         first = call(SEAT, "main", mark["text"], "message-1", deadline=50 + watch.SENT_WAIT,
                      offered_at=mark["at"])
@@ -340,10 +342,10 @@ class Wait(Sandbox):
                 patch.object(harness.Harness, "queue_result") as offer:
             self.tick()
             self.assertEqual(seen.call_args_list, [first, second])
-            self.assertEqual(watch.seat_read(SEAT)["wait"], wait)
+            self.assertEqual(watch.seat_read(SEAT)["wait"], recovered)
             self.assertEqual(watch.seat_read(OTHER)["wait"], later)
             self.tick()     # a failed lookup leaves the next seat its turn
-            self.assertEqual(watch.seat_read(SEAT)["wait"], wait)
+            self.assertEqual(watch.seat_read(SEAT)["wait"], recovered)
             self.assertTrue(watch.seat_read(OTHER)["wait"]["told"])
             self.tick()
             self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
