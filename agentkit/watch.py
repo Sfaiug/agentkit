@@ -1823,9 +1823,9 @@ def _sgr_back(back, found):
     return back
 
 
-def _shaded_end(raws, at):
-    """First row after `at` where the background colour `raws[at]` is drawn on ends, or None
-    where `raws[at]` is on the default background or its shade never ends below it."""
+def _shaded(raws, at):
+    """(background colour `raws[at]` is drawn on, first row after `at` where it ends), either
+    None where `raws[at]` is on the default background or its shade never ends below it."""
     back, shade = None, None
     for index, raw in enumerate(raws):
         first, pos, drawn = None, 0, False
@@ -1837,10 +1837,10 @@ def _shaded_end(raws, at):
             back, pos = _sgr_back(back, found), found.end()
         if index == at:
             if (shade := first or back) is None:
-                return None
+                return None, None
         elif index > at and first != shade:
-            return index
-    return None
+            return shade, index
+    return shade, None
 
 
 def _boxed(pane):
@@ -5491,9 +5491,10 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
     at = next(iter(marked), None)
     # A composer drawn as a shaded block on a background of its own ends where that background
     # ends, as a ruled one ends at its closing rule; a past transcript prompt's dim mark is none.
-    shaded = (None if at is None or chrome["ruled"]
-              or not re.match(rf"(?:│\s*)?[{PROMPT}]", _bright_rows(raws, chrome["faint"])[at])
-              else _shaded_end(raws, at))
+    shade, shaded = ((None, None) if at is None or chrome["ruled"]
+                     or not re.match(rf"(?:│\s*)?[{PROMPT}]",
+                                     _bright_rows(raws, chrome["faint"])[at])
+                     else _shaded(raws, at))
     stop = None if at is None else shaded if shaded is not None else end(at)
     if exact and at is not None and shaded is None:
         # Key hints can also be owner text. Read through them to the last composer chrome
@@ -5517,7 +5518,7 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
                                and chrome["composer"].fullmatch(rows[at])):
         return None, at is None
     parts = _unscrolled(chrome, _composer_parts(chrome, raws, rows, at, stop,
-                                                shaded=shaded is not None), exact=exact)
+                                                shaded=shade is not None), exact=exact)
     return (None if scrolled and not parts else parts), False
 
 
