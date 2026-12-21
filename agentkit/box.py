@@ -434,7 +434,7 @@ def _frozen_bytes(frozen_times, offline):
 def _frozen_times(data, scratch, run_source):
     """Stage exact timing bytes in an unlinked temp fd mounted read-only at a box-controlled path."""
     if data is None:
-        yield [], (), None
+        yield [], (), None, None
         return
     mountpoint = Path(tempfile.mkdtemp(prefix=".ak-times-", dir=run_source))
     frozen_dir = Path("/run").resolve() / mountpoint.name
@@ -445,11 +445,12 @@ def _frozen_times(data, scratch, run_source):
         fh.seek(0)
         fd = fh.fileno()
         # A read-only tmpfs mount point prevents renaming or replacing either the file or its
-        # parent directory; --ro-bind-data passes the bytes through a private fd closed on exit.
+        # parent directory; --ro-bind-data passes the bytes through a private fd closed right
+        # after spawn (and again on context exit if launch fails before Popen).
         yield (["--tmpfs", str(frozen_dir), "--perms", "0444",
                 "--ro-bind-data", str(fd), str(frozen_path),
                 "--remount-ro", str(frozen_dir)],
-               (fd,), str(frozen_path))
+               (fd,), str(frozen_path), fh.close)
 
 
 @contextmanager
@@ -597,13 +598,16 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                 if cache and overlaid(cache) and folders.isdisjoint((cache, *cache.parents)):
                     clean["GOCACHE"] = str(cache)
             with _frozen_times(frozen, scratch, own[Path("/run").resolve()]) as (
-                    frozen_args, frozen_fds, frozen_path):
+                    frozen_args, frozen_fds, frozen_path, close_frozen):
                 if frozen_path is not None:
                     clean["AK_TIMES"] = frozen_path
                 cmd[at:at] = mounts
-                yield [*cmd, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv], clean, {
-                    "pass_fds": (write, *fds, *frozen_fds), "stop": stop, "began": report.exists,
-                    "declared": declared}
+                spawn = {"pass_fds": (write, *fds, *frozen_fds), "stop": stop,
+                         "began": report.exists, "declared": declared}
+                if close_frozen is not None:
+                    spawn["on_spawn"] = close_frozen
+                yield ([*cmd, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
+                       clean, spawn)
         finally:
             target = namespace()
             if target is not None:

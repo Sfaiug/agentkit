@@ -499,7 +499,7 @@ def kill_group(proc, run_id=None):
 
 def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=None,
             on_timeout=None, abort=None, stop=None, quiet=None, declared=within_declared_timeout,
-            began=None, **kwargs):
+            began=None, on_spawn=None, **kwargs):
     """Run a process group until it exits, goes silent, reaches an optional ceiling, or
     says something that means it will never finish.
 
@@ -592,7 +592,11 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         run_id = None
     if output is not None:
         kwargs["stdout"] = subprocess.PIPE
-    proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    try:
+        proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    finally:
+        if on_spawn is not None:
+            on_spawn()
     expired, finished = threading.Event(), threading.Event()
 
     def end():
