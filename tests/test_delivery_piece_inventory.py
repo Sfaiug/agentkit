@@ -176,7 +176,7 @@ class DeliveryPieceInventory(unittest.TestCase):
         with patch.object(config, "STATE", self.root), \
                 patch.object(suite_maintenance.gitcall, "repository_ids",
                              return_value=("123456789abc", "0123456789ab")):
-            return suite_maintenance.shared_costs(self.root, tree, commands)
+            return landing_history._split(self.root, tree, commands)
 
     def test_only_the_exact_split_of_the_one_planned_command_tells_its_shared_spend(self):
         self.observe("1" * 40, ({"a": 1.0}, {"b": (2, 3.5)}, 4.5, 2))
@@ -198,11 +198,16 @@ class DeliveryPieceInventory(unittest.TestCase):
                    ("not a pair", {"shared": {"b": [2, 3.5, 1]}}), ("object", {"shared": {"b": {"2": 3.5}}}),
                    ("negative", {"single": {"a": -1.0}}), ("NaN", {"shared": {"b": [2, float("nan")]}}),
                    ("infinite", {"single": {"a": float("inf")}}), ("ambiguous", {"shared": {"./b": [2, 3.5]}}),
-                   ("a case", {"single": {"a::x": 1.0}}), ("no shared label", {"shared": {}}))
+                   ("a case", {"single": {"a::x": 1.0}}), ("Git's own", {"single": {"c/.GiT/x": 1.0}}),
+                   ("two lines", {"shared": {"b": [2, 3.5], "c\u2028d": [2, 1]}}), ("blank", {"single": {" ": 1}}),
+                   ("too long", {"single": {"é" * (landing_history._TEST_BYTES // 2 + 1): 1}}),
+                   ("no shared label", {"shared": {}}))
         texts = [(label, json.dumps({**body, **change}).encode()) for label, change in changes]
         texts += [("duplicate key", raw.replace(b'"v":1,', b'"v":1,"v":1,')),
                   ("missing key", json.dumps({k: v for k, v in body.items() if k != "single"}).encode()),
-                  ("not UTF-8", raw.replace(b'"a"', b'"\xff"'))]
+                  ("not UTF-8", raw.replace(b'"a"', b'"\xff"')),
+                  ("negative single", raw.replace(b'"a":1.0', b'"a":-1e-400')),
+                  ("negative shared", raw.replace(b'3.5]', b'-1e-400]'))]
         for label, text in texts:
             with self.subTest(label):
                 self.assertNotEqual(text, raw)

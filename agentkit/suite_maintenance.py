@@ -65,35 +65,6 @@ def _keep(repository, tree, suite, report):
         pass    # an optional hint: the maintenance record stands without it
 
 
-def shared_costs(cwd, tree, commands):
-    """(SHA-256 of its exact bytes, {label: seconds all its pieces spent}) of the snapshot `_keep`
-    saved, if it is this checkout's repository's split of `tree` by the one planned command and
-    has shared labels; None for any other, or any doubt about it."""
-    from . import landing_history, verification_delta
-    if len(commands) != 1:
-        return None
-    try:
-        repository = gitcall.repository_ids(cwd, strict=True)[1]
-        raw = config.read_regular(_snapshot(repository), verification_delta.LIMIT + 1)
-        if len(raw) > verification_delta.LIMIT:
-            return None
-        data = json.loads(raw.decode(), object_pairs_hook=landing_history._unique)
-    except (gitcall.Stopped, record.StopRequested):
-        raise
-    except Exception:
-        return None
-    want = {"v": 1, "repository_id": repository, "tree": tree,
-            "suite": hashlib.sha256(commands[0].encode()).hexdigest()}
-    # true and 1.0 equal 1, yet no writer of version 1 says either.
-    if not (type(data) is dict and data.keys() == {*want, "pieces", "single", "shared"}
-            and all(type(data[key]) is type(value) and data[key] == value for key, value in want.items())
-            and type(single := data["single"]) is dict and type(shared := data["shared"]) is dict
-            and shared and all(type(pair) is list and len(pair) == 2 for pair in shared.values())
-            and _usable(single, shared, data["pieces"]) and all(map(_file, (*single, *shared)))):
-        return None
-    return hashlib.sha256(raw).hexdigest(), {label: cost for label, (_, cost) in shared.items()}
-
-
 def _snapshot(repository):
     return config.STATE / f"verification-times-{repository}.json"
 
@@ -104,8 +75,13 @@ def _usable(single, shared, pieces):
     return (len(single) + len(shared) <= verification_patterns.MAX_TESTS
             and type(pieces) is int and pieces > 1 and single.keys().isdisjoint(shared)
             and all(type(count) is int and 1 < count <= pieces for count, _ in shared.values())
-            and all(type(cost) in (int, float) and 0 <= cost < math.inf
-                    for cost in [*single.values(), *(cost for _, cost in shared.values())]))
+            and all(map(_spent, [*single.values(), *(cost for _, cost in shared.values())])))
+
+
+def _spent(cost):
+    # -0.0 equals 0 yet is negative: JSON reads -1e-400 as it. Only a zero's sign is read, as
+    # copysign overflows on an int past every float.
+    return type(cost) in (int, float) and 0 <= cost < math.inf and (cost > 0 or math.copysign(1, cost) > 0)
 
 
 def _size(value, room):
