@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, done_check, harness, notify, orch, watch
+from agentkit import config, done_check, harness, notify, orch, versions, watch
 from agentkit.harness import claude, codex, grokbuild, opencode
 
 
@@ -483,6 +483,31 @@ class OwnerWords(unittest.TestCase):
             self.assertTrue(watch.type_at_prompt(self.seat, "Owner reply", lambda _: None, source="owner"))
             self.append(prompt(102, "Owner reply"))
         self.assertEqual(self.messages(), [{"at": 102, "text": "Owner reply"}])
+
+    def test_launch_first_prompt_keeps_prior_receipt_without_trailing_newline(self):
+        cwd = self.root / "acme"
+        cwd.mkdir(exist_ok=True)
+        path = config.seat_file("input", "lagoon")
+        prior = {"at": 1, "text": "Prior notice", "source": "ak", "harness": "claude",
+                 "conversation": "thread", "after": 0}
+        for end in (b"\n", b""):
+            with self.subTest(newline=bool(end)):
+                path.write_bytes(json.dumps(prior).encode("utf-8") + end)
+                seen = []
+
+                def start(name, model, cwd, cmd, session, started, still):
+                    seen.extend(row["text"] for row in harness.entries(path))
+                    started()
+
+                with patch.object(versions, "live", return_value=config.REPO), \
+                        patch.object(orch, "git_dirs", return_value=None), \
+                        patch.object(orch, "_start_harness", side_effect=start):
+                    orch.launch("lagoon", "opus", cwd, ["fake-tui", "Startup notice"],
+                                "thread", line="Startup notice")
+                self.assertEqual(seen, ["Prior notice", "Startup notice"])
+        self.append(prompt(101, "Prior notice"), prompt(102, "Startup notice"),
+                    prompt(103, "Owner reply"))
+        self.assertEqual(self.messages(), [{"at": 103, "text": "Owner reply"}])
 
 
 if __name__ == "__main__":
