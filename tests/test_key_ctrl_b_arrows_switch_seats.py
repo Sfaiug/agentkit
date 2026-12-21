@@ -157,14 +157,63 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
             self.assertEqual([c for c in calls if any("@ak_switch_" in w for w in c)], [])
             self.assertEqual(clients(home), {tty: "acme"})
 
-        # Seat named `-h` is not swallowed by help handling and wraps to acme on Down.
+        # Seats named `-h` or containing braces switch cleanly without help/syntax errors.
         with Home() as home:
             home.fake("claude", CLAUDE)
+            now = int(time.time())
             open_seat(home, "acme", make_project(home, "alpha"))
-            Seat(home, "-h", record={"repo": None, "created": int(time.time())})
-            term, tty = attach_client(self, home, "-h")
+            Seat(home, "docs{draft}", record={"repo": None, "created": now})
+            Seat(home, "-h", record={"repo": None, "created": now + 1})
+            term, tty = attach_client(self, home, "acme")
+            term.keys("C-b", "Down")
+            until(lambda: clients(home).get(tty) == "docs{draft}", "switch to docs{draft}")
+            term.keys("C-b", "Down")
+            until(lambda: clients(home).get(tty) == "-h", "switch to -h")
             term.keys("C-b", "Down")
             until(lambda: clients(home).get(tty) == "acme", "wrap from -h to acme")
+            self.assertNotIn("Syntax error", home.tmux("show-messages").out)
+
+        # A replacement client on the same terminal does not inherit a detached client's target.
+        with Home() as home:
+            home.fake("claude", CLAUDE)
+            now = int(time.time())
+            open_seat(home, "acme", make_project(home, "alpha"))
+            Seat(home, "fix-api", record={"repo": None, "created": now})
+            Seat(home, "docs", record={"repo": None, "created": now + 1})
+            sids = dict(line.split("\t") for line in home.tmux(
+                "list-sessions", "-F", "#{session_name}\t#{session_id}").out.splitlines())
+            tool = home.bin / "tmux"
+            wrapped = tool.with_name("tmux-original")
+            tool.rename(wrapped)
+            home.fake("tmux", (
+                f"#!{sys.executable}\nimport os, subprocess, sys, time\nfrom pathlib import Path\n"
+                f"root, argv = Path({str(home.root)!r}), [{str(wrapped)!r}, *sys.argv[1:]]\n"
+                "wait = lambda n: [time.sleep(0.02) for _ in range(150) if not (root / n).exists()]\n"
+                "if not any(a.startswith('@ak_switch_') for a in argv): os.execv(argv[0], argv)\n"
+                f"if {sids['fix-api']!r} in argv:\n"
+                "  (root / 'old-ready').touch(); wait('release-old')\n"
+                "  rc = subprocess.call(argv); (root / 'old-done').touch(); sys.exit(rc)\n"
+                f"if {sids['acme']!r} in argv:\n"
+                "  rc = subprocess.call(argv); (root / 'new-staged').touch(); wait('release-new'); sys.exit(rc)\n"
+                "os.execv(argv[0], argv)\n"
+            ))
+            attach = shlex.join([REAL_TMUX, "-L", SOCKET, "attach-session", "-t"])
+            term = Terminal(home, "-c", f"{attach} '=acme:'; exec {attach} '=docs:'", program="/bin/sh")
+            tty = home.tmux("display-message", "-p", "-t", term.pane, "#{pane_tty}", server=SERVER).out.strip()
+            self.addCleanup(until, lambda: tty not in clients(home), f"detach {tty}")
+            self.addCleanup(home.tmux, "kill-session", "-t", term.pane, server=SERVER)
+            until(lambda: clients(home).get(tty) == "acme", "first client attached")
+            term.keys("C-b", "Down")
+            until((home.root / "old-ready").exists, "first handoff paused")
+            self.assertEqual(home.tmux("detach-client", "-t", tty).code, 0)
+            until(lambda: clients(home).get(tty) == "docs", "replacement client attached")
+            term.keys("C-b", "Down")
+            until((home.root / "new-staged").exists, "replacement target staged")
+            (home.root / "release-old").touch()
+            until((home.root / "old-done").exists, "old handoff finished")
+            (home.root / "release-new").touch()
+            until(lambda: clients(home).get(tty) == "acme", "replacement client wrapped to acme")
+            until(lambda: not pending_options(home), "all staged options cleared")
 
         # Target closing or client detaching mid-handoff leaves no error and no leftover option.
         for event in ("close", "detach"):

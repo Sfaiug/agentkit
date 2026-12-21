@@ -3,16 +3,16 @@
 Hides the repeatable prefix-arrow bindings (`Up`, `Down`) emitted into `orch.server_conf`, the
 live open-seat list on ak's own server in `menu.rows` (`orch.numbered` + reconciled project
 filings) order skipping closed and exited seats, wrap-around neighbor selection, and the
-per-client `if-shell` handoff (with atomic target-alive and client-detach cleanup) that keeps
-`bind-key -r` repeatable without leaving stale server options or tmux error messages.
+per-client-pid `if-shell` handoff by immutable `session_id` (with atomic target-alive and
+client-detach cleanup) that keeps `bind-key -r` repeatable for any valid tmux session name
+without leaving stale server options or tmux error messages.
 """
 
-import re
 import shlex
 import sys
 
-from . import config, orch, versions
-from .popup_swap import tmux_literal, tmux_word
+from . import config, guard, orch, versions
+from .popup_swap import tmux_word
 
 # The owner, 21 Dec 2026: "I want some kind of easy key binding system to swtich between
 # sessions. Right now I go in a session, I go to the menu, then select the next session." and
@@ -22,13 +22,18 @@ DIRECTION = {name: step for _, name, step in STEPS}
 TARGET_OPTION = "@ak_switch_"
 
 
-def _option_name(client):
-    return TARGET_OPTION + re.sub(r"[^A-Za-z0-9]", "_", client)
-
-
 def detach_cleanup():
-    """Synchronous `client-detached` hook command clearing any staged target for that client."""
-    return "run-shell -C " + tmux_word(f"set-option -squ {TARGET_OPTION}#{{s/[^A-Za-z0-9]/_/:hook_client}}")
+    """`client-detached` hook job pruning any `@ak_switch_<pid>` whose client is no longer
+    attached; `if-shell -b` so tmux waits for it on exit without blocking interactive detaches."""
+    tmux = shlex.quote(guard.real("tmux"))
+    body = (f'o=$({tmux} show-options -s 2>/dev/null '
+            f'| sed -n "s/^\\({TARGET_OPTION}[0-9]*\\) .*/\\1/p"); '
+            f'[ -z "$o" ] && exit 0; '
+            f'live=$({tmux} list-clients -F "#{{client_pid}}" 2>/dev/null); '
+            f'for k in $o; do '
+            f'printf "%s\\n" "$live" | grep -qx "${{k#{TARGET_OPTION}}}" '
+            f'|| {tmux} set-option -squ "$k"; done; true')
+    return "if-shell -b " + tmux_word(orch.tmux_format_literal(body)) + " ''"
 
 
 def bindings():
@@ -37,29 +42,32 @@ def bindings():
     Running `switch-client` from an external process resets tmux's key table to `root`, ending
     `bind-key -r` repeat mode after the first step.  Instead, `if-shell` queues each keypress on
     the client's own command queue, invokes the unlisted `seat-switch` entry (so seat names like
-    `switch`, `-h`, or `--help` are never shadowed or treated as help flags), stages the target
-    in a per-client option only while that client is attached, and atomically unsets the option
-    and guards `switch-client -c` on the target still being open inside tmux's repeat context.
+    `switch`, `-h`, or `--help` are never shadowed or treated as help flags), stages the target's
+    immutable `session_id` (`$N`, safe for any session name including braces/quotes) in a
+    per-client-pid option (`@ak_switch_<pid>`, isolated from any replacement client reusing the
+    same terminal), and runs `switch-client -c` inside tmux's repeat context only if that session
+    still exists with a live pane, unsetting the option in both branches.
     """
     ak = shlex.join([sys.executable, "-S", str(versions.live() / "bin" / "ak"), "seat-switch"])
-    opt = f"{TARGET_OPTION}#{{s/[^A-Za-z0-9]/_/:client_name}}"
+    opt = f"{TARGET_OPTION}#{{client_pid}}"
     alive = "##{W:##{P:##{?##{pane_dead},,1}}}"
-    exists = f"##{{?##{{S:##{{?##{{&&:##{{==:##{{session_name}},##{{{opt}}}}},{alive}}},1,}}}},1,0}}"
-    inner = (f"set-option -squ {opt} ; "
-             f"if-shell -F {exists} "
-             f"{{ switch-client -c ##{{q:client_name}} -t =##{{q:{opt}}} }}")
-    switch = tmux_word("run-shell -C " + tmux_word("run-shell -C " + tmux_word(inner)))
+    exists = f"##{{?##{{S:##{{?##{{&&:##{{==:##{{session_id}},##{{{opt}}}}},{alive}}},1,}}}},1,0}}"
+    do_switch = f"switch-client -c ##{{q:client_name}} -t ##{{q:{opt}}} ; set-option -squ {opt}"
+    middle = (f"if-shell -F '{exists}' "
+              f"{{ run-shell -C {tmux_word(do_switch)} }} "
+              f"{{ set-option -squ {opt} }}")
+    switch = tmux_word("run-shell -C " + tmux_word(middle))
     return "".join(
         f"bind-key -r {key} if-shell "
-        + tmux_word(f"{orch.tmux_text(ak)} {name} #{{q:session_name}} #{{q:client_name}} >/dev/null 2>&1")
+        + tmux_word(f"{orch.tmux_text(ak)} {name} #{{q:session_name}} #{{q:client_name}} #{{client_pid}} >/dev/null 2>&1")
         + f" {switch}\n"
         for key, name, _ in STEPS)
 
 
 def neighbor(ordered, current, step):
-    """The previous (`step == -1`) or next (`step == 1`) open seat from `current` in `ordered`
-    (`orch.numbered`), wrapping at the ends; None with fewer than two open seats or when
-    `current` is not in `ordered`."""
+    """The previous (`step == -1`) or next (`step == 1`) open seat dict from `current` in
+    `ordered` (`orch.numbered`), wrapping at the ends; None with fewer than two open seats or
+    when `current` is not in `ordered`."""
     if sum(1 for seat in ordered if not seat.get("exited")) < 2:
         return None
     names = [seat["name"] for seat in ordered]
@@ -69,7 +77,7 @@ def neighbor(ordered, current, step):
     for offset in range(1, len(ordered)):
         candidate = ordered[(pos + step * offset) % len(ordered)]
         if not candidate.get("exited"):
-            return candidate["name"]
+            return candidate
     return None
 
 
@@ -92,21 +100,28 @@ def _open_ordered():
     return ordered
 
 
-def pick(direction, current, client):
-    """Stage the next/previous open seat for `client` from `current` on ak's own tmux server
-    while `client` is still attached, returning that seat name or None for no-op."""
+def pick(direction, current, client, client_pid):
+    """Stage the target seat's `session_id` in `@ak_switch_<client_pid>` on ak's own tmux server,
+    verifying in the same tmux call that `(client_pid, client)` is still attached (and unsetting
+    immediately if it already detached or was replaced on the same terminal)."""
     delta = DIRECTION.get(direction)
-    if delta is None or not current or not client:
+    if delta is None or not current or not client or not client_pid.isdigit():
         return None
     target = neighbor(_open_ordered(), current, delta)
-    if not target or target == current:
+    if not target or target["name"] == current or not (sid := target.get("id")):
         return None
-    rc, _ = orch.tmux_out("refresh-client", "-t", client, ";",
-                          "set-option", "-s", _option_name(client), tmux_literal(target))
-    return target if rc == 0 else None
+    opt = f"{TARGET_OPTION}{client_pid}"
+    rc, out = orch.tmux_out("set-option", "-s", opt, sid, ";",
+                            "list-clients", "-F", "#{client_pid}\t#{client_name}")
+    if rc != 0:
+        return None
+    if f"{client_pid}\t{client}" not in out.splitlines():
+        orch.tmux_out("set-option", "-squ", opt)
+        return None
+    return target["name"]
 
 
 def main(argv):
-    if len(argv) == 3 and pick(argv[0], argv[1], argv[2]):
+    if len(argv) == 4 and pick(argv[0], argv[1], argv[2], argv[3]):
         return 0
     return 1
