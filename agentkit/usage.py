@@ -351,6 +351,20 @@ def _within(path, every, now):
         return False
 
 
+def _logout_at(prov):
+    """When a confirmed logout was last established on `prov`, or None."""
+    if not isinstance(prov, dict):
+        return None
+    at = _number(prov.get("logged_out_at"))
+    if prov.get("logged_in") is False:
+        fallback = _number(prov.get("probe_failed_at"))
+        if fallback is None:
+            fallback = _number(prov.get("probed_at"))
+        if fallback is not None:
+            at = fallback if at is None else max(at, fallback)
+    return at
+
+
 def _kept(cached, fresh, now):
     """`fresh` where the adapter answered with meters, else the reading it could not replace.
 
@@ -373,7 +387,11 @@ def _kept(cached, fresh, now):
     cached = cached if isinstance(cached, dict) else {}
     if "plan" not in fresh and "plan" in cached:
         fresh = {**fresh, "plan": cached["plan"]}
+    logout_at = _logout_at(cached)
     if fresh.get("meters") or fresh.get("none"):
+        # Keep the past logout cutoff when the clock moved forward; drop it on clock step-back.
+        if logout_at is not None and logout_at < now:
+            fresh = {**fresh, "logged_out_at": logout_at}
         meters = _beside(cached.get("meters"), fresh.get("meters"), now, mark_retained=True)
         if meters is fresh.get("meters"):
             return fresh
@@ -395,8 +413,15 @@ def _kept(cached, fresh, now):
     # The ask that follows is this moment's; the measurement is not, so it is written down
     # here rather than inferred from it.
     kept["fetched_at"] = _taken(cached)
-    return {**fresh, **kept, "probe_error": fresh.get("error"), "probe_failed_at": now,
-            "stale_since": now if since is None else since}
+    out = {**fresh, **kept, "probe_error": fresh.get("error"), "probe_failed_at": now,
+           "stale_since": now if since is None else since}
+    fresh_at = _number(fresh.get("logged_out_at"))
+    if fresh.get("logged_in") is False:
+        at = now if fresh_at is None else max(now, fresh_at)
+        out["logged_out_at"] = at if logout_at is None else max(at, logout_at)
+    elif logout_at is not None:
+        out["logged_out_at"] = logout_at if fresh_at is None else max(fresh_at, logout_at)
+    return out
 
 
 def _beside(old, new, now, *, mark_retained=False):
@@ -488,7 +513,10 @@ def _probe_gently(cfg, provider, account=None, turn=False):
     except OSError:
         now = time.time()                # no lock to take: still one probe
         fresh = _ask_probe(cfg, provider, now, account)
-        _note_retry(provider, fresh, time.time(), account)
+        done = time.time()
+        _note_retry(provider, fresh, done, account)
+        if fresh.get("logged_in") is False:
+            fresh = {**fresh, "logged_out_at": max(now, done)}
         cached = _cached_provider(provider, account)
         fresh = _keep_probed(provider, account, cached, fresh)
         return _onto(cached, _kept(cached, fresh, now), now)
@@ -500,7 +528,10 @@ def _probe_gently(cfg, provider, account=None, turn=False):
             now = time.time()
             lock.write_text(repr(now))
             fresh = _ask_probe(cfg, provider, now, account)
-            _note_retry(provider, fresh, time.time(), account)
+            done = time.time()
+            _note_retry(provider, fresh, done, account)
+            if fresh.get("logged_in") is False:
+                fresh = {**fresh, "logged_out_at": max(now, done)}
             fresh = _keep_probed(provider, account, cached, fresh)
             # The mark on disk travels with the record that replaces it (`_onto`), not the one
             # `cached` held: a mark made since, or a credit that lifted it since, is the later
@@ -543,10 +574,10 @@ def _read_by_turn(cfg, provider, account, cached):
         if _within(lock, PROBE_EVERY, began):
             return cached
         lock.write_text(repr(began))
-        if record_turn_meters(cfg, provider, usage_turn.meters(harness, account), account,
-                              now=began, asked=True):
-            return _cached_provider(provider, account)
-    return cached
+        record_turn_meters(cfg, provider, usage_turn.meters(harness, account), account,
+                           now=began, asked=True)
+        # Return the latest cache entry even when a newer probe superseded this turn.
+        return _cached_provider(provider, account) or cached
 
 
 def _keep_probed(provider, account, cached, fresh):
@@ -1594,6 +1625,10 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     """The read-modify-write itself, with the account's probe lock held."""
     cached = _cached_provider(provider, account)
     cached = cached if isinstance(cached, dict) else {}
+    logout_at = _logout_at(cached)
+    # A turn measured at or before a confirmed logout cannot reopen or update windows.
+    if logout_at is not None and measured <= logout_at:
+        return False
     # The measurement, not the ask: a refused probe's `probed_at` is fresh and its
     # reading is not, so `fetched_at` is the age where there is one.
     stood = _number(cached.get("fetched_at"))
@@ -1628,6 +1663,8 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
               for m in old]
     merged += [meter for key, meter in new.items() if key not in held]
     prov = dict(cached)
+    if logout_at is not None:
+        prov["logged_out_at"] = logout_at
     prov.setdefault("provider", provider)
     if "harness" not in prov or "via" not in prov:
         try:
@@ -1639,7 +1676,8 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     prov.update(meters=merged, probed_at=max(measured, stood or 0), probed_meters=probed,
                 error=None, pace=max((m["pace"] for m in merged if m.get("pace") is not None),
                                      default=None))
-    for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since"):
+    for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since",
+                "logged_in"):
         prov.pop(key, None)
     _patch(provider, prov, account)
     return True
