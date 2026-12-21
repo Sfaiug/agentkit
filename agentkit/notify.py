@@ -1200,11 +1200,47 @@ def _unsendable(event, session):
     return ""
 
 
-def _dropped(event, session, log=print):
-    """Whether a queued event about to go out late is dropped unsent instead (`_unsendable`)."""
+def _seat_read_strict(session):
+    """The seat's live state, {} when missing, or None when null, malformed or unreadable."""
+    try:
+        data = config._load_json(config.seat_state_path(session), False)
+        if not isinstance(data, dict):
+            return None
+        wait = data.get("wait")
+        if wait is not None and not (
+                isinstance(wait, dict) and isinstance(wait.get("on"), str) and wait["on"].strip()
+                and isinstance(wait.get("at"), (int, float))
+                and not isinstance(wait.get("at"), bool) and math.isfinite(wait["at"])):
+            return None
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, OverflowError, config.Error):
+        return None
+
+
+def _wait_unsendable(event, session):
+    """Why a wait event may no longer go out, "" if still its wait, or None if unreadable."""
+    origin = event.get("wait_origin")
+    if not origin or not session:
+        return ""
+    seat = _seat_read_strict(session)
+    if seat is None:
+        return None
+    from . import watch
+    return "" if watch.same_wait(seat.get("wait"), origin) else "its wait was cleared or replaced"
+
+
+def _dropped(event, session, log=print, *, wait_only=False):
+    """Whether a queued event may not go out now: True if dropped unsent, None if a wait event's
+    seat cannot be read (leave pending), False to proceed."""
     if event["status"] in ("delivered", "disabled"):
         return False
-    why = _unsendable(event, session)
+    why = "" if wait_only else _unsendable(event, session)
+    if not why:
+        why = _wait_unsendable(event, session)
+        if why is None:
+            return None
     if why:
         event.update(status="disabled", error=why, next_attempt=None)
         _write_event(event)
@@ -1245,7 +1281,7 @@ def retry_pending(dry_run=False, log=print):
                     answer = None
                 with outbox_lock():
                     event = _read_event(path.stem)
-                    if not _retryable(event) or _dropped(event, session, log):
+                    if not _retryable(event) or _dropped(event, session, log) is not False:
                         continue
                     asked = _asked(session, event, answer)
                     if asked is False or asked is None and (
@@ -1729,8 +1765,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             card["completed"] = event["completion"]
         _card_write(session, card)
         if fresh:
+            if _dropped(event, session, wait_only=True) is not False:
+                return 0
             terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
-        elif _dropped(event, session) or _asked(session, event, answer) is False:
+        elif _dropped(event, session) is not False or _asked(session, event, answer) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)
 

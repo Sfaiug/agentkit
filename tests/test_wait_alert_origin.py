@@ -59,7 +59,9 @@ class WaitAlertOrigin(Wait):
             return "tmux exited"
 
         notice = self.fail_reopen(revive=replaced)
-        event, = self.queued
+        self.assertEqual((self.queued, self.posts), ([], []))
+        event = notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
+        self.assertEqual(event["status"], "disabled")
         self.assertEqual(event["text"], notice["text"])
         self.assertIn(THEIRS, event["text"])
         self.assertNotIn(str(START), event["message"])
@@ -135,7 +137,7 @@ class WaitAlertOrigin(Wait):
                 notify._card_write(SEAT, dict(notify._card_read(SEAT), sent=False))
                 self.fail_reopen(NEXT, START + 1)
                 saved = notify._read_event(key)
-                self.assertEqual(saved["status"], "delivered")
+                self.assertEqual(saved["status"], "disabled" if origin is not None else "delivered")
                 self.assertEqual("wait_origin" in saved, origin is not None)
                 self.assertEqual(saved.get("wait_origin"), origin)
                 self.assertEqual(len(self.queued), 1)
