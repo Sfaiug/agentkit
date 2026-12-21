@@ -5,6 +5,7 @@ linux() {
   export LC_ALL=C    # `free` says what it reads in English
   on_power() { local battery power; linux_power; }    # tools/machine.sh's power-supply read
   lock() { flock "$@"; }
+  trylock() { flock -n "$@"; }
   # A bind mount can share the copy's device and change no link count. Check mount points at
   # and below its physical path, undoing mountinfo's escapes (literal backslashes last).
   unmounted() (
@@ -121,7 +122,7 @@ linux() {
   # names them.
   images() {
     tags "${2%:*}" | grep -vxF "$2" | drop
-    expire
+    return 0
   }
   # start, from `run`, with piece.sh's arguments: the piece's container, with no network beyond
   # loopback and no swap. Its sandboxes need user namespaces and an unmasked /proc, and a fresh

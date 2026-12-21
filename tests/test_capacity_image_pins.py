@@ -160,7 +160,8 @@ exec "$FAKE/engine" "$@"''')
         self.engine_failure(self.delete)
 
     def test_name_unreadable_once_expiry_holds_the_mirror(self):
-        self.tool("flock", '''[ "$1" != "$MIRRORS/other.lock" ] || chmod 0 "$ROOT/busy/image/name"
+        self.tool("flock", '''[[ " $1 $2 " != *" $MIRRORS/other.lock "* ]] ||
+  chmod 0 "$ROOT/busy/image/name"
 exec /usr/bin/flock "$@"''')
         self.deferred()
         self.pin.chmod(0o644)
