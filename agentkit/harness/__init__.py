@@ -836,6 +836,11 @@ class Harness:
         if hook:
             hook(launched, payload, pid)
 
+    def plain_stop(self, caller):
+        """What a launch can learn from the caller of its main hooks/seat-state.sh Stop."""
+        if hook := self._hook("plain_stop"):
+            hook(caller)
+
     def follow_prompt(self, launched, payload, pid, owner, after_news):
         """Recover a missed session change after this prompt's usual output, or follow its owner."""
         if recover := self._hook("recover_prompt"):

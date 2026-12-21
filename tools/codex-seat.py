@@ -21,9 +21,9 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import config
-from agentkit.harness.codex import (SEAT_STATE, STOP_RULE, Client, claimed, connection_file,
-                                    conversation, drop_closed_seat, first_prompt, in_flight, main,
-                                    pairing_home, prove_connection, remote_home,
+from agentkit.harness.codex import (CAPTURE_ENV, SEAT_STATE, STOP_RULE, Client, claimed,
+                                    connection_file, conversation, drop_closed_seat, first_prompt,
+                                    in_flight, main, pairing_home, prove_connection, remote_home,
                                     seat_conversations, side)
 
 
@@ -410,9 +410,12 @@ def stop_hook():
             client.close()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
         pass
+    # This was the one attempt, even if the server refused the WebSocket handshake.
+    env = os.environ.copy()
+    env.pop(CAPTURE_ENV, None)
     for script in (SEAT_STATE, STOP_RULE):     # holding what this hook was handed, as `main`'s
         subprocess.run(["bash", str(config.REPO / script)], input=payload, text=True,
-                       close_fds=False)
+                       close_fds=False, env=env)
     return 0
 
 

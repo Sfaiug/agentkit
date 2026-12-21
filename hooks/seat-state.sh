@@ -174,7 +174,7 @@ config.record_hook_fact(row, {"session": seat, "event": event, "kind": kind,
 
 main() {
   umask 077
-  local payload=$1 jq event owner=true said='' sub=false side seat=${AGENTKIT_SESSION:-}
+  local payload=$1 jq event owner=true said='' sub=false side capture seat=${AGENTKIT_SESSION:-}
   [[ ${AK_RUN_ROLE:-} != worker ]] || return 0
   # The seat's name is one component of a path here as it is everywhere else.
   case "$seat" in */*|.|..|"") return 0 ;; esac
@@ -184,7 +184,7 @@ main() {
   for side in "${BASH_SOURCE[0]%/*}"/../adapters/*.side.jq; do
     "$jq" -e -f "$side" <<<"$payload" >/dev/null 2>&1 && return 0
   done
-  event=$("$jq" -r '.hook_event_name // "Stop"' <<<"$payload" 2>/dev/null) || event=Stop
+  event=$("$jq" -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null) || return 0
   "$jq" -e -f "${BASH_SOURCE[0]%/*}/sub-agent.jq" <<<"$payload" >/dev/null 2>&1 && sub=true
   # A sub-agent's own turn is not the seat's: written down, it would be a turn that never ends,
   # its prompt the owner's answer, and its end the seat's idleness.
@@ -227,6 +227,19 @@ main() {
   # SessionStart first captures the conversation its harness vouches for.
   if [[ $event = SessionStart ]]; then
     news "$payload"
+  elif [[ $event = Stop ]]; then
+    # A launch can outlive its configured model. Its capture variable still names the
+    # adapter. Run it in a child so even cancellation leaves the Stop as it was.
+    for capture in "${!AGENTKIT_@}"; do
+      [[ $capture =~ ^AGENTKIT_([A-Z0-9_]+)_CAPTURE$ && -n ${!capture} ]] || continue
+      /usr/bin/env python3 -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
+from agentkit import harness
+harness.load(sys.argv[2].lower()).plain_stop(int(sys.argv[3]))
+' "${BASH_SOURCE[0]}" "${BASH_REMATCH[1]}" "$PPID" >/dev/null 2>&1
+    done
   fi
 }
 
