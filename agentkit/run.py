@@ -169,8 +169,6 @@ def require_project_contract(repo):
     tip, env = rules_tip(repo), gitcall.project_env(repo)
     try:
         text = git(repo, "show", f"{tip or config.RULES_REF}:AGENTS.md", env=env)
-    except Stopped:
-        raise
     except config.Error:
         try:
             names = git(repo, "ls-tree", "--full-tree", "--name-only", "-z", tip, env=env) if tip else None
@@ -281,7 +279,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         if "repo" in receipt:
             repo = receipt_repo(receipt)
             jobs.check_job_clone(receipt, repo)
-            if receipt.get("contract") == "owed":     # its launch could not read it (`preflight`)
+            if receipt.get("contract") != "checked":  # preflight never confirmed it, or legacy receipt
                 require_project_contract(repo)
         else:
             repo = run_repo(receipt, task_path, meta)  # no preflight settled it: skipped, or its read failed
@@ -1699,8 +1697,7 @@ def launch_refusal(meta, cmds, task_path, cfg, checkout):
 
 def settle_checkout(run_dir, opts, state=None, meta=None):
     """Pin where a task run works on its receipt before policy, contract or check rules can fail:
-    only the launching process stands in an inherited checkout or resolves a relative `repo:`.
-    One settled here owes its contract until preflight confirms it."""
+    only the launching process stands in an inherited checkout or resolves a relative `repo:`."""
     state = run_record.read_state(run_dir) or {} if state is None else state
     task_path = run_dir / "task.md"
     settled = "scratch" in state
@@ -1715,15 +1712,15 @@ def settle_checkout(run_dir, opts, state=None, meta=None):
                "repo": str(repo) if repo else None, "scratch": repo is None,
                "no_merge": bool(opts.get("--no-merge")) or repo is None,
                "project": str(checkout) if checkout else None}
-    if not settled:
-        receipt["contract"] = "owed"
     run_record.save_state(run_dir, receipt)
     return repo, receipt
 
 
 def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=None,
-            printed=False):
+            printed=False, *, contract_checked=False):
     fresh = run_dir is None
+    had_scratch = "scratch" in (receipt if receipt is not None
+                                else (run_record.read_state(run_dir) or {}) if run_dir else {})
     run_dir, taken = capture_launch(run_dir, opts, job_id, cfg, task_file, receipt)
     log = log or logger(run_dir)
     try:
@@ -1732,11 +1729,13 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
         pr = opts.get("--review-pr")
         saved = {**(receipt or {}), **(run_record.read_state(run_dir) or {})}
         checkout = (launch_checkout(pr=pr) if pr
-                    else settle_checkout(run_dir, opts, saved)[0])
+                    else settle_checkout(run_dir, opts, saved)[0] if (run_dir / "task.md").is_file()
+                    else None)
         numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:
             state["policy"] = numbers
-        preflight(run_dir, opts, log)
+        checked = contract_checked or (not had_scratch and "scratch" in saved)
+        preflight(run_dir, opts, log, contract_checked=checked)
     except run_record.StopRequested:
         if not fresh:
             raise
@@ -1781,13 +1780,13 @@ def judge_queued(run_dir, opts, log, cfg):
     return False
 
 
-def preflight(run_dir, opts, log):
+def preflight(run_dir, opts, log, *, contract_checked=False):
     """A compact launch receipt, also printed by the foreground parent of a background run."""
     # the agentkit whose refusals these are, read before they are: a version installed while
     # they run judges the launch again
     version = installed_head()
     url = opts.get("--review-pr")
-    alongside, owed = None, False
+    alongside, checked = None, False
     if url:
         info = pr_view(url)
         owner, name, number = PR_PARTS.match(url).groups()
@@ -1842,11 +1841,11 @@ def preflight(run_dir, opts, log):
         run_record.save_state(run_dir, state)
         repo, receipt = settle_checkout(run_dir, opts, state, meta)
         # The contract first, so that refusal comes before any other.  A read that fails refuses
-        # nothing (`judge_queued`), and one that passes is paid only once every check after it
-        # passes too: until then it is read again each time the run is judged in line and as it
-        # starts (`loop`).
-        owed = receipt.get("contract") == "owed"
-        if owed:
+        # nothing (`judge_queued`), and one that passes is recorded as checked only once every
+        # check after it passes too: until then it is read again each time the run is judged in
+        # line and as it starts (`loop`).
+        checked = contract_checked or receipt.get("contract") == "checked"
+        if not checked:
             try:
                 require_project_contract(repo)
             except Refused:
@@ -1854,7 +1853,7 @@ def preflight(run_dir, opts, log):
             except (config.Error, OSError) as exc:
                 log(f"project contract owed: {exc}")
             else:
-                owed = False
+                checked = True
         cmds = taskfile.done_when(body, run_dir / "task.md")
         base = (meta.get("base") or default_base(repo, log)) if repo else "none"
         target, method = meta.get("target") or base, meta.get("merge") or "squash"
@@ -1900,9 +1899,10 @@ def preflight(run_dir, opts, log):
     # a job's task runs where its job puts it; every other launch is placed after this line
     log(f"scope: {scope_line(state) or ('none (foreground launch)' if state.get('job_id') else 'pending')}")
     log(f"result: {run_dir / 'result.md'} | log: {run_dir / 'log.txt'}")
-    run_record.save_state(run_dir, {**{key: value for key, value in (
-        run_record.read_state(run_dir) or {}).items() if key != "contract" or owed},
-        "judged_on": version})
+    done = {**(run_record.read_state(run_dir) or {}), "judged_on": version}
+    if not url and checked:
+        done["contract"] = "checked"
+    run_record.save_state(run_dir, done)
     session = launch_session(run_dir)
     if url and not run_record.review_off(state):
         if state.get("own_pr"):

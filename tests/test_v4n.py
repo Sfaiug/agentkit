@@ -92,7 +92,7 @@ class LaunchAndCache(Sandbox):
         task.write_text("---\nrepo: none\nrounds: 1\n---\n# Task\n\n## Done when\n```bash\ntrue\n```\n")
         for args in ([str(task), "--bg"], ["--review-pr", "https://github.com/o/r/pull/1", "--bg"]):
             with self.subTest(args=args), patch.object(config, "current_session", return_value="seat"):
-                def preflight(directory, *_):
+                def preflight(directory, *_, **_kw):
                     self.assertEqual(run_record.read_state(directory)["launched_session"], "seat")
                     return None
                 # The fake launcher assumes a ready box; it cannot answer the host's probes.

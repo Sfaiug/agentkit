@@ -80,7 +80,7 @@ class SuiteInRound(unittest.TestCase):
                         "## Goal\nShip it.\n\n## Done when\n```bash\n"
                         + "\n".join(checks) + "\n```\n")
         # as a launch's preflight settles it, its contract read (`run.run_repo`)
-        run_record.save_state(directory, {"repo": None if scratch else str(self.repo), "scratch": scratch})
+        run_record.save_state(directory, {"repo": None if scratch else str(self.repo), "scratch": scratch, "contract": "checked"})
         real = suite_gate.run_done_when
 
         def record(cmds, cwd, log_path, *args, **kwargs):

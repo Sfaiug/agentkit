@@ -109,7 +109,7 @@ class RepoSuiteFixture:
                         "## Goal\nShip it.\n\n## Done when\n```bash\n"
                         + "\n".join(checks) + "\n```\n")
         # as a launch's preflight settles it, its contract read (`run.run_repo`)
-        run.run_record.save_state(directory, {"repo": str(self.repo), "scratch": False})
+        run.run_record.save_state(directory, {"repo": str(self.repo), "scratch": False, "contract": "checked"})
         state = run.loop(self.cfg, directory, task, self.opts, self.logs.append)
         self.assertEqual(state["state"], expected, self.logs)
         return state

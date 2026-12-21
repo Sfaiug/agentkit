@@ -283,7 +283,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 issue = failures.pop()
                 if isinstance(issue, BaseException):
                     raise issue
-                return 128, "", issue
+                return issue if isinstance(issue, tuple) else (128, "", issue)
             return real_tool(cmd, *args, **kwargs)
 
         def contract(repo):
@@ -319,7 +319,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         run_dir, = record.run_dirs()
         # settled before its refusal, so a resume from anywhere still works in Beta, or refuses it
         st = record.read_state(run_dir)
-        self.assertEqual((st["repo"], st["contract"]), (str(self.beta), "owed"))
+        self.assertEqual((st["repo"], st.get("contract")), (str(self.beta), None))
         missing = "is missing tests: .*; health: "
         self.assertEqual(resume("v1"), (2, []))
         self.assertRegex(record.read_state(run_dir)["error"], missing)
@@ -358,7 +358,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 patch.object(run, "capture_launch", side_effect=switch_before_capture):
             self.assertEqual(run.main([str(changing), "--bg"]), 0)
         st = record.read_state(record.run_dirs()[0])
-        self.assertEqual((st["repo"], st["contract"], failures), (str(self.beta), "owed", []))
+        self.assertEqual((st["repo"], st.get("contract"), failures), (str(self.beta), None, []))
         # a valid edit, in a clone that has not cached its default branch yet
         self.clear()
         tip = self.git(self.beta, "rev-parse", config.RULES_REF)
@@ -366,17 +366,17 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         self.write_task("changing.md", self.alpha)
         with patch.object(run, "capture_launch", side_effect=switch_before_capture):
             self.assertEqual(run.main([str(changing), "--bg"]), 0)
-        self.assertEqual(record.read_state(record.run_dirs()[0])["repo"], str(self.beta))
-        # an absent AGENTS.md still refuses under git pathspec or trace settings
-        self.git(self.beta, "rm", "-q", "AGENTS.md")
-        self.git(self.beta, *who, "commit", "-qm", "Remove rules")
-        self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
-        for setting in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_TRACE",
-                        "GIT_TRACE2", "GIT_TRACE2_EVENT"):
+        st = record.read_state(record.run_dirs()[0])
+        self.assertEqual((st["repo"], st.get("contract")), (str(self.beta), "checked"))
+        # an absent AGENTS.md still refuses under git pathspec, trace or timed-out show
+        self.git(self.beta, "update-ref", config.RULES_REF, self.base)
+        for setting in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT"):
             with self.subTest(env=setting), patch.dict(os.environ, {setting: "1"}), \
                     self.assertRaisesRegex(run.Refused, missing):
                 run.require_project_contract(self.beta)
-        self.git(self.beta, "reset", "-q", "--hard", tip)
+        failures.append((None, "", "git show timed out"))
+        with self.assertRaisesRegex(run.Refused, missing):
+            run.require_project_contract(self.beta)
         self.git(self.beta, "update-ref", config.RULES_REF, tip)
         # an inherited checkout is pinned even when policy or done-when fails in prepare/preflight
         inherited = saved.split("---\n", 2)[2]
@@ -396,14 +396,37 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                     self.assertRaisesRegex(config.Error, "review_rounds|Done when"):
                 run.main([str(changing), "--bg"])
             run_dir, = record.run_dirs()
-            self.assertEqual((record.read_state(run_dir)["repo"], record.read_state(run_dir)["contract"]),
-                             (str(self.beta), "owed"))
+            st = record.read_state(run_dir)
+            self.assertEqual((st["repo"], st.get("contract")), (str(self.beta), None))
             if bad_policy:
                 self.git(self.beta, "reset", "-q", "--hard", tip)
                 self.git(self.beta, "update-ref", config.RULES_REF, tip)
             (run_dir / "task.md").write_text(inherited)
             with chdir(self.alpha), patch.dict(os.environ, {config.SESSION_ENV: ""}):
                 self.assertEqual(resume("v1"), ("at work", [self.beta]))
+        # a seat launch whose preflight failed, and a legacy receipt without contract confirmation,
+        # both refuse once Beta loses its contract whether queued judgement runs or is skipped
+        for legacy in (False, True):
+            self.clear()
+            self.write_task("changing.md", self.beta)
+            if legacy:
+                run_dir, _ = real_capture(None, {"--no-merge": True, "--no-worktree": False}, cfg=self.cfg, task_file=changing)
+                record.save_state(run_dir, run.interrupt({**record.read_state(run_dir), "repo": str(self.beta),
+                    "scratch": False, "no_merge": True, "project": str(self.beta), "judged_on": "old"}, "fixture"))
+            else:
+                changing.write_text(changing.read_text().replace("\n---\n#", "\nfrom: ak/rescue\n---\n#"))
+                with self.assertRaisesRegex(config.Error, "is not a local branch"):
+                    run.main([str(changing), "--bg"])
+                run_dir, = record.run_dirs()
+                self.git(self.beta, "branch", "ak/rescue")
+            initial = record.read_state(run_dir)
+            self.git(self.beta, "update-ref", config.RULES_REF, self.base)
+            for version in ("v1", None):
+                record.save_state(run_dir, initial)
+                ended, began = resume(version)
+                self.assertEqual(began, [])
+                self.assertRegex(record.read_state(run_dir).get("error") or str(ended), missing)
+            self.git(self.beta, "update-ref", config.RULES_REF, tip)
 
     def test_failed_checkout_cannot_grant_scratch(self):
         self.write_plan(*self.plans[:2])
