@@ -11,6 +11,7 @@ import time
 
 # Include clone children that don't send SIGCHLD.
 WAIT_FLAGS = os.WNOHANG | 0x40000000  # Linux __WALL
+CANCEL_SIGNAL = signal.SIGUSR1
 
 
 def status(process):
@@ -43,12 +44,35 @@ def stop_children():
         raise RuntimeError("could not locate cleanup children")
 
 
+def clear_signal_mask():
+    signal.pthread_sigmask(signal.SIG_SETMASK, set())
+
+
 def supervise(command, deadline, env):
     if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
         raise RuntimeError("could not supervise cleanup children")
 
-    shell = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL, env=env)
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+    # Keep cancellation blocked from startup through waiting so handoff cannot lose it.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD, CANCEL_SIGNAL})
+    cancelled = False
+
+    def stop_requested(info=None):
+        nonlocal cancelled
+        if not cancelled:
+            cancelled = (
+                (info is not None and info.si_signo == CANCEL_SIGNAL)
+                or signal.sigtimedwait({CANCEL_SIGNAL}, 0) is not None
+            )
+        return cancelled
+
+    if stop_requested():
+        return None
+    shell = subprocess.Popen(
+        ["bash", "-c", command],
+        stdin=subprocess.DEVNULL,
+        env=env,
+        preexec_fn=clear_signal_mask,
+    )
     while True:
         # ECHILD proves the list was already empty at this poll, even if reporting stalls.
         checked_at = time.monotonic()
@@ -57,24 +81,29 @@ def supervise(command, deadline, env):
         except ChildProcessError:
             if shell.returncode is None:
                 raise
+            if stop_requested():
+                return None
             return {"returncode": shell.returncode, "timed_out": checked_at >= deadline}
         if pid:
             if shell.returncode is None:
                 shell.returncode = os.waitstatus_to_exitcode(status_code)
             continue
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if stop_requested() or remaining <= 0:
             # Killing a parent can expose another generation of adopted children.
             stop_children()
             remaining = .05
-        signal.sigtimedwait({signal.SIGCHLD}, remaining)
+        wait = {signal.SIGCHLD} if cancelled else {signal.SIGCHLD, CANCEL_SIGNAL}
+        stop_requested(signal.sigtimedwait(wait, remaining))
 
 
 if __name__ == "__main__":
-    for sig in (signal.SIGCHLD, signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for sig in (signal.SIGCHLD, signal.SIGINT, signal.SIGTERM, signal.SIGHUP, CANCEL_SIGNAL):
         signal.signal(sig, signal.SIG_DFL)
-    signal.pthread_sigmask(signal.SIG_SETMASK, set())
+    signal.pthread_sigmask(signal.SIG_SETMASK, {CANCEL_SIGNAL})
     command, deadline, report = sys.argv[1:]
     env = dict(pair.split(b"=", 1) for pair in sys.stdin.buffer.read().split(b"\0") if pair)
     result = supervise(command, float(deadline), env)
+    if result is None:
+        sys.exit(128 + CANCEL_SIGNAL)
     os.write(int(report), json.dumps(result).encode())
