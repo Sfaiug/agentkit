@@ -980,17 +980,17 @@ def _held_prices(count):
 
 
 @contextmanager
-def _place_costs():
+def _place_costs(wait=True):
     """Held host-wide while a check reads what held turns cost, or takes turns and says what they
     cost (`_say_cost`): a turn taken but not yet said would read as one on older code, at the
     reader's cost, and a check reading it admitted 11 places on 8 cores beside 4 at 2 cores."""
     config.RUNS.mkdir(parents=True, exist_ok=True)
     with (config.RUNS / ".heavy-costs").open("a") as costs:
-        fcntl.flock(costs, fcntl.LOCK_EX)
+        fcntl.flock(costs, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
-def _say_cost(slot, cost):
+def _say_cost(slot, cost, start=False):
     """Write `cost`, (cpus, mem_mb) of one piece run on the held turn `slot`, and the cgroup this
     process runs in, into its lock file, inside `_place_costs`.
 
@@ -1000,10 +1000,16 @@ def _say_cost(slot, cost):
     """
     try:
         group = host.process_cgroup()
-        slot.truncate(0)
-        slot.write(json.dumps({"cpus": cost[0], "mem_mb": cost[1],
-                               "cgroup": group and str(host.cgroup_path(group))}))
-        slot.flush()
+        said = json.dumps({"cpus": cost[0], "mem_mb": cost[1],
+                           "cgroup": group and str(host.cgroup_path(group))}).encode()
+        kept = os.fstat(slot.fileno())
+        try:    # unbuffered: a refused write leaves no bytes to land once the lock is gone
+            os.ftruncate(slot.fileno(), 0)
+            while said and (written := os.write(slot.fileno(), said)):
+                said = said[written:]
+        finally:    # a price alone starts no piece: the mtime says when one last started
+            if not start:
+                os.utime(slot.fileno(), ns=(kept.st_atime_ns, kept.st_mtime_ns))
     except OSError:
         pass
 
@@ -1307,7 +1313,7 @@ class _Pieces:
 
             turn = True if there or not self.hold else self.hold.take(
                 lambda: ended() or not self.mine(None), wanted=lambda: len(self.mine(None)),
-                claim=claim)
+                claim=claim, claims=self.cond)
             if turn is True:
                 claim()
             if mine:
@@ -1363,8 +1369,8 @@ class _GateHold:
     """
 
     def __init__(self, files, slots, context=None, pieces=None, more=None, queued=None,
-                 cost=None, landing_since=None):
-        self.landing_since = landing_since
+                 cost=None, landing_since=None, stamp=False):
+        self.landing_since, self.stamp = landing_since, stamp
         self.files, self.slots, self.context = files, slots, context
         self.pieces, self.more, self.queued, self.cost = pieces or len(slots), more, queued, cost
         self.idle, self.waiting, self.uneven, self.shown = list(slots), 0, False, False
@@ -1386,7 +1392,7 @@ class _GateHold:
             self.slots += freed
             self.idle += freed
 
-    def take(self, stopped, wanted=lambda: 1, claim=lambda: True):
+    def take(self, stopped, wanted=lambda: 1, claim=lambda: True, claims=None):
         """A held turn no other piece runs on, or None once `stopped()` or none `claim()`s it;
         `give` it back.
 
@@ -1404,6 +1410,8 @@ class _GateHold:
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
+        A turn tries `claims`, which a stop check may hold, then `.heavy-costs`, waiting for either
+        holding no lock, line or descriptor a stop check needs; claimed, its mtime is its start.
         """
         with self.lock:
             self.waiting += 1
@@ -1413,18 +1421,40 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = running_at_check = None
+                fits = running_at_check = busy = None
                 while not stopped():
+                    if busy:    # waited for out of `self.lock`, then all is looked at afresh
+                        busy()
                     with self.lock:
                         # A stop may have landed while waiting for `self.lock`.
                         if stopped():
                             return None
-                        running = len(self.slots) - len(self.idle)
+                        running, busy = len(self.slots) - len(self.idle), None
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
                         if idle and (looked or not cost or not running):
-                            if claim():
-                                slot = self.idle.pop()
-                            return slot
+                            with ExitStack() as held:
+                                if claims and not claims.acquire(blocking=False):
+                                    busy = lambda: claims.acquire() and claims.release()
+                                elif claims:
+                                    held.callback(claims.release)
+                                if self.stamp and not busy:
+                                    try:
+                                        held.enter_context(_place_costs(wait=False))
+                                    except BlockingIOError:
+                                        busy = lambda: time.sleep(min(GATE_POLL, 0.05))
+                                    except OSError as exc:    # its fd still stamps, unlocked
+                                        if exc.errno not in (errno.EMFILE, errno.ENFILE):
+                                            raise
+                                if not busy:
+                                    if claim():
+                                        slot = self.idle.pop()
+                                        if self.stamp:
+                                            with suppress(OSError):
+                                                os.utime(slot.fileno())    # its piece starts now
+                                    return slot
+                            self.queue.close()    # with a turn it waits out of line
+                            self.shown = False
+                            continue
                         if looked is False:
                             self.uneven = True
                             self.queue.close()
@@ -1996,7 +2026,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             if exc.errno == errno.EMFILE:
                                 candidates.remove(new[-1])
                     for fh in candidates:
-                        _say_cost(fh, cost)
+                        _say_cost(fh, cost, start=not pieces)    # pieces start as they claim
                         owned[fh.name] = fh
                     probes.difference_update(candidates)
                     return candidates, new_limit, held
@@ -2079,7 +2109,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     finally:
         waiting.close()
     if not pieces:
-        return _GateHold(files, slot, context)
+        return _GateHold(files, slot, context, stamp=True)
 
     def beyond(freed):
         """Of `freed`, turns past this check's first, those it ranks first for as it holds one."""
@@ -2105,7 +2135,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 if run_dir or is_landing:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
     hold = _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
-                     landing_since=landing_since if line else None)
+                     landing_since=landing_since if line else None, stamp=True)
     slot_lock = hold.lock
     return hold
 
