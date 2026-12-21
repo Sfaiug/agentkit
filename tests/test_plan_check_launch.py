@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,6 +29,9 @@ class PlanCheckLaunch(unittest.TestCase):
         self.assertFalse(plan.fails(self.tree, "echo noisy; echo error >&2; true", {}))
         self.assertTrue(plan.fails(self.tree, "false", {}))
         self.assertTrue(plan.fails(self.tree, "exit 127", {}))
+        self.assertTrue(plan.fails(self.tree, "exit 143", {}))
+        with self.assertRaises(config.Error):
+            plan.fails(self.tree, 'kill -TERM "$$"; false', {})
         self.assertFalse(plan.fails(self.tree, "set -o pipefail; yes | head; test $? = 141", {}))
 
     def test_missing_or_invalid_bash_never_runs_as_sh(self):
@@ -55,6 +59,21 @@ class PlanCheckLaunch(unittest.TestCase):
                 executable(launcher, "#!/bin/sh\n" + script + "\n")
                 with self.assertRaises(config.Error):
                     plan.fails(self.tree, "false", {})
+
+    def test_another_waiter_collected_the_launcher_exit(self):
+        popen = subprocess.Popen
+
+        def reaped(*args, **kw):
+            proc = popen(*args, **kw)
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(proc.pid, 0)[1]), 1)
+            return proc
+
+        launcher = self.tree / "bwrap"
+        real = shlex.quote(box._ours("bwrap"))
+        executable(launcher, f'#!/bin/sh\n{real} "$@"\nexit 1\n')
+        with (patch.object(box, "_ours", return_value=str(launcher)),
+              patch.object(subprocess, "Popen", reaped), self.assertRaises(config.Error)):
+            plan.fails(self.tree, "true", {})
 
     def test_setup_errors(self):
         with self.assertRaises(config.Error):

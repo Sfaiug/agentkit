@@ -154,17 +154,18 @@ class PlanLines(PlanCheckout):
     def test_a_check_is_not_rewritten_or_accepted_when_it_never_finishes(self):
         with self.assertRaisesRegex(config.Error, "one shell command"):
             self.ak("add", "multiple commands", "--check", "test -f feature.txt\ntrue")
-        real_popen = subprocess.Popen
-        with patch.object(plan.subprocess, "Popen") as popen, \
-                patch.object(plan.os, "killpg") as kill:
+        real_popen, waitpid = subprocess.Popen, os.waitpid
+        with (patch.object(plan.subprocess, "Popen") as popen, patch.object(plan.os, "killpg") as kill,
+              patch.object(os, "waitpid") as wait, patch.object(plan, "CHECK_LIMIT", 0)):
             proc = popen.return_value
             popen.side_effect = lambda args, **kw: (proc if kw.get("start_new_session")
                                                    else real_popen(args, **kw))
             proc.pid = 123456789
-            proc.wait.side_effect = [subprocess.TimeoutExpired("check", 600), 0]
+            wait.side_effect = lambda pid, flags: (0, 0) if pid == proc.pid else waitpid(pid, flags)
             with self.assertRaisesRegex(config.Error, "did not finish"):
                 self.ak("add", "an unfinished check proves nothing", "--check", "false")
             kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+            proc.wait.assert_called_once_with()
         self.assertFalse(config.plan_path("fix-api").exists())
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
 
@@ -191,18 +192,15 @@ class PlanLines(PlanCheckout):
                         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
                     return result
 
-                def wait(timeout=None, **_kw):
-                    if timeout is not None:
-                        terminate()
-                    return 0
-
-                run.side_effect, proc.wait.side_effect = git, wait
-                with self.assertRaises(SystemExit) as ended:
+                run.side_effect = git
+                with patch.object(plan, "_wait_check", side_effect=lambda proc: terminate()) as wait, \
+                        self.assertRaises(SystemExit) as ended:
                     self.ak("add", "an interrupted check proves nothing", "--check", "false")
                 self.assertEqual(ended.exception.code, 128 + signal.SIGTERM)
                 if stage == "check":
                     kill.assert_called_once_with(proc.pid, signal.SIGKILL)
-                    self.assertEqual(proc.wait.call_count, 2)
+                    wait.assert_called_once_with(proc)
+                    proc.wait.assert_called_once_with()
                 self.assertFalse(config.plan_path("fix-api").exists())
                 self.assertEqual(list(config.WT.glob("plan-*")), [])
                 self.assertEqual(len(self.git("worktree", "list", "--porcelain")

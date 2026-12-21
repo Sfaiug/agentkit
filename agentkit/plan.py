@@ -28,7 +28,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -435,7 +435,8 @@ entries = sys.stdin.buffer.read().split(b"\0")
 env = dict(entry.split(b"=", 1) for entry in entries if entry)
 status = subprocess.call(sys.argv[2:], cwd=sys.argv[1], env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-os.write(1, b"F" if status else b"P")
+if status >= 0:
+    os.write(1, b"F" if status else b"P")
 """
 
 
@@ -452,6 +453,21 @@ def _check_env(tree, env):
     return b"\0".join(key + b"=" + value for key, value in entries.items())
 
 
+def _wait_check(proc):
+    # Popen.wait substitutes zero if another waiter already collected the status.
+    deadline = time.monotonic() + CHECK_LIMIT
+    while True:
+        pid, status = os.waitpid(proc.pid, os.WNOHANG)
+        if pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            return proc.returncode
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
+                               "an unfinished check proves nothing")
+        time.sleep(min(left, 0.02))
+
+
 def fails(tree, cmd, env):
     """Whether `cmd` fails in `tree`; one that does not finish within CHECK_LIMIT is an error."""
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
@@ -465,11 +481,15 @@ def fails(tree, cmd, env):
             raise config.Error("plan checks need bwrap and Python")
         args = [bwrap, "--dev-bind", "/", "/", "--", sys.executable, "-I", "-S", "-c",
                 _CHECK, tree.absolute(), "bash", "-c", cmd]
+        # A signal on the main thread could interrupt allocation before we own the fd.
+        output = os.memfd_create("plan-verdict")
+        files.callback(os.close, output)
         with os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
             source.write(_check_env(tree, env))
             source.seek(0)
             proc = subprocess.Popen(args, cwd="/", env={}, stdin=source, stdout=output,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
+        return output
 
     def stop():
         if proc is not None:
@@ -500,20 +520,16 @@ def fails(tree, cmd, env):
             if callable(handler) and threading.current_thread() is threading.main_thread():
                 handlers[sig] = handler
                 signal.signal(sig, cancel)
-        with os.fdopen(os.memfd_create("plan-verdict"), "rb") as output, ThreadPoolExecutor(1) as pool:
+        with ExitStack() as files, ThreadPoolExecutor(1) as pool:
             # submit can queue work before registering the new thread for shutdown.
             pool.submit(lambda: None).result()
             try:
-                pool.submit(spawn).result()
-                status = proc.wait(timeout=CHECK_LIMIT)
-                output.seek(0)
-                verdict = output.read(2)
+                output = pool.submit(spawn).result()
+                status = _wait_check(proc)
+                verdict = os.pread(output, 2, 0)
                 if status != 0 or verdict not in (b"P", b"F"):
                     raise config.Error("the plan check launcher did not return a valid result")
                 return verdict == b"F"
-            except subprocess.TimeoutExpired:
-                raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
-                                   "an unfinished check proves nothing") from None
             finally:
                 cleaning = True
                 pool.submit(stop).result()
