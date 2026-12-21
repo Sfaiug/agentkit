@@ -107,6 +107,7 @@ UNSEEN_FOR = 300        # a ceiling: an owed line given no Enter of its teller's
                         # harness drawing a line it read later than this has it twice
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
                         # it, the screen stands
+MAIN_ACTIVITY_WAIT = 0.5  # cap local main-thread conflict checks so menu draws stay responsive
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
                         # drew what it asks up to 4 s after the line, at a load of 68 on 18 cores
                         # (11 Nov 2026)
@@ -1019,7 +1020,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
             # whose words read like one.  The owner, 11 Dec 2026, asked whether to drop that wait
             # or build a watcher outside the tick: "Drop it".
             harness, found = look_at(session, cfg=cfg)
-            if accounts and found.get("state") in ("draft", "asking"):
+            if accounts and found.get("state") in ("draft", "asking") or found.get("screen_busy"):
                 continue
             flight, began = _turn_in_flight(harness, found) if harness else (False, None)
             if not (flight and isinstance(began, (int, float)) and began > at):
@@ -1288,6 +1289,8 @@ def stop_marks(harness, pane, found, previous, at):
     working, has ended no turn anything here watched: it has no `turn_began`, and stop_nudge
     leaves it alone unless its plan owes a line.
     """
+    if found.get("screen_busy"):
+        return {}       # an ambiguous busy pane cannot move main-turn output marks
     if found["state"] == "working":
         return {} if previous.get("state") == "working" else {"turn_began": found["began"]}
     if found["state"] != "at_prompt":
@@ -3072,6 +3075,34 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     return found
 
 
+def _resolve_busy_conflict(name, harness, fact, found, record=None):
+    """When a stopped seat's hook and a screen busy indicator disagree, read the verified main
+    conversation's activity under a short local budget.  Status stays separate from permission
+    to type: an idle correction marks `screen_busy` so callers never send keys into an ambiguous
+    pane."""
+    found["screen_busy"] = False
+    if (found["state"] != "working" or found["authority"] != "screen"
+            or found["hooked"] != "at_prompt"):
+        return found
+    hooked, event, spoken, when = hook_state(harness, fact)
+    if (hooked != "at_prompt"
+            or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
+        return found
+    seat = record if isinstance(record, dict) else config.session_record(name)
+    if not isinstance(seat, dict):
+        return found
+    plugin = harness_load(harness)
+    expected = plugin.queues_on(seat)
+    if not isinstance(expected, str) or not expected:
+        return found
+    activity = plugin.main_activity(name, expected, deadline=time.monotonic() + MAIN_ACTIVITY_WAIT)
+    if activity != "idle" or seat_fact(name, harness, record) != fact:
+        return found
+    return {**found, "state": "at_prompt", "since": when, "began": when,
+            "authority": "hook", "rule": event, "rule_key": None,
+            "evidence": spoken, "screen_busy": True}
+
+
 def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     """`classify` of that pane with the seat's hook facts and an interruption its harness
     recorded, on `record` where given (`interrupted_at`), and the stall the tick would type it
@@ -3090,10 +3121,12 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         ended = None
     found = classify(harness, pane, fact, previous.get("opened_at"), previous, at,
                      interrupted=ended)
+    found = _resolve_busy_conflict(name, harness, fact, found, record)
     # read off this same capture, so a turn since answers it as soon as the screen does; a
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
-    blank, at_prompt = not pane.strip(), found["state"] == "at_prompt"
+    blank = not pane.strip()
+    at_prompt = found["state"] == "at_prompt" and not found.get("screen_busy")
     said = (recorded_error(harness, name)
             if saw is not None and (orch.harness_plugin(harness).keeps_errors
                                     or at_prompt and (not blank or found["authority"])) else ...)
@@ -3862,7 +3895,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             return
         with suppress(config.Error):
             if (not orch.harness_plugin(looked_harness).keeps_errors
-                    and (found.get("state") != "at_prompt" or not found.get("authority"))):
+                    and (found.get("state") != "at_prompt" or not found.get("authority")
+                         or found.get("screen_busy"))):
                 return
             line, outcome, _ = _turn_failure(looked_harness, name, looked_pane, recorded=said)
             if outcome not in (SPENT, LIMITED):
@@ -4015,6 +4049,7 @@ def goes_back(name, harness, found, session, stalls):
     marks = seat_read(name)
     said = marks.get("stop_said")
     if (not harness or not said or found.get("state") != "at_prompt" or not found.get("authority")
+            or found.get("screen_busy")
             or marks.get("unasked") or marks.get("usage_refusal") or stalls.get(name)
             or session.get("legacy")):
         return False
@@ -5704,8 +5739,8 @@ def at_prompt(session, cfg=None, pane=None):
 
 def _free(harness, found):
     """Does that read put the seat at its prompt: a rule or hook saying so, no turn in flight."""
-    if not found.get("authority"):
-        return False            # nothing said anything: that is not a prompt, it is silence
+    if not found.get("authority") or found.get("screen_busy"):
+        return False            # nothing said anything, or the screen still shows busy
     return found.get("state") == "at_prompt" and not _turn_in_flight(harness, found)[0]
 
 
@@ -5879,8 +5914,8 @@ def _editor_read(session, where, cfg=None):
         picker = _picker_up(harness, found)
     except (config.Error, OSError):
         return None
-    return ((harness, pane, found) if found.get("authority") and not asking(name, harness, pane)
-            and not picker and not pane_unread(session) else None)
+    return ((harness, pane, found) if found.get("authority") and not found.get("screen_busy")
+            and not asking(name, harness, pane) and not picker and not pane_unread(session) else None)
 
 
 def _picker_up(harness, found):
@@ -6637,9 +6672,9 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     from . import stop
     name = session["name"]
     live = seat_read(name)
-    if (live.get("state") != "at_prompt" or live.get("interrupted") or records is None
-            or live.get("closed_by_owner") or any(session.get(key) for key in orch.CLOSED)
-            or session.get("legacy")):
+    if (live.get("state") != "at_prompt" or live.get("screen_busy") or live.get("interrupted")
+            or records is None or live.get("closed_by_owner")
+            or any(session.get(key) for key in orch.CLOSED) or session.get("legacy")):
         return          # a failed pass over run.json is no evidence that nothing is running
     owing = stop.owed(name)
     if not stop_enforced(harness) and (not owing or news_owed(name, own_runs(name, records))):
@@ -6837,8 +6872,8 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
         return False
     pane = pane_text(seat)
     fresh = observed(name, harness, pane, seat_read(name), time.time(), record=record)
-    return (quiet and fresh["state"] == "at_prompt" and field_clear(harness, pane)
-            and not fresh.get("holds")
+    return (quiet and fresh["state"] == "at_prompt" and not fresh.get("screen_busy")
+            and field_clear(harness, pane) and not fresh.get("holds")
             and not _turn_in_flight(harness, fresh)[0] and not pane_unread(seat))
 
 
@@ -7035,7 +7070,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         and its harness opens a seat on, between turns: at its prompt, in no turn, holding no
         background work, its conversation its own.  Whether that settled the seat."""
         moves = [a for a in orch.account_order(cfg, model, readings, home) if takes(a)]
-        if not (moves and live.get("state") == "at_prompt"
+        if not (moves and live.get("state") == "at_prompt" and not live.get("screen_busy")
                 and not holding(cfg, name, hook_facts(name), harness, record)
                 and not _turn_in_flight(harness, live)[0] and orch.resumable(record)):
             return False
