@@ -34,39 +34,39 @@ class PathMatches(evidence.SelectionEvidence):
                 return round_tests.chosen(lp or self.loop(head=head))
 
     def test_batch_alerts_only_add_exact_uncovered_files_in_price_order(self):
-        self.commit_file("whole_edit.py")
         self.git(self.wt, "mv", "other.py", "moved.py")
         self.git(self.wt, "rm", "dot_edit.py")
-        self.git(self.wt, "commit", "-qm", "move and delete tests")
+        self.commit_file("whole_edit.py")
         (self.wt / "link").symlink_to("part.py")
-        (self.wt / "dir").symlink_to(".")
-        (self.wt / "folder").mkdir()
+        (self.wt / "dir").symlink_to("folder/nested")
+        (self.wt / "folder/nested").mkdir(parents=True)
         invalid = ("other.py", "dot_edit.py", "bad name", "bad#1", "bad::case", "bad\\name")
-        for name in (*invalid, "folder/good.py", "zero"):
+        for name in (*invalid, "folder/good.py", "folder/part.py", "dir/part.py", "zero"):
             (self.wt / name).touch()
-        anchor, past = "./recent.py::a", "./linked.py"
+        whole, anchor, past = "./recent.py", "dir/../part.py::a", "./linked.py::b"
         lp = self.loop()
         lp.state["waiting_on"] = dict(line="queue", fixed=True, fix=dict(
             command=evidence.SHARDED, tests=["another", anchor], excused=["case_edit.py::x"]))
-        times = dict.fromkeys((*invalid, "recent.py", "linked.py", "case_edit.py", "link",
+        times = dict.fromkeys((*invalid, "folder/part.py", "linked.py", "recent.py", "case_edit.py", "link",
                                "dir/part.py", "folder", "absent", "./part.py", "folder/../part.py"), 0.1)
-        times.update({anchor: 0.2, past: 0.3, "whole_edit.py": 80, "zero": 0,
+        times.update({whole: 0.1, anchor: 0.2, past: 0.3, "whole_edit.py": 80, "zero": 0,
                       "part.py": 1.1, "limit.py": 1.1, "folder/good.py": 0.6, "api.py": 0.1})
         labels = landing_history._digests(times.keys() - {"api.py"} | {"api.py::case"})
-        audit = ({anchor: {"landings": {"r"}}}, 3.3, 1)
-        before = ["moved.py", "whole_edit.py", anchor, past]
+        audit = (dict.fromkeys((whole, anchor), {"landings": {"r"}}), 3.4, 1)
+        before = ["moved.py", "whole_edit.py", whole, anchor, past]
         extra = ["folder/good.py", "limit.py", "part.py"]
 
         def check(count):
             self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
                              (evidence.SHARDED, before + extra[:count]))
 
-        with (patch.object(verification_repair, "labels", return_value=()) as read,
+        with (patch.object(verification_repair, "labels") as read,
               patch.object(landing_history, "past_edits", return_value={past: {"p"}})):
-            check(0)
-            read.assert_called_once_with("queue", "edit", evidence.SHARDED, evidence.NOW)
-            read.return_value = labels
-            check(3)
+            for answer, count in (((), 0), (labels, 3)):
+                read.reset_mock()
+                read.return_value = answer
+                check(count)
+                read.assert_called_once_with("queue", "edit", evidence.SHARDED, evidence.NOW)
             self.assertEqual(self.receipt()["tests"][-3:], [
                 dict(name=name, reason="repair_batch_alert", estimated_seconds=times[name])
                 for name in extra])

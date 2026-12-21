@@ -90,14 +90,14 @@ def _repair_alerts(lp, line, now, times, excluded, remaining):
     from . import prompts
 
     wait = lp.state.get("waiting_on")
-    if remaining <= 0 or not isinstance(wait, dict) or wait.get("fixed") is not True:
+    if not 0 < remaining < math.inf or not isinstance(wait, dict) or wait.get("fixed") is not True:
         return []
     fix = wait.get("fix")
     if not isinstance(fix, dict) or fix.get("command") != line:
         return []
     tests, excused = fix.get("tests"), fix.get("excused", [])
     if (not isinstance(tests, list) or not tests or not isinstance(excused, list)
-            or max(len(tests), len(excused), len(times)) > verification_patterns.MAX_TESTS
+            or max(len(tests), len(excused)) > verification_patterns.MAX_TESTS
             or any(not isinstance(s, str) or len(s) > landing_history._TEST_BYTES for s in excused)):
         return []
     anchors = landing_history._digests(tests)
@@ -180,8 +180,7 @@ def _publish(context, decided_at, repository_id, line, budget, proposals, path_m
             items.append({"name": name, "reason": reason,
                           "estimated_seconds": _finite(cost, non_negative=True)})
     try:
-        refresh = os.path.lexists(dest)
-        if refresh:
+        if refresh := os.path.lexists(dest):
             alerts = [item for item in items if item["reason"] == "repair_batch_alert"]
             if not alerts:
                 return
@@ -331,9 +330,11 @@ def chosen(lp):
             proposals.append((name, "past_shared_edit", times[name]))
             break
     extra = []
-    if sharded and lp.state.get("waiting_on") and budget.is_finite():
+    if sharded and lp.state.get("waiting_on") and len(times) <= verification_patterns.MAX_TESTS:
         try:
-            covered_paths = {os.path.normpath(name) for name in _files(taken)}
+            root = Path(lp.wt).resolve(strict=True)
+            covered_paths = {os.path.relpath((root / name).resolve(strict=True), root)
+                             for name in _files(taken)}
             # Keep even the smallest float price when subtracting from the largest (1e-324 to 1e308).
             with localcontext(prec=650):
                 remaining = budget - sum(taken.values())
