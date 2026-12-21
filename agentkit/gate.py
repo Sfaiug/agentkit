@@ -534,8 +534,8 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
 
 def _task_room_reason(readings, holders):
     """(reason, kind) while the runs slice or an ancestor lacks the threads a new run takes beside
-    its live siblings (`host._task_room`, each unit once), else (None, None): past a pids.max the
-    kernel refuses a fork with CPU and RAM to spare.  A run grows from what its controller holds
+    its live siblings (`host._task_room`, each unit once), else (None, None): past a task ceiling
+    the kernel refuses a fork with CPU and RAM to spare.  A run grows from what its controller holds
     to the lower median of the settled siblings larger than that, else of those starting, which
     may grow as far; at an exhausted ceiling even a small one fails."""
     room = readings.get("task_room")
