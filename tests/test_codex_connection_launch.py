@@ -134,6 +134,25 @@ class CodexConnectionLaunch(unittest.TestCase):
             self.assertEqual(codex.connection_socket(record), "acme.sock")
         self.assertEqual(codex.read(record)["skipped_questions"], ["shape"])
 
+    def test_retirement_during_connection_read_keeps_socket_mismatch(self):
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                receipt = codex.prepare("acme-seat", self.remote.cwd, None)
+                record = config.session_records()["acme-seat"]
+                home = codex.remote_home(codex.read(record)["remote"])
+                before = receipt.read_bytes()
+                with patch.object(codex, "_peer_is_ancestor", return_value=True):
+                    self.assertTrue(codex.prove_connection(None, "old.sock", home, str(receipt)))
+
+                def during_read(home, **_kw):
+                    codex.retire(record)
+                    if replace:
+                        receipt.write_bytes(before)
+                    return {"socket": "new.sock"}
+
+                with patch.object(codex, "connection_file", during_read):
+                    self.assertIsNone(codex.connection_socket(record, allow_untagged=True))
+
     def test_bare_proof_is_specific_to_launch_remote_and_socket(self):
         receipt = codex.prepare("acme-seat", self.remote.cwd, None)
         record = config.session_records()["acme-seat"]
