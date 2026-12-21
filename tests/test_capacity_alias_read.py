@@ -46,9 +46,9 @@ class AliasRead(Sandbox):
         self.end, self.pointer = config.session_path("current"), config.session_path("old")
         self.repaired = config.followed_session("repaired")
 
-    def failure(self, name="first"):
+    def failure(self, name="first", *, raw=False):
         with self.assertRaises(config.Error) as caught:
-            config.followed_session(name)
+            (config.resolved_record if raw else config.followed_session)(name)
         return caught.exception.__cause__
 
     def test_only_a_proven_absence_ends_a_historical_chain(self):
@@ -126,18 +126,22 @@ class AliasRead(Sandbox):
 
         # stat finds no file, the disk fails before it, or a link's target is gone; then the
         # stat after lstat fails
-        for (linked, failing), repoint, scope in itertools.product(
-                ((False, 0), (False, 1), (True, 0), (True, 2)), (False, True), (nullcontext, look.one_look)):
+        for (linked, failing), repoint, scope, raw in itertools.product(
+                ((False, 0), (False, 1), (True, 0), (True, 2)), (False, True),
+                (nullcontext, look.one_look), (False, True)):
             self.pointer.write_text('{"renamed":"current"}')
             self.end.unlink()
             if linked:
                 self.end.symlink_to(target.name)
             want = self.repaired if repoint else current
-            with self.subTest(linked=linked, failing=failing, repoint=repoint, scope=scope), \
+            with self.subTest(linked=linked, failing=failing, repoint=repoint, scope=scope, raw=raw), \
                     patch.object(os, "lstat", appear), fail_on(os, "stat", self.end, lambda n: n == failing), \
                     scope():
-                self.assertEqual(config.followed_session("first"), want)
-                self.assertEqual(plan.path("first"), config.plan_path(want[0]))
+                if raw:
+                    self.assertEqual(config.resolved_record("first"), want[1])
+                else:
+                    self.assertEqual(config.followed_session("first"), want)
+                    self.assertEqual(plan.path("first"), config.plan_path(want[0]))
             target.unlink(missing_ok=True)
 
     def test_a_repointed_alias_leads_past_a_cached_malformed_end(self):
@@ -151,21 +155,29 @@ class AliasRead(Sandbox):
                 config._write_json(self.pointer, {"renamed": "repaired"})
             return found
 
-        for repoint, failing in ((True, None), (True, self.end), (True, self.pointer), (False, self.end)):
+        for (repoint, failing), raw in itertools.product(
+                ((True, None), (True, self.end), (True, self.pointer), (False, self.end)), (False, True)):
             self.pointer.write_text('{"renamed":"current"}')
             self.end.write_text("null")
             found = repoint and failing != self.pointer
-            with self.subTest(repoint=repoint, failing=failing):
+            with self.subTest(repoint=repoint, failing=failing, raw=raw):
                 with look.one_look():
                     self.assertIsNone(config.session_record("current"))
                     self.end.write_text('{"launched":1}')       # another seat takes the name
                     with patch.object(parsed, "read", walked):
                         if found:
-                            self.assertEqual(config.followed_session("first"), self.repaired)
+                            self.assertEqual(
+                                config.resolved_record("first") if raw else config.followed_session("first"),
+                                self.repaired[1] if raw else self.repaired)
                         else:
-                            self.assertIsNone(self.failure())
-                if found:
+                            self.assertIsNone(self.failure(raw=raw))
+                if found and not raw:
                     self.assertEqual(plan.path("first").read_text(), "- [ ] Ship invoices\n")
+
+    def test_resolved_record_keeps_literal_spaced_names(self):
+        config.save_session(self.cfg, "fix-api", "opus", ["opus"])
+        self.assertIsNone(config.resolved_record("fix api"))
+        self.assertEqual(config.followed_session("fix api")[0], "fix-api")
 
     def test_damage_on_disk_survives_a_later_disk_failure(self):
         for contents in ("null", "[]", "{", '{"renamed":"first"}', '{"renamed":1}'):

@@ -2189,11 +2189,11 @@ def followed_session(name):
     return _lookup_session(name, _strict_session_json)
 
 
-def _lookup_session(name, retry):
+def _lookup_session(name, retry, *, slug=True):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
-    if isinstance(name, str) and " " in name:
+    if slug and isinstance(name, str) and " " in name:
         try:
             os.lstat(session_path(name))
         except FileNotFoundError:
@@ -2224,7 +2224,7 @@ def resolved_record(name):
     following its renames read there, so a reader judging by it never takes a second read, which
     a move or rename meanwhile can make another seat's.  Raises Error where a file on the way
     cannot be read or the chain loops or runs too deep, as nothing then says which seat it is."""
-    return _followed(normalize_session(name), _strict_session_json)[1]
+    return _lookup_session(name, _strict_session_json, slug=False)[1]
 
 
 def _followed(name, read):
