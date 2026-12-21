@@ -7824,6 +7824,23 @@ def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
     return (effort_levels(entry, cfg) if levels is None else levels) != [effort]
 
 
+def _check_mark(cfg, drawn, model, column, *, after_wait=False):
+    """The config and any refusal for Space, checked again after a card or held efforts:
+    another window may have listed a release or changed which model the name runs."""
+    if after_wait and (now := _reread(cfg)) is not cfg:
+        try:
+            entry = config.model(now, model)
+        except config.Error as exc:
+            return now, str(exc)
+        if any(entry[key] != cfg["models"][model][key] for key in ("harness", "model")):
+            return now, CHANGED
+        cfg = now
+    # Selecting a member of the orchestrator pool also leaves a standing mark in place.
+    if model in role_choices.names(drawn, list(config.ROLE_EFFORTS)[column]):
+        return cfg, ""
+    return cfg, _superseded_note(cfg, model)
+
+
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False):
     """Space on `model`'s mark `column` (orch.role_mark's) on `c`, the one place deciding whose
     marks it flips: seat `session`'s (session_mark), the born row's (born_mark) or new seats'
@@ -7840,12 +7857,15 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     drawn = held_over(cfg, selected, held)
     if not cell_acts(cfg, drawn, selected, model, column):
         return Unchanged()
-    # a model the role's main marks, its orchestrator pool too, do not name is given one
-    if model not in role_choices.names(drawn, list(config.ROLE_EFFORTS)[column]) and (
-            note := _superseded_note(cfg, model)):
+    cfg, note = _check_mark(cfg, drawn, model, column)
+    if note:
         return note
-    if held and (note := apply_held(cfg, (session, selected), held, ask, providers)):
-        return note
+    if held:
+        if note := apply_held(cfg, (session, selected), held, ask, providers):
+            return note
+        cfg, note = _check_mark(cfg, drawn, model, column, after_wait=True)
+        if note:
+            return note
     if session:
         return session_mark(cfg, session, drawn, model, column, providers, ask)
     if born:
@@ -8209,6 +8229,15 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     `selected`, alone.  What to say under the rows, or "".
     """
     if column == 0:
+        refused = ""
+
+        def confirm(*card):
+            nonlocal cfg, refused
+            if not ask(*card):
+                return False
+            cfg, refused = _check_mark(cfg, selected, model, column, after_wait=True)
+            return not refused
+
         if ask and (record := selection_of(cfg, name)):
             name = config.resolve_session(name)
             shown = config.model_at(cfg, record, model, "orchestrator")
@@ -8237,13 +8266,12 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
                 return str(exc)
             if lines:
                 question = SWITCH_ASK.format(name, config.model_name(cfg, model))
-                if not ask(question, SWITCH_MEANS, "Switch"):
-                    return ""
-                cfg = _reread(cfg)
-        note = switch_waited(cfg, name, model, providers=providers, ask=ask)
+                if not confirm(question, SWITCH_MEANS, "Switch"):
+                    return refused
+        note = switch_waited(cfg, name, model, providers=providers, ask=ask and confirm)
         if note == "":
             selected["orchestrator"] = model
-        return note or ""
+        return refused or note or ""
     return roles_saved(cfg, name, selected, lambda record, now: orch.role_mark(
         now, record, model, column, providers, shown=selected))
 

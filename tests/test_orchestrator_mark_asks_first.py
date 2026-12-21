@@ -246,6 +246,35 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.assertEqual(config.load_session(self.cfg, "fix-api")["workers"],
                          ["opus", "astra", "fable"])
 
+    def test_a_release_listed_during_restart_stops_the_mark_but_not_a_held_effort(self):
+        listing = config._kept("claude") / f"{config.DEFAULT_ACCOUNT}.json"
+        listing.parent.mkdir(parents=True)
+
+        def confirm(question, meaning, action):
+            self.assertEqual(action, "Restart")
+            listing.write_text('{"models": [{"id": "claude-fable-5-2"}]}')
+            return True
+
+        for column in (0, 1, 2):
+            with self.subTest(column=column), patch.object(orch, "tmux_out", return_value=(0, "other")):
+                listing.unlink(missing_ok=True)
+                self.launched.clear()
+                selected = config.save_session(self.cfg, "fix-api", "opus", ["opus"],
+                                               {"reviewers": ["astra"]})
+                path = config.session_path("fix-api")
+                before = path.read_bytes()
+                held = {("opus", "effort"): ("xhigh", "max")} if column else {}
+                note = menu.flip_mark(self.cfg, "fix-api", selected, held, "fable", column, {}, confirm)
+                self.assertEqual(note, "Fable 5.2 is out: add it on Models")
+                saved = config.load_session(self.cfg, "fix-api")
+                self.assertEqual(saved["orchestrator"], "opus")
+                self.assertEqual(self.launched, ["opus"] if column else [])
+                if column:
+                    self.assertEqual(saved["efforts"]["opus"]["effort"], "max")
+                    self.assertEqual((saved["workers"], saved["reviewers"]), (["opus"], ["astra"]))
+                else:
+                    self.assertEqual(path.read_bytes(), before)
+
     def test_card_failure_answers_false_so_the_switch_thread_ends(self):
         answers = []
 
