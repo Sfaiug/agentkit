@@ -340,21 +340,34 @@ def held(launched, payload, records=None):
     # ak's third-stop question is no fact of the seat's own. Once the seat can end on one,
     # retire that question before asking it to repeat its still-unanswered questions in chat.
     pending = questions.pending(seat)
-    asked = (questioned(payload) or told(seat, turn)
+    transcript_asked = questioned(payload)
+    asked = (transcript_asked or told(seat, turn)
              or any(not q.startswith(STUCK) for q in pending))
     ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
-    if any(q.startswith(STUCK) for q in pending):
+
+    def refresh(items):
+        nonlocal asked, ends, undecided
+        now_asked = (transcript_asked or any(not q.startswith(STUCK) for q in items)
+                     or told(seat, turn))
+        if now_asked != asked:
+            asked = now_asked
+            ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
+
+    said = last_message(payload)
+    # Re-read after the first pass and closing-message read so stuck-notice retirement, the
+    # reminder and unfinished work all decide from the latest questions.
+    latest = questions.pending(seat)
+    refresh(latest)
+    if any(q.startswith(STUCK) for q in latest):
         if ends or lifecycle.waits_on(payload):
             notify.clear(seat, prefix=STUCK, wait=False)
+            said = last_message(payload)
+            latest = questions.pending(seat)
+            refresh(latest)
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed
-    pending = [q for q in questions.pending(seat) if q.startswith(STUCK)]
-    delivery = questions.reminder(seat, last_message(payload))
-    if pending:
-        for question in pending:
-            delivery = delivery.replace("\n\n" + question, "", 1)
-        if "\n\n" not in delivery:
-            delivery = ""
+    owed = [q for q in latest if not q.startswith(STUCK)]
+    delivery = questions.reminder(seat, said, owed=owed)
     if not delivery and lifecycle.waits_on(payload):
         return ""
     if not delivery and last_message(payload) is None:
