@@ -1241,15 +1241,9 @@ def _unstaged_for_staged(wt, staged, env):
 
 
 def refuse_mixed_staged(wt, artifacts=(), env=None):
-    """Refuse any path staged differently from HEAD that also differs on disk.
-
-    Staging or discarding the checkout would lose at least one version, including when
-    the original was written back, the working copy was deleted, a file and directory
-    swapped places, or index flags hide the disk edit.  Sandbox junk (`leftover_junk`)
-    stays out unless recorded as a done-when artifact, matching `refuse_undone_deletions`.
-    `env` is `wt`'s own unless given (`project_env`), and all listings are checked so a
-    read error holds the checkout.
-    """
+    """Refuse any path staged differently from HEAD that also differs on disk, skipping
+    `leftover_junk` unless in `artifacts` (matching `refuse_undone_deletions`).  `env`
+    defaults to `project_env(wt)`, and all listings are checked so a read error holds."""
     call_env = project_env(wt) if env is None else env
     staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
     if not staged:

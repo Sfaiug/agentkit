@@ -1,8 +1,4 @@
-"""Cleanup keeps both versions when a staged edit has another change on disk.
-
-Real Git checkouts: controls settle cleanly, while any index edit with a further change on
-disk keeps both stopped and merged checkouts intact with their index and branch untouched.
-"""
+"""Cleanup keeps both versions when a staged edit has another change on disk."""
 
 import os
 from pathlib import Path
@@ -22,6 +18,12 @@ def _stage(test, wt, path, content):
     (wt / path).parent.mkdir(parents=True, exist_ok=True)
     (wt / path).write_text(f"{content}\n")
     test.git(wt, "add", "--", path)
+
+
+def _disk_state(target):
+    if target.is_dir():
+        return sorted((p.relative_to(target), p.read_bytes()) for p in target.rglob("*") if p.is_file())
+    return target.read_bytes() if target.exists() else None
 
 
 def _to_dir(target):
@@ -76,8 +78,7 @@ def _setup_dual(test, wt, case):
 DUAL_CASES = (
     "tracked-edit", "write-original-back", "delete-working-copy", "file-to-dir", "dir-to-file",
     "staged-file-to-dir", "new-edit", "new-deleted", "new-to-dir", "rename-edited",
-    "assume-unchanged", "skip-worktree", "split-index", "attr-autocrlf", "bytes-name",
-)
+    "assume-unchanged", "skip-worktree", "split-index", "attr-autocrlf", "bytes-name")
 
 
 class IndexVersions(unittest.TestCase):
@@ -92,6 +93,7 @@ class IndexVersions(unittest.TestCase):
     def _assert_held(self, directory, wt, state, path, staged_text, merged, env=None):
         tip = self.git(self.repo, "rev-parse", state["branch"])
         index_before = gitcall.git_bytes(wt, "ls-files", "--stage", "-z")
+        disk_before = _disk_state(wt / path.split("/")[0])
         logs = []
         with patch.dict(os.environ, env or {}):
             worktrees.settle_run(state, directory, logs.append)
@@ -99,6 +101,7 @@ class IndexVersions(unittest.TestCase):
         self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
         self.assertEqual(gitcall.git_bytes(wt, "ls-files", "--stage", "-z"), index_before)
         self.assertEqual(gitcall.git_bytes(wt, "show", f":{path}").strip(), staged_text)
+        self.assertEqual(_disk_state(wt / path.split("/")[0]), disk_before)
         self.assertEqual((wt / "other.txt").read_text(), "other\n")
         self.assertTrue(any(line.startswith(f"WARN left worktree {wt}:") for line in logs), logs)
         if not merged:
@@ -139,11 +142,10 @@ class IndexVersions(unittest.TestCase):
                     self.assertFalse(wt.exists())
                     if not merged:
                         branch = state["branch"]
-                        self.assertEqual(self.git(self.repo, "show", f"{branch}:other.txt"), "other")
                         self.assertFalse(record.read_state(directory).get("checkout_kept"))
+                        self.assertEqual(self.git(self.repo, "show", f"{branch}:other.txt"), "other")
                         if case in expected:
-                            file_name, text = expected[case]
-                            self.assertEqual(self.git(self.repo, "show", f"{branch}:{file_name}"), text)
+                            self.assertEqual(self.git(self.repo, "show", f"{branch}:{expected[case][0]}"), expected[case][1])
                         elif case == "sandbox-junk":
                             self.assertNotIn("venv", self.git(self.repo, "ls-tree", "--name-only", branch).splitlines())
 
@@ -151,9 +153,8 @@ class IndexVersions(unittest.TestCase):
         for label, name in (("non-utf8", BYTES_NAME), ("carriage-return", "report\r.txt")):
             with self.subTest(label=label):
                 directory, wt, state = self._checkout(f"art-{label}", merged=False)
-                before = set(gitcall.dirty_paths(wt, check=True))
                 (wt / name).write_text("generated\n")
-                state["artifacts"] = sorted(set(gitcall.dirty_paths(wt, check=True)) - before)
+                state["artifacts"] = gitcall.dirty_paths(wt, check=True)
                 record.save_state(directory, state)
                 self.git(wt, "add", "--", name)
                 (wt / "other.txt").write_text("worker\n")
