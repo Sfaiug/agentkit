@@ -9,18 +9,15 @@ the rows below the shade, and a ruled composer reads as before.
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import watch
 
 SHADE = "\x1b[38;5;189m\x1b[48;5;235m"
 PAD = " " * 20
-SHADE_EMPTY = [
-    "",
-    SHADE + PAD,
-    f"\x1b[1m›\x1b[0m{SHADE} \x1b[2mAsk Codex to do anything\x1b[0m{SHADE}{PAD}",
-    PAD,
-]
+SHADE_EMPTY = ["", SHADE + PAD,
+               f"\x1b[1m›\x1b[0m{SHADE} \x1b[2mAsk Codex to do anything\x1b[0m{SHADE}{PAD}", PAD]
 STATUS_PAIRS = (
     ("persistent-warning", [
         "\x1b[39m\x1b[49m  \x1b[38;5;216mContext 94% used",
@@ -69,6 +66,19 @@ class CodexShadedComposer(unittest.TestCase):
         ])
         self.assertEqual(watch.composer_draft("codex", pane),
                          "Checkthisfooter:?forshortcutsContext82%used·Main[default]")
+
+    def test_bright_draft_starting_like_placeholder_stays_a_draft(self):
+        text = "Ask Codex whether the report is finished"
+        pane = "\n".join([SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} {text}{PAD}", PAD,
+                          "\x1b[39m\x1b[49m  \x1b[38;5;216mContext 82% used",
+                          "\x1b[39m  tab to queue message"])
+        self.assertEqual(watch.composer_draft("codex", pane), text.replace(" ", ""))
+        self.assertEqual(watch._composer_rows("codex", pane, exact=True), [text])
+        with (patch.object(watch, "pane_text", return_value=pane),
+              patch.object(watch.config, "resolve_session", return_value="acme"),
+              patch.object(watch, "_send_line", return_value=False) as send):
+            self.assertIsNone(watch.type_checked({"name": "acme"}, "/goal resume", print, "codex"))
+            self.assertFalse(send.called)
 
     def test_dim_past_shaded_prompt_without_a_composer_never_reads_empty(self):
         pane = "\n".join(["\x1b[48;5;8m", "\x1b[1;2m› \x1b[0m\x1b[48;5;8mReply with ok.",
