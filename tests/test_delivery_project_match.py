@@ -323,7 +323,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         self.assertEqual((st["repo"], st.get("contract")), (str(self.beta), None))
         for version in ("v1", None):    # queued judgement and skipped-judgement loop both refuse it
             ended, began = resume(version)
-            self.assertEqual(began, [])
+            self.assertEqual((ended if version else None, began), (2 if version else None, []))
             self.assertRegex(record.read_state(run_dir)["error"] if version else ended, missing)
         # a read failing while judged in line refuses nothing, excuses no other rule, and retries at work
         self.git(self.beta, *who, "revert", "--no-edit", "HEAD")
@@ -418,8 +418,8 @@ class DeliveryProjectMatch(ProjectMatchFixture):
             for version in ("v1", None):
                 record.save_state(run_dir, initial)
                 ended, began = resume(version)
-                self.assertEqual(began, [])
-                self.assertRegex(record.read_state(run_dir).get("error") or str(ended), missing)
+                self.assertEqual((ended if version else None, began), (2 if version else None, []))
+                self.assertRegex(record.read_state(run_dir)["error"] if version else ended, missing)
             if not legacy:
                 set_rules(tip)
         real_source = jobs.job_source
