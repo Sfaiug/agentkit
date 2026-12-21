@@ -2589,8 +2589,8 @@ def change_session(name, change):
     falls back in the file as it does in a read.  `change` raises Error to leave the record as
     it was; a model it takes on runs at its entry's efforts as of now (own_efforts).  The record
     as written, or None for a seat with no record."""
-    path = session_path(name)
-    with _record_lock(path):
+    with locked_session_name(name) as name:
+        path = session_path(name)
         data = _read_json(path)
         if not isinstance(data, dict) or "renamed" in data:
             return None

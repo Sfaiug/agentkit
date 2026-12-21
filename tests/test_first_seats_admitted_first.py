@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_admission_seats_in_turn import AdmissionFixture, READINGS
-from agentkit import config, gate, host, record
+from agentkit import config, gate, host, look, record
 
 
 class FirstSeats(AdmissionFixture, unittest.TestCase):
@@ -49,6 +49,17 @@ class FirstSeats(AdmissionFixture, unittest.TestCase):
         self.assert_order(["earlier", "later"])
         self.assertTrue(self.claim("earlier"))
 
+    def test_a_screen_can_change_the_mark_through_the_old_name(self):
+        self.pair()
+        with look.one_look():
+            self.assertEqual(config.resolve_session("acme"), "acme")
+            with look.aside():
+                config.rename_session("acme", "docs")
+            config.set_seat_first("acme", False)
+            self.assert_order(["earlier", "later"])
+            config.set_seat_first("acme", True)
+            self.assertTrue(self.claim("later"))
+
     def test_old_and_new_launch_names_share_one_mark_and_one_turn(self):
         self.pair()
         config.rename_session("acme", "build")
@@ -84,16 +95,23 @@ class FirstSeats(AdmissionFixture, unittest.TestCase):
         self.queued("urgent", 5, "fix-api", first=True)
         self.assert_order(["urgent", "round", "one", "peer", "two"])
 
-    def test_a_first_seats_turn_does_not_advance_the_other_class(self):
-        self.queued("early", 1, "fix-api")
-        self.queued("second", 2, "fix-api")
+    def test_a_new_batch_joins_the_same_round_even_across_classes(self):
+        self.queued("early", 1, "docs")
+        self.queued("second", 2, "docs")
         self.queued("one", 3, "acme")
         self.queued("two", 4, "acme")
         self.assertTrue(self.claim("one"))
+        self.queued("new", 5, "fix-api")
+        self.assertFalse(self.claim("new"))
         with record.record(config.RUNS / "one") as state:
             state["state"] = "pass"
-        self.queued("new", 5, "docs")
-        self.assert_order(["two", "early", "new", "second"])
+        self.assert_order(["two", "early", "second", "new"])
+        config.set_seat_first("acme", False)
+        self.assert_order(["early", "second", "two", "new"])
+        config.set_seat_first("acme", True)
+        config.set_seat_first("fix-api", True)
+        self.assertFalse(self.claim("new"))
+        self.assertTrue(self.claim("two"))
 
 
 if __name__ == "__main__":

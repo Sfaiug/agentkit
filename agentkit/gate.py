@@ -254,24 +254,25 @@ def _slot_census(state, *, remember, green=False):
         order = slot_order(other)
         priority, run_id = order[:3], order[-1]
         name = sessions.get(transitions.launched_name(other), "")
-        # Owner, 21 Dec 2026: "instead of having an order for priority, instead we just have
-        # two classes. One with high priorty, and just the others." "always the first session
-        # gets all hardware requirements it needs, if some is left then the second gets some".
-        group = (name not in first, *priority)
         # A seatless run has its own turn even if a seat shares its run id.
         seat = (*priority, name, "" if name else run_id)
-        batches.setdefault((group, seat), []).append(order[3:])
+        batches.setdefault(seat, []).append(order[3:])
         if (count := previous.get((priority, run_id))) is not None:
             counts[seat] = max(count, counts.get(seat, 0))
-            floor[group] = max(count, floor.get(group, 0))
+            floor[priority] = max(count, floor.get(priority, 0))
     # A new batch joins the back of its priority's round, level with the seat served most. From
     # 0, or level with the least, it went ahead of every seat still working down an older batch:
     # one whose backlog outlived the other seats' batches got no slot for four days while they
     # took about 300.
     turns, orders = {}, []
-    for (group, seat), batch in batches.items():
-        count = counts.get(seat, floor.get(group, 0))
+    for seat, batch in batches.items():
+        count = counts.get(seat, floor.get(seat[:3], 0))
         turns[seat] = (count, [run_id for _, run_id in batch])
+        # Owner, 21 Dec 2026: "instead of having an order for priority, instead we just have
+        # two classes. One with high priorty, and just the others." "always the first session
+        # gets all hardware requirements it needs, if some is left then the second gets some".
+        # Only sort by the mark so changing it preserves the round a new batch joined.
+        group = (seat[3] not in first, *seat[:3])
         for rank, arrival in enumerate(sorted(batch), count):
             orders.append((*group, rank, *arrival))
     orders.sort()
