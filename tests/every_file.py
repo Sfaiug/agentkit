@@ -34,6 +34,7 @@ it lists them.
 """
 
 import ast
+import importlib.util
 import os
 import re
 import subprocess
@@ -62,6 +63,13 @@ IMPORTS = "tests/every_file.py"   # the import check's test ID
 STRETCH = 10        # the busiest hours measured, load above 130 on 18 cores, ran a command 2.3
                     # times its calm time: a run past this many times its record's hangs
 LEAST = 60          # a stop's floor in seconds: a file of a few seconds can start slowly
+# Recovery helpers, by the module owning each: callers name them `owner.helper`, so a test
+# patching the owner sees every call, and the call patterns tests/test_boundaries.py counts stay
+# whole. A from-import elsewhere binds a second name for one, which neither sees.
+RECOVERY = {"agentkit.worktrees": {"run_repo_cleanup", "_run_cleanup_line", "preserve_checkout"},
+            "agentkit.job": {"job_start_task", "run_job_loop", "spawn_job_bg", "cmd_job_resume",
+                             "save_job"},
+            "agentkit.watch": {"wait_mark", "wait_over"}}
 
 
 def source_files(root):
@@ -100,6 +108,7 @@ def import_errors(root):
     allowed = sys.stdlib_module_names | local
     errors = []
     for folder in ("agentkit", "tools", "bin", "tests"):
+        owners = {} if folder == "tests" else RECOVERY
         for path in sorted(source_files(root / folder)):
             if not path.is_file():
                 continue
@@ -113,13 +122,21 @@ def import_errors(root):
             except (SyntaxError, UnicodeError) as exc:
                 errors.append(f"{path.relative_to(root)}: invalid Python 3.11: {exc}")
                 continue
+            package = ".".join(path.relative_to(root).parts[:-1])
             for node in _import_nodes(tree):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom) and not node.level:
-                    names = [node.module]
                 else:
-                    continue
+                    names = [] if node.level else [node.module]
+                    try:
+                        module = importlib.util.resolve_name(
+                            "." * node.level + (node.module or ""), package)
+                    except ImportError:   # past the top-level package: it names no module
+                        module = None
+                    helpers = owners.get(module, ()) if module != f"{package}.{path.stem}" else ()
+                    errors += [f"{path.relative_to(root)}:{line}: from-imports a recovery helper "
+                               f"{module} owns"
+                               for line in sorted({a.lineno for a in node.names if a.name in helpers})]
                 for name in names:
                     if name.split(".")[0] not in allowed:
                         errors.append(f"{path.relative_to(root)}:{node.lineno}: import {name} "
