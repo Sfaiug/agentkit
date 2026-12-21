@@ -18,7 +18,7 @@ class WaitAlertOrigin(Wait):
         self.seats[SEAT]["exited"] = True
         self.queued = []
 
-        def terminal(session, text):
+        def terminal(session, text, **_kw):
             # The terminal is told just after queueing, before even the first attempt.
             key = notify._card_key(notify._card_read(session)["episode"])
             event = notify._read_event(key)

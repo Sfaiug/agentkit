@@ -100,7 +100,7 @@ def terminal_targets(session):
     return targets
 
 
-def terminal_notice(session, text, dry_run=False, targets=None):
+def terminal_notice(session, text, dry_run=False, targets=None, *, current=None):
     """Best-effort OSC 9; never queue, retry or record terminal delivery.
 
     Write output to a pane tty, not input into its harness. For a client tty outside tmux's
@@ -126,6 +126,8 @@ def terminal_notice(session, text, dry_run=False, targets=None):
             try:
                 if stat.S_ISCHR(os.fstat(fd).st_mode) and os.isatty(fd):
                     data = sequence.encode()
+                    if current is not None and not current():
+                        break
                     if os.write(fd, data) == len(data):
                         sent = True
             finally:
@@ -1764,10 +1766,15 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
         _card_write(session, card)
-        if fresh:
+        if fresh and event.get("wait_origin"):
             if _dropped(event, session, wait_only=True) is not False:
                 return 0
-            terminal_notice(session, f"{TITLES[kind]} · {session}: {text}")
+            terminal_notice(session, event["message"],
+                            current=lambda: _wait_unsendable(event, session) == "")
+            if _dropped(event, session, wait_only=True) is not False:
+                return 0
+        elif fresh:
+            terminal_notice(session, event["message"])
         elif _dropped(event, session) is not False or _asked(session, event, answer) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)
