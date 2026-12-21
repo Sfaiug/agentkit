@@ -226,6 +226,20 @@ class CodexLiveQuestions(Sandbox):
             self.looked("worked-on")
             notify.answered(SEAT, self.now, replies=ids)
 
+    def test_partial_queue(self):
+        self.status = "delivered"
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        ids = [codex.question_id("call_one", i) for i in range(3)]
+        watch.keep_questions(SEAT, [("Which shape?", qid) for qid in ids])
+        # Two of the same three drawn again is no news; another count is, either way.
+        for posts, pane in ((1, "queued"), (1, "queued"), (2, "counting"), (3, "queued")):
+            self.mismatch_episode(posts, pane)
+        self.assertNotIn("question_ids", self.card_event())
+        # A new call replaces one candidate.
+        notify.answered(SEAT, self.now, replies=ids[:1])
+        watch.keep(SEAT, "Which shape?", question_id=codex.question_id("call_two", 0))
+        self.assertNotIn("question_ids", self.mismatch_episode(4, "queued"))
+
     def test_mismatched_queue(self):
         first, second = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
         watch.keep(SEAT, "Which size?", question_id=first)
@@ -506,11 +520,10 @@ class CodexLiveQuestions(Sandbox):
         tick(PANES["counting"])
         self.assertNotIn("question_ids", self.card_event())
         self.assertIsNone(self.mismatch_episode(7))
-        for posts in (8, 9):   # two drawn against three is outside the single-question case
-            self.assertNotIn("question_ids", self.mismatch_episode(posts, "queued"))
+        self.assertNotIn("question_ids", self.mismatch_episode(8, "queued"))   # two drawn is news
         path.write_text("{")
         keep(a, a2)
-        for posts in (10, 11):   # an unreadable receipt could have missed a skip
+        for posts in (9, 10):   # an unreadable receipt could have missed a skip
             self.assertNotIn("question_ids", self.mismatch_episode(posts))
 
     def test_new_queue_between_polls(self):

@@ -1331,7 +1331,8 @@ class _PendingIds(list):
         self.record = record
 
     def single_from(self, session):
-        """Which calls could supply a single draw. Skips leave the ids kept for Stop."""
+        """Which calls could supply a draw of fewer than these ids. Named for its first case,
+        one drawn, under which delivered cards record it. Skips leave the ids kept for Stop."""
         from . import watch
         unasked = self.record.get("unasked")
         try:
@@ -1570,11 +1571,12 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], [], 0
-    if recheck and visible == 1 and len(before) > 1:
+    if recheck and visible < len(before):
         # A skip during capture could put the next question's receipt on the old draw.
         if not single or single != after.single_from(session):
             return None
-        answer["single_from"] = single
+        # A changed count is news. One drawn stays unmarked, as already delivered cards hold it.
+        answer["single_from"] = {**single, "drawn": visible} if visible > 1 else single
     # A smaller queue could be any subset. Never bind its delivery to a particular id.
     before = list(before)
     return (before if visible == len(before) else []), before, visible
