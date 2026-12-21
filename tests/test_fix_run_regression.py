@@ -445,8 +445,9 @@ class RegressionFailsBefore(unittest.TestCase):
                 self.assertIn("[exit 0]", base_log.read_text())
 
     def test_maintenance_reads_promised_fork_tree_in_a_partial_clone(self):
-        # Ignoring replace refs still lets a treeless partial clone fetch the stored fork tree.
+        # Ignoring grafts and replace refs still reads a local object cache or fetches the fork tree.
         fork_tree = run.git(self.wt, "rev-parse", f"{self.base}^{{tree}}")
+        cache = self.wt / ".git/objects"
         run.git(self.wt, "config", "uploadpack.allowFilter", "true")
         run.git(self.wt, "config", "uploadpack.allowAnySHA1InWant", "true")
         run.git(self.wt, "switch", "-q", "main")
@@ -464,13 +465,22 @@ class RegressionFailsBefore(unittest.TestCase):
         run.git(thin, "switch", "-q", "main")
         run.git(thin, "switch", "-q", "ak/fix-api")
         self.wt = thin
-        run.git(self.wt, "replace", "--graft", self.base, head)
         absent = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
         self.assertEqual(run.git(self.wt, "cat-file", "-t", fork_tree, check=False, env=absent), "")
         self.script.write_text("PYTHONPATH=. python3 tests/check.py\n")
+        base_log = self.directory / "round-1/regression-base.log"
+        for key in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY"):
+            base_log.unlink(missing_ok=True)
+            with patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "", key: str(cache)}):
+                ok, text = run.verify_work(self.maintenance())
+            self.assertTrue(ok, (key, text))
+            self.assertIn("[exit 1]", base_log.read_text())
+        run.git(self.wt, "replace", "--graft", self.base, head)
+        self.assertEqual(run.git(self.wt, "cat-file", "-t", fork_tree, check=False, env=absent), "")
+        base_log.unlink(missing_ok=True)
         ok, text = run.verify_work(self.maintenance())
         self.assertTrue(ok, text)
-        self.assertIn("[exit 1]", (self.directory / "round-1/regression-base.log").read_text())
+        self.assertIn("[exit 1]", base_log.read_text())
 
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
