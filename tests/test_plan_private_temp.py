@@ -91,12 +91,15 @@ class PrivateTemp(unittest.TestCase):
         self.assertFalse(plan.fails(nested, "git cat-file -e HEAD", {}))
         (nested / ".git/objects/info/alternates").write_bytes(b'"/opt/main/.git/objects"\n')
         self.assertFalse(plan.fails(nested, "git cat-file -e HEAD", {}))
-        (repo / ".git/objects/info/alternates").write_text("/opt/gone\n")
+        Path("/opt/locked").mkdir(mode=0)
+        (repo / ".git/objects/info/alternates").write_text("/opt/gone\n/opt/locked/store\n")
         self.assertFalse(plan.fails(repo, "git cat-file -e HEAD", {}))
 
     def test_stale_setup_paths_hide_nothing(self):
-        env = {"PATH": f"/tmp/gone:{os.defpath}", "SSH_AUTH_SOCK": "/tmp/gone/agent",
-               "BASH_ENV": "/var/tmp/gone"}
+        Path("/opt/loop").symlink_to("loop")
+        Path("/tmp/private").mkdir(mode=0)
+        env = {"PATH": f"/tmp/gone:/opt/loop:/tmp/private/bin:{os.defpath}",
+               "SSH_AUTH_SOCK": "/tmp/private/agent", "BASH_ENV": "/var/tmp/gone"}
         self.assertFalse(plan.fails(self.tree, "true", env))
 
     def test_no_fallback_to_a_different_tool_or_empty_index(self):

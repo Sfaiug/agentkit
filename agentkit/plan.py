@@ -487,7 +487,7 @@ def _keep_git(tree, directory):
         for line in retention.read_bytes(alternates).split(b"\n"):
             if line and not line.startswith(b"#"):
                 store = objects / _alternate(line)
-                if store.is_dir():
+                if os.path.isdir(store):
                     pending.append(store)
 
 
@@ -517,27 +517,16 @@ def _check_mounts(tree, entries):
         logical = Path(os.fsdecode(pwd))
         if logical.is_absolute() and logical.resolve() == checkout:
             keep(logical, checkout)
-    if sock := entries.get(b"SSH_AUTH_SOCK"):
-        path = checkout / os.fsdecode(sock)
-        if path.is_socket():
-            keep(path, path.resolve(strict=True))
-
-    # Recreate just the names the tmpfs hides, never their containing directories.
-    args = [arg for root in roots for arg in ("--tmpfs", root)]
-    for path, real in targets.items():
-        if ".." in path.parts or not any(root in path.parents for root in roots):
-            continue
-        if targets.keys().isdisjoint(path.parents):
-            args.extend(["--bind" if path == real else "--symlink", real, path])
 
     # Check the same names inside the mounts before running Bash. Even when both
     # ends of a link chain survive, losing a link can silently select another tool.
-    required = set(targets) | {checkout / ".git"}
+    agent = checkout / os.fsdecode(entries.get(b"SSH_AUTH_SOCK", b""))
+    required = set(targets) | {checkout / ".git", agent}
     for name in entries.get(b"PATH", b"").split(b":"):
         required.add(checkout / os.fsdecode(name))
     for name in entries.get(b"GIT_ALTERNATE_OBJECT_DIRECTORIES", b"").split(b":"):
         required.add(checkout / _alternate(name))
-    for key in (b"BASH_ENV", b"SSH_AUTH_SOCK", b"GIT_INDEX_FILE", b"GIT_CONFIG", b"GIT_CONFIG_GLOBAL",
+    for key in (b"BASH_ENV", b"GIT_INDEX_FILE", b"GIT_CONFIG", b"GIT_CONFIG_GLOBAL",
                 b"GIT_CONFIG_SYSTEM", b"GIT_DIR", b"GIT_COMMON_DIR", b"GIT_WORK_TREE",
                 b"GIT_OBJECT_DIRECTORY", b"GIT_EXEC_PATH", b"GIT_SHALLOW_FILE", b"GIT_GRAFT_FILE"):
         if name := entries.get(key):
@@ -546,9 +535,19 @@ def _check_mounts(tree, entries):
     for path in required:
         try:
             info = path.stat()
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError:
             continue
+        if path == agent and stat.S_ISSOCK(info.st_mode):
+            keep(path, path.resolve(strict=True))
         inputs.append((os.fsencode(path), info.st_dev, info.st_ino))
+
+    # Recreate just the names the tmpfs hides, never their containing directories.
+    args = [arg for root in roots for arg in ("--tmpfs", root)]
+    for path, real in targets.items():
+        if ".." in path.parts or not any(root in path.parents for root in roots):
+            continue
+        if targets.keys().isdisjoint(path.parents):
+            args.extend(["--bind" if path == real else "--symlink", real, path])
     return args, inputs
 
 
