@@ -167,6 +167,13 @@ class CurrentRoleChanges(Sandbox):
             need = self.diff(outside, orig, self.original, ("orchestrator",))
             self.assertEqual((need.roles, need.switch_orchestrator), ({"orchestrator": {"opus": ["xhigh"]}}, True))
             self.assertRaises(config.Error, self.saved, need, outside)
+        # A main an automatic return would run outside the pool goes, even when only its effort is
+        # outside; an unreadable one goes too.
+        narrowed = current_roles.SessionChanges({"orchestrator": {"fable": ["xhigh"], "opus": ["high"]}})
+        for main in ("opus", ["opus"]):
+            self.assertNotIn("back_to", self.saved(narrowed, {**fallen, "back_to": main}))
+        held_high = {**fallen, "efforts": {**fallen["efforts"], "opus": {"effort": "high"}}}
+        self.assertEqual(self.saved(narrowed, held_high)["back_to"], "opus")
         # A worker-only proposal leaves the orchestrator and its fallback alone.
         builders = self.diff(fallen, orig, {**orig, "workers": ["opus", "astra", "neon"]}, ("executor",))
         kept = self.saved(builders, fallen)

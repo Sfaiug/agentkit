@@ -51,7 +51,7 @@ class SessionChanges:
         table = updated.get(role_choices.FIELD)
         updated[role_choices.FIELD] = {**(table if isinstance(table, dict) else {}),
                                        "orchestrator": {m: list(e) for m, e in pool.items()}}
-        if updated.get("back_to") not in pool:
+        if _running_orchestrator(cfg, session, "back_to") not in _pairs(pool):
             # an automatic return to a main outside the pool would undo the owner's choice
             updated.pop("back_to", None)
         return updated
@@ -113,8 +113,9 @@ def _grouped(pairs):
     return out
 
 
-def _running_orchestrator(cfg, session):
-    model = session.get("orchestrator") if isinstance(session, dict) else None
+def _running_orchestrator(cfg, session, key="orchestrator"):
+    """The pair the seat runs, or `key="back_to"` the one an automatic return would run."""
+    model = session.get(key) if isinstance(session, dict) else None
     if not isinstance(model, str) or not model:
         return None
     for table in (session.get("efforts"), cfg.get("models") if isinstance(cfg, dict) else None):
