@@ -362,7 +362,8 @@ def preserve_checkout(state, wt, log):
         # Work staged differently from the working file may be invisible to diff HEAD.
         # It must stay too, unless the classifier already left it out as junk or an artifact.
         staged = gitcall._diff_paths(wt, "--cached", "HEAD", env=gitcall.project_env(wt), check=True)
-        if remaining or any(path not in junk and path not in artifacts
+        if remaining or any(gitcall._text_name(path) not in junk
+                            and gitcall._text_name(path) not in artifacts
                             and not gitcall.leftover_junk(wt, path) for path in staged):
             raise config.Error("uncommitted work remains")
         if (gitcall.git(state["repo"], "rev-parse", "--verify", f"refs/heads/{branch}")

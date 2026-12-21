@@ -1201,33 +1201,68 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     return real, sandbox
 
 
+def _text_name(path):
+    """`path` from `probe_decode` as text-mode Git reads (`tool_run` without `decode`) spell it."""
+    return os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _diff_paths(wt, *args, env=None, check=False):
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                   "-c", f"diff.orderFile={os.devnull}", "diff", "--ignore-submodules=none",
-                   "--no-renames", "--name-only", "-z", *args, "--",
-                   check=check, env=env, decode=probe_decode)
+                   "-c", "core.ignoreStat=false", "-c", f"diff.orderFile={os.devnull}",
+                   "diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z",
+                   *args, "--", check=check, env=env, decode=probe_decode)
     return [p for p in out.split("\0") if p]
+
+
+def _unstaged_for_staged(wt, staged, env):
+    """Index-to-worktree diffs for `staged`, ignoring assume-unchanged and skip-worktree flags."""
+    staged_set = set(staged)
+    entries = _listing(wt, "ls-files", "-v", "-z", check=True, env=env, decode=probe_decode)
+    flagged = [entry[2:] for entry in entries.split("\0")
+               if len(entry) > 2 and (entry[0].islower() or entry[0] == "S")
+               and entry[2:] in staged_set]
+    if not flagged:
+        return set(_diff_paths(wt, env=env, check=True))
+    source = Path(wt) / git(wt, "rev-parse", "--git-path", "index",
+                            env=env, decode=probe_decode).removesuffix("\n")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            tmp_index = tmp_dir / "index"
+            shutil.copyfile(source, tmp_index)
+            for shared in source.parent.glob("sharedindex.*"):
+                if shared.is_file():
+                    shutil.copyfile(shared, tmp_dir / shared.name)
+            tmp_env = {**env, "GIT_INDEX_FILE": str(tmp_index)}
+            payload = b"".join(os.fsencode(path) + b"\0" for path in flagged)
+            for flag in ("--no-assume-unchanged", "--no-skip-worktree"):
+                git(wt, "update-index", flag, "-z", "--stdin",
+                    env=tmp_env, decode=bytes, data=payload)
+            return set(_diff_paths(wt, env=tmp_env, check=True))
+    except OSError as exc:
+        raise config.Error(f"could not inspect flagged index entries in {wt}: {exc}") from exc
 
 
 def refuse_mixed_staged(wt, artifacts=(), env=None):
     """Refuse any path staged differently from HEAD that also differs on disk.
 
     Staging or discarding the checkout would lose at least one version, including when
-    the original was written back, the working copy was deleted, or a file and directory
-    swapped places.  Sandbox junk (`leftover_junk`) stays out unless recorded as a
-    done-when artifact, matching `refuse_undone_deletions`.  `env` is `wt`'s own unless
-    given (`project_env`), and both listings are checked so a read error holds the checkout.
+    the original was written back, the working copy was deleted, a file and directory
+    swapped places, or index flags hide the disk edit.  Sandbox junk (`leftover_junk`)
+    stays out unless recorded as a done-when artifact, matching `refuse_undone_deletions`.
+    `env` is `wt`'s own unless given (`project_env`), and all listings are checked so a
+    read error holds the checkout.
     """
     call_env = project_env(wt) if env is None else env
     staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
     if not staged:
         return
-    unstaged = set(_diff_paths(wt, env=call_env, check=True))
+    unstaged = _unstaged_for_staged(wt, staged, call_env)
     mixed = []
     for path in staged:
         if path not in unstaged:
             continue
-        name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        name = _text_name(path)
         if name in artifacts or not leftover_junk(wt, path):
             mixed.append(name)
     if mixed:
@@ -1251,7 +1286,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     undone = []
     for path in filter(None, out.split("\0")):
         # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
-        name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        name = _text_name(path)
         if name in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
             undone.append(name)
     if undone:
