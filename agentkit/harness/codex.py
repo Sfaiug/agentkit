@@ -167,6 +167,10 @@ def path_for(record):
 
 
 def read(record, *, blocking=True, load=json.load):
+    return _with_receipt(record, lambda data, fh: data, blocking=blocking, load=load) or {}
+
+
+def _with_receipt(record, use, *, blocking=True, load=json.load):
     from . import unread
     path = path_for(record)
     if path:
@@ -174,14 +178,14 @@ def read(record, *, blocking=True, load=json.load):
             flags = 0 if blocking else getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
             with (path.open() if blocking else open(path, opener=lambda name, mode: os.open(name, mode | flags))) as fh:
                 if not blocking and not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                    return {}
+                    return None
                 fcntl.flock(fh, fcntl.LOCK_SH | (0 if blocking else fcntl.LOCK_NB))
                 data = load(fh)
-            if isinstance(data, dict) and data.get("launch") == record["codex_launch"]:
-                return data
+                if isinstance(data, dict) and data.get("launch") == record["codex_launch"]:
+                    return use(data, fh)
         except (OSError, ValueError, RecursionError) as exc:
             unread(exc)
-    return {}
+    return None
 
 
 def remote_home(remote):
@@ -1024,20 +1028,23 @@ def side(event):
 
 
 @contextlib.contextmanager
-def _locked_receipt(path, *, blocking=True):
+def _locked_receipt_file(path, *, blocking=True):
     """Lock an existing launch receipt in place; never follow a symlink or recreate a removed one."""
     flags = getattr(os, "O_NOFOLLOW", 0) | (0 if blocking else os.O_NONBLOCK)
     with open(path, "r+", encoding="utf-8",
               opener=lambda name, mode: os.open(name, mode | flags)) as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         info = os.fstat(fh.fileno())
-        if info.st_nlink == 0 or not stat.S_ISREG(info.st_mode):
-            yield None
-            return
-        receipt = json.load(fh)
-        before = dict(receipt) if isinstance(receipt, dict) else None
-        yield receipt if before is not None else None
-        if before is not None and receipt != before:
+        receipt = json.load(fh) if info.st_nlink and stat.S_ISREG(info.st_mode) else None
+        yield receipt if isinstance(receipt, dict) else None, fh
+
+
+@contextlib.contextmanager
+def _locked_receipt(path, *, blocking=True):
+    with _locked_receipt_file(path, blocking=blocking) as (receipt, fh):
+        before = receipt.copy() if receipt is not None else None
+        yield receipt
+        if receipt != before:
             fh.seek(0)
             json.dump(receipt, fh)
             fh.truncate()
@@ -1180,19 +1187,25 @@ def _main_target(name, expected, deadline, confirm):
             or record.get("id_source") not in (None, SOURCE)
             or config.current_model(record.get("orchestrator"), read=local)[0] != "codex"):
         return None
-    _remaining(deadline)
-    receipt = read(record, blocking=False, load=lambda fh: decode(bounded(fh.buffer)))
-    found = _first_start(record, receipt)
-    if not found or found[0] != expected:
-        return None
     saved = record.get("transcript")
-    if saved is None:
-        if receipt["expected"] is not None or receipt["event"]["source"] != "startup":
+
+    def start(receipt, fh):
+        found = _first_start(record, receipt)
+        if not found or found[0] != expected:
             return None
-    elif (record.get("id_source") != SOURCE or receipt["expected"] != expected
-          or receipt["event"]["source"] != "resume" or receipt.get("event_launch") != receipt["launch"]):
+        if saved is None:
+            if receipt["expected"] is not None or receipt["event"]["source"] != "startup":
+                return None
+        elif (record.get("id_source") != SOURCE or receipt["expected"] != expected
+              or receipt["event"]["source"] != "resume" or receipt.get("event_launch") != receipt["launch"]):
+            return None
+        return receipt, found, _launch_socket(receipt, fh, read=local)
+
+    _remaining(deadline)
+    launch = _with_receipt(record, start, blocking=False, load=lambda fh: decode(bounded(fh.buffer)))
+    if not launch:
         return None
-    sock = _launch_socket(receipt, read=local)
+    receipt, found, sock = launch
     if not sock or receipt.get("socket", sock) != sock:
         return None
     thread, path, cwd = found
@@ -1469,10 +1482,27 @@ def connection_socket(record, *, allow_untagged=False):
     Tagged connections remain authoritative."""
     if not isinstance(record, dict):
         return None
-    return _launch_socket(read(record), allow_untagged)
+    return _with_receipt(record, lambda receipt, fh: _launch_socket(receipt, fh, allow_untagged))
 
 
-def _launch_socket(receipt, allow_untagged=False, *, read=Path.read_bytes):
+_SOCKET_PROOF = "user.agentkit.codex.socket"
+
+
+def _socket_proof(receipt, fh, sock):
+    """True for a match, False for a conflict, None without usable evidence."""
+    if "socket" in receipt:
+        return receipt["socket"] == sock
+    try:
+        proof = json.loads(os.getxattr(fh.fileno(), _SOCKET_PROOF))
+    except (AttributeError, NotImplementedError, OSError, TypeError, ValueError, RecursionError):
+        return None
+    if (isinstance(proof, list) and len(proof) == 3
+            and all(isinstance(part, str) and part.strip() and "\x00" not in part for part in proof)):
+        return proof == [receipt["launch"], receipt["remote"], sock]
+    return None
+
+
+def _launch_socket(receipt, fh, allow_untagged=False, *, read=Path.read_bytes):
     remote, expected = receipt.get("remote"), receipt.get("launch")
     if not (isinstance(remote, str) and remote and "/" not in remote and "\x00" not in remote
             and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{32}", expected)):
@@ -1484,9 +1514,8 @@ def _launch_socket(receipt, allow_untagged=False, *, read=Path.read_bytes):
     if "launch" not in data:
         if set(data) != {"socket"}:
             return None
-        if "socket" in receipt:
-            return sock if receipt["socket"] == sock else None
-        return sock if allow_untagged else None
+        proof = _socket_proof(receipt, fh, sock)
+        return sock if proof or (proof is None and allow_untagged) else None
     return sock if data["launch"] == expected else None
 
 
@@ -1535,7 +1564,7 @@ def prove_connection(conn, sock, home, capture_path=None):
     try:
         receipt_path = Path(path)
         want_parent, want_home = receipt_path.parent.resolve(), Path(home).resolve()
-        with _locked_receipt(receipt_path) as receipt:
+        with _locked_receipt_file(receipt_path) as (receipt, fh):
             if receipt is None:
                 return False
             expected = path_for({"codex_launch": receipt.get("launch")})
@@ -1546,7 +1575,13 @@ def prove_connection(conn, sock, home, capture_path=None):
                             and "\x00" not in remote)
                     or remote_home(remote).resolve() != want_home):
                 return False
-            receipt["socket"] = sock
+            proof = _socket_proof(receipt, fh, sock)
+            if proof is not None:
+                return proof
+            # A short JSON rewrite could lose the launch. One attribute commits all
+            # the evidence together, on this inode even if the seat retires it.
+            value = json.dumps([receipt["launch"], remote, sock]).encode()
+            os.setxattr(fh.fileno(), _SOCKET_PROOF, value, os.XATTR_CREATE)
             return True
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError):
         return False
