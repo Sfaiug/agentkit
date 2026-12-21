@@ -61,9 +61,11 @@ class ASeatLeavesARemovedSubscription(unittest.TestCase):
         self.fake = fakeadapter.install(home, claude="pass")["claude"]
         self.fake.script.write_text(self.fake.script.read_text().replace(
             "#!/bin/sh\n", "#!/bin/sh\n" + SIGNED_OUT, 1))
-        # the removed `pro` keeps its conversations where the usual login keeps them
-        (home.path / ".claude-pro").mkdir()
-        (home.path / ".claude-pro/projects").symlink_to(home.path / ".claude/projects")
+        # The fake adapter skips Claude's `share`, so give both logins the usual conversations.
+        for login in ("pro", "second"):
+            directory = home.path / f".claude-{login}"
+            directory.mkdir()
+            (directory / "projects").symlink_to(home.path / ".claude/projects")
 
     def seat(self, name, account, model="opus", said=None):
         """A seat at its prompt on `account`, its home, with a conversation of its own whose

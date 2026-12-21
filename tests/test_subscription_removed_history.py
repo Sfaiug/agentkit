@@ -37,6 +37,12 @@ class RemovedHistory(unittest.TestCase):
         self.target.parent.symlink_to(self.source.parent)
         self.resumed()
 
+    def test_adapter_shares_projects_with_a_new_login_during_preparation(self):
+        self.seat.prepare("claude", "opus", "anthropic", source="default", history=("default",))
+        self.assertFalse(self.target.parents[1].exists())
+        self.resumed()
+        self.assertTrue(self.target.samefile(self.seat._entry("claude", "default")))
+
     def shared_projects(self):
         usual = self.seat._entry("claude", "default")
         usual.parent.mkdir()
