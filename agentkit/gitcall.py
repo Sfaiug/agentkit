@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1180,7 +1181,9 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read; `check` raises on any of them git could not finish, as in `dirty_paths`."""
+    git read; `check` raises on any of them git could not finish, as in `dirty_paths`.
+    A staged deletion such a commit would undo refuses first (`refuse_undone_deletions`)."""
+    refuse_undone_deletions(wt, artifacts, env)
     real, sandbox = [], []
     for path in dirty_paths(wt, env, check):
         if path in artifacts:
@@ -1196,6 +1199,50 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
             raise config.Error(f"git check-ignore -q -- {path} failed in {wt}: {out}")
         (sandbox if code == 0 else real).append(path)
     return real, sandbox
+
+
+def refuse_undone_deletions(wt, artifacts=(), env=None):
+    """Refuse every staged deletion a cleanup would undo: of a done-when artifact, which is left
+    out as output, or of a name staging adds back (`_restaged`).  Junk's own deletions are
+    committed as they are; an artifact's never reach that commit.  `env` is `wt`'s own unless
+    given (`project_env`), as an inherited index is not the checkout's, and git must list
+    every deletion, whatever a caller's `check`."""
+    # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
+    # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
+    out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
+                   "diff-index", "--cached", "--ita-invisible-in-index",
+                   "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
+                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env,
+                   decode=probe_decode)
+    undone = []
+    for path in filter(None, out.split("\0")):
+        # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
+        name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        if name in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
+            undone.append(name)
+    if undone:
+        raise config.Error(f"a cleanup would undo the staged deletion of {', '.join(undone[:3])}: "
+                           "still on disk or done-when output; commit the deletion")
+
+
+def _restaged(wt, path):
+    """Whether staging `path` in `wt` by name puts an entry of that name back: a file or a link,
+    a dangling one too, or a directory holding a repository, as any other directory stages
+    only what it holds; never below a link, which git does not follow.  What cannot be read
+    may be there."""
+    place = Path(wt, path)
+    try:
+        # from the top down, so no lookup passes through a link before that link is seen
+        ups = reversed(Path(path).parents[:-1])
+        if any(stat.S_ISLNK(os.lstat(Path(wt, up)).st_mode) for up in ups):
+            return False
+        if stat.S_ISDIR(os.lstat(place).st_mode):
+            os.lstat(place / ".git")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def ignored_sandbox_paths(wt, artifacts, env):

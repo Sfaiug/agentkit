@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, hand_in, run
+from agentkit import config, gitcall, hand_in, run, worktrees
 
 # the ways a test names the top of the checkout it runs in
 CHECKOUT = {"REPO", "str(REPO)", "config.REPO"}
@@ -205,6 +205,82 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
         self.assertEqual(self.committed(repo), ["app.py", "venv"])
         self.assertEqual(run.git(repo, "diff", "--cached", "--name-only", "HEAD", "--"), "")
+
+    def test_worker_deletion_survives(self):
+        # A deletion staged beside the file still on disk (a dangling link, a name that is not
+        # UTF-8, one added back only with intent), or of a done-when artifact even in a
+        # dependency tree, stops every cleanup before it writes, whatever index it inherits;
+        # `git rm`, a move into a directory of the old name or below a link there (one that
+        # cannot be followed too), and a new file added with intent commit and settle as before.
+        cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
+                 ("intent", "notes.md"), ("artifact", "venv/out.csv"), ("removed", "notes.md"),
+                 ("moved", "guide"), ("linked", "guide/api/doc"))
+        # what each control commits beside app.py and todo.md; staging below a link fails
+        # in `add_paths` either way, so that one only settles
+        controls = {"removed": [], "moved": ["guide/README.md"], "linked": None}
+        for case, name in cases:
+            with self.subTest(case):
+                repo = self.repo()
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                if case == "link":
+                    (repo / name).symlink_to("missing")
+                else:
+                    (repo / name).write_text("old\n")
+                run.git(repo, "add", "--", name)
+                run.git(repo, "commit", "-m", "track")
+                wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+                run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+                (wt / "app.py").write_text("value = 2\n")
+                kept = case in ("file", "link", "bytes", "intent")
+                if case == "moved":
+                    run.git(wt, "mv", name, "draft")
+                    (wt / name).mkdir()
+                    run.git(wt, "mv", "draft", f"{name}/README.md")
+                elif case == "linked":
+                    run.git(wt, "mv", "guide", "manual")
+                    (wt / "guide").symlink_to("guide")
+                    run.git(wt, "add", "guide")
+                else:
+                    run.git(wt, "rm", "-q", *["--cached"] * kept, "--", name)
+                if case == "intent":
+                    run.git(wt, "add", "-N", "--", name)
+                (wt / "todo.md").write_text("new\n")
+                run.git(wt, "add", "-N", "todo.md")
+                artifacts = [name] if case == "artifact" else []
+                state = {"state": "stopped", "repo": str(repo), "worktree": str(wt),
+                         "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
+                merged = {**state, "state": "pass", "merged": True}
+                if case in controls:
+                    if controls[case] is not None:
+                        with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                            gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                        self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
+                        self.assertEqual(
+                            run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
+                            sorted(["app.py", "todo.md", *controls[case]]))
+                    with patch("agentkit.browser.close_owned"):
+                        worktrees.settle_run(merged, self.root, self.logs.append)
+                    self.assertFalse(wt.exists())
+                    continue
+                before = (run.git(repo, "rev-parse", "ak/save"),
+                          gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
+                unrelated = {"GIT_INDEX_FILE": str(wt.parent / "index")}
+                run.git(wt, "read-tree", "HEAD", env=unrelated)
+                with patch.dict(os.environ, unrelated), patch("agentkit.browser.close_owned"):
+                    with self.assertRaises(config.Error):
+                        with gitcall.leftover_tree(wt, artifacts):
+                            pass
+                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertFalse(
+                        worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+                    # a checkout git cannot read, its pointer gone, holds as well
+                    (wt / ".git").rename(wt.parent / "pointer")
+                    worktrees.settle_run(merged, self.root, self.logs.append)
+                    (wt.parent / "pointer").rename(wt / ".git")
+                    worktrees.settle_run(merged, self.root, self.logs.append)
+                self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
+                                  gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
+                self.assertEqual(os.path.lexists(wt / name), kept)
 
     def test_the_callers_pathspec_settings_commit_exactly_the_work(self):
         (self.root / "fold").touch()
