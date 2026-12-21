@@ -509,6 +509,78 @@ class OwnerWords(unittest.TestCase):
                     prompt(103, "Owner reply"))
         self.assertEqual(self.messages(), [{"at": 103, "text": "Owner reply"}])
 
+    def test_vetoed_first_prompt(self):
+        cwd = self.root / "acme"
+        cwd.mkdir(exist_ok=True)
+        path = config.seat_file("input", "lagoon")
+        facts = config.hook_facts_path("lagoon")
+        prior = {"at": 1, "text": "Prior notice", "source": "ak", "harness": "claude",
+                 "conversation": "thread", "after": 0}
+        prior_bytes = json.dumps(prior).encode("utf-8")
+        config.update_session("lagoon", rulebook_sha="before-sha")
+        facts.write_text('{"state":"idle"}')
+
+        def attempt(line, starter, expected_exc):
+            seen = []
+
+            def start(name, model, cwd, cmd, session, started, still):
+                seen.extend(row["text"] for row in harness.entries(path))
+                starter(started)
+
+            with patch.object(versions, "live", return_value=config.REPO), \
+                    patch.object(orch, "git_dirs", return_value=None), \
+                    patch.object(orch, "_start_harness", side_effect=start), \
+                    self.assertRaisesRegex(type(expected_exc), str(expected_exc)):
+                orch.launch("lagoon", "opus", cwd, ["fake-tui", line], "thread", line=line)
+            return seen
+
+        def veto(_started):
+            raise orch.Kept("vetoed")
+
+        def uncertain(_started):
+            raise config.Error("tmux timed out")
+
+        path.write_bytes(prior_bytes)
+        seen = attempt("Startup notice", veto, orch.Kept("vetoed"))
+        self.assertEqual(seen, ["Prior notice", "Startup notice"])
+        self.assertEqual(path.read_bytes(), prior_bytes)
+        self.assertEqual(self.record()["rulebook_sha"], "before-sha")
+        self.assertEqual(facts.read_text(), '{"state":"idle"}')
+        self.append(prompt(101, "Prior notice"), prompt(102, "Startup notice"))
+        self.assertEqual(self.messages(), [{"at": 102, "text": "Startup notice"}])
+
+        # A retract I/O error neither masks Kept nor skips launch restoration.
+        with patch.object(os, "ftruncate", side_effect=OSError("disk refused")):
+            attempt("Retry notice", veto, orch.Kept("vetoed"))
+        self.assertEqual(self.record()["rulebook_sha"], "before-sha")
+        self.assertEqual(facts.read_text(), '{"state":"idle"}')
+
+        # An uncertain start failure without `started` keeps the receipt conservatively.
+        path.write_bytes(prior_bytes)
+        seen = attempt("Uncertain notice", uncertain, config.Error("tmux timed out"))
+        self.assertEqual(seen, ["Prior notice", "Uncertain notice"])
+        self.assertEqual([row["text"] for row in harness.entries(path)],
+                         ["Prior notice", "Uncertain notice"])
+        self.assertEqual(self.record()["rulebook_sha"], "before-sha")
+        self.assertEqual(facts.read_text(), '{"state":"idle"}')
+
+        # Positive control: once `started` has run, a later failure keeps the receipt.
+        for exc in (config.Error("setup failed"), orch.Kept("late veto")):
+            with self.subTest(late=type(exc).__name__):
+                path.write_bytes(prior_bytes)
+
+                def started_then_failed(started, err=exc):
+                    started()
+                    raise err
+
+                seen = attempt("Started notice", started_then_failed, exc)
+                self.assertEqual(seen, ["Prior notice", "Started notice"])
+                self.assertEqual([row["text"] for row in harness.entries(path)],
+                                 ["Prior notice", "Started notice"])
+        self.append(prompt(103, "Started notice"), prompt(104, "Owner reply"))
+        self.assertEqual(self.messages(), [
+            {"at": 102, "text": "Startup notice"}, {"at": 104, "text": "Owner reply"}])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
