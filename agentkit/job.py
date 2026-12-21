@@ -378,7 +378,8 @@ def write_job(infos, seat, opts, parallel):
     job_dir = job_make_id(infos[0]["title"])
     job_dir.mkdir(parents=True)
     (job_dir / "log.txt").touch()
-    job = {"job_id": job_dir.name, "seat": seat, "started_at": time.time(), "finished_at": None,
+    job = {"job_id": job_dir.name, "seat": seat, "seat_created": config.seat_created(seat),
+           "started_at": time.time(), "finished_at": None,
            "parallel": parallel, "executor_history": [], **record.process_owner(), "cwd": os.getcwd(),
            "opts": {key: opts.get(key) for key in ("--rounds", "--exec", "--review",
                                                    "--no-merge", "--no-worktree", "--anyway",
@@ -1199,6 +1200,11 @@ def job_start_task(cfg, job_dir, task, opts, log):
             run_opts["--review"] = None
     receipt = {key: task[key] for key in ("plan_line", "plan_check", "repo", "clone_id", "origin_digest")
                if key in task}
+    job = read_job(job_dir) or {}
+    if ("seat_created" in job
+            and config.current_session() == transitions.launched_session({"launched_session": job["seat"]})):
+        # its own seat's, which may be gone and its name another's; a seat that resumed it is its own
+        receipt["seat_created"] = job["seat_created"]
     if "repo" in receipt:
         receipt["scratch"] = checkout is None
     run.prepare(run_dir, run_opts, gitcall.logger(run_dir), cfg, job_id=job_dir.name,

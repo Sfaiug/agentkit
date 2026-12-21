@@ -225,16 +225,13 @@ def _continues(state, wait):
 
 def _first_seat(state):
     """Whether the seat that launched this run is marked first: not one that cannot be read, nor
-    one made since under a gone seat's name."""
+    another that has its name now (`config.seat_created`)."""
     name = transitions.launched_name(state)
     try:
         seat = config.resolved_record(name) if name else None
     except (config.Error, OSError):
         return False
-    if not config.seat_first(seat):
-        return False
-    created, launched = seat.get("created"), transitions.launched_at(state)
-    return not (record.finite_number(created) and launched is not None and launched < created)
+    return config.seat_first(seat) and seat.get("created") == state.get("seat_created")
 
 
 def line(turn):
