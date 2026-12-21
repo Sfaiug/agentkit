@@ -99,13 +99,14 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.lp = run.Loop(self.cfg, self.directory, state, {}, self.logs.append, self.wt,
                            "# Enable the feature and keep the answer correct", ["true"], "context")
 
-    def rounds(self, evidence, review_commands=None, extra_disputes=()):
+    def rounds(self, evidence, review_commands=None, extra_disputes=(),
+               fix_edit="enabled = True\nanswer = 1\nuntouched = True\n"):
         if review_commands is None:
             review_commands = [["concede", "api.py:1", WHY]]
         plans = [
             {"edits": {"api.py": "enabled = True\nanswer = 0\nuntouched = True\n"}},
             {"commands": [(FINDING, 0), (OTHER, 0)]},
-            {"edits": {"api.py": "enabled = True\nanswer = 1\nuntouched = True\n"}, "commands": [
+            {"edits": {"api.py": fix_edit}, "commands": [
                 (["dispute", "api.py:2", WHY, "--run", "false"], 2),
                 (["dispute", "api.py:1", WHY, *evidence], 0),
                 (["dispute", "api.py:3", WHY, "--run", "touch unhanded-proof"], 2)]
@@ -132,7 +133,7 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertIn("feature disabled", calls[3]["prompt"])
         self.assertIn(WHY, calls[3]["prompt"])
         self.assertNotIn("## Disputes", calls[1]["prompt"])
-        self.assertEqual((self.wt / "api.py").read_text(), "enabled = True\nanswer = 1\nuntouched = True\n")
+        self.assertEqual((self.wt / "api.py").read_text(), fix_edit)
         run.write_result(self.directory, self.lp.state, ["true"], cfg=self.cfg)
         return calls, (self.directory / "result.md").read_text()
 
@@ -160,6 +161,34 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertEqual([r["finding_count"] for r in self.lp.state["round_summaries"]], [2, 1])
         self.assertEqual(self.lp.state["verdict"], "FAIL")
         self.assertNotIn("## Disputes", result)
+
+    def test_conceding_a_dispute_survives_a_blocking_finding_on_a_replaced_line(self):
+        fix_edit = "enabled = True  # kept\nanswer = 1\nbroken = True\nuntouched = True\n"
+        concede = ["concede", "api.py:1", WHY]
+        new_finding = ["finding", "api.py:3", "broken flag added", "breaks callers",
+                       "--run", "! grep -qx 'broken = True' api.py"]
+        for index, commands in enumerate(((concede, new_finding), (new_finding, concede))):
+            if index:
+                self.setUp()
+            with self.subTest(order=[cmd[0] for cmd in commands]):
+                with patch.object(run.history, "record_review",
+                                  wraps=run.history.record_review) as record_review:
+                    calls, result = self.rounds(["--run", PROOF], list(commands), fix_edit=fix_edit)
+                self.assertEqual(hand_in.read(calls[3]["file"]).handed_disputes,
+                                 [{"kind": "dispute", "path": "api.py", "line": 1, "lines": [1, 2, 3]}])
+                self.assertEqual([r["finding_count"] for r in self.lp.state["round_summaries"]], [2, 1])
+                self.assertEqual(self.lp.state["verdict"], "FAIL")
+                self.assertIn("## Reviewer findings", result)
+                self.assertIn("api.py:3 - broken flag added", result)
+                disputes = result.split("## Disputes\n", 1)[1]
+                for text in ("Conceded: api.py:1 - feature disabled", WHY, "Conceded: " + WHY):
+                    self.assertIn(text, disputes)
+                records = record_review.call_args.kwargs["records"]
+                [dispute_row] = [row for row in records if row["kind"] == "dispute"]
+                self.assertEqual((dispute_row["path"], dispute_row["line"], dispute_row["outcome"],
+                                  dispute_row["conceded"]), ("api.py", 1, "conceded", WHY))
+                self.assertTrue(any(row["kind"] == "finding" and row["line"] == 3
+                                    and row["what"] == "broken flag added" for row in records))
 
     def test_rehanding_a_finding_cannot_bypass_the_loops_proof_weighing(self):
         command = 'if test "$PROOF_ORIGIN" = fixer; then exit 7; fi; echo "no defect in loop proof"'
