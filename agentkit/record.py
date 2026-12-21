@@ -376,32 +376,96 @@ def _read_named_hints(path, root):
         payload = file.read(size - header + 1)
     if len(payload) + header != size or digest != hashlib.sha256(payload).hexdigest().encode() + b"\n":
         return {}
-    # Drop the bytes before decoding, read as json.loads reads bytes. No object_hook: Python inside
-    # the decoder takes a recursion level a plain decode does without, and can raise SystemError
-    # past the receipt fallback.
-    payload = payload.decode(json.detect_encoding(payload), "surrogatepass")
-    data = json.loads(payload)
+    # Drop the bytes before decoding, read as json.loads reads bytes. Stream `entries` with
+    # raw_decode instead of json.loads + object_hook: each entry shares repeated names immediately
+    # without extra decoder recursion or a Python callback inside C _json under MemoryError.
+    text = payload.decode(json.detect_encoding(payload), "surrogatepass")
     del payload
-    if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
-            or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
-            or not isinstance(entries := data.get("entries"), dict)):
-        return {}
+    decoder, space = json.JSONDecoder(), json.decoder.WHITESPACE.match
+    pos, end_of = space(text).end(), len(text)
     fields = frozenset(_NAMED_FIELDS)
-    # Every controller holds the archive's names: keep each once, a run's name as its entry's key.
-    shared = dict(zip(entries, entries))
-    for name, item in entries.items():
-        if (name in ("", ".", "..") or os.sep in name or "\0" in name or not os.fsencode(name)
-                or not isinstance(item, list) or len(item) != 2
-                or not isinstance(stamp := item[0], list) or len(stamp) != 5
-                or not all(type(n) is int for n in stamp)
-                or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
-                or not value.keys() <= fields or _bad_retry_stamp(value)):
-            return {}
-        for key in _NAMED_FIELDS:
-            if isinstance(word := value.get(key), str):
-                value[key] = shared.setdefault(word, word)
-        if stamp[2] == stamp[3]:
-            stamp[3] = stamp[2]
+
+    def take(token):
+        nonlocal pos
+        if text.startswith(token, pos):
+            pos = space(text, pos + 1).end()
+            return True
+        return False
+
+    def member():
+        nonlocal pos
+        if not text.startswith('"', pos):
+            raise ValueError
+        word, end = decoder.raw_decode(text, pos)
+        pos = space(text, end).end()
+        if not take(":"):
+            raise ValueError
+        return word
+
+    def read_entries():
+        nonlocal pos
+        # Every controller holds the archive's names: keep each once, a run's name as its key.
+        entries, shared, valid = {}, {word: word for word in (*_NAMED_FIELDS, *ENDED)}, True
+        if take("}"):
+            return entries
+        while True:
+            name = member()
+            item, end = decoder.raw_decode(text, pos)
+            pos = space(text, end).end()
+            if valid:
+                if (name in ("", ".", "..") or os.sep in name or "\0" in name
+                        or not os.fsencode(name)
+                        or not isinstance(item, list) or len(item) != 2
+                        or not isinstance(stamp := item[0], list) or len(stamp) != 5
+                        or not all(type(n) is int for n in stamp)
+                        or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
+                        or not value.keys() <= fields or _bad_retry_stamp(value)):
+                    valid = False
+                    entries.clear()
+                    shared.clear()
+                else:
+                    name = shared.setdefault(name, name)
+                    compact = {key: (shared.setdefault(word, word)
+                                     if isinstance(word := value[key], str) else word)
+                               for key in _NAMED_FIELDS if key in value}
+                    if stamp[2] == stamp[3]:
+                        stamp[3] = stamp[2]
+                    entries[name] = (tuple(stamp), compact)
+            if take(","):
+                continue
+            if not take("}"):
+                raise ValueError
+            return entries if valid else None
+
+    if not take("{"):
+        _, end = decoder.raw_decode(text, pos)
+        if space(text, end).end() != end_of:
+            raise ValueError
+        return {}
+    meta, entries = {}, None
+    if not take("}"):
+        while True:
+            field = member()
+            if field == "entries" and take("{"):
+                entries = read_entries()
+            else:
+                value, end = decoder.raw_decode(text, pos)
+                pos = space(text, end).end()
+                if field == "entries":
+                    entries = None
+                elif field in ("v", "runs", "fields"):
+                    meta[field] = value
+            if take(","):
+                continue
+            if not take("}"):
+                raise ValueError
+            break
+    if pos != end_of:
+        raise ValueError
+    if (type(meta.get("v")) is not int or meta["v"] != 1
+            or meta.get("runs") != root or meta.get("fields") != list(_NAMED_FIELDS)
+            or not isinstance(entries, dict)):
+        return {}
     return entries
 
 
