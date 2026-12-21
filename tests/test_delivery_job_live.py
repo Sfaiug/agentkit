@@ -159,6 +159,21 @@ class DeliveryJobLive(Sandbox):
         self.end(self.merged("a"), self.merged("b"))
         self.assertEqual(len(self.typed), 1, self.logs)
 
+    def test_a_healthy_seat_with_an_unreadable_plan_hears_at_once(self):
+        config.rename_session("old-acme", SEAT)
+        config.plan_path(SEAT).write_bytes(b"- [ ] repair the API\n\xff")
+        result = self.end(self.merged("a"))
+        self.assertEqual(len(self.typed), 1, self.logs)
+        self.assertEqual(result["card_sent"]["kind"], "handback")
+        self.typed.clear()
+        jobs.save_job(self.job_dir, {"seat": "old-acme", "job_id": "job-acme",
+                                     "finished_at": 9990, "handback_pending": "job finished",
+                                     "opts": {"--in-order": True}, "tasks": [self.merged("b")]})
+        self.tick()
+        self.assertEqual(self.typed, ["job finished"])
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "handback")
+        self.assertEqual(self.cards, [])
+
     def test_a_renamed_seat_follows_its_plan_while_waiting_for_live(self):
         config.rename_session("old-acme", SEAT)
         job = {"job_id": "job-acme", "seat": "old-acme",
