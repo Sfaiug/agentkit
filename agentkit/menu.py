@@ -3035,20 +3035,28 @@ class _RunRecords:
             self.db = sqlite3.connect(config.STATE / RUN_RECORDS, timeout=0,
                                       check_same_thread=False)
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (name TEXT PRIMARY KEY, value TEXT)")
-            for name, value in self.db.execute(f"SELECT name, value FROM {self.table}"):
+            for name, stamp, state in self._rows(self.db):
+                self.saved[name] = stamp
+                parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
+        except sqlite3.Error:
+            self.close()       # the run files remain authoritative, even with no writable cache
+
+    @classmethod
+    def _rows(cls, db, only=None):
+        query = f"SELECT name, value FROM {cls.table}"
+        rows = db.execute(query) if only is None else db.execute(query + " WHERE name = ?", (only,))
+        with closing(rows):
+            for name, value in rows:
                 try:
                     stamp, state = json.loads(value)
                     if (not isinstance(name, str) or name in ("", ".", "..") or os.sep in name
                             or not isinstance(stamp, list) or len(stamp) != 5
                             or not all(type(n) is int for n in stamp) or not isinstance(state, dict)
-                            or self.validate is not None and not self.validate(state)):
+                            or cls.validate is not None and not cls.validate(state)):
                         continue
-                    self.saved[name] = stamp = tuple(stamp)
-                    parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
+                    yield name, tuple(stamp), state
                 except (ValueError, TypeError, RecursionError):
                     continue
-        except sqlite3.Error:
-            self.close()       # the run files remain authoritative, even with no writable cache
 
     def close(self):
         if self.db is not None:
@@ -3093,6 +3101,56 @@ class _SeatRecords(_RunRecords):
     table = "seat_records"
     parse = staticmethod(record.seat_summary)
     validate = staticmethod(record.valid_seat_summary)
+
+    def __init__(self, root, *, cache=True):
+        super().__init__(root, cache=cache)
+        self.recovered = {}    # directory: (stamp, a seat's own record), for when the census is locked
+
+    def recover(self, directory, candidates):
+        """Check the stamp after each lookup. A run can end while the census yields its old row."""
+        path = directory / "run.json"
+
+        def held():
+            yield candidates.get(directory, (None, None))
+            yield self.recovered.get(directory, (None, None))
+            yield parsed.kept(path, record._state) or (None, None)
+            census = (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro"
+            with suppress(sqlite3.Error, UnicodeError), closing(
+                    sqlite3.connect(census, uri=True, timeout=0)) as db:
+                yield from ((stamp, state) for _, stamp, state in _RunRecords._rows(db, directory.name))
+
+        for stamp, state in held():
+            if state is not None and stamp == parsed._restat(path):
+                candidates[directory] = stamp, state
+                return state
+
+    def confirm(self, shown, mine, candidates, seat):
+        """`select`'s (shown, mine), a recovered run `seat`'s only where a walk strict at every hop ends
+        there, else a peer, and gone once its stamp changed.  One held outlasts a read that may pass."""
+        names = {}
+
+        def owner(state):     # where its walk ends; None: a read that may pass failed, False: for good
+            if (name := transitions.launched_name(state)) not in names:
+                try:
+                    names[name] = config.followed_session(name)[0]
+                except config.Error as error:
+                    names[name] = None if isinstance(error.__cause__, OSError) else False
+            return names[name]
+
+        self.recovered = {d: (stamp, state) for d, (stamp, state) in self.recovered.items() if owner(state) is not False
+                          and parsed._restat(d / "run.json", missing=parsed._ABSENT) in (None, stamp)}
+        stale, mine = set(), set(mine)
+        for directory, state in shown:
+            stamp, candidate = candidates.get(directory, (None, None))
+            if candidate is not state:
+                continue
+            if directory in mine and owner(state) != seat:
+                mine.remove(directory)
+            if stamp != parsed._restat(directory / "run.json"):
+                stale.add(directory)
+            elif directory in mine:
+                self.recovered[directory] = stamp, state
+        return [(d, s) for d, s in shown if d not in stale], mine
 
 
 def attended(state, resolved=None):
@@ -3151,7 +3209,7 @@ def seat_records(name):
     global _SEAT_RECORDS
     with parsed.CENSUS_LOCK:
         _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-        return record.seat_runs(prefetch, select)
+        return record.seat_runs(prefetch, select, _SEAT_RECORDS, name)
 
 
 def unread(prov, weekly, readable, now):

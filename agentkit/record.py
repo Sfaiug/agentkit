@@ -305,7 +305,7 @@ def seat_summary(state):
     return {key: state.get(key) for key in _SEAT_FIELDS}
 
 
-def seat_runs(prefetch, select):
+def seat_runs(prefetch, select, census, seat):
     """If `select` needs more than `prefetch` predicted, start the census afresh.
     A new stall may already have a replacement in a new directory."""
     def summarize(text):
@@ -314,25 +314,27 @@ def seat_runs(prefetch, select):
         if whole is not None:
             return seat_summary(whole)
 
-    needed = set()
+    needed, candidates = set(), {}
     while True:
         runs = []
         for directory in run_dirs():
-            whole = None
+            whole, path = None, directory / "run.json"
             try:
-                state = parsed.read(directory / "run.json", seat_summary, from_text=summarize)
-            except (OSError, ValueError, RecursionError):
+                state = parsed.read(path, seat_summary, from_text=summarize)
+                if state is not None and (directory in needed or prefetch(state)):
+                    needed.add(directory)
+                    state = whole if whole is not None else _state(path)
+            except (*parsed._ABSENT, ValueError, RecursionError):
                 continue
+            except OSError:
+                if (state := census.recover(directory, candidates)) is not None and prefetch(state):
+                    needed.add(directory)
             if state is None:
                 continue
-            if directory in needed or prefetch(state):
-                needed.add(directory)
-                state = whole if whole is not None else read_state(directory)
-                if state is None:
-                    continue
             runs.append((directory, state))
         shown, mine = select(runs)
         if mine <= needed:
+            shown, mine = census.confirm(shown, mine, candidates, seat)
             return [(d, s if d in mine else {key: s.get(key) for key in _PEER_FIELDS})
                     for d, s in shown]
         needed.update(mine)
