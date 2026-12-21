@@ -210,6 +210,45 @@ class DeliveryJobLive(Sandbox):
         self.tick()
         self.assertEqual(self.typed, ["job finished"])
 
+    def test_an_ordered_job_waits_for_live_when_a_seat_tears_during_plan_lookup(self):
+        config.rename_session("old-acme", SEAT)
+        path = config.session_path(SEAT)
+        recovery = path.with_suffix(".recovered")
+        recovery.write_bytes(path.read_bytes())
+        lookup = config._lookup_session
+        read_plan = plan.lines
+        events = []
+
+        def tear_after_lookup(name, *args, **kwargs):
+            resolved = lookup(name, *args, **kwargs)
+            if name == "old-acme" and not events:
+                events.append("seat was readable")
+                path.write_text('{"conversation":')
+            return resolved
+
+        def repair_after_plan_error(name):
+            try:
+                return read_plan(name)
+            except config.Error as exc:
+                if events == ["seat was readable"] and str(path) in str(exc):
+                    events.append("plan lookup hit the torn seat")
+                    recovery.replace(path)
+                raise
+
+        first = {"seat": "old-acme", "job_id": "job-acme", "finished_at": 9990,
+                 "handback_pending": "job finished", "opts": {"--in-order": True},
+                 "tasks": [self.merged("a")]}
+        jobs.save_job(self.job_dir, first)
+        with patch.object(config, "_lookup_session", side_effect=tear_after_lookup), \
+                patch.object(plan, "lines", side_effect=repair_after_plan_error):
+            self.tick()
+        self.assertEqual(events, ["seat was readable", "plan lookup hit the torn seat"])
+        self.assertEqual(jobs.read_job(self.job_dir), first)
+        self.assertEqual((self.typed, self.cards), ([], []))
+        self.live("a")
+        self.tick()
+        self.assertEqual(self.typed, ["job finished"])
+
 
 if __name__ == "__main__":
     unittest.main()

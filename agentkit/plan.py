@@ -48,6 +48,10 @@ LINE = re.compile(r"^- \[(?P<mark>[ x])\] (?P<what>.+?) · (?:check: `(?P<check>
                   rf"(?: on (?P<base>{COMMIT}))?(?: · done (?P<done>.+))?$")
 
 
+class UnreadablePlan(config.Error):
+    """A plan file exists but could not be read."""
+
+
 def seat():
     name = config.current_session()
     if not name:
@@ -83,7 +87,7 @@ def path(name):
             except (FileNotFoundError, config.Error):
                 continue
             except OSError as exc:      # a plan nothing can look at proves nothing done
-                raise config.Error(f"cannot read the plan {plan}: {exc}") from None
+                raise UnreadablePlan(f"cannot read the plan {plan}: {exc}") from None
         if config.resolve_session(name) == current:
             return max(found)[1] if found else config.plan_path(current)
 
@@ -150,7 +154,7 @@ def saved_lines(name):
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
-        raise config.Error(f"cannot read the plan {plan}: {exc}") from None
+        raise UnreadablePlan(f"cannot read the plan {plan}: {exc}") from None
 
 
 def lines(name):

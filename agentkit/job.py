@@ -16,8 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import (box, config, deliver, gate, gitcall, handback, harness, host, notify, orch, retention,
-               run, staffing, task as taskfile, transitions, turns, watch)
+from . import (box, config, deliver, gate, gitcall, handback, harness, host, notify, orch, plan,
+               retention, run, staffing, task as taskfile, transitions, turns, watch)
 from . import land, local_clone, record
 
 JOB_PICKER_INTERVAL = 60  # the executor picker is re-run on every job tick, at most this often
@@ -140,7 +140,6 @@ def waits_live(job):
     only word of its going live (`in_order`), so typed now it wakes a seat with nothing to do
     but wait on the deploy.  It stays pending, and a tick types it once none waits or the health
     window is past.  A line in the composer keeps its Enter."""
-    from . import stop  # here, not at the top: it imports this module
     if (not (job.get("opts") or {}).get("--in-order") or job.get("handback_typed")
             or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])):
         return False
@@ -150,12 +149,10 @@ def waits_live(job):
     if not any(state and watch.awaiting_live(state) and job_tells(job, state) for state in states):
         return False
     try:
-        seat, _ = config.followed_session(job["seat"])
+        return not any(plan.is_open(line) for line in plan.lines(job["seat"]))
+    except plan.UnreadablePlan:         # an unreadable plan proves nothing done: seat owes work
+        return False
     except (OSError, config.Error):     # an unread seat waits: it cannot say it owes work
-        return True
-    try:
-        return stop.owed_line(seat, check=False) is None
-    except OSError:                     # an unread seat stat waits rather than breaking the pass
         return True
 
 
