@@ -114,9 +114,10 @@ def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
     rows = [HIGHLIGHT.fullmatch(lines[i]) or OPTION.match(watch.strip_sgr(lines[i])) for i in shown[p + 1:f]]
     if not rows or not all(m and m.group(1) == str(n) for n, m in enumerate(rows, 1)):
         return None
+    # Codex appends a built-in Other row whose label changes on a draft or a choice named Other.
     choices = [" ".join(m.group(2).split()) for m in rows]
     if not any(codex.question_line({"title": title, "options": opts}) == text
-               for opts in ((choices, choices[:-1]) if len(choices) > 1 and choices[-1] == "Other" else (choices,))):
+               for opts in ((choices, choices[:-1]) if len(choices) > 1 else (choices,))):
         return None
     head, sep, rest = " ".join(watch.strip_sgr(lines[i]).strip() for i in shown[f:]).rpartition("shift+→")
     if not sep or "option" in head:
