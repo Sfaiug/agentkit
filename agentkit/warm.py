@@ -18,9 +18,8 @@ than poll.  `stop_seat` stops a seat through that socket, under the same rule, i
 imports done.  The menu leads a session of its own, which takes the terminal once the client lets it
 go (`_take_terminal`): what the menu runs, a login, opens /dev/tty and hears the terminal's
 signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client forwards to the
-menu's process group whatever signal still reaches it.  The reader, once it parsed the runs,
-forks a looker, which looks at a seat as the seat's hook hears an event (`looker`): their reads
-share that one parse of each run.json unchanged since (`parsed`).
+menu's process group whatever signal still reaches it.  The reader parses the runs before it
+forks the looker (`looker`), so both reuse the same parse of each unchanged run.json (`parsed`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
 the popup always did, and starts a server where an install is stamped -- only there can one
@@ -396,15 +395,15 @@ def serve(lock):
         os.close(lock)
         os.close(reads)
         os.close(nudge_w)
-        try:    # each run.json parsed once for the reader and the looker: no SQLite crosses a fork
-            menu.run_records(cache=False)
+        try:
+            menu.run_records(cache=False)   # share the parses without taking SQLite across a fork
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass                       # each reads for itself all the same
         if os.getppid() != server:
             os._exit(0)                # its server went as it primed: no looker
         reader = os.getpid()           # before the fork, as `server` is
         looker_pid = os.fork()
-        if looker_pid == 0:                # the looker, which leaves once this reader or server goes
+        if looker_pid == 0:
             os.close(written)
             os.close(nudge_r)
             from . import looker
@@ -412,8 +411,8 @@ def serve(lock):
         _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True, looker=looker_pid)
     os.close(written)
     os.close(nudge_r)
-    # made after the reader's fork, so neither reader nor looker holds them: a menu's fork hands this
-    # server each subscriber it lets in (`_menu`)
+    # Made after the reader's fork so only the server and its menus hold them. A menu hands
+    # the server each subscriber it lets in (`_menu`).
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     subscribers = []                   # oldest first
     watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has

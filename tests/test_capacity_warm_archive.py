@@ -25,11 +25,12 @@ def serve():
     server = os.getpid()
     parsed.FRESH = 0       # treat the new receipt as an archive's
     warm.WAIT = None
-    warm.FULL_EVERY = menu.STIR = 0.1
+    warm.LIST_EVERY = warm.FULL_EVERY = menu.STIR = 0.1
     signal.signal(signal.SIGCHLD, signal.SIG_IGN if "IGNORE" in os.environ else signal.SIG_DFL)
     if "WIDE" in os.environ:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (resource.getrlimit(resource.RLIMIT_NOFILE)[1],) * 2)
-        while os.open(os.devnull, os.O_RDONLY) < 1121:
+        _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+        while os.open(os.devnull, os.O_RDONLY) < int(os.environ["WIDE"]):
             pass
 
     def note(event):
@@ -44,7 +45,19 @@ def serve():
 
     def census(*, cache=True, rest_may_lag=False, original=menu.run_records):
         records = original(cache=cache, rest_may_lag=rest_may_lag)
-        who = "prime" if not rest_may_lag else "reader" if cache else "looker"
+        who = "reader" if cache else "looker"
+        if not rest_may_lag:
+            who = "prime"
+            if cache:
+                note("primed with SQLite")
+        if who == "prime" and "SIBLING" in os.environ:
+            child = os.fork()
+            if not child:
+                note("sibling")
+                os._exit(7)
+            os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)  # its status belongs to another wait
+        if who == "looker" and os.environ.get("PAUSE") == "looker second":
+            menu.STIR = 3600  # only the queued request wakes the next census
         for _, state in records:
             note(f"{who} {state['title']}")
         return records
@@ -78,14 +91,14 @@ class SharedArchive(unittest.TestCase):
         self.log = self.home.root / "events"
         self.log.touch()
         self.look = self.home.socket.with_suffix(".look")
-        self.run = self.home.root / ".agentkit" / "runs" / "20261221-0100-fix-api"
-        self.run.mkdir(parents=True)
+        self.archive = self.home.root / ".agentkit" / "runs" / "20261221-0100-fix-api"
+        self.archive.mkdir(parents=True)
         self.write("first")
 
     def write(self, title):
-        new = self.run / "next.json"
-        new.write_text(json.dumps({"state": "pass", "title": title, "repo": str(self.run)}))
-        new.replace(self.run / "run.json")
+        new = self.archive / "next.json"
+        new.write_text(json.dumps({"state": "pass", "title": title, "repo": str(self.archive)}))
+        new.replace(self.archive / "run.json")
 
     def start(self, **env):
         self.server = subprocess.Popen([sys.executable, __file__, "serve"],
@@ -106,9 +119,9 @@ class SharedArchive(unittest.TestCase):
             time.sleep(0.01)
         return result
 
-    def pids(self, event):
-        return [int(pid) for line in self.log.read_text().splitlines()
-                for pid, _, name in [line.partition(" ")] if name == event]
+    def pids(self, *events):
+        entries = (line.split(" ", 1) for line in self.log.read_text().splitlines())
+        return [int(pid) for pid, event in entries if event in events]
 
     def heard(self, event):
         return self.until(lambda: self.pids(event), event)[0]
@@ -118,6 +131,7 @@ class SharedArchive(unittest.TestCase):
         self.reader = self.heard("reader first")
         self.looker = self.heard("looker first")
         self.assertEqual(self.pids("parsed first"), [self.reader])
+        self.assertFalse(self.pids("primed with SQLite"))
         self.assertEqual(host.proc_stat(self.looker).ppid, self.reader)
 
     def stopped(self, pid):
@@ -126,8 +140,15 @@ class SharedArchive(unittest.TestCase):
     def exited(self, pid):
         self.until(lambda: not (stat := host.proc_stat(pid)) or stat.exited, f"exit {pid}")
 
-    def test_one_parse_then_both_read_a_replacement_above_selects_descriptor_limit(self):
-        self.shared(WIDE="1")
+    def listening(self, **env):
+        self.shared(**env)
+        self.until(lambda: len(self.pids("looker first")) >= 2, "listening looker")
+
+    def test_looker_keeps_listening_above_the_select_descriptor_limit(self):
+        self.listening(WIDE="1121")
+
+    def test_one_parse_then_both_read_a_replacement_and_the_popup_is_warm(self):
+        self.shared()
         self.write("second")
         self.assertEqual(self.heard("reader second"), self.reader)
         self.assertEqual(self.heard("looker second"), self.looker)
@@ -138,8 +159,7 @@ class SharedArchive(unittest.TestCase):
         self.assertEqual(client.wait(timeout=20), 0)
 
     def check_reaping(self, event, **env):
-        self.shared(**env)
-        self.until(lambda: len(self.pids("looker first")) >= 2, "listening looker")
+        self.listening(**env)
         self.look.unlink()
         self.assertEqual(self.heard(f"{event} {self.looker}"), self.reader)
         self.assertIsNone(host.proc_stat(self.looker))
@@ -147,18 +167,19 @@ class SharedArchive(unittest.TestCase):
         self.assertEqual(self.heard("reader second"), self.reader)
         self.assertIsNone(self.server.poll())
 
-    def test_reader_reaps_its_looker(self):
-        self.check_reaping("reaped")
+    def test_reader_reaps_only_its_looker(self):
+        self.check_reaping("reaped", SIBLING="1")
+        sibling = host.proc_stat(self.heard("sibling"))
+        self.assertEqual((sibling.ppid, sibling.state), (self.reader, "Z"))
 
     def test_reader_keeps_reading_when_sigchld_is_ignored_and_looker_ends(self):
         self.check_reaping("missing", IGNORE="1")
 
     def test_orphaned_reader_starts_no_looker_after_slow_prime(self):
         self.start(PAUSE="prime first")
-        self.until(lambda: any(" first" in line and "parsed" not in line
-                               for line in self.log.read_text().splitlines()), "first census")
-        self.assertEqual(len(self.pids("prime first")), 1)
-        reader, = self.pids("prime first")
+        reader = self.until(lambda: self.pids("prime first", "reader first", "looker first"),
+                            "first census")[0]
+        self.assertEqual(self.pids("prime first"), [reader])
         self.stopped(reader)
         self.server.kill()
         self.server.wait()
@@ -182,14 +203,24 @@ class SharedArchive(unittest.TestCase):
         self.assertEqual(self.look.read_text(), "replacement")
 
     def test_looker_retires_even_with_reader_and_new_menu_paused(self):
-        self.shared()
-        self.until(lambda: len(self.pids("looker first")) >= 2, "listening looker")
+        self.listening()
         (self.home.root / "hold-menu").touch()
         with chdir(self.home.state), socket.socket(socket.AF_UNIX) as conn:
             conn.connect(self.home.socket.name)
             self.stopped(self.heard("menu"))
             self.lose_server()
             self.exited(self.looker)
+
+    def test_server_lost_during_a_census_starts_no_look_for_a_waiting_client(self):
+        self.shared(PAUSE="looker second")
+        self.write("second")
+        with chdir(self.home.state), socket.socket(socket.AF_UNIX) as conn:
+            self.until(lambda: conn.connect_ex(self.look.name) == 0, "look socket")
+            self.stopped(self.looker)
+            self.lose_server()
+            os.kill(self.looker, signal.SIGCONT)
+            self.exited(self.looker)
+            self.assertNotIn(self.looker, self.pids("fork"))
 
 
 if __name__ == "__main__":
