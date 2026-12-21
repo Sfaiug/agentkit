@@ -159,6 +159,96 @@ class DeliveryJobLive(Sandbox):
         self.end(self.merged("a"), self.merged("b"))
         self.assertEqual(len(self.typed), 1, self.logs)
 
+    def test_a_healthy_seat_with_an_unreadable_plan_hears_at_once(self):
+        config.rename_session("old-acme", SEAT)
+        config.plan_path(SEAT).write_bytes(b"- [ ] repair the API\n\xff")
+        result = self.end(self.merged("a"))
+        self.assertEqual(len(self.typed), 1, self.logs)
+        self.assertEqual(result["card_sent"]["kind"], "handback")
+        self.typed.clear()
+        jobs.save_job(self.job_dir, {"seat": "old-acme", "job_id": "job-acme",
+                                     "finished_at": 9990, "handback_pending": "job finished",
+                                     "opts": {"--in-order": True}, "tasks": [self.merged("b")]})
+        self.tick()
+        self.assertEqual(self.typed, ["job finished"])
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "handback")
+        self.assertEqual(self.cards, [])
+
+    def test_a_renamed_seat_follows_its_plan_while_waiting_for_live(self):
+        config.rename_session("old-acme", SEAT)
+        job = {"job_id": "job-acme", "seat": "old-acme",
+               "opts": {"--in-order": True}, "tasks": [self.merged("a")]}
+        self.assertTrue(jobs.waits_live(job))
+        plan.write(SEAT, ["- [ ] the API answers"])
+        self.assertFalse(jobs.waits_live(job))
+
+    def test_an_ordered_job_still_waits_for_live_when_a_torn_seat_repairs_mid_tick(self):
+        config.rename_session("old-acme", SEAT)
+        path = config.session_path(SEAT)
+        replacement = path.with_suffix(".repaired")
+        replacement.write_bytes(path.read_bytes())
+        path.write_text('{"conversation":')
+        first = {"seat": "old-acme", "job_id": "job-acme", "finished_at": 9990,
+                 "handback_pending": "job finished", "opts": {"--in-order": True},
+                 "tasks": [self.merged("a")]}
+        jobs.save_job(self.job_dir, first)
+        lookup = config._lookup_session
+
+        def repair_after_failed_lookup(name, *args, **kwargs):
+            try:
+                return lookup(name, *args, **kwargs)
+            except config.Error:
+                if name == "old-acme" and replacement.exists():
+                    replacement.replace(path)
+                raise
+
+        with patch.object(config, "_lookup_session", side_effect=repair_after_failed_lookup):
+            self.tick()
+        self.assertEqual(jobs.read_job(self.job_dir), first)
+        self.assertEqual((self.typed, self.cards), ([], []))
+        self.live("a")
+        self.tick()
+        self.assertEqual(self.typed, ["job finished"])
+
+    def test_an_ordered_job_waits_for_live_when_a_seat_tears_during_plan_lookup(self):
+        config.rename_session("old-acme", SEAT)
+        path = config.session_path(SEAT)
+        recovery = path.with_suffix(".recovered")
+        recovery.write_bytes(path.read_bytes())
+        lookup = config._lookup_session
+        read_plan = plan.lines
+        events = []
+
+        def tear_after_lookup(name, *args, **kwargs):
+            resolved = lookup(name, *args, **kwargs)
+            if name == "old-acme" and not events:
+                events.append("seat was readable")
+                path.write_text('{"conversation":')
+            return resolved
+
+        def repair_after_plan_error(name):
+            try:
+                return read_plan(name)
+            except config.Error as exc:
+                if events == ["seat was readable"] and str(path) in str(exc):
+                    events.append("plan lookup hit the torn seat")
+                    recovery.replace(path)
+                raise
+
+        first = {"seat": "old-acme", "job_id": "job-acme", "finished_at": 9990,
+                 "handback_pending": "job finished", "opts": {"--in-order": True},
+                 "tasks": [self.merged("a")]}
+        jobs.save_job(self.job_dir, first)
+        with patch.object(config, "_lookup_session", side_effect=tear_after_lookup), \
+                patch.object(plan, "lines", side_effect=repair_after_plan_error):
+            self.tick()
+        self.assertEqual(events, ["seat was readable", "plan lookup hit the torn seat"])
+        self.assertEqual(jobs.read_job(self.job_dir), first)
+        self.assertEqual((self.typed, self.cards), ([], []))
+        self.live("a")
+        self.tick()
+        self.assertEqual(self.typed, ["job finished"])
+
 
 if __name__ == "__main__":
     unittest.main()
