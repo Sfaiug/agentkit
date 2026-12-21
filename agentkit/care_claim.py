@@ -19,8 +19,9 @@ _LOOKUP = {"ak_landing_batch_replay": ("line", f"line=:line AND {REPLAY} AND row
            **{f"ak_{column}": (column, f"{column}=:{column}") for column in _CLAIM}}
 _ACTIVE = "FROM landing_decisions INDEXED BY ak_care_repository WHERE care_repository=:repository"
 # Free unless some landing holds it, aside from the active one when an unused prior refunds it.
-_FREE = ("AND NOT EXISTS (SELECT 1 FROM landing_decisions INDEXED BY ak_care_{0} WHERE care_{0}=:{0} "
-         "AND NOT (:unused AND care_repository IS :repository)) ")
+_TAKEN = ("SELECT 1 FROM landing_decisions INDEXED BY ak_care_{0} WHERE care_{0}=:{0} "
+          "AND NOT (:unused AND care_repository IS :repository)")
+_FREE = "AND NOT EXISTS (" + _TAKEN + ") "
 # One statement, so SQLite applies all of it or none, whatever stops it. It finds the ticket's
 # landing and the active one by rowid: statistics from a smaller history cannot make that a scan.
 _RESERVE = (
@@ -50,7 +51,12 @@ def ticket(db, line):
 
 def held(db, repository):
     """(key, child) of the request active for `repository`."""
-    return _find(db, "care_repository", repository, "care_key, care_child")
+    return (found := holder(db, repository)) and found[1:]
+
+
+def holder(db, repository):
+    """(rowid, key, child) of the request active for `repository`."""
+    return _find(db, "care_repository", repository, "rowid, care_key, care_child")
 
 
 def asked(db, key):
@@ -59,12 +65,26 @@ def asked(db, key):
     return found and found[0]
 
 
+def availability(db, rowid, repository, unused=False):
+    """A `taken(key)` check if `rowid` can still take `repository`'s request, else None."""
+    if not any(_has(db, column) for column in _CLAIM):
+        return lambda _key: False
+    _seeks(db, *_LOOKUP)
+    args = {"rowid": rowid, "repository": repository, "unused": int(unused)}
+    if _rows(db, "SELECT 1 FROM landing_decisions WHERE rowid=:rowid AND "
+             "(care_key IS NULL AND care_repository IS NULL AND care_child IS NULL "
+             "OR :unused AND care_repository=:repository)", args):
+        return lambda key: bool(_rows(db, _TAKEN.format("key") + " LIMIT 1", {**args, "key": key}))
+
+
 def _find(db, column, value, fields):
     # Only a request adds the column: without it nothing was ever requested.
     if _has(db, column):
         _seeks(db, f"ak_{column}")
         found = _rows(db, f"SELECT {fields} FROM landing_decisions INDEXED BY ak_{column} "
                       f"WHERE {column}=?", (value,))
+        if len(found) > 1:
+            raise sqlite3.DatabaseError(f"multiple rows for {column}")
         return found[0] if found else None
 
 
