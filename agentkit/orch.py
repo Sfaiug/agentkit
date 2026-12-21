@@ -3088,7 +3088,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         if env:
             cmd = ["env", *(f"{key}={value}" for key, value in env.items()), *cmd]
         facts = config.hook_facts_path(current)
-        last = facts.with_name(f"{facts.name}.last")
+        last = None     # a .last on disk may belong to a killed launch
         up, failed = [], None   # `up` holds True once the new harness runs
         try:
             try:
@@ -3106,10 +3106,9 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             # harness's hooks publish by rename without this lock, and a fact one lands meanwhile
             # is the one kept.
             def aside():
-                try:
-                    facts.replace(last)
-                except FileNotFoundError:
-                    last.unlink(missing_ok=True)    # a launch killed past its move left one
+                nonlocal last
+                with suppress(FileNotFoundError):
+                    last = facts.replace(facts.with_suffix(".last"))
                 return True
 
             if not still:
@@ -3134,9 +3133,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                         receipt.close()
                     raise
         except BaseException as exc:
-            if up:      # only its setup failed: raised once the harness running is written down
-                failed = exc
-            else:
+            failed = exc    # if already up, raised once the running harness is written down
+            if not up:
                 # the harness that read the old one stays, and goes on writing to its own receipt
                 plugin.retire(config.session_records().get(current) or {})
                 with claims():
@@ -3144,13 +3142,22 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     config.update_session(current, **{
                         key: before.get(key) for key in (*LAUNCH_KEYS, *kept)
                         if key in kept or now.get(key) == wrote.get(key)})
-                try:
-                    os.link(last, facts)        # refused where that harness wrote one since
-                except (FileExistsError, FileNotFoundError):    # or where none was moved aside
-                    pass
                 raise
         finally:
-            last.unlink(missing_ok=True)
+            if last is not None:
+                # The watcher sees only the escaping error. Keep a failed record rollback
+                # visible even if putting back the running harness's facts also fails.
+                pending = sys.exception() if failed is not None and not up else None
+                try:
+                    if pending is not None:
+                        with suppress(FileExistsError):     # its hooks wrote a newer fact
+                            os.link(last, facts)
+                    last.unlink(missing_ok=True)
+                except OSError as exc:
+                    if pending is not None and pending is not failed:
+                        raise config.Error(f"could not restore session ({pending}) "
+                                           f"or hook facts ({exc})") from exc
+                    raise
         # The moment from which an answer is this harness's (watch.follow_model): the one it
         # replaces was sent SIGHUP and its terminal closed when the respawn returned.
         config.update_session(current, launched=time.time())
