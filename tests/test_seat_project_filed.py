@@ -120,13 +120,16 @@ class SeatProjectFiled(Sandbox):
     def test_a_filed_launch_passes_a_busy_bar_but_settles_a_deferred_clear(self):
         self.file("bramble")
         config.session_path("old-api").write_text('{"renamed": "fix-api"}\n')
-        with notify.name_lock("fix-api"):
+        config.save_session(self.cfg, "parse-api", "fable", ["opus"])
+        with notify.name_lock("fix-api"), notify.name_lock("parse-api"):
+            notify.clear("parse-api", prefix="ended", wait=False)
+            other, = notify.outbox().glob("*.clear")
             with patch.object(notify, "name_lock", side_effect=AssertionError):
                 self.assertEqual(run.join_session_project("old-api"), str(self.bramble))
             notify.clear("old-api", prefix="ended", wait=False)
-        request, = notify.pending_clears()
+        self.assertEqual(len(list(notify.outbox().glob("*.clear"))), 2)
         self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
-        self.assertFalse(request.exists())
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
 
     def test_filed_seat_stays_whatever_its_runs_vote(self):
         self.file("bramble")

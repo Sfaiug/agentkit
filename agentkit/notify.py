@@ -402,8 +402,11 @@ def _name_now(session):
         return config.resolve_session(session)
 
 
-def pending_clears():
-    return outbox().glob("*.clear")
+def pending_clears(session):
+    for path in outbox().glob("*.clear"):
+        request = config._read_json(path)
+        if request and _name_now(request["session"]) == session:
+            yield path, request["prefix"]
 
 
 @contextmanager
@@ -428,11 +431,9 @@ def session_lock(session, wait=True):
                 continue       # a rename won while this writer waited for the lock
             _HELD.names.add(session)
             try:
-                for path in pending_clears():
-                    request = config._read_json(path)
-                    if request and _name_now(request["session"]) == session:
-                        clear(session, prefix=request["prefix"])
-                        path.unlink(missing_ok=True)
+                for path, prefix in pending_clears(session):
+                    clear(session, prefix=prefix)
+                    path.unlink(missing_ok=True)
                 yield session
             finally:
                 _HELD.names.discard(session)

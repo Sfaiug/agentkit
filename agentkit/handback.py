@@ -470,7 +470,7 @@ def join_session_project(session, runs=None):
     if runs is None:
         with look.aside():
             current = config.session_record(session)
-        if current and current.get("filed") and not any(notify.pending_clears()):
+        if current and current.get("filed") and not any(notify.pending_clears(session)):
             return current.get("repo")
     # One count at a time per session: a count taken before a later launch's run was on
     # disk must not be written after that launch's, or the minority wins until the next.
