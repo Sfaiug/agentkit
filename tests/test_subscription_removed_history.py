@@ -37,7 +37,7 @@ class RemovedHistory(unittest.TestCase):
         self.target.parent.symlink_to(self.source.parent)
         self.resumed()
 
-    def test_broken_projects_link_cannot_use_the_default_copy(self):
+    def shared_projects(self):
         usual = self.seat._entry("claude", "default")
         usual.parent.mkdir()
         usual.hardlink_to(self.source)
@@ -45,6 +45,21 @@ class RemovedHistory(unittest.TestCase):
         projects = self.target.parents[1]
         projects.rmdir()
         projects.symlink_to(usual.parents[1])
+        return projects
+
+    def test_projects_link_removed_at_last_look(self):
+        projects = self.shared_projects()
+
+        def still(pane):
+            self.assertTrue(self.source.samefile(self.target))
+            projects.unlink()
+            return True
+
+        self.kept(still=still, continuing=True)
+        self.assertFalse(projects.is_symlink())
+
+    def test_broken_projects_link_cannot_use_the_default_copy(self):
+        projects = self.shared_projects()
 
         def still(pane):
             projects.unlink()
