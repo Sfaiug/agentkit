@@ -71,6 +71,17 @@ class NamedTransfer(unittest.TestCase):
         else:
             self.assertEqual(got, [sorted(opened), [], sorted(self.names.values())])
 
+    def test_fresh_controllers_share_repeated_names(self):
+        self.seed(len(record.ENDED) * 2 + 1)
+        entries = record._read_named_hints(self.hint, os.path.realpath(config.RUNS))
+        self.assertEqual(set(entries), self.names.keys() - {"active"})
+        self.assertIs(entries["0"][1]["state"], entries[str(len(record.ENDED))][1]["state"])
+        for name, (stamp, value) in entries.items():
+            self.assertIs(name, value["run_id"])
+            self.assertIs(value["repo"], entries["0"][1]["repo"])
+            if stamp[2] == stamp[3]:
+                self.assertIs(stamp[2], stamp[3])
+
     def test_fresh_admission_and_branches(self):
         self.seed(7790)
         entries = json.loads(self.hint.read_bytes().partition(b"\n")[2])["entries"]
@@ -116,7 +127,11 @@ class NamedTransfer(unittest.TestCase):
         cold = [*self.names, "broken"]
         body = json.loads(older.partition(b"\n")[2])
         broken = {**body["entries"], "0": [[], {}]}
-        for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken}):
+        stamp, state = body["entries"]["0"]
+        extra = {**body["entries"], "0": [stamp, dict(state, notes="unrelated")]}
+        retry = {**body["entries"], "0": [stamp, dict(state, error_retry_at=["history"])]}
+        for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken},
+                       {"entries": extra}, {"entries": retry}):
             payload = json.dumps({**body, **change}).encode()
             self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
             self.check("branches", cold)
