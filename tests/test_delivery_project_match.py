@@ -267,9 +267,8 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 backup.rename(nested / ".git")
 
     def test_the_captured_checkout_meets_the_project_contract(self):
-        # `main` checks Alpha, then the copy names Beta: a seat's capture refuses it before its run
-        # exists, a seatless preflight records the refusal, and its resume checks Beta again --
-        # Beta's own, though the launch inherits Alpha's GIT_DIR.
+        # `main` checks Alpha, then the copy names Beta: seat capture refuses before a run exists,
+        # seatless preflight records the refusal, and resume checks Beta's own contract (not Alpha's GIT_DIR).
         changing = self.write_task("changing.md", self.alpha)
         real_capture, real_contract, real_tool = run.capture_launch, run.require_project_contract, gitcall.tool_run
         failures, unread = [], "fatal: unable to read AGENTS.md"
@@ -292,10 +291,8 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 return real_contract(repo)
 
         def resume(version):
-            """The refused run resumed, judged in line on `version`: (what `main` returned or
-            raised, the checkouts its work began in)."""
-            with patch.object(run, "place_here", return_value=None), \
-                    patch.object(run, "started_on", return_value=version), \
+            """Resume `run_dir` judged on `version`: (returned/raised outcome, checkouts started)."""
+            with patch.object(run, "place_here", return_value=None), patch.object(run, "started_on", return_value=version), \
                     patch.object(gitcall, "no_auto_gc", side_effect=config.Error("at work")) as work:
                 try:
                     ended = run.main(["resume", run_dir.name])
