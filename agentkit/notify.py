@@ -2625,8 +2625,6 @@ def main(argv):
     if not kind or len(rest) != 1 or rest[0].startswith("-") or not rest[0].strip():
         raise config.Error(USAGE)
     if worker_blocked(kind, dry_run):
-        if before_publish is not None:
-            before_publish()
         return 0                          # before the question's shape: a worker asks nothing
     asks_first(rest[0])
     own = config.current_session()
