@@ -14,7 +14,7 @@ from test_a_relaunched_seat_is_typed_its_line_once_its_prompt_is_ready import (
 
 class EarlierLaunchMarkNotTyped(RelaunchedPromptReady):
     def _launch(self, started_ok=True):
-        def start(_n, _m, _c, _cmd, _s, started=lambda: None, _still=None):
+        def start(_n, _m, _c, _cmd, _s, started=lambda: None, _still=None, _unsent=None):
             if not started_ok:
                 raise config.Error("no pane")
             started()
