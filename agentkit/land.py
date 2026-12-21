@@ -224,12 +224,17 @@ def _continues(state, wait):
 
 
 def _first_seat(state):
-    """Whether the seat that launched this run is marked first; one that cannot be read is not."""
+    """Whether the seat that launched this run is marked first: not one that cannot be read, nor
+    one made since under a gone seat's name."""
     name = transitions.launched_name(state)
     try:
-        return bool(name) and config.seat_first(config.resolved_record(name))
+        seat = config.resolved_record(name) if name else None
     except (config.Error, OSError):
         return False
+    if not config.seat_first(seat):
+        return False
+    created, launched = seat.get("created"), transitions.launched_at(state)
+    return not (record.finite_number(created) and launched is not None and launched < created)
 
 
 def line(turn):
@@ -254,7 +259,7 @@ def line(turn):
             for name, tree in member[1]["waiting_on"].get("after", {}).items())
         if green_delivery(member[1]["waiting_on"])
         else 0 if member[1].get("repair") or update.first_place(member[1])
-        else 1 if (member[1].get("landing_reds") or 0) < 2 and _first_seat(member[1]) else 2,
+        else 1 if member[1].get("landing_reds") in (None, 0, 1) and _first_seat(member[1]) else 2,
         member[1]["waiting_on"]["joined"], member[0].name))
 
 
