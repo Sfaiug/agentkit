@@ -495,7 +495,7 @@ class OwnerWords(unittest.TestCase):
                 path.write_bytes(json.dumps(prior).encode("utf-8") + end)
                 seen = []
 
-                def start(name, model, cwd, cmd, session, started, still):
+                def start(name, model, cwd, cmd, session, started, still, _unsent):
                     seen.extend(row["text"] for row in harness.entries(path))
                     started()
 
@@ -523,7 +523,7 @@ class OwnerWords(unittest.TestCase):
         def attempt(line, starter, expected_exc):
             seen = []
 
-            def start(name, model, cwd, cmd, session, started, still):
+            def start(name, model, cwd, cmd, session, started, still, _unsent):
                 seen.extend(row["text"] for row in harness.entries(path))
                 starter(started)
 
@@ -580,6 +580,55 @@ class OwnerWords(unittest.TestCase):
         self.append(prompt(103, "Started notice"), prompt(104, "Owner reply"))
         self.assertEqual(self.messages(), [
             {"at": 102, "text": "Startup notice"}, {"at": 104, "text": "Owner reply"}])
+
+    def test_failed_pane_preparation(self):
+        cwd = self.root / "acme"
+        cwd.mkdir(exist_ok=True)
+        path = config.seat_file("input", "lagoon")
+        prior = json.dumps({"at": 1, "text": "Prior notice", "source": "ak", "harness": "claude",
+                            "conversation": "thread", "after": 0}).encode("utf-8") + b"\n"
+        path.write_bytes(prior)
+        self.append(prompt(101, "Prior notice"))
+        asked = []
+
+        def tmux(*args, **_kw):
+            asked.append(args[:2])
+            # tmux names no pane and refuses the freeze and the respawn; only the thaw is taken
+            return (0, "") if args[:2] == ("set-option", "-pu") else (1, "acme refused")
+
+        self.stack.enter_context(patch.object(versions, "live", return_value=config.REPO))
+        self.stack.enter_context(patch.object(orch, "git_dirs", return_value=None))
+        self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=tmux))
+
+        def attempt(line, error, why, pane="%7", still=None,
+                    command=("true", self.root / "launch")):
+            with patch.object(orch, "seat_command", side_effect=[command]), \
+                    self.assertRaisesRegex(error, why) as caught:
+                orch.launch("lagoon", "opus", cwd, ["fake-tui", line], "thread", line=line,
+                            session={"name": "lagoon", "legacy": False, "pane": pane},
+                            still=still)
+            self.assertIs(type(caught.exception), error)
+
+        owner = []
+        for at, args in enumerate((
+                ("Unresolved notice", config.Error, "named no pane", None),
+                ("Scope notice", OSError, "acme scope", "%7", None, OSError("acme scope")),
+                ("Frozen notice", config.Error, "changed as", "%7", lambda _pane: True)), 102):
+            with self.subTest(line=args[0]):
+                attempt(*args)
+                self.assertEqual(path.read_bytes(), prior)
+                self.append(prompt(at, args[0]))
+                owner.append({"at": at, "text": args[0]})
+                self.assertEqual(self.messages(), owner)
+        self.assertEqual(asked, [("show-options", "-qv"), ("display-message", "-p"),
+                                 ("set-option", "-p"), ("set-option", "-pu")])
+
+        # Once the respawn is asked, its failure may have started a harness that took the line.
+        attempt("Respawn notice", config.Error, "cannot resume")
+        self.assertEqual([row["text"] for row in harness.entries(path)],
+                         ["Prior notice", "Respawn notice"])
+        self.append(prompt(105, "Respawn notice"))
+        self.assertEqual(self.messages(), owner)
 
 
 if __name__ == "__main__":

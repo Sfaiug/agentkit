@@ -3052,8 +3052,9 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     `line`, the one `cmd` opens on, gets the seat's typing receipt before the harness is up,
     where its harness takes it as its first prompt (`takes_line`), as a line ak types does
     (`watch._send_line`): the owner's messages leave it out.  A veto before the new harness
-    runs (`Kept`) retracts that receipt so an identical owner message on the old seat is kept;
-    a started harness or an uncertain start failure keeps it.
+    runs (`Kept`), or a failure readying `session`'s pane before its respawn is asked, retracts
+    that receipt so an identical owner message on the old seat is kept; a started harness or an
+    uncertain start failure keeps it.
     `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
     left in it to replace.  So it keeps one on the owner's own server (`on_own_server`), which
     its freeze would set an option on, and whose pane ids its last look, reading ak's, can
@@ -3123,7 +3124,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     # a live harness replaced unasked is last looked at with its own facts in place
                     _start_harness(name, model, cwd, cmd, session,
                                    lambda: up.append(True) or started(),
-                                   still and (lambda pane: still(pane) and aside()))
+                                   still and (lambda pane: still(pane) and aside()),
+                                   lambda: retract and receipt.callback(retract))
                 except BaseException as exc:
                     # Neither truncating nor closing the receipt may mask the original error.
                     if retract and not up and isinstance(exc, Kept):
@@ -3261,40 +3263,48 @@ def _respawn_started(target, command, launch, had_launch, server):
     return had_launch and not launch.exists()
 
 
-def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None):
+def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None,
+                   unsent=lambda: None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
     called once it runs, before the setup after it that can still fail.
 
     `still`, for a live harness replaced unasked, is asked of the pane once the respawn is
     ready, with that pane taking no keys until the new harness runs: what it saw is all the old
-    one holds.  False leaves that harness as it is, and raises Kept."""
+    one holds.  False leaves that harness as it is, and raises Kept.
+
+    `unsent` is called where finding the pane, building its command or freezing it fails: no
+    respawn was asked, so the old harness is as it was.  A respawn that fails may have started."""
     if session:
-        server = seat_socket(session)
-        target = session.get("pane") or harness_pane(name, server)
-        if not target:
-            raise config.Error(f"cannot resume the session {name}: tmux named no pane of it")
-        values = seat_env(name, server)
-        command, launch = seat_command(name, cmd, server)
-        had_launch = launch.exists()
-        thaw = ("set-option", "-pu", "-t", target, FROZEN_OPTION, ";",
-                "select-pane", "-e", "-t", target)
-        if still:
-            # Keys pressed from here on reach no harness, so none is lost in the old one's
-            # composer as it is killed: dropped as on any restart, until the new one runs.
-            frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, "1", ";",
-                              "select-pane", "-d", "-t", target, ";", "run-shell", "-b", "-d",
-                              str(FROZEN_MOST), "-C",
-                              " ".join(w if w == ";" else shlex.quote(w) for w in thaw),
-                              socket=server)[0] == 0
-            if not (frozen and still(target)):
-                # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it
-                # says, and a pane the owner closed, or a server gone with its last pane,
-                # answers as a refused thaw does: it cannot tell a fault from the owner's close.
-                tmux_out(*thaw, socket=server)
-                launch.unlink(missing_ok=True)
-                raise (Kept if frozen else config.Error)(
-                    f"{name} changed as its harness was to be replaced; kept")
+        try:
+            server = seat_socket(session)
+            target = session.get("pane") or harness_pane(name, server)
+            if not target:
+                raise config.Error(f"cannot resume the session {name}: tmux named no pane of it")
+            values = seat_env(name, server)
+            command, launch = seat_command(name, cmd, server)
+            had_launch = launch.exists()
+            thaw = ("set-option", "-pu", "-t", target, FROZEN_OPTION, ";",
+                    "select-pane", "-e", "-t", target)
+            if still:
+                # Keys pressed from here on reach no harness, so none is lost in the old one's
+                # composer as it is killed: dropped as on any restart, until the new one runs.
+                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, "1", ";",
+                                  "select-pane", "-d", "-t", target, ";", "run-shell", "-b", "-d",
+                                  str(FROZEN_MOST), "-C",
+                                  " ".join(w if w == ";" else shlex.quote(w) for w in thaw),
+                                  socket=server)[0] == 0
+                if not (frozen and still(target)):
+                    # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it
+                    # says, and a pane the owner closed, or a server gone with its last pane,
+                    # answers as a refused thaw does: it cannot tell a fault from the owner's close.
+                    tmux_out(*thaw, socket=server)
+                    launch.unlink(missing_ok=True)
+                    raise (Kept if frozen else config.Error)(
+                        f"{name} changed as its harness was to be replaced; kept")
+        except BaseException:
+            unsent()
+            raise
         # One command list: a failed respawn keeps the old tty, and a new wrapper's
         # publishing client cannot run before the old name is removed.  A frozen pane's list
         # stops at its first command once the freeze has run out: keys may have reached it.
