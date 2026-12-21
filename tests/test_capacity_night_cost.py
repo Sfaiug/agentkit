@@ -16,16 +16,28 @@ class NightCost(unittest.TestCase):
         self.repo = self.root / "acme"
         gitcall.git(self.root, "init", "-q", str(self.repo))
 
-    def test_the_first_check_in_a_linked_worktree_has_the_main_checkouts_cost(self):
+    def test_the_first_check_has_the_suite_cost_before_the_fix_starts(self):
+        self.check_cost(self.repo, fixture.SUITE)
+
+    def linked(self):
         linked = self.root / "linked"
         gitcall.git(self.repo, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
         gitcall.git(self.repo, "worktree", "add", "-q", "--detach", str(linked))
-        self.check_cost(linked, fixture.SUITE)
+        return linked
+
+    def test_the_first_check_in_a_linked_worktree_has_the_main_checkouts_cost(self):
+        self.check_cost(self.linked(), fixture.SUITE)
+
+    def test_a_linked_worktree_takes_only_missing_measures_from_its_main_checkout(self):
+        linked = self.linked()
+        record.save_state(self.run_dir, {"repo": str(linked)})
+        gate.write_suite_cost(gate.suite_cost(fixture.SUITE, linked, self.run_dir)[0], {"cpus": 2})
+        self.check_cost(linked, fixture.SUITE, cpus=2)
 
     def test_the_landing_check_has_the_suite_cost_without_its_once_marker(self):
         self.check_cost(self.repo, fixture.SUITE + "  # once")
 
-    def check_cost(self, checkout, suite):
+    def check_cost(self, checkout, suite, cpus=1.8):
         measured = gate.suite_cost(suite, self.repo, None)[0]
         gate.write_suite_cost(measured, {"cpus": 1.8, "mem_mb": 970, "quiet": [7]})
         prices = {}
@@ -48,7 +60,7 @@ class NightCost(unittest.TestCase):
         self.assertEqual(len(prices), 2)
         for key, price in prices.items():
             self.assertNotEqual(key, measured)
-            self.assertEqual(price, {"cpus": 1.8, "mem_mb": 970})
+            self.assertEqual(price, {"cpus": cpus, "mem_mb": 970})
 
 
 if __name__ == "__main__":

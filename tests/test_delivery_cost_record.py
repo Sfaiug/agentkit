@@ -67,6 +67,9 @@ class CostSource(Sandbox):
         self.assertEqual(self.during(repo, advance, name="_git_stdout"), key)
         add = lambda: git(repo, "worktree", "add", "-q", "--detach", str(linked))
         self.assertEqual(self.during(repo, add), key)
+        directory = self.ended("linked", repo=str(linked))
+        saved = hashlib.sha256(os.fsencode(f"{linked.resolve()}\n{TARGET}")).hexdigest()
+        self.assertEqual(gate.suite_cost(TARGET, linked, directory)[0].name, f"suite-{saved}.json")
         self.assertEqual(self.during(linked, lambda: git(repo, "config", "ak.unrelated", "new")), key)
         self.assertEqual(source(linked, TARGET, 4, 2), key)
         directory = str(other / ".git")
@@ -86,6 +89,9 @@ class CostSource(Sandbox):
     def test_stores_sharing_a_cost_path_keep_distinct_sources_even_after_a_move(self):
         alpha, beta = (self.project(name, self.root / f"{name}.git") for name in ("alpha", "beta"))
         self.assertEqual(gate.suite_cost(TARGET, alpha, None)[0], gate.suite_cost(TARGET, beta, None)[0])
+        first, second = (self.ended(repo.name, repo=str(repo)) for repo in (alpha, beta))
+        self.assertNotEqual(gate.suite_cost(TARGET, alpha, first)[0],
+                            gate.suite_cost(TARGET, beta, second)[0])
         key = source(beta, TARGET, 4, 2)
         self.assertIsNotNone(key)
         self.assertNotEqual(source(alpha, TARGET, 4, 2), key)

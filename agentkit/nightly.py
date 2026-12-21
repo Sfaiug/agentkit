@@ -97,8 +97,8 @@ def _start(checkout, started, names, tests):
     if refusal or rivals:
         raise config.Error(refusal or f"{rivals[0]['id']} is under way")
     # Each night's AK_ONLY path gives the same suite a fresh command with no measured cost.
-    command, _ = taskfile.split_once(commands[0])
-    gate.inherit_suite_cost(command, tests, checkout)
+    command, once = taskfile.split_once(commands[0])
+    gate.inherit_suite_cost(command, tests, checkout, landing=once)
     defaults = config.run_defaults(cfg)
     workers = defaults["workers"] or [defaults["orchestrator"]]
     directory = handback.free_run_dir(gitcall.slugify(title))

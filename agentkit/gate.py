@@ -2257,13 +2257,17 @@ def ran_to_end(code):
     return code in range(worker.TIMEOUT) and code != SUITE_BUSY
 
 
+def _suite_cost_path(command, repo):
+    repo = Path(repo).resolve()
+    key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
+    return config.STATE / f"suite-{key}.json"
+
+
 def suite_cost(command, cwd, run_dir):
     """A repository and suite's measured scheduling cost, each part the initial estimate
     until a finished suite measured it."""
     state = run_record.read_state(run_dir) or {} if run_dir else {}
-    repo = gitcall.main_checkout(state.get("repo") or cwd).resolve()
-    key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
-    path = config.STATE / f"suite-{key}.json"
+    path = _suite_cost_path(command, state.get("repo") or gitcall.main_checkout(cwd))
     cost = read_suite_cost(path)
     def measured(name, estimate):
         value = cost.get(name)
@@ -2356,18 +2360,28 @@ def write_suite_cost(path, updates):
     Path(saved.name).replace(path)
 
 
-def inherit_suite_cost(command, source, cwd):
+def inherit_suite_cost(command, source, cwd, *, landing=True):
     """`command` takes each part of `source`'s cost on record (`cpus`, `mem_mb`) it has no
     measure of its own for, `source` a suite of the same repository: a part `source` has none of
     stays the initial estimate, and `command`'s first measured pass replaces the rest as any
     measure.  The lander gives a rewritten `tests:` line the target's, as there ak first meets a
     suite nobody measured, beside the one it replaces (`land._landing_checks`)."""
-    path = suite_cost(command, cwd, None)[0]
+    # Landing uses main, a round the checkout on its receipt. They can share missing
+    # measures unless main is just the common parent of separate Git stores.
+    main, separate = gitcall._repository_paths(cwd)
+    repo, fallback = (main, cwd) if landing else (cwd, main)
+    path = _suite_cost_path(command, repo)
+    sources = [_suite_cost_path(source, repo)]
+    if repo != fallback and not separate:
+        sources.append(_suite_cost_path(source, fallback))
     try:
         with watch.state_lock():
-            own, given = read_suite_cost(path), read_suite_cost(suite_cost(source, cwd, None)[0])
-            given = {name: given[name] for name in ("cpus", "mem_mb")
-                     if _a_cost(given.get(name)) and not _a_cost(own.get(name))}
+            own, given = read_suite_cost(path), {}
+            for candidate in sources:
+                cost = read_suite_cost(candidate)
+                for name in ("cpus", "mem_mb"):
+                    if _a_cost(cost.get(name)) and not _a_cost(own.get(name)):
+                        given.setdefault(name, cost[name])
             if given:
                 write_suite_cost(path, given)
     except OSError:
