@@ -3051,8 +3051,9 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     command as environment.
     `line`, the one `cmd` opens on, gets the seat's typing receipt before the harness is up,
     where its harness takes it as its first prompt (`takes_line`), as a line ak types does
-    (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
-    the receipt, which can only ever match that line of ak's.
+    (`watch._send_line`): the owner's messages leave it out.  A veto before the new harness
+    runs (`Kept`) retracts that receipt so an identical owner message on the old seat is kept;
+    a started harness or an uncertain start failure keeps it.
     `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
     left in it to replace.  So it keeps one on the owner's own server (`on_own_server`), which
     its freeze would set an option on, and whose pane ids its last look, reading ak's, can
@@ -3089,11 +3090,6 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         last = facts.with_name(f"{facts.name}.last")
         up, failed = [], None   # `up` holds True once the new harness runs
         try:
-            if line and takes_line(plugin.name):
-                sent = plugin.receipt(config.session_records().get(current) or {}, conversation,
-                                      line)
-                with input_receipt(current, sent):
-                    pass
             try:
                 handed = config.rulebook_digest(config.rulebook_path(name).read_bytes())
             except OSError:
@@ -3117,10 +3113,24 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
 
             if not still:
                 aside()
-            # a live harness replaced unasked is last looked at with its own facts in place
-            _start_harness(name, model, cwd, cmd, session,
-                           lambda: up.append(True) or started(),
-                           still and (lambda pane: still(pane) and aside()))
+            with ExitStack() as receipt:
+                retract = None
+                if line and takes_line(plugin.name):
+                    sent = plugin.receipt(config.session_records().get(current) or {},
+                                          conversation, line)
+                    retract = receipt.enter_context(input_receipt(current, sent))
+                try:
+                    # a live harness replaced unasked is last looked at with its own facts in place
+                    _start_harness(name, model, cwd, cmd, session,
+                                   lambda: up.append(True) or started(),
+                                   still and (lambda pane: still(pane) and aside()))
+                except BaseException as exc:
+                    # Neither truncating nor closing the receipt may mask the original error.
+                    if retract and not up and isinstance(exc, Kept):
+                        receipt.callback(retract)
+                    with suppress(OSError):
+                        receipt.close()
+                    raise
         except BaseException as exc:
             if up:      # only its setup failed: raised once the harness running is written down
                 failed = exc
