@@ -402,6 +402,11 @@ class CodexQueueSkip(Sandbox):
                    [{"id": codex.question_id("call-a", 0), "text": line}, {"id": codex.question_id("call-b", 1), "text": line}]):
             self.seat(unasked={"questions": qs}, queued_questions=[q["id"] for q in qs if "id" in q])
             self.assertIsNone(self.observe(first))
+        for recorded, other in ((["Red", "Blue", "Orange"], "Orange"), (["Red", "Blue", "Other"], "Other"),
+                                (["Red", "Blue", "Ice" + 513 * " " + "Blue"], "Ice Blue")):
+            rec_line = codex.question_line({"title": "Which color?", "options": recorded})
+            self.seat(unasked={"questions": [{"id": q, "text": rec_line} for q in ids]}, queued_questions=ids)
+            self.assertIsNone(self.observe(card("  \x1b[2m1 of 2\x1b[0m   ", f_first, other=other)))
         self.seat(unasked=pair, queued_questions=ids)
         with self.receipt.open("r+") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
