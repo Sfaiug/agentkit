@@ -155,6 +155,29 @@ runpy.run_path(sys.argv.pop(1), run_name='__main__')
         self.proc.send_signal(CANCEL)
         self.assert_cancelled((shell, shell_fd), (child, child_fd))
 
+    def test_cancel_before_report_publication(self):
+        sync_ready, sync_go = self.sync_pipes()
+        hook = """
+import json, runpy, sys
+dumps = json.dumps
+def pause(*args, **kw):
+    with open('sync_ready', 'w') as f:
+        print('ready', file=f)
+    with open('sync_go') as f:
+        f.readline()
+    return dumps(*args, **kw)
+json.dumps = pause
+runpy.run_path(sys.argv.pop(1), run_name='__main__')
+"""
+        self.start("exit 0", 30, python=("-c", hook))
+        self.assertEqual(self.wait_sync(sync_ready), "ready")
+        self.assertFalse(select.select([self.report], [], [], 0)[0])
+        self.proc.send_signal(CANCEL)
+        os.write(sync_go, b"go\n")
+        self.assertEqual(self.proc.wait(15), -CANCEL, self.log.read_bytes())
+        self.assertEqual(os.read(self.report, 1024), b"")
+        self.assertIsNone(self.service.poll())
+
     def test_bash_keeps_default_signals(self):
         hook = """
 import runpy, signal, sys

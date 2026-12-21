@@ -106,4 +106,6 @@ if __name__ == "__main__":
     result = supervise(command, float(deadline), env)
     if result is None:
         sys.exit(128 + CANCEL_SIGNAL)
+    # No children remain; let a late cancellation terminate before publishing the report.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {CANCEL_SIGNAL})
     os.write(int(report), json.dumps(result).encode())
