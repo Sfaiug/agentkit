@@ -3,6 +3,7 @@
 from contextlib import contextmanager, suppress
 import copy
 import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -2083,19 +2084,77 @@ def _read_json(path, shared=False):
     """The file's JSON, None for no file; `shared` is what it held when last parsed while it
     has not changed since (`parsed`), every reader's, so its caller only reads it."""
     try:
-        return parsed.read(path, _json) if shared else _json(path)
+        return _load_json(path, shared)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise Error(f"cannot read {path}: {exc}")
+
+
+def _load_json(path, shared):
+    try:
+        return parsed.read(path, _json) if shared else _json(path)
     except (ValueError, RecursionError) as exc:     # no JSON, or none a parser here can hold
         raise Error(f"{path}: {exc}")
 
 
+_NO_FILE = object()     # JSON null is a damaged record
+_STRUCTURAL = errno.ELOOP, errno.ENOTDIR, errno.EISDIR, errno.ENAMETOOLONG
+
+
 def _session_json(path):
-    """What a session file holds (`_read_json`), so only read.  In a pass the disk is asked once
-    (`look`), whoever walks or follows it, and a write in it shows by the next."""
-    return look.once(("session file", path), lambda: _read_json(path, shared=True))
+    """What a session file holds, or _NO_FILE where none is.  In a pass the disk is read once
+    (`look`), whoever walks or follows it, and a write in it shows by the next; where that read
+    found no file, lstat asks again each time, as a rename may install one meanwhile.  A failed
+    read is an Error caused by an OSError only where a retry may read the file."""
+    found = look.once(("session file", path), lambda: _session_read(path))
+    if not isinstance(found, OSError):
+        return found
+    clean = isinstance(found, FileNotFoundError)    # the read ran, and found no file there
+    linked = False      # lstat found a link, which no stat showed leads to a regular file
+    for attempt in range(2):
+        try:
+            mode = os.lstat(path).st_mode       # only lstat tells no file from a dangling link
+        except FileNotFoundError:
+            return _NO_FILE
+        except OSError as exc:
+            failed = exc
+        else:
+            linked = stat.S_ISLNK(mode)
+            try:
+                # A file appeared since the read, maybe by a rename that also moved a pointer
+                # this walk already read: only a walk from the first name tells whose it is.
+                temporary = stat.S_ISREG(os.stat(path).st_mode if linked else mode)
+                break
+            except OSError as exc:
+                failed = exc
+        if attempt or failed.errno in _STRUCTURAL:
+            temporary = not (clean or linked) and failed.errno not in _STRUCTURAL
+            break
+    if temporary:
+        raise Error(f"cannot read {path}: {found}") from found
+    if clean:
+        return None     # reads as JSON null does: damage, though a tolerant walk ends here
+    raise Error(f"cannot read {path}: {found}") from None   # a failed read never ends a walk
+
+
+def _session_read(path):
+    """The JSON at `path`, or the OSError where the file is not there to read."""
+    try:
+        return _load_json(path, shared=True)
+    except FileNotFoundError as gone:
+        return gone
+    except OSError as exc:
+        failed = exc
+    # A later stat can prove damage, never undo it. open_regular refuses a non-regular
+    # file with an errno-less OSError.
+    try:
+        temporary = failed.errno not in (None, *_STRUCTURAL) and stat.S_ISREG(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return failed
+    except OSError as probe:
+        temporary = probe.errno not in _STRUCTURAL
+    raise Error(f"cannot read {path}: {failed}") from (failed if temporary else None)
 
 
 def _rename_pointer(data):
@@ -2103,9 +2162,9 @@ def _rename_pointer(data):
 
 
 def _strict_session_json(path):
-    """Only a missing file can mean no record. JSON null also reads as None."""
+    """A record or a rename's pointer, None where no file is: anything else is damage."""
     data = _session_json(path)
-    if data is None and not os.path.lexists(path):
+    if data is _NO_FILE:
         return None
     if isinstance(data, dict) and ("renamed" not in data or _rename_pointer(data)):
         return data
@@ -2126,7 +2185,7 @@ def resolve_session(name):
 
 def followed_session(name):
     """Return the name and record in one walk, refusing a damaged file at any hop.
-    A second read could find a different launch under that name."""
+    Only a possibly temporary read failure has an OSError as its cause."""
     return _lookup_session(name, _strict_session_json)
 
 
@@ -2142,12 +2201,22 @@ def _lookup_session(name, retry):
             name = orch.session_name(name)
         except (OSError, ValueError):
             pass
+    first, again = [], []       # the files each walk read, in order
     try:
-        # A damaged file cached before a repair must send both kinds of lookup to disk.
-        return _followed(name, _strict_session_json)
-    except Error:
+        return _followed(name, lambda path: first.append(path) or _strict_session_json(path))
+    except Error as exc:
+        # Damage read from the disk just now stands; in a pass it may be an earlier read's.
+        known = exc if retry is _strict_session_json and not isinstance(exc.__cause__, OSError) else None
+        if known and not look.passing():
+            raise
+    try:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
-            return _followed(name, retry)
+            return _followed(name, lambda path: again.append(path) or retry(path))
+    except Error as exc:
+        # A temporary failure where the damage was found proves no repair; a new route does.
+        if known and isinstance(exc.__cause__, OSError) and again == first[:len(again)]:
+            raise known from None
+        raise
 
 
 def resolved_record(name):
