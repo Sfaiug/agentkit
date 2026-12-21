@@ -80,6 +80,7 @@ class MainResult(LocalPeer, FreshStart):
         self.allow.return_value = True
         self.check_append(prior, lambda: setattr(self, "now", 112))
         self.check_append(prior, lambda: setattr(self, "now", 115), deadline=200)  # RPC budget
+        self.check_append(prior, lambda: self.peer.close())  # socket path still present
         self.check_append(prior, lambda: os.unlink(self.sock))
 
     def check_append(self, prior, change, deadline=112):
@@ -109,6 +110,24 @@ class MainResult(LocalPeer, FreshStart):
             self.check("unsent")
         self.assertEqual(self.inputs.read_bytes(), b"")
         self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
+
+    def test_permission_error_survives_receipt_cleanup_failure(self):
+        for operation in ("close", "ftruncate"):
+            cleanup = getattr(os, operation)
+
+            def fail(fd, *args):
+                if os.path.samestat(os.fstat(fd), self.inputs.stat()):
+                    if operation == "close":
+                        cleanup(fd)
+                    raise OSError("receipt cleanup failed")
+                return cleanup(fd, *args)
+
+            self.allow.side_effect = LookupError("permission")
+            with self.subTest(operation=operation), patch.object(os, operation, fail):
+                with self.assertRaises(LookupError) as raised:
+                    self.check("unsent")
+                self.assertIs(raised.exception, self.allow.side_effect)
+                self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
 
     def test_new_launch_during_read(self):
         read = codex.Client.thread_activity
@@ -143,6 +162,9 @@ class MainResult(LocalPeer, FreshStart):
 
     def test_switch_during_permission(self):
         self.check_switch(lambda: config.update_session("acme", conversation="side"))
+
+    def test_disconnect_during_permission(self):
+        self.check_switch(lambda: self.peer.close())
 
     def test_receipt_path_retargeted_during_permission(self):
         dated = self.link / "dated"
@@ -198,10 +220,13 @@ class MainResult(LocalPeer, FreshStart):
             ready = 108
             self.check("unsent", ack(SUBMISSION))
             self.allow.assert_called_once_with()
-            ready = 112
-            self.check("unsent")
-        self.assertEqual(self.now, 112)
-        self.allow.assert_not_called()
+            for deadline, ready in ((112, 112), (200, 115)):
+                self.now = 100
+                with patch.object(harness, "input_receipt") as receipt:
+                    self.check("unsent", deadline=deadline)
+                    receipt.assert_not_called()
+                self.assertEqual(self.now, ready)
+                self.allow.assert_not_called()
 
     def test_permission_and_write_budget_after_verification(self):
         observe = codex.Client.main_target

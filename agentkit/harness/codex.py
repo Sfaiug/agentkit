@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import socket
 import stat
@@ -1568,21 +1569,36 @@ def _result_content(line):
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None):
     outcome = "unsent"
+    permission_error = None
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target):
         nonlocal outcome
+        # A dead server can leave its socket pathname behind.
+        peer = select.poll()
+        peer.register(client.socket, select.POLLRDHUP)
 
         def confirm(current):
-            return current == target and allow() is True
+            nonlocal permission_error
+            if current != target or peer.poll(0):
+                return False
+            _remaining(client.deadline)
+            try:
+                return allow() is True
+            except BaseException as exc:
+                # Receipt cleanup and transport errors must not mask a caller's failure.
+                permission_error = exc
+                return False
 
         @contextlib.contextmanager
         def write_window():
             nonlocal outcome
+            _remaining(client.deadline)
             with receipt() as retract:
                 try:
-                    if Client.main_target(name, expected, deadline=client.deadline, confirm=confirm) is None:
+                    verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
+                    if verified is None or peer.poll(0):
                         raise config.Error("Codex queue offer withdrawn")
                     with client._exchange():
                         # Even the same clientUserMessageId can enqueue twice after a lost reply.
@@ -1601,6 +1617,8 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             outcome = "accepted"
 
     _with_main(name, expected, deadline, offer)
+    if permission_error is not None:
+        raise permission_error
     return outcome
 
 
