@@ -893,8 +893,8 @@ def retire(repo, found, commit):
                 == found["check"].strip())
 
     why = f"plan line \"{found['what']}\" ticked on {commit}: its check passes there"
-    for directory in record.run_dirs():
-        if repeats(record.read_state(directory) or {}):
+    for directory, state in record.matching(lambda item: item.get("state") == "queued"):
+        if repeats(state):
             stop.end(directory, keep=False, why=why, only_if=repeats)
 
 
