@@ -2048,8 +2048,8 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
 
 
 def _owes_recovery(state):
-    # The tick already spoke for a stalled run, the babysitter for a login. A quota
-    # wait lifts by itself when the provider window opens.
+    # The tick already reported stalls and the babysitter reported login waits.
+    # Runs waiting for a provider window resume on their own.
     return (state.get("state") not in (*run_record.ENDED, "stalled", "waiting_login")
             and not (state.get("state") == "exhausted" and state.get("quota_dry"))
             and not state.get("handed_back") and not state.get("recovery_notified")
