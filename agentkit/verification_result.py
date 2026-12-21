@@ -2,6 +2,7 @@
 
 `complete` sees only the rows its caller supplies. `clean_split` supplies the sealed decision's
 matching landing checks. `reference` also sees retries within a piece in the same snapshot.
+`split_cost` measures only a clean reference with supervised readings on one machine.
 `comparison` pairs `reference` with the decision's matching focused trial in that snapshot.
 These observations neither confirm defects nor authorize release.
 """
@@ -100,17 +101,22 @@ def _moment(value):
 
 def clean_split(decision_id):
     """(repository_id, split_id, N) for a sealed ordinary PASS with exactly one clean split."""
-    return _read(decision_id, with_alert=False)
+    return _read(decision_id, "split")
 
 
 def reference(decision_id):
     """The sealed check's alert and whether every piece passed on its first attempt."""
-    return _read(decision_id, with_alert=True)
+    return _read(decision_id, "reference")
+
+
+def split_cost(decision_id):
+    """Total box CPU and the largest piece CPU, duration and reported process peak."""
+    return _read(decision_id, "cost")
 
 
 def comparison(decision_id):
     """Compare one sealed check's focused trial with its whole landing result."""
-    return _read(decision_id, with_alert=True, with_trial=True)
+    return _read(decision_id, "comparison")
 
 
 def _json_object(raw):
@@ -208,11 +214,44 @@ def _alert(raw, outcome):
     return data
 
 
-def _read(decision_id, *, with_alert, with_trial=False):
+def _cost(split, head, digest, rows):
+    from . import record
+
+    place = rows[0][-3]
+    if not (type(place) is str and place.strip() and "\0" not in place):
+        return None
+    cpus = []
+    seconds = peak = 0
+    for *_, started, finished, machine, cpu, mb in rows:
+        duration = finished - started
+        if (machine != place or duration <= 0
+                or not all(record.finite_number(n) and n > 0 for n in (cpu, mb))):
+            return None
+        cpus.append(cpu)
+        seconds = max(seconds, duration)
+        peak = max(peak, mb)
+    return dict(split=split, head=head, commands=digest, place=place, box_cpu_seconds=math.fsum(cpus),
+                max_box_cpu_seconds=max(cpus), max_seconds=seconds, peak_mb=peak)
+
+
+def _read(decision_id, view):
     if type(decision_id) is not int or decision_id <= 0:
         return None
     # Once validated, the alert survives even if the split proof exhausts its read budget.
     observation = compared = None
+
+    def result(split=None):
+        if view == "split":
+            return split
+        if observation is None:
+            return None
+        observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
+        if view == "cost":
+            return _cost(split, head, digest, rows) if observation["clean"] else None
+        if view == "comparison":
+            return _compare(observation, *compared) if compared is not None else None
+        return observation
+
     try:
         with closing(history._connect(readonly=True)) as db:
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
@@ -221,8 +260,8 @@ def _read(decision_id, *, with_alert, with_trial=False):
             db.execute("PRAGMA busy_timeout=0")
             db.execute("BEGIN")
             # The lander adds these columns only when it first records each observation.
-            extra = ("verification_alert, verification_forecast, verification_trial" if with_trial
-                     else "verification_alert, NULL, NULL" if with_alert else "NULL, NULL, NULL")
+            extra = ("verification_alert, verification_forecast, verification_trial" if view == "comparison"
+                     else "NULL, NULL, NULL" if view == "split" else "verification_alert, NULL, NULL")
             decision = db.execute(
                 "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
                 f"after_check, through_check, verification_shadow, outcome, {extra} "
@@ -236,23 +275,24 @@ def _read(decision_id, *, with_alert, with_trial=False):
                     and _moment(began) and _moment(ended) and began <= ended
                     and type(after) is int and type(through) is int and 0 <= after < through):
                 return None
-            if with_alert:
+            if view != "split":
                 evidence = _alert(raw, outcome)
                 if evidence is None:
                     return None
-                observation = dict(evidence, seal=seal, head_sha=head, outcome=outcome, clean=False)
-                if with_trial:
+                observation = dict(evidence, seal=seal, head_sha=head, outcome=outcome)
+                if view == "comparison":
                     compared = _trial(forecast, trial, head, tree, digest, began, ended)
                     if compared is None:
                         return None
                 if outcome == "fail" or observation["flaky"] or max(observation["attempts"]) > 1:
-                    return _compare(observation, *compared) if with_trial else observation
+                    return result()
             elif outcome != "pass":
                 return None
             # The index's implicit rowid bounds the search even on a run with many later retries.
+            measures = ", place, box_cpu_seconds, peak_mb" if view == "cost" else ""
             checks = db.execute(
                 "SELECT repository_id, split_id, command, exit, rerun, narrow, "
-                "requested_at, started_at, finished_at FROM checks INDEXED BY checks_run_id "
+                f"requested_at, started_at, finished_at{measures} FROM checks INDEXED BY checks_run_id "
                 "WHERE run_id=? AND rowid>? AND rowid<=? AND kind='landing' AND tree=? LIMIT ?",
                 (run, after, through, head, PIECES + 1))
             rows = []
@@ -260,14 +300,9 @@ def _read(decision_id, *, with_alert, with_trial=False):
                 # The byte limit allows four bytes per character. Reject oversized text before
                 # retaining a whole split of it.
                 if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
-                    return _compare(observation, *compared) if with_trial else observation
+                    return result()
                 rows.append(row)
-        split = complete(rows, digest, began, ended)
-        if observation is None:
-            return split
-        observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
-        return _compare(observation, *compared) if with_trial else observation
+        pieces = [row[:-3] for row in rows] if measures else rows
+        return result(complete(pieces, digest, began, ended))
     except (OSError, sqlite3.Error, OverflowError, MemoryError):
-        if with_trial:
-            return _compare(observation, *compared) if compared is not None else None
-        return observation
+        return result()
