@@ -266,6 +266,103 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                     (nested / ".git").rmdir()
                 backup.rename(nested / ".git")
 
+    def test_the_captured_checkout_meets_the_project_contract(self):
+        # `main` checks Alpha, then the copy names Beta: a seat's capture refuses it before its run
+        # exists, a seatless preflight records the refusal, and its resume checks Beta again --
+        # Beta's own, though the launch inherits Alpha's GIT_DIR.
+        changing = self.write_task("changing.md", self.alpha)
+        real_capture, real_contract, real_tool = run.capture_launch, run.require_project_contract, gitcall.tool_run
+        failures, unread = [], "fatal: unable to read AGENTS.md"
+
+        def switch_before_capture(*args, **kwargs):
+            self.write_task("changing.md", self.beta)
+            return real_capture(*args, **kwargs)
+
+        def flaky(cmd, *args, **kwargs):
+            if failures and cmd[3:4] == ["show"]:
+                return 128, "", failures.pop()
+            return real_tool(cmd, *args, **kwargs)
+
+        def contract(repo):
+            """The contract read, its `git show` in Beta failing as often as `failures` holds."""
+            with patch.object(gitcall, "tool_run", side_effect=flaky) if repo == self.beta else nullcontext():
+                return real_contract(repo)
+
+        def resume(version):
+            """The refused run resumed, judged in line on `version`: (what `main` returned or
+            raised, the checkouts its work began in)."""
+            with patch.object(run, "place_here", return_value=None), \
+                    patch.object(run, "started_on", return_value=version), \
+                    patch.object(gitcall, "no_auto_gc", side_effect=config.Error("at work")) as work:
+                try:
+                    ended = run.main(["resume", run_dir.name])
+                except config.Error as exc:
+                    ended = str(exc)
+            return ended, [call.args[0] for call in work.call_args_list]
+
+        self.stack.enter_context(patch.object(run, "require_project_contract", side_effect=contract))
+        who = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+        (self.beta / "AGENTS.md").write_text("---\nusers: none\n---\n")
+        self.git(self.beta, *who, "commit", "-qam", "Rules without contract")
+        self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
+        for seat, ended in ((SEAT, []), ("", ["error"])):
+            self.write_task("changing.md", self.alpha)
+            with self.subTest(seat=seat), patch.dict(os.environ, {
+                        config.SESSION_ENV: seat, "GIT_DIR": str(self.alpha / ".git")}), \
+                    patch.object(run, "capture_launch", side_effect=switch_before_capture), \
+                    self.assertRaisesRegex(config.Error, "is missing tests: .*; health: "):
+                run.main([str(changing), "--bg"])
+            self.assertEqual([record.read_state(d)["state"] for d in record.run_dirs()], ended)
+        run_dir, = record.run_dirs()
+        # settled before its refusal, so a resume from anywhere still works in Beta, or refuses it
+        st = record.read_state(run_dir)
+        self.assertEqual((st["repo"], st["contract"]), (str(self.beta), "owed"))
+        missing = "is missing tests: .*; health: "
+        self.assertEqual(resume("v1"), (2, []))
+        self.assertRegex(record.read_state(run_dir)["error"], missing)
+        # no installed version to judge it on (`started_on`): the loop refuses it
+        ended, began = resume(None)
+        self.assertEqual(began, [])
+        self.assertRegex(ended, missing)
+        # a read failing while it is judged in line refuses nothing, excuses no other rule (here a
+        # fourth check), and is read again as the run starts
+        self.git(self.beta, *who, "revert", "--no-edit", "HEAD")
+        self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
+        task, saved = run_dir / "task.md", (run_dir / "task.md").read_text()
+        task.write_text(saved.replace(CHECK, "\n".join((CHECK, OTHER, "test -f a.txt", "test -f b.txt"))))
+        failures.append(unread)
+        self.assertEqual((resume("v1"), failures), ((2, []), []))
+        self.assertRegex(record.read_state(run_dir)["error"], "4 done-when checks")
+        # nor is one that passed paid before the other rules pass: the tip has lost it since
+        self.assertEqual(resume("v1"), (2, []))
+        task.write_text(saved)
+        self.git(self.beta, "update-ref", config.RULES_REF, "HEAD~1")
+        ended, began = resume(None)
+        self.assertEqual(began, [])
+        self.assertRegex(ended, missing)
+        self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
+        failures.extend((unread, unread))       # in line, then as its work starts
+        ended, began = resume("v1")
+        self.assertEqual((unread in ended, began, failures), (True, [], []))
+        failures.append(unread)
+        self.assertEqual((resume("v1"), failures), (("at work", [self.beta]), []))
+        # nor does one failing at launch: the checkout it settles is kept, its contract owed
+        self.clear()
+        self.write_task("changing.md", self.alpha)
+        failures.append(unread)
+        with patch.dict(os.environ, {config.SESSION_ENV: ""}), \
+                patch.object(run, "capture_launch", side_effect=switch_before_capture):
+            self.assertEqual(run.main([str(changing), "--bg"]), 0)
+        st = record.read_state(record.run_dirs()[0])
+        self.assertEqual((st["repo"], st["contract"], failures), (str(self.beta), "owed", []))
+        # a valid edit, in a clone that has not cached its default branch yet
+        self.clear()
+        self.git(self.beta, "update-ref", "--no-deref", "-d", config.RULES_REF)
+        self.write_task("changing.md", self.alpha)
+        with patch.object(run, "capture_launch", side_effect=switch_before_capture):
+            self.assertEqual(run.main([str(changing), "--bg"]), 0)
+        self.assertEqual(record.read_state(record.run_dirs()[0])["repo"], str(self.beta))
+
     def test_failed_checkout_cannot_grant_scratch(self):
         self.write_plan(*self.plans[:2])
         loop = self.root / "loop"

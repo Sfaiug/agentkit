@@ -149,18 +149,52 @@ def from_refusal(task_path, from_branch, repo, no_worktree):
     return None
 
 
+def rules_tip(repo):
+    """The commit `config.RULES_REF` names in `repo` itself (`project_env`), asking origin once in
+    a clone that has not cached its default branch yet (`default_base`); "" where none does."""
+    env = gitcall.project_env(repo)
+    tip = git(repo, "rev-parse", "--verify", "--quiet", config.RULES_REF, check=False, env=env)
+    if not tip:
+        default_base(repo, lambda _: None)
+        tip = git(repo, "rev-parse", "--verify", "--quiet", config.RULES_REF, check=False, env=env)
+    return tip
+
+
 def require_project_contract(repo):
-    """A task cannot supply its own contract: read the rules tip before allocating its run."""
+    """A task cannot supply its own contract: it is read on the rules tip, and refuses a launch
+    (`Refused`) whether its run exists yet or waits for its slot.  A read that failed refuses
+    nothing: it raises as git failed, unless git lists that same tip without AGENTS.md."""
     if repo is None:
         return
-    tip = git(repo, "rev-parse", "--verify", "--quiet", config.RULES_REF, check=False)
+    tip, env = rules_tip(repo), gitcall.project_env(repo)
+    try:
+        text = git(repo, "show", f"{tip or config.RULES_REF}:AGENTS.md", env=env)
+    except config.Error:
+        try:
+            listed = tip and git_out(repo, "ls-tree", "--full-tree", tip, "--", "AGENTS.md", env=env)
+        except (config.Error, OSError):
+            listed = None   # a listing that did not answer confirms nothing either
+        if listed != (0, ""):
+            raise
+        text = ""
     missing = [f"{key}: {meaning}" for key, meaning in (
         ("tests", "the command that runs the whole suite at landing, or none where the project has no suite"),
         ("health", "the command that checks the live product works, or none where nothing is live"))
-        if gitcall.declared_at(repo, tip or config.RULES_REF, key) is None]
+        if gitcall.front_value(text, key) is None]
     if missing:
-        raise config.Error(f"{repo}/AGENTS.md on {config.RULES_REF} is missing "
-                           + "; ".join(missing) + ".")
+        raise Refused(f"{repo}/AGENTS.md on {config.RULES_REF} is missing "
+                      + "; ".join(missing) + ".")
+
+
+def run_repo(receipt, task_path, meta, task_file=None):
+    """The checkout a run works in: the one a launch settled on its receipt, else the one its
+    task names, held to the project contract first -- a copy edited after `main` read the file,
+    or a launch resumed after its preflight failed or was never judged, has it unread."""
+    if "scratch" in receipt:
+        return receipt_repo(receipt, task_path)
+    repo = task_repo(meta, task_path, task_file or receipt.get("task_file"))
+    require_project_contract(repo)
+    return repo
 
 
 def fetch_branches(repo):
@@ -245,8 +279,10 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         if "repo" in receipt:
             repo = receipt_repo(receipt)
             jobs.check_job_clone(receipt, repo)
+            if receipt.get("contract") == "owed":     # its launch could not read it (`preflight`)
+                require_project_contract(repo)
         else:
-            repo = task_repo(meta, task_path, receipt.get("task_file"))  # receipts before preflight saved it
+            repo = run_repo(receipt, task_path, meta)  # no preflight settled it: skipped, or its read failed
         scratch = repo is None
         raw_rounds = opts["--rounds"] or meta.get("rounds") or run_record.policy_of(receipt)["review_rounds"]
         try:
@@ -1478,8 +1514,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         meta, body, title = taskfile.parse_task(path, text)
     if match:
         cmds = taskfile.done_when(body, path)
-        repo = (receipt_repo(receipt, path) if "scratch" in receipt
-                else task_repo(meta, path, task_file))
+        repo = run_repo(receipt, path, meta, task_file)
     fresh = run_dir is None and not job_id and not url
     with launch_admission(1 if fresh else 0):
         if match:
@@ -1632,8 +1667,8 @@ def launch_checkout(task_path=None, task_file=None, pr=None):
 
 
 def launch_policy(checkout, pr=None):
-    if checkout and not git(checkout, "rev-parse", "--verify", "--quiet", config.RULES_REF, check=False):
-        default_base(checkout, lambda _: None)
+    if checkout:
+        rules_tip(checkout)
     numbers = config.policy(checkout)
     if not pr and numbers["executor_lines"] == 0:
         raise config.Error(f"executor_lines = 0: {config.EXECUTORS_OFF}")
@@ -1726,7 +1761,7 @@ def preflight(run_dir, opts, log):
     # they run judges the launch again
     version = installed_head()
     url = opts.get("--review-pr")
-    alongside = None
+    alongside, owed = None, False
     if url:
         info = pr_view(url)
         owner, name, number = PR_PARTS.match(url).groups()
@@ -1781,8 +1816,38 @@ def preflight(run_dir, opts, log):
         run_record.save_state(run_dir, state)
         cmds = taskfile.done_when(body, run_dir / "task.md")
         # A job or a previous preflight already settled where this task runs.
-        repo = (receipt_repo(state, run_dir / "task.md") if "scratch" in state
+        settled = "scratch" in state
+        repo = (receipt_repo(state, run_dir / "task.md") if settled
                 else task_repo(meta, run_dir / "task.md", state.get("task_file")))
+        # What this run will deliver, settled before anything can refuse it or a read fail, so
+        # that a resume from anywhere works in it: a scratch task and `--no-merge` both push
+        # nothing, and the receipt is read long before the loop writes the same answer into the
+        # full state.  So is the project its seat is filed under, the same queued and once it
+        # works (`run_project`).  Resolved here because only the process that launched the run
+        # stands in the checkout the task inherits when it names none, or the one a relative
+        # `repo:` means.  One settled here owes its contract until a read confirms it.
+        checkout = task_project(repo if meta.get("repo") else None, state.get("task_file"))
+        receipt = {**(run_record.read_state(run_dir) or {}),
+                   "repo": str(repo) if repo else None, "scratch": repo is None,
+                   "no_merge": bool(opts["--no-merge"]) or repo is None,
+                   "project": str(checkout) if checkout else None}
+        if not settled:
+            receipt["contract"] = "owed"
+        run_record.save_state(run_dir, receipt)
+        # The contract first, so that refusal comes before any other.  A read that fails refuses
+        # nothing (`judge_queued`), and one that passes is paid only once every check after it
+        # passes too: until then it is read again each time the run is judged in line and as it
+        # starts (`loop`).
+        owed = receipt.get("contract") == "owed"
+        if owed:
+            try:
+                require_project_contract(repo)
+            except Refused:
+                raise
+            except config.Error as exc:
+                log(f"project contract owed: {exc}")
+            else:
+                owed = False
         base = (meta.get("base") or default_base(repo, log)) if repo else "none"
         target, method = meta.get("target") or base, meta.get("merge") or "squash"
         # the checks a round runs, settled as the loop settles them, against the same target
@@ -1801,17 +1866,6 @@ def preflight(run_dir, opts, log):
         commands = " ; ".join(every)
         if once:
             commands += f"{' ; ' if commands else ''}once: {' ; '.join(once)}"
-        # What this run will deliver, settled before it ever waits for a slot: a scratch task
-        # and `--no-merge` both push nothing, and the receipt is read long before the loop
-        # writes the same answer into the full state.  So is the project its seat is filed
-        # under, the same queued and once it works (`run_project`), and the seat is filed now.
-        # Resolved here because only the process that launched the run stands in the checkout
-        # the task inherits when it names none, or the one a relative `repo:` means.
-        checkout = task_project(repo if meta.get("repo") else None, state.get("task_file"))
-        run_record.save_state(run_dir, {**(run_record.read_state(run_dir) or {}),
-                             "repo": str(repo) if repo else None, "scratch": repo is None,
-                             "no_merge": bool(opts["--no-merge"]) or repo is None,
-                             "project": str(checkout) if checkout else None})
         join_session_project(state.get("launched_session"))
         branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") if repo and opts["--no-worktree"]
                   else f"new ak/{slugify(title)} branch (unique suffix if needed)")
@@ -1838,8 +1892,9 @@ def preflight(run_dir, opts, log):
     # a job's task runs where its job puts it; every other launch is placed after this line
     log(f"scope: {scope_line(state) or ('none (foreground launch)' if state.get('job_id') else 'pending')}")
     log(f"result: {run_dir / 'result.md'} | log: {run_dir / 'log.txt'}")
-    run_record.save_state(run_dir, {**(run_record.read_state(run_dir) or {}),
-                                    "judged_on": version})
+    run_record.save_state(run_dir, {**{key: value for key, value in (
+        run_record.read_state(run_dir) or {}).items() if key != "contract" or owed},
+        "judged_on": version})
     session = launch_session(run_dir)
     if url and not run_record.review_off(state):
         if state.get("own_pr"):

@@ -76,6 +76,8 @@ class RunBaseIsFetched(unittest.TestCase):
             made.append(base_sha)
             raise Cut()
 
+        # as a launch's preflight settles it, its contract read (`run.run_repo`)
+        run.run_record.save_state(directory, {"repo": str(self.repo), "scratch": False})
         with patch.object(run, "make_worktree", side_effect=make_worktree):
             with self.assertRaises(Cut):
                 run.loop(self.cfg, directory, task, opts, self.logs.append)

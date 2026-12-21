@@ -83,7 +83,7 @@ class TaskRun(unittest.TestCase):
         origin, self.repo = self.root / "origin.git", self.root / "acme"
         self.git(self.root, "init", "-q", "--bare", "-b", "main", str(origin))
         self.git(self.root, "clone", "-q", str(origin), str(self.repo))
-        (self.repo / "AGENTS.md").write_text("---\nusers: none\n---\n# acme\n")
+        (self.repo / "AGENTS.md").write_text("---\nusers: none\ntests: none\nhealth: none\n---\n# acme\n")
         (self.repo / "src").mkdir()
         (self.repo / "src" / "api.py").write_text("broken\n")
         self.git(self.repo, "add", ".")

@@ -111,9 +111,11 @@ class FollowupRuns(unittest.TestCase):
         self.git(self.repo, "remote", "add", "origin", str(self.remote))
         (self.repo / "broken.py").write_text("def first(items):\n    return items[0]\n")
         (self.repo / "other.py").write_text("def ratio(value):\n    return 1 / value\n")
+        (self.repo / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "Existing defect")
         self.git(self.repo, "push", "-qu", "origin", "main")
+        self.git(self.repo, "remote", "set-head", "origin", "main")
         self.stack.enter_context(patch.object(gitcall, "gh", side_effect=self.gh))
         self.stack.enter_context(patch.object(run.landing, "start_line"))
         self.stack.enter_context(patch.object(deliver, "join_line", side_effect=lambda lp, upstream, deliver:
