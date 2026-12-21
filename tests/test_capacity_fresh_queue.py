@@ -171,6 +171,25 @@ class CapacityFreshQueue(LiveRuns):
                 run.main([str(self.task_b), "--bg"])
         self.assertEqual(self.seat_runs(), [winner])
 
+    def test_rename_back_has_installed_the_record_but_not_the_pointer(self):
+        config.rename_session(SEAT, RENAMED)
+        self.assertEqual(run.main([str(self.task_a), "--bg"]), 0)
+        winner, = self.seat_runs()
+        self.assertEqual(record.read_state(config.RUNS / winner)["launched_session"], RENAMED)
+
+        # Both names still hold records until the rename releases their locks.
+        config.session_path(SEAT).write_bytes(config.session_path(RENAMED).read_bytes())
+        lock = config._record_lock
+
+        def finish_rename_before_lock(path):
+            with patch.object(config, "_record_lock", lock):
+                config.rename_session(RENAMED, SEAT)
+            return lock(path)
+
+        with patch.object(config, "_record_lock", finish_rename_before_lock):
+            with self.assertRaisesRegex(config.Error, f"`ak wait {winner}`"):
+                run.check_seat_queue(1)
+
     def test_admission_lock_serializes_check_and_publication_with_git_outside_lock(self):
         """Inside gate.admission(), check_seat_queue(1) runs before claim/allocation and
         after any earlier holder saves its receipt, while task_repo stays outside the lock."""

@@ -2376,7 +2376,7 @@ def record_lock_path(path):
 def _record_lock(path):
     """One writer at a time for a record, a seat's or the logins kept: each reads, merges and
     replaces the whole file, and they share the one temporary file beside it.  Always taken
-    last, inside any other lock, and held only for that write (the logins' across their asks,
+    last, inside any other lock, and held only for that access (the logins' across their asks,
     which take none), so it orders with nothing."""
     with record_lock_path(path).open("a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -2384,6 +2384,20 @@ def _record_lock(path):
             yield
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextmanager
+def locked_session_name(name):
+    """Keep the seat's name fixed while matching it to other names. A rename holds both
+    records' locks from publishing the new record until the old name points to it."""
+    _self.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    while True:
+        with _record_lock(session_path(name)), look.aside():
+            current = resolve_session(name)
+            if current == name:
+                yield name
+                return
+        name = current
 
 
 def _write_json(path, data, prepare=True):

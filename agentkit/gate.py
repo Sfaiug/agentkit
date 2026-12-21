@@ -107,12 +107,10 @@ def slot_order(state):
             state.get("run_id") or "")
 
 
-def _slot_sessions(states, seat=None):
+def _slot_sessions(waiting):
     # A rename may flatten the next alias while we read the first. Check the endpoints
     # afresh even if every launch name originally pointed to itself.
-    current = {name: name for state in states if (name := transitions.launched_name(state))}
-    if seat:
-        current[seat] = seat
+    current = {name: name for state in waiting if (name := transitions.launched_name(state))}
     for step in range(config.RENAME_HOPS + 1):
         resolved = {}
         with look.aside(), look.one_look():
@@ -286,12 +284,9 @@ def seat_full(seat, launches):
     oldest waiting."""
     holding, waiting = [], []
     runs = run_record.unended()
-    # A rename can land after the caller read its name. Resolve it alongside the receipts.
-    sessions = _slot_sessions((state for _, state in runs), seat)
-    seat = sessions[seat]
-    for directory, other in runs:
-        if sessions.get(transitions.launched_name(other)) != seat:
-            continue
+    with config.locked_session_name(seat) as seat:
+        mine = transitions.runs_by_seat(runs).get(seat, [])
+    for directory, other in mine:
         place = slot_place(other)
         if place == "holding":
             holding.append((transitions.slot_started(other), directory.name))

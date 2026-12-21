@@ -424,14 +424,8 @@ def _pending_clears(session):
 def has_pending_clear(session):
     if not any(_clear_paths()):
         return False
-    # A rename holds both record locks from publishing the new record until
-    # the old name points to it. Scan again for clears queued during the wait.
-    while True:
-        with config._record_lock(config.session_path(session)):
-            name = _name_now(session)
-            if name == session:
-                return any(_pending_clears(session))
-        session = name
+    with config.locked_session_name(session) as name:
+        return any(_pending_clears(name))
 
 
 @contextmanager
