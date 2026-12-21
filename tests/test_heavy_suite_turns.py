@@ -190,7 +190,8 @@ class HeavySuiteTurns(unittest.TestCase):
             delayed = os.fdopen(os.dup(finishing.fileno()), "a")
             with patch.object(fcntl, "flock"):
                 hold.shed()
-            limit.side_effect = lambda *_args, **_kw: delayed.close() or 2
+            # Its probe counted it held: room for one more selects it in this look, locked again.
+            limit.side_effect = lambda *_args, **_kw: delayed.close() or 3
             self.assertEqual(hold.take(lambda: False).name, finishing.name)
         self.assertTrue(finishing.closed)
         self.assertEqual(len(gate._heavy_held()), 2)
