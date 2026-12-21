@@ -91,10 +91,10 @@ class SaveRefusedOverAChangedConfig(Sandbox):
         def remove():               # another process's save, then Enter on `− remove`
             added.append(config.add_model(config.load(), dict(ADDED), "Acme 1"))
             return Key("enter")
-        # the ak screen's first meter: its row on Subscriptions
+        # the ak screen's second meter: its row on Subscriptions
         with patch.object(terminal, "confirm", return_value=True):
             self.keyed(lambda: Key("right"), remove, opens=lambda: said.append(
-                menu.config_subscriptions(self.cfg, Keyboard(), 1)))
+                menu.config_subscriptions(self.cfg, Keyboard(), 2)))
         self.assertEqual(said, [menu.CHANGED])
         cfg = config.load()
         self.assertEqual(cfg["models"][added[0]]["model"], ADDED["model"])

@@ -49,13 +49,22 @@ class ANewerReleaseIsSaid(unittest.TestCase):
         term, _ = self.open_list()
         term.keys("Down", "Space")
         term.wait(lambda s: on_list(s) and "■ Nova 3" in ticks(s))
-        term.keys("Up", "Space")
+        # Mark Nova 3 for all three roles before taking Nova 2 out.
+        term.keys("Escape", "Escape")
+        term.wait(lambda s: key_line(s) == OPEN_KEYS and "› Models" in s)
+        term.keys("Up", "Space", "Right", "Right", "Space", "Right", "Right", "Space")
+        term.wait(lambda s: any("› Nova 3" in row and "●" in row and row.count("■") == 2
+                                for row in s.splitlines()))
+        term.keys("Down", "Enter", "Enter")
+        term.wait(lambda s: on_list(s) and "›   ■ Nova 2" in s)
+        term.keys("Space")
         term.wait(lambda s: on_list(s) and ticks(s) == ["■ Nova 3"])
         self.assertNotIn("Nova 2", self.main_screen(term))
         cfg = akconfig.read(self.home)
         self.assertEqual([entry["model"] for entry in cfg["models"].values()], ["claude-nova-3"])
         name, = cfg["models"]
-        self.assertEqual(cfg["defaults"], {"orchestrator": name, "workers": [name]})
+        self.assertEqual(cfg["defaults"], {"orchestrator": name, "workers": [name],
+                                           "reviewers": [name]})
 
     def test_a_fresh_listing_withdraws_the_notice(self):
         term, _ = self.open_list()

@@ -132,11 +132,11 @@ class RoleGroups(unittest.TestCase):
                 with self.subTest(workers=workers):
                     self.assertEqual(bound[1], bound[0])
 
-    def test_removed_models_leave_valid_explicit_defaults(self):
+    def test_the_only_explicit_reviewer_cannot_be_removed(self):
         self.groups(reviewers=("delta",))
-        config.remove_model(self.cfg, "delta")
-        config.save(self.cfg)
-        self.assertEqual(config.load()["defaults"]["reviewers"], ["seat"])
+        with self.assertRaisesRegex(config.Error, "Delta is the only reviewer marked for new "
+                                                  "sessions: mark another first"):
+            config.remove_model(self.cfg, "delta")
 
     def test_each_group_keeps_its_order_marked_and_the_reviewer_prefers_another_lab(self):
         self.groups()

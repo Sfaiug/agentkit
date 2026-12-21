@@ -923,6 +923,20 @@ def marked_models(cfg, *, continued=True):
     return marked
 
 
+def _check_removal(cfg, going, last):
+    """A provider or one row on Models can take several marks with it at once."""
+    available = offered(cfg)
+    if going.issuperset(available):
+        raise Error(f"{last}; add another before removing it")
+    defaults = _effective(dict(_stored_defaults(cfg, {})), available, "[defaults]")
+    for role, marks in (("orchestrator", role_choices.names(defaults, "orchestrator", available)),
+                        ("builder", defaults["workers"]),
+                        ("reviewer", role_choices.reviewers(defaults))):
+        if marks and going.issuperset(marks):
+            raise Error(f"{model_name(cfg, marks[0])} is the only {role} marked for new sessions: "
+                        "mark another first")
+
+
 def remove_provider(cfg, name):
     """Take one provider out of `cfg`: its table and its models.
 
@@ -933,31 +947,29 @@ def remove_provider(cfg, name):
     """
     if name not in cfg["providers"]:
         raise Error(f"no provider {name!r}; the config has {', '.join(cfg['providers'])}")
-    left = [model for model in offered(cfg) if cfg["models"][model]["provider"] != name]
-    if not left:
-        raise Error(f"{name} is the last provider with a model; add another before removing it")
+    going = {model for model, entry in model_entries(cfg).items() if entry.get("provider") == name}
+    _check_removal(cfg, going, f"{name} is the last provider with a model")
     del cfg["providers"][name]
-    for model in [model for model, entry in model_entries(cfg).items()
-                  if entry.get("provider") == name]:
+    for model in going:
         del cfg["models"][model]
     if "defaults" in cfg:
         cfg["defaults"] = passed_over(cfg["defaults"], cfg)
     return cfg
 
 
-def remove_model(cfg, name):
-    """Take one model out of `cfg`, the way remove_provider takes one provider's: [defaults]
+def remove_model(cfg, name, *others):
+    """Take a model and any others on its row out of `cfg`: [defaults]
     passes over it (passed_over), and the last model cannot go.  Its provider stays, settings
     and all, so another of its models can be added, but a free one, which goes with its last
     (drop_bare_free); a `usage_model` naming it goes, and that usage call falls to the
     provider's first model.  The caller saves.
     """
-    left = [model for model in offered(cfg) if model != name]
-    if not left:
-        raise Error(f"{name} is the last model; add another before removing it")
-    provider = cfg["providers"][cfg["models"].pop(name)["provider"]]
-    if provider.get("usage_model") == name:
-        del provider["usage_model"]
+    going = {name, *others}
+    _check_removal(cfg, going, f"{name} is the last model")
+    for model in going:
+        provider = cfg["providers"][cfg["models"].pop(model)["provider"]]
+        if provider.get("usage_model") == model:
+            del provider["usage_model"]
     drop_bare_free(cfg)
     if "defaults" in cfg:
         cfg["defaults"] = passed_over(cfg["defaults"], cfg)

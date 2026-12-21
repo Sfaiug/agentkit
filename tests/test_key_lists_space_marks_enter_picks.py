@@ -81,6 +81,8 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
         return akconfig.read(self.home)["audit"]
 
     def test_on_models_space_takes_a_model_in_and_out_and_enter_closes_the_list(self):
+        self.term.keys("Down", "Space")       # Astra orchestrates before Fable goes
+        self.at("6 Astra")
         self.to("Models", "  ↑↓←→ move   ⏎ open   a apply to current sessions"
                           "   esc back")
         self.term.keys("Enter")

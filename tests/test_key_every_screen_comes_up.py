@@ -84,7 +84,7 @@ class Screens(unittest.TestCase):
         fakes["opencode"].script.write_text(fakes["opencode"].script.read_text().replace(
             "#!/bin/sh\n", "#!/bin/sh\n" + OPENCODE, 1))
         akconfig.write(self.home, {name: MODELS[name] for name in ("mid", "bolt", "flash")},
-                       orchestrator="mid", workers=["flash"])
+                       orchestrator="bolt", workers=["flash"])
         self.clock, self.raw = self.home.root / "clock", self.home.root / "raw"
         self.raw.touch()        # before pipe-pane's shell opens it, which a read may come before
         self.at(1000)

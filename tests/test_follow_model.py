@@ -185,6 +185,7 @@ class SeatFollows(Sandbox):
 
     def test_a_provider_the_file_lost_since_the_config_was_read_adds_nothing(self):
         disk = config.load()
+        disk["defaults"]["orchestrator"] = "astra"
         config.remove_provider(disk, "anthropic")
         config.save(disk)
         self.assertEqual(self.looked(("claude-sonnet-5-5", 30, "high")), "opus")
