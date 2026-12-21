@@ -6,8 +6,8 @@ A rule's `names` are what the pattern also finds that is not that knowledge, suc
 names or another rule's: a line counts only if the pattern still finds something once they are
 taken out of it.
 A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
-attribute on one of those spellings of its home's module names one of that module's recovery
-helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
+attribute on one of those spellings of its home's module, as written, names one of that module's
+recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
 to lower.  Any task may lower a `max` in the area it touches, and no task raises one.
 Existing maxima cannot exceed origin/main's; an unreadable target skips that comparison.
@@ -17,8 +17,10 @@ Offline: `git grep` over the tracked files of this checkout, and Python's parse 
 
 import ast
 import functools
+import importlib.util
 import re
 import subprocess
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -339,34 +341,44 @@ WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1781}
 # Each recovery helper's home: the file of the module owning it.
 HOMES = {helper: (module.replace(".", "/") + ".py",)
          for module, helpers in RECOVERY.items() for helper in helpers}
+HELPERS = re.compile("|".join(HOMES))
 
 
-@functools.cache
-def references(root):
-    """The `path:line`s each rule with `receivers` counts under `root`, by the rule's name: one
-    pass serves them all, kept as nothing changes while the rules count."""
-    rules = {rule["home"]: rule for rule in RULES if "receivers" in rule}
-    found = {rule["name"]: set() for rule in rules.values()}
-    named = re.compile("|".join(HOMES).encode())
-    for path in (path for folder in PRODUCT for path in python_files(root / folder)):
-        source = path.read_bytes()
-        if not named.search(source):    # most files name no helper, so need no parse
-            continue
-        where = str(path.relative_to(root))
-        for node in ast.walk(ast.parse(source, where)):
-            if isinstance(node, ast.Attribute) and node.attr in HOMES:
-                rule = rules[HOMES[node.attr]]
-                if where not in rule["home"] and ast.unparse(node.value) in rule["receivers"]:
-                    found[rule["name"]].add((where, node.end_lineno))
-    return {name: [f"{where}:{line}" for where, line in sorted(lines)]
-            for name, lines in found.items()}
+@functools.cache    # by text: an unchanged file parses once for every rule, an edited one again
+def helper_references(text, where):
+    """(home, receiver, line) of each attribute in Python `text` naming a recovery helper on a
+    receiver written as Python reads it, at the line the attribute ends on."""
+    found = []
+    for node in ast.walk(ast.parse(text, where)):
+        if isinstance(node, ast.Attribute) and node.attr in HOMES:
+            receiver = ast.unparse(node.value)
+            # Python reads each name as NFKC normalizes it (`wªtch` is `watch`): that is no
+            # spelling of ak's.
+            if receiver == re.sub(r"#.*|[\s()\\]", "", ast.get_source_segment(text, node.value)):
+                found.append((HOMES[node.attr], receiver, node.end_lineno))
+    return found
+
+
+def references(rule):
+    """Each `path:line` outside the rule's home where one of its home's recovery helpers is
+    reached through one of the rule's receivers."""
+    found = set()
+    for path in (path for folder in PRODUCT for path in python_files(REPO / folder)):
+        where = str(path.relative_to(REPO))
+        text = importlib.util.decode_source(path.read_bytes())
+        # A helper may be written in other letters NFKC turns into it; most files still name
+        # none and need no parse.
+        if where not in rule["home"] and HELPERS.search(unicodedata.normalize("NFKC", text)):
+            found.update((where, line) for home, receiver, line in helper_references(text, where)
+                         if home == rule["home"] and receiver in rule["receivers"])
+    return [f"{where}:{line}" for where, line in sorted(found)]
 
 
 def outside(rule):
     """Each `path:line: text` matching the rule outside its home; a `path:line` for a rule with
     `receivers`."""
     if "receivers" in rule:
-        return references(REPO)[rule["name"]]
+        return references(rule)
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],

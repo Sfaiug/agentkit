@@ -40,8 +40,9 @@ FOUND = [f"{where}: from-imports a recovery helper owned by {owners}" for where,
     ("agentkit/view/rows.py:4", "agentkit.job"),
     ("tools/acme_sweep.py:1", "agentkit.watch and agentkit.worktrees"),
 )]
-# Twelve lines reaching a helper through its owner, in calls, callbacks and values: none imports
-# one, and no older rule finds one.
+# Lines reaching a helper through its owner, in calls, callbacks and values, one helper in other
+# letters Python reads as it and one script in another encoding: none imports one, and no older
+# rule finds one.
 QUALIFIED = {
     "agentkit/pool.py": "from . import job as jobs, watch, worktrees\n"
                         "pool.submit(jobs.job_start_task, cfg)\n"
@@ -55,9 +56,11 @@ QUALIFIED = {
                         "ready = _watch.wait_over(run_dir)\n"
                         "marks = [agentkit.watch.wait_mark]\n"
                         "result = (agentkit.job\n"
-                        "          .cmd_job_resume(argv))\n",
+                        "          .cmd_job_resume(argv))\n"
+                        "late = _watch.w\u00aait_over\n",
     "agentkit/watch.py": "watch.wait_mark(run_dir)\njobs.spawn_job_bg(job_dir, relaunch=job)\n",
-    "bin/acme": "#!/usr/bin/env python3\nfrom agentkit import job\njob.run_job_loop(cfg, job_dir, run)\n",
+    "bin/acme": "#!/usr/bin/env python3\n# coding: utf-7\nfrom agentkit import job\n"
+                "job.run_job_lo+AG8-p(cfg, job_dir, run)\n",
     # Git greps this one's index and skips the next one as binary.
     "tools/acme_sweep.py": "from agentkit import worktrees\nworktrees.preserve_checkout(run_dir)\n",
     "agentkit/acme.py": "worktrees.run_repo_cleanup(repo, run_dir)\n",
@@ -66,14 +69,15 @@ QUALIFIED = {
     "agentkit/job.py": "jobs.save_job(job_dir, job)\njob.spawn_job_bg(job_dir)\n",
     "agentkit/worktrees.py": "worktrees.run_repo_cleanup(repo, run_dir)\n",
     "agentkit/export.py": "exporter.save_job(job)\nself.jobs.save_job(job)\njobs.read_job(job_dir)\n"
-                          "# jobs.save_job(job_dir, job)\nNOTE = 'watch.wait_mark'\n",
+                          "# jobs.save_job(job_dir, job)\nNOTE = 'watch.wait_mark'\n"
+                          "w\u00aatch.wait_mark\n",
     "tests/test_acme.py": "jobs.save_job(job_dir, job)\n",
 }
 REFERENCES = {
     "job recovery helpers": ["agentkit/menu.py:6", "agentkit/pool.py:2", "agentkit/pool.py:4",
-                             "agentkit/pool.py:7", "agentkit/watch.py:2", "bin/acme:3"],
-    "watch recovery helpers": ["agentkit/menu.py:3", "agentkit/menu.py:4", "agentkit/pool.py:3",
-                               "agentkit/pool.py:4"],
+                             "agentkit/pool.py:7", "agentkit/watch.py:2", "bin/acme:4"],
+    "watch recovery helpers": ["agentkit/menu.py:3", "agentkit/menu.py:4", "agentkit/menu.py:7",
+                               "agentkit/pool.py:3", "agentkit/pool.py:4"],
     "worktree recovery helpers": ["agentkit/acme.py:1", "agentkit/pool.py:6",
                                   "tools/acme_sweep.py:3"],
 }
@@ -83,6 +87,10 @@ def write(root, tree):
     for name, text in tree.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
+
+
+def counts():
+    return {rule["name"]: boundaries.outside(rule) for rule in boundaries.RULES}
 
 
 def track(root, skipped):
@@ -111,13 +119,17 @@ class Recovery(unittest.TestCase):
             root = Path(tmp)
             write(root, QUALIFIED)
             track(root, "tools/acme_sweep.py")
-            # The rules read the disk's line 3, where Git still greps the index's line 2.
-            write(root, {"tools/acme_sweep.py": "from agentkit import worktrees\npass\n"
-                                                "worktrees.run_repo_cleanup(repo, run_dir)\n"})
             self.assertEqual(import_errors(root), [])
             with patch.object(boundaries, "REPO", root):
-                found = {rule["name"]: boundaries.outside(rule) for rule in boundaries.RULES}
-        self.assertEqual(found, dict.fromkeys(found, []) | REFERENCES)
+                found = [counts()]
+                # The rules read the disk's line 3, where Git still greps the index's line 2.
+                write(root, {"tools/acme_sweep.py": "from agentkit import worktrees\npass\n"
+                                                    "worktrees.run_repo_cleanup(repo, run_dir)\n"})
+                found.append(counts())
+        edited = dict.fromkeys(found[1], []) | REFERENCES
+        sweep = "worktree recovery helpers"
+        self.assertEqual(found, [edited | {sweep: edited[sweep][:-1] + ["tools/acme_sweep.py:2"]},
+                                 edited])
 
 
 if __name__ == "__main__":
