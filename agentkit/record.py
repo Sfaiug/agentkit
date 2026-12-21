@@ -352,38 +352,56 @@ _PRIMED_NAMED = set()
 _PENDING_NAMED = {}       # stamps to compare at the first admission after priming
 
 
+def _bad_retry_stamp(state):
+    return isinstance(state.get("error_retry_at"), (str, list, dict))
+
+
 def _named(state):
     """The compact fields kept of a record (`branches`, `matching`), None for none."""
     if state is None:
         return None
     named = {key: state[key] for key in _NAMED_FIELDS if key in state}
-    if isinstance(named.get("error_retry_at"), (str, list, dict)):
+    if _bad_retry_stamp(named):
         del named["error_retry_at"]  # A malformed stamp could keep a whole history.
     return named
 
 
 def _read_named_hints(path, root):
+    header = 65   # SHA-256 in hex and the newline
     with config.open_regular(path) as file:
         size = os.fstat(file.fileno()).st_size
-        if size >= _NAMED_LIMIT:
+        if not header <= size < _NAMED_LIMIT:
             return {}
-        raw = file.read(size + 1)
-    digest, sep, payload = raw.partition(b"\n")
-    if len(raw) != size or not sep or digest != hashlib.sha256(payload).hexdigest().encode():
+        digest = file.read(header)
+        payload = file.read(size - header + 1)
+    if len(payload) + header != size or digest != hashlib.sha256(payload).hexdigest().encode() + b"\n":
         return {}
+    # Drop the bytes before decoding, read as json.loads reads bytes. No object_hook: Python inside
+    # the decoder takes a recursion level a plain decode does without, and can raise SystemError
+    # past the receipt fallback.
+    payload = payload.decode(json.detect_encoding(payload), "surrogatepass")
     data = json.loads(payload)
+    del payload
     if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
             or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
             or not isinstance(entries := data.get("entries"), dict)):
         return {}
+    fields = frozenset(_NAMED_FIELDS)
+    # Every controller holds the archive's names: keep each once, a run's name as its entry's key.
+    shared = dict(zip(entries, entries))
     for name, item in entries.items():
         if (name in ("", ".", "..") or os.sep in name or "\0" in name or not os.fsencode(name)
                 or not isinstance(item, list) or len(item) != 2
                 or not isinstance(stamp := item[0], list) or len(stamp) != 5
                 or not all(type(n) is int for n in stamp)
                 or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
-                or value != _named(value)):
+                or not value.keys() <= fields or _bad_retry_stamp(value)):
             return {}
+        for key in _NAMED_FIELDS:
+            if isinstance(word := value.get(key), str):
+                value[key] = shared.setdefault(word, word)
+        if stamp[2] == stamp[3]:
+            stamp[3] = stamp[2]
     return entries
 
 

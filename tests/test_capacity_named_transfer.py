@@ -47,13 +47,13 @@ class NamedTransfer(unittest.TestCase):
         self.put("broken").write_text("{")
         del self.names["broken"]
 
-    def put(self, name, branch=None, state="pass"):
+    def put(self, name, branch=None, state="pass", **fields):
         path = config.RUNS / name / "run.json"
         path.parent.mkdir(exist_ok=True)
         self.names[name] = branch or "ak/" + name
         owner = record.process_owner() if state == "running" else {}
         path.write_text(json.dumps(dict(run_id=name, repo="acme", branch=self.names[name],
-                                        state=state, notes="private", **owner)))
+                                        state=state, notes="private", **owner, **fields)))
         return path
 
     def seed(self, count):
@@ -70,6 +70,38 @@ class NamedTransfer(unittest.TestCase):
             self.assertEqual(got, [sorted(opened), sorted(holders), want])
         else:
             self.assertEqual(got, [sorted(opened), [], sorted(self.names.values())])
+
+    def test_fresh_controllers_share_repeated_names(self):
+        url = "https://github.com/acme/widget/pull/42"
+        self.put("original")
+        for name in ("first", "second"):
+            self.put(name, "release/maintenance", change="original", pr=url, review_pr=url)
+        self.seed(len(record.ENDED) * 2 + 1)
+        entries = record._read_named_hints(self.hint, os.path.realpath(config.RUNS))
+        self.assertEqual(set(entries), self.names.keys() - {"active"})
+        first, second = entries["first"][1], entries["second"][1]
+        for key in ("branch", "change", "pr", "review_pr"):
+            self.assertIs(first[key], second[key])
+        self.assertIs(first["change"], entries["original"][1]["run_id"])
+        self.assertIs(first["pr"], first["review_pr"])
+        self.assertIs(entries["0"][1]["state"], entries[str(len(record.ENDED))][1]["state"])
+        for name, (stamp, value) in entries.items():
+            self.assertIs(name, value["run_id"])
+            self.assertIs(value["repo"], entries["0"][1]["repo"])
+            if stamp[2] == stamp[3]:
+                self.assertIs(stamp[2], stamp[3])
+
+    def test_restored_run_keeps_its_archived_name(self):
+        self.seed(10)
+        hidden, aside = config.RUNS / "0", config.TMP / "0"
+        for first in (record.prewarm_unended, lambda: record.branches("acme")):
+            with patch.dict(parsed._KEPT, clear=True), patch.object(record, "_PRIMED_NAMED", set()):
+                hidden.rename(aside)
+                first()
+                aside.rename(hidden)
+                with patch.object(record, "_read_named_hints", side_effect=AssertionError), \
+                        patch.object(Path, "open", side_effect=OSError):
+                    self.assertEqual(record.branches("acme"), set(self.names.values()))
 
     def test_fresh_admission_and_branches(self):
         self.seed(7790)
@@ -110,13 +142,19 @@ class NamedTransfer(unittest.TestCase):
             self.put(name)
         self.check("admit", [*BASE, *"abcde"])
         self.check("admit", BASE)
-        self.hint.write_bytes(older)
-        self.check("branches", [*BASE, *"abcde"])
+        for encoding in ("ascii", "utf-8-sig", "utf-16", "utf-32"):    # each one json.loads reads
+            payload = older.partition(b"\n")[2].decode().encode(encoding)
+            self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
+            self.check("branches", [*BASE, *"abcde"])
 
         cold = [*self.names, "broken"]
         body = json.loads(older.partition(b"\n")[2])
         broken = {**body["entries"], "0": [[], {}]}
-        for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken}):
+        stamp, state = body["entries"]["0"]
+        extra = {**body["entries"], "0": [stamp, dict(state, notes="unrelated")]}
+        retry = {**body["entries"], "0": [stamp, dict(state, error_retry_at=["history"])]}
+        for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken},
+                       {"entries": extra}, {"entries": retry}):
             payload = json.dumps({**body, **change}).encode()
             self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
             self.check("branches", cold)
