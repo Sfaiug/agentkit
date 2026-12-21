@@ -7,9 +7,10 @@ line `watch.too_long` refuses is typed into no seat.  The seat is faked as `test
 tmux, its screen what the classifier is told, the confirmed send keeping what it was given.
 """
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import errno
 import io
+import json
 import os
 from pathlib import Path
 import unittest
@@ -19,6 +20,8 @@ from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
 from agentkit import config, job as jobs, notify, orch, watch
 from agentkit.harness import codex
+
+REAL_SHAPED = notify.shaped
 
 SEAT = "seat-acme"
 REASON = ("The done-when command reads fixtures/api.json, which the task never names, so no "
@@ -363,7 +366,9 @@ class JobEndingFitsComposer(Sandbox):
                         return "gone"
 
                     def fake_notify(kind, text, **kw):
-                        offered.append((kind, text, kw))
+                        self.assertIn("on_temp_write_error", kw)
+                        self.assertEqual("before_publish" in kw, via == "launcher")
+                        offered.append((kind, text, {k: kw[k] for k in ("session", "event_id")}))
                         return 1 if case == "refused" else 0
 
                     with patch.object(jobs, "job_hand_back", side_effect=fake_hand_back), \
@@ -466,6 +471,194 @@ class JobEndingFitsComposer(Sandbox):
         saved = jobs.read_job(self.job_dir)
         self.assertEqual((self.cards, rc), ([], 0))
         self.assertEqual(saved["card_sent"], {"kind": "needs", "at": saved["finished_at"]})
+
+    def test_notice_retry(self):
+        """An ENOSPC on the first notice temp write leaves the pending job (and its keyboard
+        mark) intact for the next tick without a rollback write, for both launcher and tick;
+        a returning seat gets the line once, a resume withdraws it, and rename/post-rename/
+        repeated/suppressed paths keep their existing behaviour."""
+        enospc = OSError(errno.ENOSPC, "No space left on device")
+        notice_path = config.notify_path(SEAT)
+        tmp_path = notice_path.with_suffix(".tmp")
+        merged = [{"name": "a.md", "state": "merged", "after": [], "verdict_line": "a.md: PASS"}]
+        failed = [{"name": "a.md", "state": "failed", "run_id": "run-a", "after": [],
+                   "verdict_line": "a.md: FAIL"}]
+        real_write_text, real_replace = Path.write_text, Path.replace
+        real_save_job, real_offer = jobs.save_job, jobs._offer_owner_notice
+        env = {"AK_RUN_ROLE": "orchestrator", "AGENTKIT_DISCORD_WEBHOOK": "",
+               "AGENTKIT_DISCORD_USER_ID": "", "AK_NOTIFY_SINK": "off"}
+
+        def reset():
+            self.typed.clear()
+            self.logs.clear()
+            for p in (jobs.receipt_path(self.job_dir), notice_path, tmp_path,
+                      config.card_path(SEAT)):
+                p.unlink(missing_ok=True)
+            if notify.outbox().exists():
+                for p in notify.outbox().iterdir():
+                    p.unlink(missing_ok=True)
+
+        def fail_temp_write(target, *args, **kwargs):
+            if target == tmp_path:
+                raise enospc
+            return real_write_text(target, *args, **kwargs)
+
+        def real_notifier(stack, *, role="orchestrator", gone=True):
+            stack.enter_context(patch.dict(os.environ, {**env, "AK_RUN_ROLE": role}))
+            stack.enter_context(redirect_stderr(io.StringIO()))
+            stack.enter_context(patch.object(notify, "shaped", new=REAL_SHAPED))
+            stack.enter_context(patch.object(orch, "tmux_out", return_value=(1, "")))
+            if gone:
+                stack.enter_context(patch.object(orch, "sessions", return_value=[]))
+                stack.enter_context(patch.object(orch, "listing", return_value=[]))
+
+        def run_caller(via, tasks, *, fail_write=False, role="orchestrator"):
+            card = ("job job-acme: 1 task(s) need you" if tasks is failed
+                    else "job job-acme: all 1 tasks finished")
+            line = f"{card}. Result: {self.job_dir / 'log.txt'}. Decide the next step."
+            mark = {"line": line, "seat": 99}
+            in_offer, offer_saves = False, []
+
+            def spy_offer(*a, **kw):
+                nonlocal in_offer
+                in_offer = True
+                try:
+                    return real_offer(*a, **kw)
+                finally:
+                    in_offer = False
+
+            def counting_save(directory, data):
+                if in_offer:
+                    offer_saves.append(dict(data))
+                return real_save_job(directory, data)
+
+            with ExitStack() as stack:
+                real_notifier(stack, role=role)
+                if fail_write:
+                    stack.enter_context(patch.object(Path, "write_text", fail_temp_write))
+                stack.enter_context(patch.object(jobs, "_offer_owner_notice", side_effect=spy_offer))
+                stack.enter_context(patch.object(jobs, "save_job", side_effect=counting_save))
+                if via == "tick":
+                    real_save_job(self.job_dir, {
+                        "job_id": "job-acme", "seat": SEAT, "tasks": [dict(t) for t in tasks],
+                        "finished_at": 9990, "handback_pending": line,
+                        "handback_card": card, "handback_typed": dict(mark)})
+                    jobs.deliver_job_handbacks(self.logs.append)
+                    rc = 0
+                else:
+                    rc = jobs.run_job_loop({}, self.job_dir, {
+                        "job_id": "job-acme", "seat": SEAT, "tasks": [dict(t) for t in tasks],
+                        "handback_typed": dict(mark)})
+            return rc, offer_saves, line, card, mark
+
+        # 1. ENOSPC on the first temp notice write: no rollback write, pending + keyboard mark
+        # preserved; next tick delivers once after recovery, a returning seat gets the line once,
+        # and a resume still withdraws it.
+        for via in ("launcher", "tick"):
+            for recovery in ("notice", "seat", "resume"):
+                with self.subTest(via=via, recovery=recovery):
+                    reset()
+                    tasks = failed if recovery == "resume" else merged
+                    rc, offer_saves, line, card, mark = run_caller(via, tasks, fail_write=True)
+                    saved = jobs.read_job(self.job_dir)
+                    self.assertEqual((rc, offer_saves), (1 if via == "launcher" else 0, []))
+                    self.assertEqual((saved["handback_pending"], saved["handback_card"],
+                                      saved["handback_typed"]), (line, card, mark))
+                    self.assertNotIn("card_pending", saved)
+                    self.assertNotIn("card_sent", saved)
+                    self.assertFalse(notice_path.exists() or tmp_path.exists())
+
+                    with ExitStack() as stack:
+                        real_notifier(stack, gone=recovery != "seat")
+                        if recovery == "notice":
+                            jobs.deliver_job_handbacks(self.logs.append)
+                            jobs.deliver_job_handbacks(self.logs.append)
+                            done = jobs.read_job(self.job_dir)
+                            self.assertEqual(done["card_sent"],
+                                             {"kind": "needs", "at": saved["finished_at"]})
+                            self.assertFalse(set(jobs.LINE_STRUCK) & set(done))
+                            notice = json.loads(notice_path.read_text())
+                            self.assertEqual((notice["text"], notice["source"]),
+                                             (card, f"job:job-acme:{saved['finished_at']}"))
+                        elif recovery == "seat":
+                            jobs.deliver_job_handbacks(self.logs.append)
+                            jobs.deliver_job_handbacks(self.logs.append)
+                            done = jobs.read_job(self.job_dir)
+                            self.assertEqual((self.typed, notice_path.exists()), ([line], False))
+                            self.assertEqual(done["card_sent"],
+                                             {"kind": "handback", "at": saved["finished_at"]})
+                            self.assertFalse(set(jobs.LINE_SAID) & set(done))
+                        else:
+                            jobs.answer_job_line({"run_id": "run-a"})
+                            withdrawn = jobs.read_job(self.job_dir)
+                            self.assertEqual(withdrawn["card_sent"],
+                                             {"kind": "resumed", "at": saved["finished_at"]})
+                            self.assertFalse(set(jobs.LINE_STRUCK) & set(withdrawn))
+                            jobs.deliver_job_handbacks(self.logs.append)
+                            self.assertEqual((self.typed, notice_path.exists()), ([], False))
+
+        # 2. Launcher clears handback_pending before the notice rename makes it visible, and
+        # aborts publication cleanly if the job is superseded before that rename.
+        reset()
+        seen_before_replace = []
+
+        def check_before_replace(target, dest):
+            if target == tmp_path and dest == notice_path:
+                seen_before_replace.append("handback_pending" in jobs.read_job(self.job_dir))
+            return real_replace(target, dest)
+
+        with patch.object(Path, "replace", check_before_replace):
+            rc, _, _, _, _ = run_caller("launcher", merged)
+        self.assertEqual((rc, seen_before_replace, notice_path.exists()), (0, [False], True))
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "needs")
+
+        reset()
+        superseded = {}
+
+        def supersede_during_write(target, *args, **kwargs):
+            res = real_write_text(target, *args, **kwargs)
+            if target == tmp_path:
+                cur = jobs.read_job(self.job_dir)
+                superseded.update(cur, finished_at=cur["finished_at"] + 10)
+                real_save_job(self.job_dir, superseded)
+            return res
+
+        with patch.object(Path, "write_text", supersede_during_write):
+            rc, _, _, _, _ = run_caller("launcher", merged)
+        self.assertEqual((rc, notice_path.exists(), tmp_path.exists()), (0, False, False))
+        self.assertEqual(jobs.read_job(self.job_dir), superseded)
+
+        # 3. Preserve existing behaviour at rename, after rename, and on repeated/suppressed notices.
+        def fail_rename(target, dest):
+            if target == tmp_path and dest == notice_path:
+                raise enospc
+            return real_replace(target, dest)
+
+        for via in ("launcher", "tick"):
+            for case in ("rename_error", "after_rename", "repeated", "suppressed"):
+                with self.subTest(via=via, case=case):
+                    reset()
+                    with ExitStack() as stack:
+                        if case == "rename_error":
+                            stack.enter_context(patch.object(Path, "replace", fail_rename))
+                        elif case == "after_rename":
+                            stack.enter_context(patch.object(notify, "transition", return_value=1))
+                        elif case == "repeated":
+                            stack.enter_context(patch.object(jobs.time, "time", return_value=9990))
+                            notify.record(SEAT, "needs", "job job-acme: all 1 tasks finished",
+                                          source="job:job-acme:9990", watcher=False)
+                            stack.enter_context(patch.object(notify, "transition", return_value=1))
+                        rc, _, _, _, _ = run_caller(
+                            via, merged, role="worker" if case == "suppressed" else "orchestrator")
+                    saved = jobs.read_job(self.job_dir)
+                    self.assertFalse(set(jobs.LINE_STRUCK) & set(saved))
+                    if case == "suppressed":
+                        self.assertEqual((rc, notice_path.exists()), (0, False))
+                        self.assertEqual(saved["card_sent"]["kind"], "needs")
+                    else:
+                        self.assertEqual(rc, 1 if via == "launcher" else 0)
+                        self.assertTrue(saved.get("card_pending"))
+                        self.assertEqual(notice_path.exists(), case != "rename_error")
 
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."
