@@ -98,6 +98,25 @@ class AReadDecidesOnlyTheSeatsThatChanged(Sandbox):
         self.cfg["models"][self.cfg["defaults"]["orchestrator"]]["model"] = "acme-updated-model"
         self.assertEqual(self.decided(), self.listed)
 
+    def test_a_config_with_a_large_integer_keeps_and_tracks_changes(self):
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
+        deep = {"value": 1}
+        for _ in range(1200):
+            deep = {"deep": deep}
+        self.cfg.update(extra_rounds=1 << 18000, deep=deep, flag=1, nan=float("nan"),
+                        price=config.ExactFloat("19.50"))
+        self.assertEqual(self.decided(), self.listed)
+        self.assertEqual(self.decided(), set())
+        self.cfg["extra_rounds"] = (1 << 18000) + 1
+        self.assertEqual(self.decided(), self.listed)
+        self.assertEqual(self.decided(), set())
+        self.cfg["flag"] = True
+        self.assertEqual(self.decided(), self.listed)
+        self.cfg["price"] = config.ExactFloat("19.5")
+        self.assertEqual(self.decided(), self.listed)
+        self.assertEqual(self.decided(), set())
+
     def test_a_write_while_a_read_lists_the_seats_shows_on_the_next(self):
         other = next(name for name in self.cfg["models"]
                      if name != self.cfg["defaults"]["orchestrator"])

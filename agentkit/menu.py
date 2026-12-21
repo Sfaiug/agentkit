@@ -1883,6 +1883,32 @@ def seat_file_stats():
     return found
 
 
+def _config_stamp(cfg):
+    """Immutable snapshot of `cfg` for `stamps`: avoids aliasing a dict edited in place, without
+    recursion or decimal string conversion of large integers."""
+    tokens, stack = [], [cfg]
+    while stack:
+        value = stack.pop()
+        kind = type(value)
+        if isinstance(value, dict):
+            tokens.append((kind, len(value)))
+            for key, item in reversed(value.items()):
+                stack.append(item)
+                stack.append(key)
+        elif isinstance(value, (list, tuple)):
+            tokens.append((kind, len(value)))
+            stack.extend(reversed(value))
+        elif isinstance(value, config.ExactFloat):
+            tokens.append((kind, value.raw))
+        elif isinstance(value, float):
+            tokens.append((kind, repr(value)))
+        elif isinstance(value, set):
+            tokens.append((kind, frozenset(value)))
+        else:
+            tokens.append((kind, value))
+    return tuple(tokens)
+
+
 def stamps(cfg, found, mine, files):
     """Each listed seat's stamp of what its row is decided from (`v5o_groups`): its number and
     listing, its runs (`mine`), the config as it reads now and what the tick last found of logins
@@ -1894,8 +1920,9 @@ def stamps(cfg, found, mine, files):
     for (name, entry), stat in files.items():
         own.setdefault(leads.get(name, name), []).append((entry, stat))
     saved = look.once("watch state", watch.load_state)
-    # the config's text, not the dict: one changed in place reads as the stamp's own otherwise
-    every = repr(cfg), saved.get("auth_out"), saved.get("gh_out"), saved.get("worker_tokens")
+    # a snapshot, not the dict: one changed in place reads as the stamp's own otherwise
+    every = (_config_stamp(cfg), saved.get("auth_out"), saved.get("gh_out"),
+             saved.get("worker_tokens"))
     return {session["name"]: (every, number, dict(session), saved["stalls"].get(session["name"]),
                               tuple(mine.get(session["name"], ())),
                               tuple(own.get(session["name"], ())),
