@@ -532,6 +532,44 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     return None, None
 
 
+def _task_room_reason(readings, holders):
+    """(reason, kind) while the runs slice or an ancestor lacks the threads a new run takes beside
+    its live siblings (`host._task_room`, each unit once), else (None, None): past a pids.max the
+    kernel refuses a fork with CPU and RAM to spare.  A run grows from what its controller holds
+    to the lower median of the settled siblings larger than that, else of those starting, which
+    may grow as far; at an exhausted ceiling even a small one fails."""
+    room = readings.get("task_room")
+    if not (isinstance(room, (tuple, list)) and len(room) == 3 and type(room[0]) is int
+            and type(room[1]) is int and isinstance(room[2], (tuple, list))):
+        return None, None
+    headroom, own, rows = room
+    units = [(row[0], [holders[i] for i in row[1]]) for row in rows
+             if isinstance(row, (tuple, list)) and len(row) == 2 and type(row[0]) is int
+             and isinstance(row[1], (tuple, list)) and row[1]
+             and all(type(i) is int and 0 <= i < len(holders) for i in row[1])]
+    if not units:
+        return None, None
+    if headroom <= 0:
+        return "waiting for thread slots · 0 left", "count"
+    largest = max(tasks for tasks, _ in units)
+    # Room for even the largest, and every sibling growing to it, reads no holder's age.
+    if largest <= own or headroom >= largest - own + sum(largest - tasks for tasks, _ in units):
+        return None, None
+    settled, starting = [], []
+    for tasks, runs in units:
+        (starting if any(map(_shows_nothing_yet, runs)) else settled).append(tasks)
+    sample = sorted(t for t in settled if t > own) or sorted(t for t in starting if t > own)
+    if not sample:
+        return None, None
+    typical = sample[(len(sample) - 1) // 2]
+    growth = [typical - tasks for tasks in starting if tasks < typical]
+    if headroom >= typical - own + sum(growth):
+        return None, None
+    more = (f", {len(growth)} starting run{'s' if len(growth) != 1 else ''} may take "
+            f"{sum(growth)} more" if growth else "")
+    return f"waiting for thread slots · {headroom} left{more}, a run needs {typical - own}", "count"
+
+
 def _host_admits(state, readings, is_first, holders):
     """The host gates (`_gates_admit`): False, the wait written on `state`, while one holds.
 
@@ -539,8 +577,10 @@ def _host_admits(state, readings, is_first, holders):
     (`_strain`), `slot_stall` naming the one it went past: the gates derived from those readings
     were retuned again and again, and one held every run for 22 hours of a calm host."""
     if readings is None:    # a run in its own scope starts work beside it; an unplaced one, here
-        real = turns.scope_is_real(scope := state.get("scope"))
-        readings = _run_readings(shared_memory=True, units=real and turns._scope_units(scope))
+        def units(run):
+            return turns._scope_units(s) if turns.scope_is_real(s := run.get("scope")) else ()
+        readings = _run_readings(shared_memory=True, units=units(state), task_peers=[
+            (i, other.get("pid"), u) for i, other in enumerate(holders) if (u := units(other))])
     # Judged when this poll saved the queue, under the same lock (`claim_slot`): a pause since
     # is no gap in its polling, and judged later it read as one.
     if stuck.slot_stall(slot_queue()[0]) != state.get("run_id"):
@@ -599,6 +639,9 @@ def _gates_admit(state, readings, is_first, holders):
             return _held(state, f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
                          f"a run needs {host._g(peak)} G above {host._g(minimum)} G reserve",
                          "memory")
+    reason, kind = _task_room_reason(readings, holders)
+    if reason:
+        return _held(state, reason, kind)
     if peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
         # Named with the readings behind it, rather than the count sentence nothing waits on.
         # The kind stays whatever gate (if any) actually delayed this wait.
