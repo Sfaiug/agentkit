@@ -534,20 +534,24 @@ class ObjectProof(Sandbox):
         quiet = put("quiet", "none")
         self.assertEqual(visit(row(quiet, a, b, c, d, e, other, e, quiet), at(e, repaired)), report(
             quiet, "unknown", cover(b, c, d, other, quiet, failed=b), [a, e], command_sha256=None, seconds=None, invoked=False))
-        # Back at a reported tip no worker runs: its answer, costs and failure stand, what was published
-        # meanwhile is owed once after its debt, never a credit, and history turns incomplete.
+        # Back at a reported tip no worker runs, even when Git cannot walk: its answer, costs and failure
+        # stand, what was published meanwhile is owed once after its debt, never a credit, and history
+        # turns incomplete.
         calls.clear()
-        back = visit(row(e, a, c, other, e, other), at(e, repaired))
+        with patch.object(verification_history, "window", return_value=None):
+            back = visit(row(e, a, c, other, e, other), at(e, repaired))
         self.assertEqual([back, visit(row(b, a, b, c), at(b, failing)), calls],
                          [dict(repaired, coverage=cover(b, c, d, other, failed=b, incomplete=True)),
                           dict(failing, coverage=cover(b, c, failed=b, incomplete=True)), []])
-        # Owing nothing new is no work, and a later real visit carries what came back.
-        self.assertEqual([visit(row(e, a, other, e), at(e, back)), visit(row(quiet, a, b, c, d, e, other, quiet), at(e, back))["coverage"]],
-                         [None, cover(b, c, d, other, quiet, failed=b, incomplete=True)])
-        # Over the byte bound, older credits go before any debt.
-        lean, full = dict(back, passed=[e]), dict(repaired, coverage=cover(b, c, d, failed=b, incomplete=True))
-        with patch.object(verification, "REPORT_BYTES", len(json.dumps(full))):
-            self.assertEqual(visit(row(e, other), at(e, full)), lean)
+        # Owing nothing new reads nothing, and a later real visit carries what came back.
+        with patch.object(verification_history, "subject", side_effect=gitcall.Stopped("x")):
+            self.assertIsNone(visit(row(e, a, other, e), at(e, back)))
+        self.assertEqual(visit(row(quiet, a, b, c, d, e, other, quiet), at(e, back))["coverage"], cover(b, c, d, other, quiet, failed=b, incomplete=True))
+        # Over the byte bound older credits go first, then the newest debt.
+        thin = dict(repaired, coverage=cover(b, failed=b, incomplete=True))
+        lean = dict(thin, coverage=cover(b, c, d, failed=b, incomplete=True), passed=[e])
+        with patch.object(verification, "REPORT_BYTES", len(json.dumps(lean))):
+            self.assertEqual(visit(row(e, c, d, other), at(e, thin)), lean)
         # An interrupted attempt or another target at that tip is checked as before.
         for prior in (at(e, repaired, False), dict(at(e, dict(repaired, target="origin/trunk")), target="origin/trunk")):
             calls.clear()
