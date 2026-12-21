@@ -177,13 +177,14 @@ class OrchestratorMarkAsksFirst(Sandbox):
             menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
                               lambda _q, _m, action: asked.append(action))
         self.assertEqual(asked, [])
-        selected = config.load_session(self.cfg, "fix-api")
-        tmux = lambda *args, **_kw: (0, "other\nfix-api") if args[0] == "list-sessions" else (0, "0")
-        with patch.object(orch, "tmux_out", side_effect=tmux), \
-                patch.object(orch, "launch_pane", return_value="%7"):
-            menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
-                              lambda _q, _m, action: asked.append(action))
-        self.assertEqual((asked, self.orchestrator()), (["Switch"], "opus"))
+        for reply in ((0, "other\nfix-api"), (124, "timed out")):
+            selected, asked = config.load_session(self.cfg, "fix-api"), []
+            tmux = lambda *args, r=reply, **_kw: r if args[0] == "list-sessions" else (0, "0")
+            with patch.object(orch, "tmux_out", side_effect=tmux), \
+                    patch.object(orch, "launch_pane", return_value="%7"):
+                menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
+                                  lambda _q, _m, action: asked.append(action))
+            self.assertEqual((asked, self.orchestrator()), (["Switch"], "opus"))
 
     def test_a_slow_restart_waits_without_spending_the_next_key(self):
         # Hold the restart past one frame so `waited` enters its `read_key` loop; release on an
