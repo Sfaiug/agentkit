@@ -8152,6 +8152,13 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
 
             @look.one_look()
             def in_place():
+                # Avoid asking tmux for a pane when the seat is absent; check name-only
+                # list-sessions too so a checkout path with a tab or newline is not missed.
+                if not orch.find(name):
+                    rc, names = orch.tmux_out("list-sessions", "-F", "#{session_name}",
+                                              socket=orch.socket_name())
+                    if rc != 0 or name not in names.split("\n"):
+                        return None
                 # Another page may have saved a new effort. If the raw record fails,
                 # let the session reader diagnose that same record.
                 try:

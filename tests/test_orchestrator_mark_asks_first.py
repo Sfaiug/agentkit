@@ -115,7 +115,8 @@ class OrchestratorMarkAsksFirst(Sandbox):
             return lines(*args, **kw)
 
         changes = [("none", "high", "Switch"), ("high", "none", "Restart")]
-        with patch.object(orch, "launch_pane", return_value="%7"), \
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
+                patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", return_value=(0, "0")), \
                 patch.object(config, "run_adapter", return_value=reply), \
                 patch.object(orch, "switch_lines", check), patch.object(watch, "move_behind"):
@@ -139,7 +140,8 @@ class OrchestratorMarkAsksFirst(Sandbox):
             finally:
                 path.write_text(before)    # repaired before the menu handles the error
 
-        with patch.object(orch, "launch_pane", return_value="%7"), \
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
+                patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", return_value=(0, "0")), \
                 patch.object(orch, "switch_lines", check):
             for entry in ("high", {}):
@@ -161,10 +163,27 @@ class OrchestratorMarkAsksFirst(Sandbox):
             self.assertTrue(shown.wait(5))
             return None
 
-        with patch.object(terminal, "frame", side_effect=framed), \
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
+                patch.object(terminal, "frame", side_effect=framed), \
                 patch.object(orch, "switch_lines", side_effect=no_lines):
             self.screen(Key("space"), Key("esc"))
         self.assertEqual([question for question, *_ in self.asked], ["Restart fix-api on Fable 5.1?"])
+
+    def test_an_absent_seat_skips_the_pane_read_and_an_unlisted_live_one_asks(self):
+        selected, asked = config.load_session(self.cfg, "fix-api"), []
+        with patch.object(orch, "tmux_out", return_value=(0, "other")), \
+                patch.object(orch, "launch_pane", side_effect=AssertionError("pane read")), \
+                patch.object(orch, "switch_orchestrator", return_value=""):
+            menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
+                              lambda _q, _m, action: asked.append(action))
+        self.assertEqual(asked, [])
+        selected = config.load_session(self.cfg, "fix-api")
+        tmux = lambda *args, **_kw: (0, "other\nfix-api") if args[0] == "list-sessions" else (0, "0")
+        with patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(orch, "launch_pane", return_value="%7"):
+            menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
+                              lambda _q, _m, action: asked.append(action))
+        self.assertEqual((asked, self.orchestrator()), (["Switch"], "opus"))
 
     def test_a_slow_restart_waits_without_spending_the_next_key(self):
         # Hold the restart past one frame so `waited` enters its `read_key` loop; release on an
