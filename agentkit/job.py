@@ -26,11 +26,12 @@ JOB_TERMINAL = ("merged", "passed", "failed", "blocked", "skipped", "stopped")
 # A task whose work never landed: the job ends nonzero. A blocked or stopped one keeps its own
 # word on the log and the status block; a skipped one never started.
 JOB_UNDELIVERED = ("failed", "blocked", "stopped", "skipped")
-# A job's line waiting on its record for its seat's next prompt: the line, its card, the mark
-# of its typing, and the tasks a resume has answered of those it tells of (`answer_job_line`).
-# Whatever answers it strikes them as one; `card_sent` says how.
-LINE_STRUCK = dict.fromkeys(("handback_pending", "handback_card", "handback_typed",
-                             "handback_answered"))
+# A job's line waiting on its record for its seat's next prompt: the line, its card and the mark
+# of its typing.  Whatever answers it strikes them as one; `card_sent` says how.
+LINE_SAID = dict.fromkeys(("handback_pending", "handback_card", "handback_typed"))
+# ... and the tasks a resume has answered of those it tells of (`answer_job_line`), which a line
+# marked handed back keeps: its harness can still be drawing it, for a resume to withdraw.
+LINE_STRUCK = {**LINE_SAID, "handback_answered": None}
 _JOB_MUTE = threading.local()  # per-thread job quiet: announce/notify_recovery read it, never swap it
 
 
@@ -740,7 +741,7 @@ def deliver_job_handbacks(log):
                 log(f"handed job {job_dir.name} back to the {seat} seat")
                 mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
                                                            "at": job.get("finished_at")},
-                                  **LINE_STRUCK)
+                                  **LINE_SAID)
             else:
                 _offer_owner_notice(job_dir, job, seat, card, log)
 
@@ -750,8 +751,10 @@ def answer_job_line(state):
     waiting for its seat, as it answers the run's own (`handback.clear_delivery`): that line
     speaks of an ending the run no longer has, so it is typed to no seat and carded to no owner,
     and the seat's wait on the job is told by the run's own ending to come.  A line telling of
-    several tasks stays until each of their runs is resumed.  Under the job's delivery lock,
-    which a tick typing that line holds until it is said."""
+    several tasks stays until each of their runs is resumed.  A line marked handed back is
+    answered too: its harness can still be drawing it, and its Enter waits on that mark
+    (`receipt_eligible`).  Under the job's delivery lock, which a tick typing that line holds
+    until it is said."""
     found = state.get("run_id") and job_for_run(state["run_id"])
     if not found:
         return
@@ -760,7 +763,9 @@ def answer_job_line(state):
         job = read_job(job_dir) or {}
         ender = job_ender(job)
         told = {each["name"] for each in ([ender] if ender else job_failed(job))}
-        if not job.get("handback_pending") or task["name"] not in told:
+        said = (job.get("handback_pending")
+                or (job.get("card_sent") or {}).get("kind") == "handback")
+        if not said or task["name"] not in told:
             return
         answered = sorted({*(job.get("handback_answered") or ()), task["name"]})
         if told - {*answered}:
@@ -1961,7 +1966,7 @@ def run_job_loop(cfg, job_dir, job):
             answer = "live" if waits_live(job) else _hand_back_pending(job_dir, job, line, log)
             if answer == "sent":
                 mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
-                                                           "at": job["finished_at"]}, **LINE_STRUCK)
+                                                           "at": job["finished_at"]}, **LINE_SAID)
             elif answer in ("busy", "live"):
                 why = ("a merge it tells of is not live yet" if answer == "live"
                        else "its seat is not at its prompt")
