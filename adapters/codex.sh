@@ -47,6 +47,13 @@ TMPD="$HOME/.agentkit/tmp"
 # with the project's AGENTS.md in it (`config.seat_rulebook`).  `run` passes these and
 # `interactive` prints them.
 OWN_RULES_OFF="-c project_doc_max_bytes=0"
+# Codex 0.179.0 reads `daybreak = true` from config.toml, which its TUI writes when someone
+# accepts its offer, and then `codex exec` on a model without Daybreak exits 1 in two seconds
+# ("Daybreak is unavailable for model ...").  On 21 Dec 2026 that line stopped every builder
+# and reviewer on two models at launch for 14 minutes; `-c daybreak=false` ran the same prompt
+# on the same model.  The owner: "It should always be the model that which we pick that should
+# be used, not something else".  So `run` and `interactive` pin it off, whatever config.toml says.
+DAYBREAK_OFF="-c daybreak=false"
 # An account other than the usual login keeps its login in a Codex home of its own, where
 # `CODEX_HOME=~/.codex-<name> codex login` puts it.  Nothing of the usual login -- its auth.json,
 # a key exported for it -- ever answers for an account: that would spend the wrong
@@ -211,8 +218,8 @@ run)
   # above the `interactive` printf.
   case $model in ""|default) ;; *) set -- "$@" -m "$model" ;; esac
   if [ -n "$ACCOUNT" ]; then home || exit 2; set -- "$@" -c "$STORE"; fi
-  # shellcheck disable=SC2086 # OWN_RULES_OFF is words of codex's own command line
-  codex "$@" -c model_reasoning_effort="$effort" $OWN_RULES_OFF \
+  # shellcheck disable=SC2086 # OWN_RULES_OFF and DAYBREAK_OFF are words of codex's own command line
+  codex "$@" -c model_reasoning_effort="$effort" $OWN_RULES_OFF $DAYBREAK_OFF \
       --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --json \
       -o "$out/final.md" <"$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
   rc=$?
@@ -283,9 +290,9 @@ interactive)
   # Codex asks `Update available` at start when a newer one is out, and a seat left at that
   # question takes no line of ak's: `ak update` is how a harness moves.  Off for this launch,
   # whatever the login's config.toml says (codex 0.172.0).
-  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s\n" \
+  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s %s\n" \
       "$REPO/tools/idle-compact.py" "$REPO/tools/codex-seat.py" "$rules" \
-      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" ;;
+      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" "$DAYBREAK_OFF" ;;
 usage)
   command -v jq >/dev/null && command -v curl >/dev/null || err "jq and curl are required"
   [ -r "$AUTH" ] || err "no $AUTH; run 'codex login' once"
