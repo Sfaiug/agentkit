@@ -245,7 +245,47 @@ class CodexQueueSkip(Sandbox):
                 out = turn_end.held(SEAT, {"last_assistant_message": msg}, [])
             self.assertIn(expected, out) if expected else self.assertEqual(out, "")
 
+        # Existing stuck notice with mid-held skip stays intact; a new question after a dismissed card still reminds.
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        stuck = notify.last(SEAT)
+        only_shape = {"questions": UNASKED["questions"][:1]}
+        self.seat(unasked=only_shape, queued_questions=[Q_SHAPE])
+        self.assertEqual(codex_skip.skipped(rec(), only_shape), [])
+        latch()
+        with after_first(lambda: self.assertIsNotNone(self.observe(FULL))):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), "")
+        self.assertEqual((notify.last(SEAT), codex_skip.skipped(rec(), only_shape)), (stuck, [Q_SHAPE]))
+        latch()
+        with after_first(lambda: watch.keep(SEAT, color, question_id=fresh)):
+            self.assertIn(color, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
+        self.assertIsNone(notify.last(SEAT))
+
+        # Mutations while reading the transcript are seen by the reminder read that follows last_message().
+        transcript = self.root / "transcript.jsonl"
+        transcript.write_text(json.dumps({"type": "assistant", "message": {"content": [{"text": "Done."}]}}) + "\n")
+        config.plan_path(SEAT).unlink()
+        for case, setup, mutate in (
+                ("keep", lambda: None, lambda: watch.keep(SEAT, color, question_id=fresh)),
+                ("answer", lambda: self.seat(unasked={"questions": [{"id": fresh, "text": color, "at": 1}]}),
+                 lambda: self.assertTrue(notify.answered(SEAT, 2, replies=[fresh]))),
+                ("resolve", lambda: notify.record(SEAT, "needs", color), lambda: notify.clear(SEAT))):
+            self.seat()
+            notify.clear(SEAT)
+            setup()
+            latch()
+            orig, ran = turn_end.last_message, []
+            def read_msg(payload, _orig=orig, _ran=ran, _mutate=mutate):
+                out = _orig(payload)
+                if not _ran:
+                    _ran.append(True)
+                    _mutate()
+                return out
+            with patch.object(turn_end, "last_message", side_effect=read_msg):
+                res = turn_end.held(SEAT, {"transcript_path": str(transcript)}, [])
+            self.assertEqual(color in res, case == "keep", case)
+
         # Fresh question with a different id and identical words is not hidden by the dismissed card.
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
         self.seat(unasked=only_color, queued_questions=[Q_COLOR])
         self.assertIsNotNone(self.observe(color_pane))
         watch.keep(SEAT, color, question_id=fresh)

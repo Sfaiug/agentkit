@@ -344,23 +344,25 @@ def held(launched, payload, records=None):
     asked = (transcript_asked or told(seat, turn)
              or any(not q.startswith(STUCK) for q in pending))
     ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
-    if any(q.startswith(STUCK) for q in pending):
-        if ends or lifecycle.waits_on(payload):
-            notify.clear(seat, prefix=STUCK, wait=False)
-        else:
-            return ""    # still stuck: the owner was asked once, and nothing has changed
-    owed = [q for q in questions.pending(seat) if not q.startswith(STUCK)]
-    delivery = questions.reminder(seat, last_message(payload), owed=owed)
-    if not delivery and lifecycle.waits_on(payload):
-        return ""
-    if not delivery and last_message(payload) is None:
-        return ""    # nothing it said can be read; nothing here can judge the turn
-    # A skip, answer, resolution or new keep may happen between the reads above; re-check so
-    # a question that went away never counts as an ending for unfinished work.
+    said = last_message(payload)
+    # A skip, answer, resolution or new keep may happen before the reminder read; decide stuck
+    # retirement, the reminder and unfinished work from that latest snapshot.
+    latest = questions.pending(seat)
+    owed = [q for q in latest if not q.startswith(STUCK)]
     now_asked = transcript_asked or bool(owed) or told(seat, turn)
     if now_asked != asked:
         asked = now_asked
         ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
+    if any(q.startswith(STUCK) for q in latest):
+        if ends or lifecycle.waits_on(payload):
+            notify.clear(seat, prefix=STUCK, wait=False)
+        else:
+            return ""    # still stuck: the owner was asked once, and nothing has changed
+    delivery = questions.reminder(seat, said, owed=owed)
+    if not delivery and lifecycle.waits_on(payload):
+        return ""
+    if not delivery and said is None:
+        return ""    # nothing it said can be read; nothing here can judge the turn
     if ends and not delivery:
         live = not asked and not record.get("live_back") and live_unrecorded(launched)
         if live:
@@ -369,7 +371,7 @@ def held(launched, payload, records=None):
         owes = not asked and untested(seat, records)
         if owes:
             return owes     # at every stop, past the turn's blocks: nothing is kept
-        if (asked or record.get("asked_back") or not trails_question(last_message(payload))
+        if (asked or record.get("asked_back") or not trails_question(said)
                 or question_refused(seat)):
             return ""
         config.write_latch(latch, {**record, "asked_back": True})
@@ -378,7 +380,7 @@ def held(launched, payload, records=None):
     blocks = blocks + 1 if isinstance(blocks, int) and not isinstance(blocks, bool) else 1
     if blocks > LIMIT:
         if not ends and not undecided:
-            asked_owner(seat, last_message(payload))
+            asked_owner(seat, said)
         return ""    # the third stop stands: the owner is paged with what the seat is stuck on
     config.write_latch(latch, {**record, "session": launched, "turn": turn, "blocks": blocks})
     return delivery or (parked_reason(undecided) if undecided else config.name_owed(seat) or REASON)
