@@ -18,8 +18,8 @@ than poll.  `stop_seat` stops a seat through that socket, under the same rule, i
 imports done.  The menu leads a session of its own, which takes the terminal once the client lets it
 go (`_take_terminal`): what the menu runs, a login, opens /dev/tty and hears the terminal's
 signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client forwards to the
-menu's process group whatever signal still reaches it.  Beside the reader it forks a looker,
-which looks at a seat as the seat's hook hears an event (`looker`).
+menu's process group whatever signal still reaches it.  The reader parses the runs before it
+forks the looker (`looker`), so both reuse the same parse of each unchanged run.json (`parsed`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
 the popup always did, and starts a server where an install is stamped -- only there can one
@@ -378,10 +378,6 @@ def serve(lock):
     for fd in (1, 2):
         os.dup2(out, fd)
     os.close(out)
-    if os.fork() == 0:                 # the looker, which leaves once this server has gone
-        os.close(lock)
-        from . import looker
-        looker.serve()
     if os.path.lexists(sock):
         os.unlink(sock)                # a dead server's: the lock says none is up
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -399,11 +395,24 @@ def serve(lock):
         os.close(lock)
         os.close(reads)
         os.close(nudge_w)
-        _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True)
+        try:
+            menu.run_records(cache=False)   # share the parses without taking SQLite across a fork
+        except (config.Error, OSError, ValueError, TypeError, KeyError):
+            pass                       # each reads for itself all the same
+        if os.getppid() != server:
+            os._exit(0)                # its server went as it primed: no looker
+        reader = os.getpid()           # before the fork, as `server` is
+        looker_pid = os.fork()
+        if looker_pid == 0:
+            os.close(written)
+            os.close(nudge_r)
+            from . import looker
+            looker.serve(reader, server)
+        _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True, looker=looker_pid)
     os.close(written)
     os.close(nudge_r)
-    # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
-    # server each subscriber it lets in (`_menu`)
+    # Made after the reader's fork so only the server and its menus hold them. A menu hands
+    # the server each subscriber it lets in (`_menu`).
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     subscribers = []                   # oldest first
     watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has
@@ -537,11 +546,12 @@ def _resident():
         os.close(mem)
 
 
-def _read(out, server=None, stamped=False, nudge=None, with_stamp=False):
+def _read(out, server=None, stamped=False, nudge=None, with_stamp=False, looker=None):
     """The reader, forked from `server`: each read framed onto `out` as it lands, `stamped` with
     when it began and `with_stamp` with what it began on (`live_sync.quick_stamp`), under a mark
     of its own, as the server is unmarked, until the server or its pipe is gone.  A byte on
-    `nudge` wakes it to read at once, its share's wait aside (`_prime_fresh`)."""
+    `nudge` wakes it to read at once, its share's wait aside (`_prime_fresh`).  Its child `looker`
+    is reaped once gone, alone: what a read runs is that read's to wait on."""
     import pickle
     import selectors
     import struct
@@ -555,6 +565,12 @@ def _read(out, server=None, stamped=False, nudge=None, with_stamp=False):
         urgent = nudge is not None and _drain_nudge(nudge)
         if full := urgent or time.monotonic() - last_full >= FULL_EVERY:
             last_full = time.monotonic()
+            if looker:
+                try:
+                    if os.waitpid(looker, os.WNOHANG)[0]:
+                        looker = None
+                except ChildProcessError:
+                    looker = None      # already gone (e.g. SIGCHLD ignored): nothing to reap
         moved = tracker.poll(full=full) is not None   # each time, so a read starts after its poll
         with menu._SWITCHES_LOCK:       # a project's feature switches landing, as `Live.recorded`
             switches = [(key, entry["rows"], entry["error"],

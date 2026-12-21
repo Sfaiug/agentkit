@@ -67,7 +67,7 @@ class Fresh(Sandbox):
                         patch.object(runpy, "run_path", lambda *_a, **_kw: os.write(
                             1, pickle.dumps(warm._PRIMED))), \
                         patch.object(menu, "STIR", 0.01), patch.object(warm, "WAIT", None), \
-                        patch.object(looker, "serve", lambda: os._exit(0)), \
+                        patch.object(looker, "serve", lambda *_a, **_kw: os._exit(0)), \
                         patch.object(update, "outdated", lambda: False):
                     warm.serve(os.open(os.devnull, os.O_RDONLY))   # its lock: none other serves
             finally:

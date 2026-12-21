@@ -3,8 +3,8 @@ and watch.start_look's look, hears every event but a Stop, which its hook writes
 judges the turn's end hooks/orchestrator-stop.sh hands over (`turn_end.judge`).
 
 A fresh Python spends seconds on its imports and on reading every run before it writes, looks or
-judges (`watch.hook_look`).  `serve`, forked by the warm server and leaving with it, has both
-done, at the server's priority, and reads the runs again at each wake as the menu does
+judges (`watch.hook_look`).  `serve`, forked by the warm server's reader and leaving with it,
+has both done, at the server's priority, and reads the runs again at each wake as the menu does
 (`menu.run_records`).  `ask`, Python without agentkit, hands it the look over a socket in STATE,
 and it forks a child per call to hear the event (`record`, a prompt's `prompted`) and look on
 the runs as read, or to judge, on the runs read again through what the looker parsed.  Anything
@@ -197,17 +197,27 @@ def look(seat, answered, event, said, records=None):
                     records=records)
 
 
-def serve():
-    """The looker, in a fork of the warm server, until the server is gone, its code is older
-    than the install or its socket is not its own: one that refuses sends each event cold."""
+def serve(reader=None, server=None):
+    """Serve until the reader or its original server goes, the install changes or the socket
+    is no longer ours. A refused event goes cold."""
     import select
     import signal
     import socket
     # turn_end too, what each fork judges with, imported once here
-    from . import config, menu, turn_end, update, warm  # noqa: F401
-    server = os.getppid()
+    from . import config, host, menu, turn_end, update, warm  # noqa: F401
+    reader = os.getppid() if reader is None else reader
+
+    def gone():
+        if os.getppid() != reader:
+            return True
+        if server is None:
+            return False
+        # Even a stopped reader is reparented when the server dies.
+        stat = host.proc_stat(reader)
+        return stat is None or stat.ppid != server
+
     records = menu.run_records(cache=False, rest_may_lag=True)   # no SQLite crosses a fork
-    if os.getppid() != server or update.outdated():
+    if gone() or update.outdated():
         os._exit(0)            # its server went, or was installed over, as it read: no socket
     state, name = warm.place(str(config.REPO))
     os.chdir(state)            # the socket by its name, as `ask` reaches it
@@ -219,11 +229,13 @@ def serve():
     listener.listen(16)
     ino = os.stat(sock).st_ino
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each look reaped as it ends
+    watch = select.poll()
+    watch.register(listener, select.POLLIN)
     while True:
         warm._resident()       # a look forked from swapped memory reads it back first
-        ready = select.select([listener], [], [], menu.STIR)[0]
+        ready = watch.poll(int(menu.STIR * 1000))
         try:
-            if os.getppid() != server or update.outdated() or os.stat(sock).st_ino != ino:
+            if gone() or update.outdated() or os.stat(sock).st_ino != ino:
                 os._exit(0)
         except OSError:
             os._exit(0)
@@ -232,6 +244,8 @@ def serve():
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass               # as a menu's read: what cannot be read now stays as last read
         if ready:
+            if gone():
+                os._exit(0)    # its server went as it read: refuse the request
             try:
                 conn, _ = listener.accept()
             except OSError:

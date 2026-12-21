@@ -62,7 +62,7 @@ class StopSeat(Sandbox):
                         patch.object(warm, "LIST_EVERY", 0), \
                         patch.object(warm, "WAIT", None), \
                         patch.object(warm, "_resident", lambda: None), \
-                        patch.object(looker, "serve", lambda: os._exit(0)), \
+                        patch.object(looker, "serve", lambda *_a, **_kw: os._exit(0)), \
                         patch.object(update, "outdated", lambda: False):
                     warm.serve(lock)
             finally:
