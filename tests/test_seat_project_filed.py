@@ -131,21 +131,47 @@ class SeatProjectFiled(Sandbox):
         self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
         self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
 
+    def test_a_launch_settles_a_clear_queued_before_the_first_filing_appears(self):
+        notify.record("fix-api", "needs", "ended: continue?")
+        record = config.session_record
+
+        def file_before_read(session, **kwargs):
+            with notify.name_lock(session, wait=False) as free:
+                if free:
+                    notify.clear(session, prefix="ended", wait=False)
+                    config.update_session(session, repo=str(self.bramble), filed=True)
+            return record(session, **kwargs)
+
+        with patch.object(config, "session_record", file_before_read):
+            self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertIsNone(notify.last("fix-api"))
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [])
+
     def test_a_filed_launch_settles_a_clear_across_a_rename(self):
+        self.check_rename_clear("fix-api")
+
+    def test_a_launch_under_the_new_name_settles_the_old_names_clear(self):
+        self.check_rename_clear("parse-api")
+
+    def check_rename_clear(self, launch):
         self.file("bramble")
         notify.record("fix-api", "needs", "ended: continue?")
         with notify.name_lock("fix-api"):
             notify.clear("fix-api", prefix="ended", wait=False)
         request, = notify.outbox().glob("*.clear")
-        pending = notify.pending_clears
+        # The new record is visible before the old name points to it.
+        config.session_path("parse-api").write_bytes(config.session_path("fix-api").read_bytes())
+        lock = config._record_lock
 
-        def rename_before_scan(session):
-            if session == "fix-api":
-                config.rename_session(session, "parse-api")
-            return pending(session)
+        def finish_rename_before_lock(path):
+            if config.resolve_session("fix-api") == "fix-api":
+                with patch.object(config, "_record_lock", lock):
+                    config.rename_session("fix-api", "parse-api")
+            return lock(path)
 
-        with patch.object(notify, "pending_clears", rename_before_scan):
-            self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        with patch.object(config, "_record_lock", finish_rename_before_lock):
+            self.assertEqual(run.join_session_project(launch), str(self.bramble))
+        self.assertEqual(config.resolve_session("fix-api"), "parse-api")
         self.assertIsNone(notify.last("parse-api"))
         self.assertFalse(request.exists())
 
