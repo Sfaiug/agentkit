@@ -38,7 +38,9 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.home = home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
-        akconfig.write(home, ["opus", "fable"], workers=["opus"])
+        # the newest Fable its manifest lists: an older one takes no new mark once a step on an
+        # effort has asked the listing (menu._superseded_note)
+        akconfig.write(home, {"opus": {}, "fable": {"model": "claude-fable-5-2"}}, workers=["opus"])
         self.seat = Seat(home, SEAT, model="opus", record={
             "reviewers": ["opus"], "efforts": {"opus": {"effort": "xhigh"}}})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
@@ -88,21 +90,21 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
             self.term.wait(lambda screen: drawn(screen)[role] == word)
 
     def picked_and_back(self, role):
-        """Fable 5.1 picked for `role` and back, the keys from Opus's `role` effort and onto it."""
+        """Fable 5.2 picked for `role` and back, the keys from Opus's `role` effort and onto it."""
         group = {"effort": "orchestrator", "exec_effort": "workers", "review_effort": "reviewers"}
-        self.term.keys("Left", "Down", "Space")     # Fable 5.1's mark
+        self.term.keys("Left", "Down", "Space")     # Fable 5.2's mark
         if role == "effort":
             self.term.wait("  × Switch")
             self.term.keys("Down", "Enter")
         self.until(lambda: "fable" in self.record()[group[role]], "Fable was never picked")
-        self.marked("Fable 5.1")
+        self.marked("Fable 5.2")
         if role == "effort":    # Opus's mark takes the orchestrator back
             self.term.keys("Up", "Space")
             self.term.wait("  × Switch")
             self.term.keys("Down", "Enter")
         else:                   # Fable's own lets it go from a group
             self.term.keys("Space")
-            self.marked("Fable 5.1", "□")
+            self.marked("Fable 5.2", "□")
             self.term.keys("Up")
         self.until(lambda: "fable" not in self.record()[group[role]], "Fable never left")
         self.marked("Opus 5.5")
@@ -167,9 +169,9 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
                 self.opened()
 
     def test_a_mark_is_saved_before_the_page_closes_and_the_close_applies_nothing(self):
-        self.term.keys("Down", "Right", "Space")     # Fable 5.1's build mark
+        self.term.keys("Down", "Right", "Space")     # Fable 5.2's build mark
         self.until(lambda: self.record()["workers"] == ["opus", "fable"], "the mark was not saved")
-        self.marked("Fable 5.1")
+        self.marked("Fable 5.2")
         self.closed()
         self.assertEqual(self.record()["workers"], ["opus", "fable"])
 
