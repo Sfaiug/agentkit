@@ -30,7 +30,7 @@ SLOT_LAUNCH_ENV = "AK_SLOT_LAUNCH"
 # How far history.db's WAL grows before the tick moves it into the database (`checkpoint`), and
 # what a commit beginning it anew cuts its file back to: a file past it holds that much unmoved.
 WAL_MAX = 4 * 1024 * 1024
-# Only the second waiter takes up to PROBE_PARTS - 1 quick looks per poll, bounding added reads.
+# Waiters with 0 < r < PROBE_PARTS runs ahead look after r steps, capping added reads per poll.
 PROBE_PARTS = 5
 _KEPT = {}      # the history.db this process writes -> its connection there (`_keep`)
 
@@ -107,14 +107,16 @@ def _promoted(queue, run_id, poll):
         return False
 
 
-def _sleep_poll(queue, run_id, poll, delay, second):
-    """Sleep `delay` until the scheduled poll; when second at that read, take up to four quick
-    looks spaced one fifth of `poll` apart, and return True once one finds it `_promoted`."""
+def _sleep_poll(queue, run_id, poll, delay, place):
+    """Sleep `delay` until the scheduled poll; with `0 < place < PROBE_PARTS` runs ahead at that
+    read, look first after `place` steps of `poll / PROBE_PARTS` and then each step strictly
+    before the deadline, returning True once one finds it `_promoted`."""
     step, deadline = poll / PROBE_PARTS, time.monotonic() + delay
-    for _ in range(PROBE_PARTS - 1 if second else 0):
-        if deadline - time.monotonic() <= step:
+    for look in range(PROBE_PARTS - place if place and 0 < place < PROBE_PARTS else 0):
+        wait = step if look else place * step
+        if deadline - time.monotonic() <= wait:
             break
-        time.sleep(step)
+        time.sleep(wait)
         # Woken or done reading past the scheduled poll, it leaves the queue to that poll.
         if (time.monotonic() < deadline and _promoted(queue, run_id, poll)
                 and time.monotonic() < deadline):
@@ -303,7 +305,7 @@ def main(argv):
         # all saw the next at one poll: 62 came back within five seconds, 1.7 G (29 Oct 2026).
         at, place = _position(queue, run_id, poll)
         delay = poll if at is None else poll - (time.time() - at) % poll
-        promoted = _sleep_poll(queue, run_id, poll, delay, place == 1)
+        promoted = _sleep_poll(queue, run_id, poll, delay, place)
         wake = promoted or not behind_first(queue, run_id, time.time, poll)
         if not wake and version:
             # Git can take seconds. Never hold recovery across it or trust a read from before it.
