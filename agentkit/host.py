@@ -462,35 +462,88 @@ def _unit_memory_limits(cgroup_file=None, cgroup_root=None, *, all_limits=False,
     return limits
 
 
-def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=()):
+class _Planned:
+    """`units` for a run not started yet: they name none of a live run's units."""
+
+    def __contains__(self, _):
+        return False
+
+
+# A shared read's `units` for a run not started yet (`_start`): in a new unit directly in the
+# runs slice where `_chain` reaches it, else here; or here, in this process's cgroup, beside one.
+PLANNED_RUN, PLANNED_HERE = _Planned(), _Planned()
+
+
+def _chain(root, group):
+    """Each group from `root` down to `group` opened through no link, as (identity, pids.max), or
+    None where one is missing or a link, or `group` lies outside `root`, through `..` too.
+
+    The ceiling is kept with the identity: a group made again can take its old inode number."""
+    try:
+        parts = group.relative_to(root).parts
+    except (AttributeError, ValueError):
+        return None
+    chain = [] if ".." in parts else [(_cpu_identity(None, fd), _task_count(fd, "pids.max"))
+                                      for _, fd, _ in _cpu_path(root, parts)]
+    return chain if len(chain) == len(parts) + 1 else None
+
+
+def _start(relative, cgroup_root, runs, run_units):
+    """Where a planned run's memory and tasks are both read, from this process at the root-relative
+    `relative`, and the `_chain` there: for PLANNED_RUN the runs slice `runs` where `_chain`
+    reaches it, else, as for PLANNED_HERE, this process's cgroup; none otherwise."""
+    if not relative or run_units not in (PLANNED_RUN, PLANNED_HERE):
+        return None, None
+    root = cgroup_path("", cgroup_root)
+    if run_units is PLANNED_RUN and (chain := _chain(root, runs and Path(runs))):
+        return Path(runs), chain
+    return (own := cgroup_path(relative, root)), _chain(root, own)
+
+
+def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(), planned=None):
     """Each memory.high and memory.max around this process, or around the runs slice `runs` for one
-    in its own scope there, one of `run_units`, as (group, free, ceiling) in MB; those whose use is
-    read as (holds no `runs`, is a memory.max, group, `unit_limits` entry), sorted; and the start.
+    in its own scope there, one of `run_units`, or around where a run is `planned` to start
+    (`_start`), as (group, free, ceiling) in MB; those whose use is read as (holds no `runs`, is a
+    memory.max, group, `unit_limits` entry), sorted; and the start.
 
     Free is None where the group's use is unread, never the whole ceiling, which still bounds
-    what checks reserve under it; file cache counts as used where memory.stat cannot say how
-    much of it reclaim frees, as under a cap (`_unit_memory_limits`).
+    what checks reserve under it; for a planned run, also where the group was gone or made again
+    by the read's end, and under one ceiling that changed during it, which the use may predate or
+    follow; file cache counts as used where memory.stat cannot say how much of it reclaim frees,
+    as under a cap (`_unit_memory_limits`).
     """
     relative = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
     if not relative:
         return None, [], None
     root, own = cgroup_path(cgroup_root=cgroup_root), cgroup_path(relative, cgroup_root)
-    start = runs if own.parent == runs and own.name in run_units else own
+    start = planned or (runs if own.parent == runs and own.name in run_units else own)
     groups, units = [], []
+
+    def limits(group):
+        return [_read_number(group / f"memory.{n}", bytes_to_mb=True) for n in ("high", "max")]
+
+    def pinned(group):
+        """(an alias, the descriptor) a planned run's `group` is read through, so its use, cache,
+        swap and ceilings come from one group, never mixed with one made again in its place."""
+        for fd in _direct_group(group, root):
+            yield Path("/proc/self/fd", str(fd)), fd
     for group in (start, *start.parents):
         if not group.is_relative_to(root):
             break
-        high, cap = [_read_number(group / f"memory.{n}", bytes_to_mb=True) for n in ("high", "max")]
-        ceilings = [ceiling for ceiling in (high, cap) if _usable_mb(ceiling)]
-        if not ceilings:
-            continue    # its use bounds nothing, so it is not read
-        raw, cache = charged_mb(group), _reclaimable_mb(group / "memory.stat") or 0.0
-        used = None if raw is None else max(0.0, raw - cache)
-        groups += [(str(group), None if used is None else ceiling - used, ceiling)
-                   for ceiling in ceilings]
-        held, swap = (runs or start).is_relative_to(group), _swap_mb(group)
-        units += [(not held, ceiling != high, group, (used, ceiling, raw, group.name, swap))
-                  for ceiling in ceilings if used is not None]
+        for here, fd in pinned(group) if planned else [(group, None)]:
+            high, cap = limits(here)
+            if not any(_usable_mb(ceiling) for ceiling in (high, cap)):
+                continue    # its use bounds nothing, so it is not read
+            raw, cache = charged_mb(here), _reclaimable_mb(here / "memory.stat") or 0.0
+            swap, again = _swap_mb(here), limits(here) if planned else [high, cap]
+            unread = raw is None or planned and _cpu_identity(group) != _cpu_identity(None, fd)
+            read = [(ceiling, None if unread or ceiling != now else max(0.0, raw - cache))
+                    for ceiling, now in zip((high, cap), again) if _usable_mb(ceiling)]
+            groups += [(str(group), None if used is None else ceiling - used, ceiling)
+                       for ceiling, used in read]
+            held = (runs or start).is_relative_to(group)
+            units += [(not held, ceiling != high, group, (used, ceiling, raw, group.name, swap))
+                      for ceiling, used in read if used is not None]
     return groups, sorted(units, key=lambda unit: unit[:2]), start
 
 
@@ -1550,8 +1603,9 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     memory ceiling around it (`_memory_groups`) in place of the unit's and the slice's, which
     would charge a check what runs outside them and read the same use twice;
     `shared_memory` reads, as `check` does, each group a new run shares (with its use), from the
-    runs slice for one in its own scope there, one of `units` (`_memory_groups`), and the thread
-    budget shared with `task_peers`, `(index, pid, units)` per other run, as `task_room`;
+    runs slice for one in its own scope there, one of `units`, or where a PLANNED_RUN or
+    PLANNED_HERE starts (`_memory_groups`), and the thread budget there shared with `task_peers`,
+    `(index, pid, units)` per other run, as `task_room`;
     `memory_only` skips CPU sampling when the caller has already looked for CPU room;
     `priority` counts lower-weighted siblings' CPU use as this process's own (`_yielding`) in
     the same sample window, so neither CPU nor memory headroom goes stale across a second sleep.
@@ -1574,21 +1628,25 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
                 return {**injected, "slice_cpu_used": kept}
         return injected
     def locate(sl=slice_dir, cd=cpu_dir, *, read=False):
+        start = chain = None
         if shared_memory:
-            token = _PINNED_CGROUP.set((cgroup_file, _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))))
+            pinned = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
+            token = _PINNED_CGROUP.set((cgroup_file, pinned))
         try:
-            sl, cd = (sl() if callable(sl) else sl), (cd() if callable(cd) else cd)
-            cd = sl if cd is None else cd
+            sl, runs = (sl() if callable(sl) else sl), (cd() if callable(cd) else cd)
+            cd = sl if runs is None else runs
             memory = (cgroup_file, cgroup_root, sl, cd, all_limits, check, shared_memory, units)
             if not read:
                 return sl, cd, memory
-            found = _memory_readings(*memory)
+            if shared_memory:    # one start for a planned run's memory and tasks
+                start, chain = _start(pinned, cgroup_root, runs, units)
+            found = _memory_readings(*memory, start)
         finally:
             if shared_memory:
                 _PINNED_CGROUP.reset(token)
         # Unpinned: each pass confirms the memberships it reads afresh.
-        room = shared_memory and task_peers and _task_room(cgroup_file, cgroup_root, cd, units,
-                                                           task_peers)
+        room = shared_memory and _task_room(cgroup_file, cgroup_root, start or cd, units,
+                                            task_peers, chain)
         return {**found, "task_room": room} if room else found
 
     if memory_only:
@@ -1734,7 +1792,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
 
 
 def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, check, shared,
-                     run_units):
+                     run_units, planned=None):
     meminfo = {}
     try:
         for line in (PROC / "meminfo").read_text().splitlines():
@@ -1763,7 +1821,8 @@ def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, c
     start = None
     try:
         groups, units, start = (None, [], None) if not check else _memory_groups(
-            cgroup_file, cgroup_root, runs=cpu_dir and Path(cpu_dir), run_units=run_units)
+            cgroup_file, cgroup_root, runs=cpu_dir and Path(cpu_dir), run_units=run_units,
+            planned=planned)
         mem = None if groups is not None else _slice_memory(slice_dir)
     except Exception:
         groups = mem = None
@@ -1793,14 +1852,17 @@ def _task_count(dir_fd, name):
     return int(text) if re.fullmatch(r"[0-9]{1,20}\n?", text) and int(text) < 2 ** 64 else None
 
 
-def _task_room(cgroup_file, cgroup_root, runs, run_units, peers):
+def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
     """(the fewest tasks any pids.max of the runs slice `runs` or an ancestor leaves, the tasks of
     this process's unit directly in it, one of `run_units`, and (tasks, [indices]) per other unit
-    there holding `peers` (index, pid, units) named in their units), or None without all three."""
-    root = cgroup_path("", cgroup_root)
+    there holding `peers` (index, pid, units) named in their units), or None without all three.
+    A planned run (`_start`) has no unit or task in `runs` yet, needs no peer, only its `chain`."""
+    root, planned = cgroup_path("", cgroup_root), run_units in (PLANNED_RUN, PLANNED_HERE)
     try:
-        prefix = "/" + "/".join(parts := Path(runs).relative_to(root).parts) + "/"
+        prefix = "/".join(("", *(parts := Path(runs).relative_to(root).parts), ""))
     except (TypeError, ValueError):
+        return None
+    if not (chain if planned else peers and parts):     # a live run's runs slice is never the root
         return None
 
     def unit(relative):
@@ -1819,9 +1881,10 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers):
             return False
 
     def holders():
-        """This process's unit, then (unit, index) for each running peer in another, or None."""
-        own, below = unit(process_cgroup(cgroup_file=cgroup_file))
-        return None if below or own not in run_units else (own, [
+        """This process's unit (None for a planned run, which has none yet), then (unit, index) for
+        each running peer in another, or None."""
+        own, below = (None, "") if planned else unit(process_cgroup(cgroup_file=cgroup_file))
+        return None if below or not planned and own not in run_units else (own, [
             (name, index) for index, pid, units in peers
             if (name := unit(process_cgroup(pid))[0]) in units and name != own and running(pid)])
 
@@ -1843,20 +1906,23 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers):
     # The path and units read alike around the headroom, placings alike before, between and after,
     # then retraced through no link to each unit still where it was counted: a group made again or
     # moved, a count traded at equal headroom, a holder come or gone or the controller moved passes
-    # again, three times at most, so two runs ending together leave the rest measured.
+    # again, three times at most, so two runs ending together leave the rest measured. A planned
+    # run's path is still the chain its memory was read on after them, so both describe one place.
     for _ in range(3):
         if not (held := holders()):
             return None
-        found = walk(names := dict.fromkeys([held[0], *dict(held[1])]))[1]
-        if (held[0] in found and holders() == held and (sample := walk(names))[1] == found
-                and holders() == held and walk(names, confirm=found)[1] == found):
+        found = walk(names := dict.fromkeys([held[0], *dict(held[1])][planned:]))[1]
+        if ((len(parts) if planned else held[0]) in found and holders() == held
+                and (sample := walk(names))[1] == found
+                and holders() == held and walk(names, confirm=found)[1] == found
+                and (not planned or _chain(root, runs) == chain)):
             headroom = sample[0]
             rows = {}
             for name, index in held[1]:
                 if name in found:
                     rows.setdefault(name, (found[name][1], []))[1].append(index)
-            if rows and headroom is not None:
-                return headroom, found[held[0]][1], [*rows.values()]
+            if headroom is not None and (rows or planned):
+                return headroom, 0 if planned else found[held[0]][1], [*rows.values()]
             return None
     return None
 
