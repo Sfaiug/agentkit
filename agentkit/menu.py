@@ -193,6 +193,7 @@ USAGE = ("usage: ak [--client] [--overlay] [--dry-run]   "
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
 _SEAT_RECORDS = None
+_GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run.json no retry reads: none, or a loop
 # The code `found` and `groups` are made and read in: a read crosses a restart only to the same.
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes()
                                for name in ("menu.py", "orch.py"))).hexdigest()
@@ -3102,32 +3103,29 @@ class _SeatRecords(_RunRecords):
     parse = staticmethod(record.seat_summary)
     validate = staticmethod(record.valid_seat_summary)
 
-    def __init__(self, root, *, cache=True):
-        super().__init__(root, cache=cache)
-        self.recovered = {}    # directory: (stamp, a seat's own record), for when the census is locked
+    recovered = {}    # directory: (stamp, a seat's own record) as a look proved it, replaced whole by the next
 
-    def recover(self, directory, candidates):
-        """Check the stamp after each lookup. A run can end while the census yields its old row."""
-        path = directory / "run.json"
+    def recover(self, directory, proof, candidates, error):
+        """This look's candidate for a run.json whose read failed as a disk may: `proof`, what it held, else
+        `parsed`'s or the census's whole row, at the stamp a stat after each lookup reads (a run can end)."""
+        if error.errno in _GONE:
+            return None     # what was proved of it goes, whatever a later stat finds
 
         def held():
-            yield candidates.get(directory, (None, None))
-            yield self.recovered.get(directory, (None, None))
-            yield parsed.kept(path, record._state) or (None, None)
-            census = (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro"
-            with suppress(sqlite3.Error, UnicodeError), closing(
-                    sqlite3.connect(census, uri=True, timeout=0)) as db:
+            yield from filter(None, (proof, parsed.kept(directory / "run.json", record._state)))
+            with suppress(sqlite3.Error, UnicodeError), closing(sqlite3.connect(
+                    (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
                 yield from ((stamp, state) for _, stamp, state in _RunRecords._rows(db, directory.name))
 
-        for stamp, state in held():
-            if state is not None and stamp == parsed._restat(path):
-                candidates[directory] = stamp, state
-                return state
+        for found in held():
+            if found[1] is not None and (now := _receipt(directory)) in (None, found[0]):
+                candidates[directory] = found       # unshown while a stat fails as a disk may
+                return found[1] if now else None
 
-    def confirm(self, shown, mine, candidates, seat):
-        """`select`'s (shown, mine), a recovered run `seat`'s only where a walk strict at every hop ends
-        there, else a peer, and gone once its stamp changed.  One held outlasts a read that may pass."""
-        names = {}
+    def confirm(self, shown, mine, candidates, seat, damaged):
+        """`select`'s (shown, mine): a recovered run is `seat`'s once a walk strict at every hop after selection
+        ends there, then its stamp holds, else a peer; a proof lasts through reads that may pass, no damage."""
+        names = dict.fromkeys(damaged, False)
 
         def owner(state):     # where its walk ends; None: a read that may pass failed, False: for good
             if (name := transitions.launched_name(state)) not in names:
@@ -3137,20 +3135,25 @@ class _SeatRecords(_RunRecords):
                     names[name] = None if isinstance(error.__cause__, OSError) else False
             return names[name]
 
-        self.recovered = {d: (stamp, state) for d, (stamp, state) in self.recovered.items() if owner(state) is not False
-                          and parsed._restat(d / "run.json", missing=parsed._ABSENT) in (None, stamp)}
-        stale, mine = set(), set(mine)
-        for directory, state in shown:
-            stamp, candidate = candidates.get(directory, (None, None))
-            if candidate is not state:
-                continue
-            if directory in mine and owner(state) != seat:
-                mine.remove(directory)
-            if stamp != parsed._restat(directory / "run.json"):
+        held, self.recovered, stale, mine = self.recovered, {}, set(), set(mine)
+        for directory, proof in candidates.items():
+            was = held.get(directory) is proof
+            at = owner(proof[1]) if was or directory in mine else None
+            if at != seat:
+                mine.discard(directory)
+            if (now := _receipt(directory)) != proof[0]:
                 stale.add(directory)
-            elif directory in mine:
-                self.recovered[directory] = stamp, state
+            if now == proof[0] and directory in mine or was and at is not False and now in (None, proof[0]):
+                self.recovered[directory] = proof
         return [(d, s) for d, s in shown if d not in stale], mine
+
+
+def _receipt(directory):
+    """Its run.json's stamp, `parsed._ABSENT` where it is `_GONE`, None where a stat failed as a disk may."""
+    try:
+        return parsed._stamp(os.stat(directory / "run.json"))
+    except OSError as error:
+        return parsed._ABSENT if error.errno in _GONE else None
 
 
 def attended(state, resolved=None):
@@ -3189,27 +3192,32 @@ def seat_records(name):
     """Whole runs for one seat and every peer's part in `supersession_index`."""
     if look.passing():
         return run_records()
-    paths, seats = {}, {}
+    paths, seats, damaged = {}, {}, set()
+
+    def owned(state):     # by a walk strict at every hop, else by a name a damaged chain still ends at
+        if (launched := transitions.launched_name(state)) is not None and launched not in seats:
+            seats[launched] = None
+            for walk in (lambda: config.followed_session(launched)[0], lambda: config.resolve_session(launched)):
+                try:
+                    seats[launched] = walk()
+                    break
+                except config.Error as error:      # a chain any walk found damaged keeps no recovered run
+                    isinstance(error.__cause__, OSError) or damaged.add(launched)
+        return seats.get(launched) == name
 
     def prefetch(state):
-        if not attended(state, paths):
-            return False
-        try:
-            return transitions.launched_session(state, seats) == name
-        except config.Error:
-            seats[transitions.launched_name(state)] = None
-            return False
+        return attended(state, paths) and owned(state)
 
     def select(runs):
         paths.clear()
         seats.clear()
         shown = _SEAT_RECORDS.snapshot(runs)
-        return shown, {d for d, _ in transitions.runs_by_seat(shown).get(name, [])}
+        return shown, {d for d, s in shown if owned(s)}
 
     global _SEAT_RECORDS
     with parsed.CENSUS_LOCK:
         _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-        return record.seat_runs(prefetch, select, _SEAT_RECORDS, name)
+        return record.seat_runs(prefetch, select, _SEAT_RECORDS, name, damaged)
 
 
 def unread(prov, weekly, readable, now):

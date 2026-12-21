@@ -47,9 +47,8 @@ class RecoveredSeat(Sandbox):
 
     def reset_caches(self, wipe=False):
         for key in ("_RUN_RECORDS", "_SEAT_RECORDS"):
-            if (held := getattr(menu, key)) is not None:
-                held.close()
-                setattr(menu, key, None)
+            getattr(menu, key) and getattr(menu, key).close()
+            setattr(menu, key, None)
         parsed._KEPT.clear()
         for folder in (config.RUNS, config.STATE) if wipe else ():
             shutil.rmtree(folder)
@@ -102,21 +101,18 @@ class RecoveredSeat(Sandbox):
                 self.assertEqual([(t.run, *t) for t in menu.seat_tasks("api")], [("build", 1, "moving"), ("live", 1, "moving")])
 
     def test_replacement_rename_and_removal_discard_the_recovered_worker(self):
-        worker = config.RUNS / "build"
-
-        def held():
-            return [(d.name, s["step"]) for d, (_, s) in menu._SEAT_RECORDS.recovered.items()]
+        worker, held = config.RUNS / "build", lambda: [(d.name, s["step"]) for d, (_, s) in menu._SEAT_RECORDS.recovered.items()]
         with self.first_recovery():
             self.assertEqual(([t.run for t in menu.seat_tasks("api")], held()), (["build"], [("build", "executor")]))
-            # A run link pointed to a peer and back before selection; a read that may pass proves no seat.
-            peer, ops, stamp = {"launched_session": "web"}, {"launched_session": "ops"}, parsed._restat(worker / "run.json")
-            self.assertEqual(menu._SEAT_RECORDS.confirm([(worker, peer)], set(), {worker: ((), peer)}, "api"), ([], set()))
-            with failing(config.session_path("ops")):
-                self.assertEqual(menu._SEAT_RECORDS.confirm([(worker, ops)], {worker}, {worker: (stamp, ops)}, "ops"), ([(worker, ops)], set()))
             with db_lock("EXCLUSIVE"):
                 self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
                 write(worker, launched_session="api", state="pass", step="executor")
                 self.assertEqual((menu.seat_tasks("api"), held(), parsed.kept(worker / "run.json", record._state)), ([], [], None))
+            # A run link pointed to a peer and back before selection; a read that may pass proves no seat.
+            peer, ops, stamp = {"launched_session": "web"}, {"launched_session": "ops"}, parsed._restat(worker / "run.json")
+            self.assertEqual(menu._SEAT_RECORDS.confirm([(worker, peer)], set(), {worker: ((), peer)}, "api", ()), ([], set()))
+            with failing(config.session_path("ops")):
+                self.assertEqual(menu._SEAT_RECORDS.confirm([(worker, ops)], {worker}, {worker: (stamp, ops)}, "ops", ()), ([(worker, ops)], set()))
         with self.first_recovery():
             config.session_path("api").write_text('{"renamed":"web"}')
             self.assertEqual((menu.seat_tasks("api"), held()), ([], []))
@@ -129,6 +125,15 @@ class RecoveredSeat(Sandbox):
             self.assertEqual(([(t.run, *t) for t in menu.seat_tasks("web")], held()), ([("build", 1, "moving")], [("build", "reviewer")]))
         shutil.rmtree(worker)
         self.assertEqual((menu.seat_tasks("web"), held()), ([], []))
+        for change, at in [*product((errno.ENOENT, errno.ELOOP), (1, 2, 3)), ("another file", 2), ("another file", 3)]:
+            with self.subTest(change=change, at=at), self.first_recovery():     # the read's, recovery's or confirmation's
+                self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
+                with db_lock("EXCLUSIVE"):
+                    with patch.object(os, "stat", lambda p, *a, stats=iter(range(1, 9)), stat=os.stat, **kw: stat(p, *a, **kw)
+                                      if p != worker / "run.json" or next(stats) != at else stat(__file__) if change == "another file"
+                                      else (_ for _ in ()).throw(OSError(change, "changed"))):
+                        self.assertEqual((menu.seat_tasks("api"), held()), ([], []))   # stat alone sees it so (a read's
+                    self.assertEqual((menu.seat_tasks("api"), held()), ([], []))     # own stamp tells nobody), then as it was
 
     def first_recovery(self):
         self.reset_caches(wipe=True)
@@ -153,7 +158,7 @@ class RecoveredSeat(Sandbox):
                     opening, socket = config.open_regular, web.is_socket()   # metadata fails from the walk's open on,
                     with patch.object(config, "open_regular", lambda p: (p == web and not socket and [   # so only what it
                             stack.enter_context(failing(web, c)) for c in ("stat", "lstat")], opening(p))[1]):   # met tells
-                        self.assertEqual((menu._SEAT_RECORDS.confirm([], set(), {}, "web"), menu._SEAT_RECORDS.recovered), (([], set()), {}))
+                        self.assertEqual((menu.seat_tasks("web"), menu._SEAT_RECORDS.recovered), ([], {}))   # whatever confirming meets
 
     def test_first_recovery_requires_a_current_receipt_owned_at_final_selection(self):
         worker, api, web = config.RUNS / "build", config.session_path("api"), config.session_path("web")
