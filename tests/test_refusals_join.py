@@ -4,7 +4,8 @@ Turns already running refuse one after another.  A refused Opus turn parks every
 login, and a Fable turn refused after it frees none of them; a refusal marked without a model
 parks every model, whatever was marked before.  Each refusal ends at its own deadline or at a
 fresh window on the meter that showed it, and neither ends another: Fable's refusals alone, or
-Fable's and Nova's, leave Opus to its own meters, however often a reading holds Fable's cap.
+Fable's and Nova's, leave Opus to its own meters, however often a reading holds Fable's cap,
+and as much once a window the refusal names has rolled over and no read keeps it.
 A refusal recorded before marks named a meter's scope parks every model its names can mean.
 Caps of one name and two scopes are two meters: a refusal of Fable's ends on Fable's alone, a
 turn's ask of Opus's is none of Fable's while its ask of Fable's is, a probe's ask of Opus's
@@ -189,6 +190,26 @@ class RefusalsJoin(unittest.TestCase):
         self.assertEqual(self.parked(), (["fable", "nova", "opus"], True))
         self.refused("fable")
         self.assertEqual(self.parked(), (["fable", "nova", "opus"], True))
+
+    def test_a_refusal_naming_a_meter_rolled_over_since_parks_the_models_it_did(self):
+        soon, every = {"resets_at": NOW + 60}, ["fable", "nova", "opus"]
+        shared, cap = week("weekly_all", 60), week("weekly_scoped", 90, scope="Fable")
+        session = week("session", 40, window_secs=usage.SESSION_SECS, **soon)
+        for model, meters, parked in (      # what rolls over a minute on:
+                ("fable", [shared, {**cap, **soon, "used": 100}], ["fable"]),   # the cap showing it
+                ("fable", [shared, {**cap, **soon}], ["fable"]),        # none showed it: its cap,
+                ("fable", [{**shared, **soon}, cap], ["fable"]),        # the week,
+                ("fable", [session, shared, cap], ["fable"]),           # the session
+                ("opus", [{**shared, **soon}, cap], every)):            # every model's week
+            with self.subTest(model=model, meters=meters):
+                self.now = NOW
+                self.read(*meters)
+                self.refused(model)
+                self.now = NOW + 90     # its adapter was asked a moment ago: the cache answers
+                with patch.object(usage, "_probe_gently", side_effect=config.Error("too soon")):
+                    self.assertEqual([m["name"] for m in usage.collect(self.cfg)["acme"]["meters"]],
+                                     [m["name"] for m in meters if m["resets_at"] > self.now])
+                    self.assertEqual(self.parked(), (parked, parked == every))
 
     def test_a_refusal_naming_meters_by_name_alone_parks_what_those_names_say(self):
         self.refused("fable")

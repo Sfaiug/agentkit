@@ -371,18 +371,21 @@ class NewSessionScreen(unittest.TestCase):
     def test_another_models_refusal_is_not_this_ones_once_that_models_cap_has_reset(self):
         # Fable's cap, refused two minutes ago and rolled over a minute later; the refusal stands
         made = time.time() - 120
-        refused = {"anthropic": usage.with_refusal(SHIPPED, "anthropic", {"meters": [
+        refused = usage.with_refusal(SHIPPED, "anthropic", {"meters": [
             {"name": "weekly_all", "used": 35, "window_secs": 604800, "resets_at": made + 86400},
             {"name": "weekly_scoped", "scope": "Fable", "used": 100, "window_secs": 604800,
-             "resets_at": made + 60}]}, until=made + 1920, model="fable", now=made)}
-        self.assertEqual(usage.parked_until(SHIPPED, "fable", refused["anthropic"]), made + 1920)
-        screen = Screen(self, providers=refused)
-        screen.menu()
-        screen.send(b"n")
-        screen.born()
-        screen.start()                             # Opus's first Enter starts it
-        screen.saw("<created new opus opus,astra opus,astra>")
-        screen.leave()
+             "resets_at": made + 60}]}, until=made + 1920, model="fable", now=made)
+        # a row open since before that reset holds the cap; the cache answers one opened after
+        # it without (`usage._reread`)
+        for reading in (refused, usage._without_past(refused, time.time(), "the cache")):
+            self.assertEqual(usage.parked_until(SHIPPED, "fable", reading), made + 1920)
+            screen = Screen(self, providers={"anthropic": reading})
+            screen.menu()
+            screen.send(b"n")
+            screen.born()
+            screen.start()                             # Opus's first Enter starts it
+            screen.saw("<created new opus opus,astra opus,astra>")
+            screen.leave()
 
     def test_a_small_screen_shows_the_whole_used_up_line_whatever_the_models_name(self):
         label = "Acme Preview" + " With Long Inputs" * 8
