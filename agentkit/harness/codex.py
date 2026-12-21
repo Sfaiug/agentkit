@@ -930,10 +930,9 @@ def prepare(name, cwd, owned):
         json.dump(receipt, fh)
     # Marked, never inferred from a receipt being there: one that goes missing must not turn a
     # launch that takes its results queued (`result_thread`) into one they are typed into.
-    config.update_session(name, codex_launch=token, codex_queues=True,
-                          codex_history=history or None, conversation=owned,
-                          id_source=SOURCE if owned else None, transcript=saved,
-                          resumable=bool(owned))
+    config.update_session(name, codex_launch=token, codex_history=history or None,
+                          conversation=owned, id_source=SOURCE if owned else None,
+                          transcript=saved, resumable=bool(owned), codex_queues=True)
     return path
 
 
