@@ -25,11 +25,12 @@ import threading
 import time
 import tomllib
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests.fixtures.draws import draws
-from agentkit import config, menu, terminal
+from agentkit import config, menu, terminal, usage
 
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
 CHILD = r"""
@@ -385,9 +386,40 @@ class NewSessionScreen(unittest.TestCase):
                              for used, at in ((100, None), (40, None), (100, 1)))
         parked, bad = {**left, "exhausted_until": time.time() + 60}, {"meters": [{"used": 100}]}
         for logins, none in (([spent], True), ([spent, parked], True), ([spent, left], False),
-                             ([past], False), ([spent, {}], False), ([bad], False), ([], False)):
-            rows = [("anthropic", "Claude", login, None) for login in logins]
-            self.assertIs(menu.none_left(SHIPPED, "opus", rows, time.time()), none, logins)
+                             ([past], False), ([spent, {}], False), ([bad], False), ([{}], False)):
+            held = {str(number): login for number, login in enumerate(logins)}
+            cfg = {**SHIPPED, "providers": {**SHIPPED["providers"], "anthropic": {
+                **SHIPPED["providers"]["anthropic"], "accounts": list(held)}}}
+            self.assertIs(menu.none_left(cfg, "opus", {"anthropic": {"accounts": held}},
+                                         time.time()), none, logins)
+
+    def test_a_refusal_on_a_free_provider_shows_on_a_row_with_one_line(self):
+        now = time.time()
+        cfg = {**SHIPPED, "providers": {**SHIPPED["providers"], "acme": {"mode": "free"}},
+               "models": {**SHIPPED["models"], "acme-flash-free": {
+                   "provider": "acme", "harness": "opencode", "model": "opencode/acme-flash-free",
+                   "effort": "high"}}}
+        providers = {"acme": usage.with_refusal(cfg, "acme", {}, until=now + 60,
+                                                model="acme-flash-free", now=now)}
+        seats = [{"name": f"discussion-{number}", "count": "idle", "word": "idle",
+                  "orchestrator": "Opus 5.5 xhigh", "model": "Opus 5.5"} for number in range(99)]
+        born = {"cfg": cfg, "typed": "feature-x", "name": "demo", "taken": set(),
+                "providers": providers, "selected": {
+                    "orchestrator": "acme-flash-free", "workers": ["opus"], "reviewers": ["astra"]}}
+        groups = menu.born_groups(([{"name": menu.UNFILED, "seats": seats, "checkout": None}],
+                                   seats, 0, False), born)
+        with tempfile.TemporaryDirectory() as state, \
+                patch.object(config, "STATE", Path(state)), \
+                patch.object(menu.staffing, "_cached_providers", return_value=providers), \
+                patch.object(menu, "release_notice",
+                             return_value="Opus 5.5  newer: Opus 5.6  c then Models"), \
+                patch.object(terminal, "width", return_value=40), \
+                patch.object(terminal, "height", return_value=8), \
+                patch.object(terminal, "written") as written:
+            menu.draw(cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={}, look=False,
+                      groups=groups)
+        row = next(line for line in map(terminal.plain, written.call_args.args[0]) if "100" in line)
+        self.assertRegex(row, "▏.* ○ out of usage$")
 
 
 if __name__ == "__main__":

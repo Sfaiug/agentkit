@@ -2118,10 +2118,11 @@ def v5o_column_widths(infos, term_width):
                   for info in infos] + [0])
     count_w = max([terminal.cells(terminal.state_text(info["count"]))
                    for info in infos] + [1])
-    # Keep up to eight cells of each label beside the state; otherwise it goes below the
-    # row so the name and orchestrator can use its space.
+    # Keep up to seven cells of each label beside the state; otherwise it goes below the
+    # row so the name and orchestrator can use its space.  Seven, as at 40 columns the longest
+    # state then stands beside any number: a page with one line for a row keeps its state.
     state_w = 2 + count_w
-    if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 8) + state_w > room:
+    if 2 + num_w + 2 + min(name_w, 7) + 2 + min(orch_w, 7) + state_w > room:
         count_w = state_w = 0
     # The return-to name gives way first, then the running model's effort (`_orchestrator`).
     fits = room - (2 + num_w + 2 + name_w + 2 + state_w)
@@ -2299,12 +2300,13 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # the screen is laid out around, its news, the new row's state and every frame of a gliding
     # meter are of those cells, and a click signs in what was drawn amber
     now = time.time()
-    rows = usage_rows(cfg)
+    providers = staffing._cached_providers()
+    rows = usage_rows(cfg, providers=providers)
     for info in infos:
         # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even
         # when it is used up, with a warning … and you switch if you want to."
         if "born" in info and none_left(info["born"]["cfg"],
-                                        info["born"]["selected"]["orchestrator"], rows, now):
+                                        info["born"]["selected"]["orchestrator"], providers, now):
             info["count"] = "out of usage"
     # Seat columns are sized once per draw from every row on screen, so the
     # sentence column starts at the same column under every project.
@@ -3393,12 +3395,13 @@ def _note_styled(part):
     return terminal.styled(part, "dim")
 
 
-def usage_rows(cfg):
+def usage_rows(cfg, providers=None):
     """Each usage row `usage_lines` draws, in its order: the provider, the row's label, the
     reading it is drawn from, out of the cached meters, and its account, None for the
     provider's single row.  A provider whose table says `mode = "free"` is no subscription
-    and has no row; the rest run in the order config.toml names them."""
-    providers = staffing._cached_providers()
+    and has no row; the rest run in the order config.toml names them.  `providers` is the
+    cached meters already in hand, read here when they are not handed in."""
+    providers = staffing._cached_providers() if providers is None else providers
     rows = []
     for name in cfg["providers"]:
         if cfg["providers"][name].get("mode") == "free":
@@ -3409,14 +3412,15 @@ def usage_rows(cfg):
     return rows
 
 
-def none_left(cfg, model, rows, now):
-    """Whether no login of `model`'s provider has usage left for it, off `rows` (`usage_rows`):
-    each holds a refusal in force that parks it, or a full meter gating it and no credits.  One
-    that cannot be read is not known to be spent."""
+def none_left(cfg, model, providers, now):
+    """Whether no login of `model`'s provider, a free one's too, has usage left for it, off
+    `providers`, the cached meters: each holds a refusal in force that parks it, or a full meter
+    gating it and no credits.  One that cannot be read is not known to be spent."""
     provider = config.model(cfg, model)["provider"]
-    logins = [prov for name, _, prov, _ in rows if name == provider]
+    logins = [usage.account_reading(providers.get(provider), account)
+              for account in config.accounts(cfg, provider) or [None]]
     try:
-        return bool(logins) and all(
+        return all(
             usage.parked_until(cfg, model, prov, now) is not None or usage.spent_meter(
                 cfg, model, {provider: {**prov, "meters": usage.legible(prov, now)}})
             for prov in logins)

@@ -53,7 +53,7 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
         with ExitStack() as stack:
             for module, values in (
                 (menu, dict(
-                    usage_rows=lambda _: [row],
+                    usage_rows=lambda _, **_kw: [row],
                     run_records=lambda **_kw: [],
                     usage_cells=lambda *args: [(row[0], row[1], state["left"],
                                                 f"{state['left']}% left")],
