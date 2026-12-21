@@ -1530,7 +1530,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     prior = set(answer.get("question_ids") or ()) if recheck else set()
     if prior and prior.isdisjoint(before):
         return None
-    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
+    pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
     captured = watch.pane_text(target) if target else ""
@@ -1542,7 +1542,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
         return unconfirmed
-    if not pane:
+    if not pane or not before:
         return [], [], 0
     after = _pending_question_ids(session)
     if prior and prior.isdisjoint(after):

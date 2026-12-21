@@ -359,17 +359,17 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(orch, "launch_pane", return_value="%7"):
             self.assertEqual((self.looked("counting", advance=1)[0], len(self.posts), "question_ids" in self.card_event(),
                               self.looked("counting")[0], len(self.posts)), ("needs you", 1, False, "needs you", 1))
-        # Missing hook or launch_pane verifies controls on the deciding seat only, never binding ids.
-        for n, kept in enumerate(((), ids[:1]), 2):
-            since = start(*kept, launch=None)
-            self.assertEqual(poll(PANES["worked-on"], launch=None), ([seat], None, since, False, n - 1))
-            reads, ev, _, sent, posts = poll(PANES["counting"], 1, launch=None)
-            self.assertEqual((reads, "question_ids" in ev, sent, posts), ([seat], False, True, n))
+        # Missing hook or launch_pane verifies controls without binding ids, preferring the launch pane.
+        for n, (kept, target) in enumerate((((), "%7"), ((), None), (ids[:1], None)), 2):
+            since, expect = start(*kept, launch=target), launch if target else [seat]
+            self.assertEqual(poll(PANES["worked-on"], launch=target), (expect, None, since, False, n - 1))
+            reads, ev, _, sent, posts = poll(PANES["counting"], 1, launch=target)
+            self.assertEqual((reads, "question_ids" in ev, sent, posts), (expect, False, True, n))
         # Explicit wait=0 skips recheck; unclassifiable final capture with bound ids still defers.
-        start(*ids), self.assertEqual(poll(PANES["worked-on"], 0, wait=0)[4], 4)
+        start(*ids), self.assertEqual(poll(PANES["worked-on"], 0, wait=0)[4], 5)
         since = start(ids[0])
         with patch.object(watch, "screen_state", side_effect=config.Error("bad manifest")):
-            self.assertEqual(poll(PANES["counting"]), (launch, None, since, False, 4))
+            self.assertEqual(poll(PANES["counting"]), (launch, None, since, False, 5))
 
     def test_delivery_redraw(self):
         self.status = "delivered"
@@ -1024,10 +1024,11 @@ class CodexLiveQuestions(Sandbox):
             for confirm in ([""], PANES["worked-on"], chooser):
                 self.looked("worked-on")
                 self.assertEqual(run_episode(PANES["counting"], confirm)[:2], (None, [{**seat, "pane": "%7"}]))
-            for pairs, launch in (([("Which shape?", id3a)], None), ([("Plain question?", None)], "%7")):
+            for pairs, launch, expect in (([("Which shape?", id3a)], None, [seat]),
+                                          ([("Plain question?", None)], "%7", [{**seat, "pane": "%7"}])):
                 self.looked("worked-on"), keep_only(*pairs)
                 ev, reads, lp = run_episode(PANES["counting"], PANES["counting"], launch=launch)
-                self.assertEqual(("question_ids" in ev, reads, lp.called), (False, [seat], launch is None))
+                self.assertEqual(("question_ids" in ev, reads, lp.called), (False, expect, True))
 
             # Screen approval cannot bind a chat notice even when words match; Stop chat notice
             # records unresolved question_ids with no pane read and keeps them across retries.
