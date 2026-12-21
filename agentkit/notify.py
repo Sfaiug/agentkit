@@ -1755,6 +1755,44 @@ def _carded(session, completion):
                  if event.get("completion") == completion), None)
 
 
+def _update_displayed(card, answer, now, *, disjoint_only=False):
+    """Update `card["displayed"]` from `answer`'s ids; a wholly new group starts `replaced_at`."""
+    displayed = card.get("displayed") if isinstance(card.get("displayed"), dict) else {}
+    ids = [current] if (current := answer.get("current_question")) else answer.get("question_ids")
+    prior = displayed.get("ids")
+    if not ids or ids == prior:
+        return card
+    disjoint = isinstance(prior, list) and bool(prior) and not any(q in prior for q in ids)
+    if disjoint_only and not disjoint:
+        return card
+    return dict(card, displayed={**displayed, "ids": ids, **({"replaced_at": now} if disjoint else {})})
+
+
+def observe_displayed(session, ids, now=None):
+    """Record a published lone queue replacement on an existing unsent needs-you card."""
+    if (os.environ.get("AK_RUN_ROLE") == "worker"
+            or not (isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0])):
+        return
+    from . import watch
+    try:
+        with session_lock(session, wait=False) as name:
+            if not name:
+                return
+            pending = _pending_question_ids(name)
+            live, card = pending.record, _card_read(name)
+            if (live.get("closed_by_owner") or live.get("word") != "needs you"
+                    or watch._lone_queue(live) != ids or pending != ids
+                    or card.get("word") != "needs you" or card.get("sent")
+                    or not (isinstance(card.get("episode"), str) and card["episode"])
+                    or _read_event(_card_key(card["episode"])) is not None):
+                return
+            updated = _update_displayed(card, {"question_ids": ids}, time.time() if now is None else now, disjoint_only=True)
+            if updated is not card:
+                _card_write(name, updated)
+    except (OSError, ValueError, TypeError, config.Error):
+        return
+
+
 def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, poll=True):
     """One amber card once needs you has stood `wait`, the owner has typed nothing into the seat
     for as long and, for a question, been out of it a minute, which stays `Needs you` for as
@@ -1795,16 +1833,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
-    # Only a wholly new group starts another minute. A look without ids proves no
-    # change, and the episode's own start still decides which replies answer it.
-    displayed = card.get("displayed", {})
-    ids = [current] if (current := answer.get("current_question")) else answer.get("question_ids")
-    prior = displayed.get("ids")
-    if ids and ids != prior:
-        displayed = dict(displayed, ids=ids)
-        if prior and not any(q in prior for q in ids):
-            displayed["replaced_at"] = now
-        card = dict(card, displayed=displayed)
+    card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)
     if answered_here:
@@ -1827,6 +1856,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     from . import watch
     if _history(card) or watch.seat_closed_by_owner(session):
         return 0
+    displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")
                          or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)
     # A screen can put its queue away between a look and this tick: no page for what is gone.
