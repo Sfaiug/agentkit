@@ -1513,14 +1513,16 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     """(ids to record, pending ids, questions drawn) of the queue on the decided seat's launch pane.
 
     Confirm live queued controls there without holding a seat lock over tmux, requiring
-    identical pending ids before and after the capture.  With `recheck`, a queue the look
-    confirmed ids for returns None when its capture is missing or blank, its controls are
-    gone, or none of those ids remains pending.
+    identical pending ids before and after the capture.  With `recheck`, return None unless a
+    fresh capture still draws queued controls (and, for prior ids, on the launch pane with an id
+    still pending); without ids or a launch pane, an unconfirmed recheck confirms controls only.
     """
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
-    if (answer.get("question_source") != "screen" or answer.get("question_rule") != QUEUED_RULE
-            or not seat_harness or not isinstance(decided_seat, dict)):
+    if answer.get("question_source") != "screen" or answer.get("question_rule") != QUEUED_RULE:
         return [], [], 0
+    unconfirmed = None if recheck else ([], [], 0)
+    if not seat_harness or not isinstance(decided_seat, dict):
+        return unconfirmed
     from . import orch, watch
     before = _pending_question_ids(session)
     if before and before_capture:
@@ -1529,15 +1531,19 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if prior and prior.isdisjoint(before):
         return None
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before else None
-    captured = watch.pane_text({**decided_seat, "name": session, "pane": pane}) if pane else ""
+    target = ({**decided_seat, "name": session, "pane": pane} if pane
+              else {**decided_seat, "name": session} if recheck and not prior else None)
+    captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
-        return None if prior else ([], [], 0)
+        return unconfirmed
     try:
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
-        return None if prior and prior.isdisjoint(_pending_question_ids(session)) else ([], [], 0)
+        return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
-        return None if prior else ([], [], 0)
+        return unconfirmed
+    if not pane:
+        return [], [], 0
     after = _pending_question_ids(session)
     if prior and prior.isdisjoint(after):
         return None
