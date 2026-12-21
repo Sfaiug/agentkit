@@ -7054,6 +7054,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     Report a wait for a reset that another provider's model may take over as "spent"
     (`restart_elsewhere`): no login of its provider takes the seat, and nothing a respawn would
     end or answer stands, as judged below.
+    Report a seat the owner paused as "paused", left as it stands: a move begins its next turn.
     """
     name = session["name"]
     record = config.session_records().get(name)
@@ -7061,6 +7062,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             or session.get("legacy") or any(session.get(key) for key in orch.CLOSED)
             or seat_closed_by_owner(name)):
         return False
+    if config.seat_paused(record):
+        return "paused"
     live = seat_read(name)
     moved = None    # (words, when, prompt) of the failed turn that cleared an account move mark
 
@@ -7836,7 +7839,9 @@ def continue_with(cfg, name, waiting, log):
 def continue_marks(data, waiting):
     """(where that seat record moves now, whether to its main), each once: `waiting` out of
     usage, to its main first where it runs one it continues with, then to those; else back to
-    its main alone, DRY_FOR after the move off it."""
+    its main alone, DRY_FOR after the move off it.  A paused one moves nowhere."""
+    if config.seat_paused(data):
+        return []
     held = (data.get("continue_with") or {}).get("orchestrator") or ()
     # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
     # automatically back from the fallback model": only off a model a move off took it to,
@@ -8116,6 +8121,8 @@ def health(cfg, state, dry_run, log, names=None):
                 entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
+            if account == "paused":
+                stalls.pop(name, None)      # no stall while it stands paused: play begins anew
             if account:
                 continue
             if blank:
