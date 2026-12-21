@@ -159,6 +159,16 @@ class ForeignSessions(unittest.TestCase):
         self.assertEqual({s["name"]: s["path"] for s in orch.sessions()},
                          {name: str(path) for name, path in paths.items()})
 
+    def test_c3_a_tmux_that_prints_a_paths_bytes_as_they_are_is_read_byte_for_byte(self):
+        # what tmux 3.3a and 3.7c print for `SESSION_PATH`: its own escapes, every other byte raw
+        printed = os.fsencode(self.root) + b"/caf\xe9\\r\\n\\tcheckout"
+        (self.bin / "tmux").write_bytes(b"#!/bin/sh\ncase $* in *list-sessions*) cat <<'ROW'\n"
+                                        b"fix-api\t" + printed + b"\t100\t0\t1\t$0\nROW\nesac\n")
+        (self.bin / "tmux").chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}):
+            self.assertEqual([s["path"] for s in orch.sessions()],
+                             [os.fsdecode(os.fsencode(self.root) + b"/caf\xe9\r\n\tcheckout")])
+
     def test_d_a_gone_sessions_card_goes_and_what_went_out_stays(self):
         self.tmux("new-session", "-d", "-s", "other-watch", LOOP)
         self.tmux("new-session", "-d", "-s", "chlog-deploy-watch", LOOP)

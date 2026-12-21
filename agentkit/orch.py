@@ -1182,11 +1182,12 @@ def tmux_env(client=False):
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
-             rows=False, utf8=False, input=None):
+             rows=False, utf8=False, input=None, errors="replace"):
     """(exit code, output) of one tmux command; 127 when there is no tmux to ask.  The output is
     stripped, unless `rows` keeps a capture's leading blank rows, where each row's place counts.
     `utf8` asks as a UTF-8 client, for what must come back as it is: tmux shows a client outside
-    a UTF-8 locale every other letter as `_`.  `input` is what the command reads on stdin.
+    a UTF-8 locale every other letter as `_`.  `input` is what the command reads on stdin, and
+    `errors` how a byte of the output that is no UTF-8 is read.
 
     `unit` names the transient scope a command that starts a server runs in, so that the
     server -- and every pane it ever opens -- lives in agentkit's slice.  Where the scope
@@ -1210,7 +1211,7 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
         argv, env = in_slice(argv, unit, socket, env)
     timeout = TMUX_CEILING if timeout is None else timeout
     try:
-        proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
+        proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors=errors,
                               env=env, timeout=timeout, input=input)
     except OSError as exc:
         return 127, str(exc)
@@ -1219,7 +1220,7 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
         return 124, f"tmux did not answer {next(iter(args), '')} within {timeout:g} s"
     if proc.returncode != 0 and argv != plain:
         return tmux_out(*args, socket=socket, client=client, timeout=timeout, path_shim=path_shim,
-                        rows=rows, utf8=utf8, input=input)
+                        rows=rows, utf8=utf8, input=input, errors=errors)
     out = proc.stdout + proc.stderr
     return proc.returncode, out.rstrip() if rows else out.strip()
 
@@ -1700,16 +1701,18 @@ def seated(socket, sessions, finding=None):
     return seats
 
 
-# tmux prints a value with its own escapes (`\r`, `\351`) but a backslash, a tab and a newline
-# as they are: escaped before that too, a session's path comes back byte for byte, in its row.
-SESSION_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/:session_path}"
+# A path is any bytes but NUL.  tmux prints them as they are, or some (3.5a) as `\r` and `\351`
+# but a backslash, a tab and a newline as they are; and text output reads a CR as a newline.
+# Those four escaped too, a session's path comes back in its row, byte for byte.
+SESSION_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/;s/\r/\\\\r/:session_path}"
 
 
 def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
     rc, out = tmux_out("list-sessions", "-F",
                        f"#{{session_name}}\t{SESSION_PATH}\t#{{session_created}}\t"
-                       f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}", socket=socket)
+                       f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}", socket=socket,
+                       errors="surrogateescape")
     if rc != 0:
         return []
     found, listed = [], {}
@@ -1724,7 +1727,7 @@ def server_sessions(socket, marked_only, legacy, finding=None):
             created = int(created)
         except ValueError:
             created = int(time.time())
-        path = os.fsdecode(path.encode().decode("unicode_escape").encode("latin-1"))
+        path = os.fsdecode(os.fsencode(path).decode("unicode_escape").encode("latin-1"))
         found.append({"name": name, "path": path, "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
                       "legacy": legacy, "resumable": False, "id": sid})
