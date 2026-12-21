@@ -105,6 +105,8 @@ def serve():
 
 
 class WarmProcesses(unittest.TestCase):
+    script = __file__          # its `serve` runs the server
+
     def setUp(self):
         self.home = Home(self)
         self.log = self.home.root / "events"
@@ -120,7 +122,7 @@ class WarmProcesses(unittest.TestCase):
         new.replace(self.archive / "run.json")
 
     def start(self, **env):
-        self.server = subprocess.Popen([sys.executable, __file__, "serve"],
+        self.server = subprocess.Popen([sys.executable, self.script, "serve"],
                                        env={**self.home.env, **env}, start_new_session=True,
                                        stdin=subprocess.DEVNULL)
         self.addCleanup(self.stop, self.server)

@@ -381,7 +381,7 @@ def serve(lock):
     import signal
     import socket
     # the menu, and what `menu.main` and its fork (`_menu`) import on the way to its first frame
-    from . import config, macbridge, menu, notify, orch, terminal, update, watch  # noqa: F401
+    from . import config, macbridge, menu, notify, orch, record, terminal, update, watch  # noqa: F401
     import math, pickle, pkgutil, runpy, struct  # noqa: E401, F401
     config.load()                      # what it parses with, imported once here
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.CLIENT_ENV, *_STRIP):
@@ -415,7 +415,9 @@ def serve(lock):
         os.close(reads)
         os.close(nudge_w)
         try:
-            menu.run_records(cache=False)   # share the parses without taking SQLite across a fork
+            # share the parses, and their equal text, without taking SQLite across a fork
+            with record.share_strings():
+                menu.run_records(cache=False)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass                       # each reads for itself all the same
         if os.getppid() != server:
