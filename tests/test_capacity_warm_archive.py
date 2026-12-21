@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -108,8 +109,29 @@ class SharedArchive(unittest.TestCase):
         os.write(master, b"\x1b")
         self.assertEqual(client.wait(), 0)
 
+    def _look_up(self, home, until=None):
+        """The `.look` path once the looker is listening (and past `stat(sock)` where `until` is
+        given)."""
+        look = home.socket.with_suffix(".look")
+        here = os.open(".", os.O_RDONLY)
+        os.chdir(home.state)
+        try:
+            while True:
+                with socket.socket(socket.AF_UNIX) as probe:
+                    try:
+                        probe.connect(look.name)
+                        break
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        time.sleep(0.02)
+        finally:
+            os.fchdir(here)
+            os.close(here)
+        if until is not None:
+            until(lambda es: sum(e.get("by") == "agentkit.looker" for e in es) >= 2)
+        return look
+
     def test_one_parse_serves_reader_and_looker_and_a_replacement_reaches_both(self):
-        home, write, _until, read_by, start = self._warm_run()
+        home, write, until, read_by, start = self._warm_run()
         write("first")
         start()
         events = read_by("first")
@@ -121,7 +143,7 @@ class SharedArchive(unittest.TestCase):
         self._popup_warm(home)
 
         looker = next(event["pid"] for event in events if event.get("by") == "agentkit.looker")
-        (home.state / (home.socket.stem + ".look")).unlink()    # not its own: it leaves
+        self._look_up(home, until).unlink()     # not its own: it leaves
         while Path(f"/proc/{looker}").exists():
             time.sleep(0.02)                    # a zombie until its parent, the reader, reaps it
 
@@ -131,7 +153,7 @@ class SharedArchive(unittest.TestCase):
         server = start()
         events = read_by("first")
         looker = next(event["pid"] for event in events if event.get("by") == "agentkit.looker")
-        (home.state / (home.socket.stem + ".look")).unlink()
+        self._look_up(home, until).unlink()
         while Path(f"/proc/{looker}").exists():
             time.sleep(0.02)                    # auto-reaped under SIG_IGN
         until(lambda es: any(e.get("missing") == looker for e in es))
@@ -141,6 +163,87 @@ class SharedArchive(unittest.TestCase):
         read_by("second", {"agentkit.menu"})
         self._popup_warm(home)
         self.assertIsNone(server.poll())
+
+    def test_looker_retires_when_server_dies_even_with_reader_paused(self):
+        hold = """import os, sys, time
+from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))
+from agentkit import menu
+root, read_orig = Path(os.environ["HOME"]), menu.run_records
+def read(**kw):
+    census = root / "census"
+    if sys._getframe(1).f_globals["__name__"] == "agentkit.looker" and not census.exists():
+        tmp = root / "census.tmp"
+        tmp.write_text(f"{os.getpid()} {os.getppid()}")
+        tmp.replace(census)
+        while not (root / "release").exists():
+            time.sleep(0.01)
+    return read_orig(**kw)
+menu.run_records = read
+"""
+
+        def stopped(pid):
+            try:
+                return "\nState:\tT" in Path(f"/proc/{pid}/status").read_text()
+            except OSError:
+                return False
+
+        def exited(pid):
+            try:
+                return "\nState:\tZ" in Path(f"/proc/{pid}/status").read_text()
+            except OSError:
+                return True
+
+        for during_startup in (True, False):
+            with self.subTest(during_startup=during_startup):
+                home = Home(self)
+                procs = []
+
+                def kill_all(procs=procs):
+                    for proc in procs:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        proc.wait()
+
+                self.addCleanup(kill_all)
+                orig = subprocess.Popen(
+                    [sys.executable, "-c", hold + UNHURRIED, str(home.warm), "serve"],
+                    env=home.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True)
+                procs.append(orig)
+                census, release = home.root / "census", home.root / "release"
+                while not census.exists():
+                    time.sleep(0.01)
+                looker_pid, reader_pid = map(int, census.read_text().split())
+                if not during_startup:
+                    release.touch()
+                    self._look_up(home)
+                os.kill(reader_pid, signal.SIGSTOP)
+                while not stopped(reader_pid):
+                    time.sleep(0.01)
+                orig.kill()
+                orig.wait()
+                if during_startup:
+                    procs.append(home.serve())
+                    look = self._look_up(home)
+                    before = look.stat().st_ino
+                    release.touch()
+                    while not exited(looker_pid):
+                        time.sleep(0.01)
+                    self.assertEqual(look.stat().st_ino, before)
+                else:
+                    while not exited(looker_pid):
+                        time.sleep(0.01)
+                    here = os.open(".", os.O_RDONLY)
+                    os.chdir(home.state)
+                    try:
+                        with socket.socket(socket.AF_UNIX) as conn:
+                            self.assertNotEqual(conn.connect_ex(home.socket.stem + ".look"), 0)
+                    finally:
+                        os.fchdir(here)
+                        os.close(here)
 
     def test_orphaned_reader_starts_no_looker_after_slow_prime(self):
         home = Home(self)
