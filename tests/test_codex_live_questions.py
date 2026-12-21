@@ -651,6 +651,47 @@ class CodexLiveQuestions(Sandbox):
         path.write_bytes(b"[]")
         retry(1)
 
+    def test_late_promotion(self):
+        found = {"state": "at_prompt", "rule": "composer"}
+        old, new, later = (codex.question_id(call, 0) for call in ("finished", "running", "later"))
+        token = "a" * 32
+        config.update_session(SEAT, codex_launch=token)
+        config._write_json(codex.path_for(config.session_record(SEAT)),
+                           {"launch": token, "skipped_questions": [old]})
+        mark = watch.turn_ended
+
+        def kept():
+            return [(q["id"], "ended" in q)
+                    for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
+
+        def mark_then_read(name):
+            mark(name)
+            self.assertTrue(watch.keep(name, "Which shape?", question_id=new))
+            notify.answer_written(name)
+            self.assertEqual(kept(), [(new, False)])
+
+        # Another reader consumes the skipped prefix. Only the id distinguishes the next turn.
+        self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=old))
+        with patch.object(watch, "turn_ended", side_effect=mark_then_read):
+            watch.ask_kept_back(SEAT, "codex", found)
+        self.assertIsNone(notify.last(SEAT))
+        self.assertEqual(kept(), [(new, False)])
+
+        def failed_mark(name):
+            with patch.object(watch, "_seat_put", side_effect=OSError):
+                mark(name)
+            self.assertTrue(watch.keep(name, "Which size?", question_id=later))
+
+        # A typer must still ask what it saw before typing, even if the marker write failed.
+        with notify.session_lock(SEAT), patch.object(watch, "turn_ended", side_effect=failed_mark):
+            watch.ask_kept_back(SEAT, "codex", found, held=True)
+        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), [new])
+        self.assertEqual(kept(), [(later, False)])
+
+        watch.ask_kept_back(SEAT, "codex", found)
+        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), [new, later])
+        self.assertEqual(kept(), [])
+
     def test_dismissed_promotion(self):
         def launch(token, skipped):
             config.update_session(SEAT, codex_launch=token)

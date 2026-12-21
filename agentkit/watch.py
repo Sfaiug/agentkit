@@ -3422,12 +3422,9 @@ def ask_kept_back(name, harness, found, held=False):
         return
     turn_ended(name)
     try:
-        if held:
-            notify.ask_kept(name)
-            return
-        with notify.session_lock(name, wait=False) as current:
+        with nullcontext(name) if held else notify.session_lock(name, wait=False) as current:
             if current:
-                notify.ask_kept(current)
+                notify.ask_kept(current, observed=questions_kept(kept))
     except (config.Error, OSError):
         pass
 

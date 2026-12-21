@@ -2294,21 +2294,27 @@ def _intent(name, done_at):
     history.done(receipt, done_at, began, runs, work=work)
 
 
-def ask_kept(name, ended=False):
+def ask_kept(name, ended=False, *, observed=None):
     """The turn that seat asked in has ended: the questions it kept back become its notice,
     as the command would have recorded them, dated at that end (`watch.turn_ended`).
 
-    The caller holds `session_lock(name)`.  With `ended` it asks only those whose turn's end
-    is already on record, which are the first kept: the caller has not looked at the seat
-    itself, and one kept since, in a turn still going, waits for its own.  So does one kept
-    after an end on record where it has looked: it came after that end.  The tick's card
-    pass sends the card, like any other's.  One the owner skipped is dropped unasked
+    The caller holds `session_lock(name)`.  An ended prefix always goes first and alone.
+    With `ended`, only questions marked ended can be asked.  A look can still ask the
+    prefix it observed if writing the markers failed.  Another reader may have taken
+    that prefix already, leaving only the next turn's questions.
+
+    The tick's card pass sends the card.  One the owner skipped is dropped unasked
     (`questions.unskipped`), and where none is left no notice is made.
     """
     from . import questions, watch
     kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
     if ended or kept and "ended" in kept[0]:
         kept = list(itertools.takewhile(lambda question: "ended" in question, kept))
+    elif observed is not None:
+        for i, question in enumerate(kept):
+            if i == len(observed) or question != observed[i]:
+                kept = kept[:i]
+                break
     if not kept:
         return False
     asking = questions.unskipped(name, kept)
