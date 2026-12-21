@@ -353,20 +353,21 @@ def held(launched, payload, records=None):
             asked = now_asked
             ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
 
-    if any(q.startswith(STUCK) for q in pending):
-        # Re-read before retiring or standing on a stuck notice so a skip or new question
-        # between the first read and here decides whether the stuck notice stays or goes.
-        pending = questions.pending(seat)
-        refresh(pending)
-        if any(q.startswith(STUCK) for q in pending):
-            if ends or lifecycle.waits_on(payload):
-                notify.clear(seat, prefix=STUCK, wait=False)
-            else:
-                return ""    # still stuck: the owner was asked once, and nothing has changed
     said = last_message(payload)
-    owed = [q for q in questions.pending(seat) if not q.startswith(STUCK)]
+    # Re-read after the first pass and closing-message read so stuck-notice retirement, the
+    # reminder and unfinished work all decide from the latest questions.
+    latest = questions.pending(seat)
+    refresh(latest)
+    if any(q.startswith(STUCK) for q in latest):
+        if ends or lifecycle.waits_on(payload):
+            notify.clear(seat, prefix=STUCK, wait=False)
+            said = last_message(payload)
+            latest = questions.pending(seat)
+            refresh(latest)
+        else:
+            return ""    # still stuck: the owner was asked once, and nothing has changed
+    owed = [q for q in latest if not q.startswith(STUCK)]
     delivery = questions.reminder(seat, said, owed=owed)
-    refresh(owed)
     if not delivery and lifecycle.waits_on(payload):
         return ""
     if not delivery and last_message(payload) is None:

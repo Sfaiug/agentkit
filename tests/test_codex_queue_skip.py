@@ -260,24 +260,57 @@ class CodexQueueSkip(Sandbox):
             self.assertIn(color, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
         self.assertIsNone(notify.last(SEAT))
 
-        # Skipping or resolving during stuck-notice cleanup is reflected in the final reminder and unfinished-work gate.
+        # Dismissing the last real question while reading the closing message still honors an existing stuck notice.
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        stuck = notify.last(SEAT)
+        self.seat(unasked=only_color, queued_questions=[Q_COLOR])
+        transcript = self.root / "transcript.jsonl"
+        entry = lambda msg: json.dumps({"type": "assistant", "message": {"content": [{"text": msg}]}}) + "\n"
+        transcript.write_text(entry("Done."))
+        latch()
+        orig_msg, ran = turn_end.last_message, []
+        def dismiss_on_msg(payload):
+            out = orig_msg(payload)
+            if not ran:
+                ran.append(True)
+                self.assertIsNotNone(self.observe(color_pane))
+            return out
+        with patch.object(turn_end, "last_message", side_effect=dismiss_on_msg):
+            self.assertEqual(turn_end.held(SEAT, {"transcript_path": str(transcript)}, []), "")
+        self.assertEqual(notify.last(SEAT), stuck)
+
+        # A kept stuck notice promoted between notify.last() and seat_read() is still seen and honored.
+        notify.clear(SEAT)
+        self.seat()
+        turn_end.asked_owner(SEAT, "paused")
+        watch.turn_ended(SEAT)
+        orig_last, promoted = notify.last, []
+        def promote_on_first(name, **kw):
+            notice = orig_last(name, **kw)
+            if not promoted:
+                promoted.append(True)
+                self.assertTrue(promote())
+            return notice
+        latch()
+        with patch.object(notify, "last", side_effect=promote_on_first):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), "")
+        self.assertEqual(notify.questions(notify.last(SEAT)), [f"{turn_end.STUCK} paused"])
+
+        # Skipping during stuck-notice cleanup is reflected in the final reminder and unfinished-work gate.
         notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
         self.seat(unasked=pair, queued_questions=[Q_SHAPE, Q_COLOR])
         orig_clear = notify.clear
         def skip_during_clear(name, **kw):
             if kw.get("prefix") == turn_end.STUCK:
-                self.assertIsNotNone(self.observe(color_pane))
+                self.assertIsNotNone(self.observe(FULL))
             return orig_clear(name, **kw)
         latch()
         with patch.object(notify, "clear", side_effect=skip_during_clear):
             out = turn_end.held(SEAT, {"last_assistant_message": "Done."}, [])
-        self.assertEqual((shape in out, color in out), (False, False))   # Q_SHAPE already skipped on receipt, Q_COLOR skipped in clear
+        self.assertEqual((shape in out, color in out), (False, False))   # Q_COLOR already skipped on receipt, Q_SHAPE skipped in clear
         self.assertEqual(out, turn_end.REASON)
 
         # Mutations while reading the transcript and late closing transcript entries are both observed.
-        transcript = self.root / "transcript.jsonl"
-        entry = lambda msg: json.dumps({"type": "assistant", "message": {"content": [{"text": msg}]}}) + "\n"
-        transcript.write_text(entry("Done."))
         config.plan_path(SEAT).unlink()
         for case, setup, mutate in (
                 ("keep", lambda: None, lambda: watch.keep(SEAT, color, question_id=fresh)),
