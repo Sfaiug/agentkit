@@ -110,6 +110,7 @@ class WaitAlertIdentity(WaitAlertOrigin):
         cases = (("null", "null\n"), ("malformed", "{"), ("non_dict", "[]\n"),
                  ("read_error", None), ("bad_wait_type", '{"wait": "bad"}\n'),
                  ("bad_wait_at", json.dumps({"wait": {**ORIGIN, "at": str(ORIGIN["at"])}})),
+                 ("bad_wait_overflow", json.dumps({"wait": {**ORIGIN, "at": 10 ** 310}})),
                  ("bad_wait_bool", json.dumps({"wait": {**ORIGIN, "at": True}})),
                  ("bad_wait_on", json.dumps({"wait": {**ORIGIN, "on": " "}})))
         for mode, raw in cases:

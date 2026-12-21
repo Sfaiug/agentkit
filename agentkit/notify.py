@@ -1204,19 +1204,19 @@ def _seat_read_strict(session):
     """The seat's live state, {} when missing, or None when null, malformed or unreadable."""
     try:
         data = config._load_json(config.seat_state_path(session), False)
+        if not isinstance(data, dict):
+            return None
+        wait = data.get("wait")
+        if wait is not None and not (
+                isinstance(wait, dict) and isinstance(wait.get("on"), str) and wait["on"].strip()
+                and isinstance(wait.get("at"), (int, float))
+                and not isinstance(wait.get("at"), bool) and math.isfinite(wait["at"])):
+            return None
+        return data
     except FileNotFoundError:
         return {}
-    except (OSError, config.Error):
+    except (OSError, OverflowError, config.Error):
         return None
-    if not isinstance(data, dict):
-        return None
-    wait = data.get("wait")
-    if wait is not None and not (
-            isinstance(wait, dict) and isinstance(wait.get("on"), str) and wait["on"].strip()
-            and isinstance(wait.get("at"), (int, float))
-            and not isinstance(wait.get("at"), bool) and math.isfinite(wait["at"])):
-        return None
-    return data
 
 
 def _wait_unsendable(event, session):
