@@ -80,7 +80,10 @@ darwin() {
       sed -n 's/^ak-\(.*\)-turn$/\1/p'
   }
   # tags NAME: the images of the repository NAME, as NAME:TAG.
-  tags() { container image ls | awk -v name="$1" 'NR > 1 && $1 == name {print $1":"$2}'; }
+  tags() (
+    set -o pipefail
+    container image ls | awk -v name="$1" 'NR > 1 && $1 == name {print $1":"$2}'
+  )
   # bare: image references without registry or namespace, tagged `latest` where untagged, as
   # `container ls`, `container image ls` and FROM each write one image differently; an image
   # matching another of its name elsewhere stays rather than going while a VM uses it.
@@ -90,14 +93,15 @@ darwin() {
   # unknown. Under the build lock, so a suite either is named here already or finds its image
   # gone and builds it.
   drop() {
+    local failed=0
     vms=$(container ls --all 2>/dev/null) && pins=$(image_pins 2>/dev/null) || return 1
     keep=$({ printf '%s\n' "$pins"
       printf '%s\n' "$vms" | awk 'NR > 1 {print $2}'; } | bare)
     while read -r old; do
       [ -z "$old" ] || printf '%s\n' "$keep" | grep -qxF -e "$(printf '%s\n' "$old" | bare)" ||
-        container image delete "$old" >/dev/null 2>&1
+        container image delete "$old" >/dev/null 2>&1 || failed=1
     done
-    return 0
+    return "$failed"
   }
   building() { :; }    # `images` does it: any build's end stops the builder of all
   # named IMAGE: ak's name, the Mac's user's ids after its tag, as `images` makes `ak` theirs: an
@@ -306,8 +310,9 @@ image_pins() {
 # expire_copy COPY, under its lock: its images go first, as its name is how they are found, and
 # it stays unless they could. Never remove files through a mount, even one that came meanwhile.
 expire_copy() {
-  [ -n "$(find "$1" -maxdepth 0 -mtime +7)" ] && tags "ak-helper-${1##*/}" | drop &&
-    unmounted "$1" && rm -rf "$1"
+  local images
+  [ -n "$(find "$1" -maxdepth 0 -mtime +7)" ] && images=$(tags "ak-helper-${1##*/}") &&
+    drop <<<"$images" && unmounted "$1" && rm -rf "$1"
 }
 # expire, from `images` under the build lock: a repository's history unused for a week
 # goes, under its own lock, and its images with it.
