@@ -2261,7 +2261,7 @@ def suite_cost(command, cwd, run_dir):
     """A repository and suite's measured scheduling cost, each part the initial estimate
     until a finished suite measured it."""
     state = run_record.read_state(run_dir) or {} if run_dir else {}
-    repo = Path(state.get("repo") or gitcall.main_checkout(cwd)).resolve()
+    repo = gitcall.main_checkout(state.get("repo") or cwd).resolve()
     key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
     path = config.STATE / f"suite-{key}.json"
     cost = read_suite_cost(path)
