@@ -331,6 +331,46 @@ class CodexLiveQuestions(Sandbox):
         reads, event, sent = first(codex.question_id("blank", 0), ["\x1b[48;5;235m"])    # attributes alone
         self.assertEqual((reads, event, sent, len(self.posts)), (launch, None, False, 1))
 
+    def test_unidentified_gone(self):
+        self.status, seat = "delivered", {"name": SEAT, "attached": False, "pane": "%9"}
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        ids, launch = [codex.question_id("call_1", n) for n in range(2)], [{**seat, "pane": "%7"}]
+        def start(*kept, launch="%7"):
+            watch.seat_write(SEAT, unasked=None), self.looked("worked-on")
+            [watch.keep(SEAT, f"Which {n}?", question_id=q) for n, q in enumerate(kept)]
+            with patch.object(orch, "launch_pane", return_value=launch):
+                self.assertEqual(self.looked("counting")[0], "needs you")
+            return notify._card_read(SEAT)["since"]
+        def poll(drawn, advance=notify.CARD_WAIT, *, launch="%7", wait=notify.CARD_WAIT):
+            self.now += advance
+            reads = []
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(orch, "launch_pane", return_value=launch), \
+                    patch.object(watch, "pane_text", side_effect=lambda t: reads.append(t) or "\n".join(drawn) + "\n"):
+                notify.transition(SEAT, now=self.now, seat=seat, wait=wait)
+            return (reads, self.card_event(), notify._card_read(SEAT)["since"],
+                    notify._card_read(SEAT)["sent"], len(self.posts))
+        # Gone, blank, or unclassifiable final capture defers without restarting the clock; a later look sends once.
+        since = start(*ids)
+        for drawn, advance in ((PANES["worked-on"], notify.CARD_WAIT), ([""], 1), (["\x1b[48;5;235m"], 1)):
+            self.assertEqual(poll(drawn, advance), (launch, None, since, False, 0))
+        with patch.object(watch, "screen_state", side_effect=config.Error("bad manifest")):
+            self.assertEqual(poll(PANES["counting"], 1), (launch, None, since, False, 0))
+        with patch.object(orch, "launch_pane", return_value="%7"):
+            self.assertEqual((self.looked("counting", advance=1)[0], len(self.posts), "question_ids" in self.card_event(),
+                              self.looked("counting")[0], len(self.posts)), ("needs you", 1, False, "needs you", 1))
+        # Missing hook or launch_pane verifies controls without binding ids, preferring the launch pane.
+        for n, (kept, target) in enumerate((((), "%7"), ((), None), (ids[:1], None)), 2):
+            since, expect = start(*kept, launch=target), launch if target else [seat]
+            self.assertEqual(poll(PANES["worked-on"], launch=target), (expect, None, since, False, n - 1))
+            reads, ev, _, sent, posts = poll(PANES["counting"], 1, launch=target)
+            self.assertEqual((reads, "question_ids" in ev, sent, posts), (expect, False, True, n))
+        # Explicit wait=0 skips recheck; unclassifiable final capture with bound ids still defers.
+        start(*ids), self.assertEqual(poll(PANES["worked-on"], 0, wait=0)[4], 5)
+        since = start(ids[0])
+        with patch.object(watch, "screen_state", side_effect=config.Error("bad manifest")):
+            self.assertEqual(poll(PANES["counting"]), (launch, None, since, False, 5))
+
     def test_delivery_redraw(self):
         self.status = "delivered"
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
@@ -980,16 +1020,15 @@ class CodexLiveQuestions(Sandbox):
                 watch.keep(SEAT, "Which port?", question_id=id3b), "\n".join(PANES["counting"]) + "\n")[1])
             self.assertNotIn("question_ids", ev3)
 
-            # Blank, gone controls, different rule, lost launch_pane, or no native ids confirm none.
-            for confirm, launch, expect_reads in (([""], "%7", 1), (PANES["worked-on"], "%7", 1),
-                                                  (chooser, "%7", 1), (PANES["counting"], None, 0)):
+            # Blank, gone controls, or another rule defer; lost launch_pane or plain ids verify controls only.
+            for confirm in ([""], PANES["worked-on"], chooser):
                 self.looked("worked-on")
-                ev, reads, _ = run_episode(PANES["counting"], confirm, launch=launch)
-                self.assertEqual(("question_ids" in ev, len(reads)), (False, expect_reads))
-            self.looked("worked-on")
-            keep_only(("Plain question?", None))
-            ev_plain, reads_plain, _ = run_episode(PANES["counting"], PANES["counting"])
-            self.assertEqual(("question_ids" in ev_plain, reads_plain), (False, []))
+                self.assertEqual(run_episode(PANES["counting"], confirm)[:2], (None, [{**seat, "pane": "%7"}]))
+            for pairs, launch, expect in (([("Which shape?", id3a)], None, [seat]),
+                                          ([("Plain question?", None)], "%7", [{**seat, "pane": "%7"}])):
+                self.looked("worked-on"), keep_only(*pairs)
+                ev, reads, lp = run_episode(PANES["counting"], PANES["counting"], launch=launch)
+                self.assertEqual(("question_ids" in ev, reads, lp.called), (False, expect, True))
 
             # Screen approval cannot bind a chat notice even when words match; Stop chat notice
             # records unresolved question_ids with no pane read and keeps them across retries.
