@@ -51,7 +51,12 @@ def ticket(db, line):
 
 def held(db, repository):
     """(key, child) of the request active for `repository`."""
-    return _find(db, "care_repository", repository, "care_key, care_child")
+    return (found := holder(db, repository)) and found[1:]
+
+
+def holder(db, repository):
+    """(rowid, key, child) of the request active for `repository`."""
+    return _find(db, "care_repository", repository, "rowid, care_key, care_child")
 
 
 def asked(db, key):
@@ -62,16 +67,14 @@ def asked(db, key):
 
 def availability(db, rowid, repository, unused=False):
     """A `taken(key)` check if `rowid` can still take `repository`'s request, else None."""
-    columns = {row[0] for row in _rows(db, "SELECT name FROM pragma_table_info('landing_decisions')", ())}
-    if not columns.intersection(_CLAIM):
+    if not any(_has(db, column) for column in _CLAIM):
         return lambda _key: False
     _seeks(db, *_LOOKUP)
     args = {"rowid": rowid, "repository": repository, "unused": int(unused)}
-    if not _rows(db, "SELECT 1 FROM landing_decisions WHERE rowid=:rowid AND "
-                 "(care_key IS NULL AND care_repository IS NULL AND care_child IS NULL "
-                 "OR :unused AND care_repository=:repository)", args):
-        return None
-    return lambda key: bool(_rows(db, _TAKEN.format("key") + " LIMIT 1", {**args, "key": key}))
+    if _rows(db, "SELECT 1 FROM landing_decisions WHERE rowid=:rowid AND "
+             "(care_key IS NULL AND care_repository IS NULL AND care_child IS NULL "
+             "OR :unused AND care_repository=:repository)", args):
+        return lambda key: bool(_rows(db, _TAKEN.format("key") + " LIMIT 1", {**args, "key": key}))
 
 
 def _find(db, column, value, fields):

@@ -61,12 +61,6 @@ def _checked(db, state, now, line=None, repository=None):
     return row, ticket, repository
 
 
-def _offer(db, state, now, ticket, repository, asked):
-    final = state["final_check"]
-    return suite_maintenance.offer(db, ticket["line"], repository, final["suite"],
-                                   final["tree_sha"], now, state["run_id"], asked)
-
-
 def nominate(state, cfg, now, line, repository, asked=()):
     """The measured choice at the latest clean close for its last member, verified live.
     With neither line nor repository supplied, read both in the same snapshot as the proof."""
@@ -76,7 +70,10 @@ def nominate(state, cfg, now, line, repository, asked=()):
         with closing(history._connect(readonly=True)) as db:
             db.executescript("PRAGMA busy_timeout=0; BEGIN")
             if found := _checked(db, state, now, line, repository):
-                return _offer(db, state, now, found[1], found[2], asked)
+                _, ticket, repository = found
+                final = state["final_check"]
+                return suite_maintenance.offer(db, ticket["line"], repository, final["suite"],
+                                               final["tree_sha"], now, state["run_id"], asked)
     except record.StopRequested:
         raise
     except Exception:   # An uncertain observation cannot justify maintenance.
@@ -95,8 +92,8 @@ def proposal(state, cfg, now):
                 return None
             row, ticket, repository = found
             prior = None
-            if holder := care_claim.held(db, repository):
-                key, child = holder
+            if holder := care_claim.holder(db, repository):
+                _, key, child = holder
                 if (type(key) is not str or type(child) is not str
                         or care_claim.availability(db, row[0], repository, True) is None):
                     return None
@@ -107,10 +104,13 @@ def proposal(state, cfg, now):
                 prior = key, child, decision
                 db.execute("BEGIN")
                 if (not (rechecked := _checked(db, state, now)) or rechecked[0] != row
-                        or care_claim.held(db, repository) != holder):
+                        or care_claim.holder(db, repository) != holder):
                     return None
             taken = care_claim.availability(db, row[0], repository, bool(prior and prior[2] == "unused"))
-            if taken is not None and (choice := _offer(db, state, now, ticket, repository, taken)):
+            final = state["final_check"]
+            if taken is not None and (choice := suite_maintenance.offer(
+                    db, ticket["line"], repository, final["suite"], final["tree_sha"],
+                    now, state["run_id"], taken=taken)):
                 return row, repository, choice, prior
     except record.StopRequested:
         raise

@@ -129,20 +129,23 @@ def earned(db, line, repository, command, tree, until, asked=()):
     return _price(files, line, repository, command, tree, asked)
 
 
-def offer(db, line, repository, command, tree, until, member, asked=()):
+def offer(db, line, repository, command, tree, until, member, asked=(), *, taken=None):
     """The review earned at this line's latest clean close, for its last member only."""
     from . import landing_history
 
     files = landing_history.closed_spend(db, line, repository, command, until, member)
-    return _price(files, line, repository, command, tree, asked)
+    return _price(files, line, repository, command, tree, asked, taken)
 
 
-def _price(files, line, repository, command, tree, asked):
+def _price(files, line, repository, command, tree, asked, taken=None):
     deadline = Fraction(max(delivery_latency.TARGETS))
-    skip = asked if callable(asked) else set(asked).__contains__
+    asked = set(asked)
     ranked = []
     for path, (blob, seen) in sorted(files.items()):
         if seen[0][1] != tree:
+            continue
+        key = hashlib.sha256(json.dumps([line, repository, command, path, blob]).encode()).hexdigest()
+        if key in asked:
             continue
         shares, excesses = [], []
         for _, _, seconds, total, _ in seen:
@@ -153,10 +156,9 @@ def _price(files, line, repository, command, tree, asked):
         if min(excesses) > 0:
             score = max(score, (sum(excesses) - max(excesses)) / deadline)
         if score >= 1:
-            key = hashlib.sha256(json.dumps([line, repository, command, path, blob]).encode()).hexdigest()
             ranked.append((path, blob, len(seen), score, key))
     for choice in sorted(ranked, key=lambda item: -item[3]):
-        if not skip(choice[4]):
+        if not (taken and taken(choice[4])):
             return choice
 
 

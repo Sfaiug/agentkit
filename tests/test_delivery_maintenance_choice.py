@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from enum import StrEnum
 from fractions import Fraction
 import hashlib
 from itertools import count
@@ -557,14 +558,15 @@ class MaintenanceChoice(unittest.TestCase):
         self.delivered()
         line = deliver.merge_lock_path(DONE["delivery_origin"], "origin/main").name
         ask = lambda **fields: suite_care.proposal({**DONE, **fields}, {"models": {"unused": {}}}, 27)
-        files = {UNICODE: (A, 1000.0), "tests/Z.py": (B, 600.0), "tests/a.py": (C, 600.0)}
+        report = slow({UNICODE: (A, 1000.0), "tests/Z.py": (B, 600.0), "tests/a.py": (C, 600.0)}, total=4000.0)
         with self.db:
-            self.db.execute("UPDATE landing_decisions SET line=?, maintenance=? WHERE line='main'",
-                            (line, slow(files, total=4000.0)))
+            self.db.execute("UPDATE landing_decisions SET line=?, maintenance=? WHERE line='main'", (line, report))
         first = self.nominate(line=line)
-        second = self.nominate(line=line, asked=[first[-1]])
-        third = self.nominate(line=line, asked=[first[-1], second[-1]])
-        row = care_claim.ticket(self.db, line)
+        asked = StrEnum("Asked", {"FIRST": first[-1]})     # callable iterable still excludes keys
+        second = self.nominate(line=line, asked=asked)
+        self.assertEqual((second, second), (suite_maintenance.offer(self.db, line, REPO, CMD, T2, 27, "done", asked),
+                                            suite_maintenance.earned(self.db, line, REPO, CMD, T2, 27, asked)))
+        third, row = self.nominate(line=line, asked=[first[-1], second[-1]]), care_claim.ticket(self.db, line)
         with patch.object(history, "_connect", self.bounded):
             self.assertEqual(ask(), (row, REPO, first, None))
         self.assertFalse(care_claim._has(self.db, "care_repository"))     # read-only
@@ -598,17 +600,18 @@ class MaintenanceChoice(unittest.TestCase):
             win(got, "next-1")
             pristine.backup(self.db)
         hold = f"INSERT INTO landing_decisions (line, decision) VALUES ('{line}', 'hold')"
+        spent = lambda k, c: f"INSERT INTO landing_decisions (line,decision,care_key,care_child) VALUES ('x','check','{k}','{c}')"
+        moved = mark(older) + ";" + mark(row[0], f"'{REPO}'", f"'{key}'", f"'{child}'")
         for reply, sql in (
-                ("unused", hold), ("unused", probes(f"'health', '{C}', 1, 26, 26")),
+                ("unused", hold), ("unused", moved), ("unused", probes(f"'health', '{C}', 1, 26, 26")),
                 ("unused", f"UPDATE landing_decisions SET started_at=started_at+0.1 WHERE rowid={row[0]}"),
                 ("unused", f"UPDATE landing_decisions SET care_child='other' WHERE rowid={older}"),
                 ("unused", f"UPDATE landing_decisions SET care_repository=NULL WHERE rowid={older}"),
-                ("complete", mark(row[0], "'fedcba987654'", "'k'", "'c'"))):
+                ("complete", mark(row[0], "'fedcba987654'", "'k'", "'c'")),
+                ("complete", spent(second[-1], "c2") + ";" + spent(third[-1], "c3"))):
             with self.subTest(sql=sql), classify_with(reply, sql):
                 self.assertIsNone(ask())
             pristine.backup(self.db)
-        spent = lambda k, c: (f"INSERT INTO landing_decisions (line, decision, care_key, care_child) "
-                              f"VALUES ('x', 'check', '{k}', '{c}')")
         calls = count(1)
         def after_recheck(db, name, ticket=care_claim.ticket):
             found = ticket(db, name)
@@ -617,10 +620,6 @@ class MaintenanceChoice(unittest.TestCase):
         with classify_with("complete", spent(second[-1], "c2")), patch.object(care_claim, "ticket", after_recheck):
             self.assertEqual(ask(), (row, REPO, third, (key, child, "complete")))
         self.assertIsNone(ask())
-        pristine.backup(self.db)
-        self.db.executescript(spent(second[-1], "c2") + ";" + spent(third[-1], "c3"))
-        with classify_with("complete"):
-            self.assertIsNone(ask())     # every earned version already spent
         pristine.backup(self.db)
         with self.db:
             self.db.execute("UPDATE landing_decisions SET care_repository=NULL WHERE rowid=?", (older,))
@@ -647,7 +646,6 @@ class MaintenanceChoice(unittest.TestCase):
         with patch.object(history, "path", return_value=copy), closing(sqlite3.connect(copy)) as writer:
             writer.execute("BEGIN EXCLUSIVE")
             self.assertIsNone(ask())
-            writer.rollback()
 
 
 if __name__ == "__main__":
