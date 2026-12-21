@@ -678,8 +678,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     return (TIMEOUT if killed else proc.returncode), out or "", killed
 
 
-def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, only=None, failed=None,
-          ran=None, flaky=None, absent=None, offline=False, **kwargs):
+def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
+          failed=None, ran=None, flaky=None, absent=None, offline=False, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
 
     `cpu`, a list, gets the CPU seconds the command's processes needed, where the box says, and
@@ -692,7 +692,12 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, only=None, f
     ended is what hung (`gate.unfinished`); `only`, test names, go one per line into the file
     `AK_ONLY` names, for a command that runs just those, and `times`, the test-times record a
     suite cuts its shares from, into the file `AK_TIMES` names: a variable holds no more than
-    131,072 bytes. `offline` runs it in a network of its own, holding only loopback."""
+    131,072 bytes. `frozen_times`, offline only and never with `times`, mounts those exact UTF-8
+    bytes read-only at a box-controlled `AK_TIMES` path. `offline` runs it in a network of its
+    own, holding only loopback."""
+    if times is not None and frozen_times is not None:
+        raise ValueError("times and frozen_times cannot both be set")
+    box._frozen_bytes(frozen_times, offline)
     with record.scratch(Path(kwargs["activity"]).parent) as out_dir:
         named = {key: (Path(out_dir) / key, into)
                  for key, into in (("AK_FAILED", failed), ("AK_RAN", ran), ("AK_FLAKY", flaky),
@@ -708,7 +713,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, only=None, f
             timed.write_text(times)
             env = {**env, "AK_TIMES": str(timed)}
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, drain=True,
-                         offline=offline) as (cmd, env, spawn):
+                         offline=offline, frozen_times=frozen_times) as (cmd, env, spawn):
             began = time.monotonic()
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
             if cpu is not None and (spent := box.cpu_seconds(out_dir)) is not None:

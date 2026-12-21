@@ -455,6 +455,117 @@ class ChecksBoxed(unittest.TestCase):
                       result)
         self.assertIn("[exit 7]\nstarted", result.stdout, result)
 
+    def open_fds(self):
+        return sorted(os.listdir("/proc/self/fd"))
+
+    def test_frozen_times_supplies_exact_immutable_bytes_for_offline_check(self):
+        for name, raw in (("large", '{"\u03bb":0}\r\n\r' + " " * 136000), ("empty", "")):
+            with self.subTest(payload=name):
+                saved = self.root / f"saved-{name}"
+                saved.write_bytes(raw.encode("utf-8"))
+                env = dict(os.environ, AK_TIMES="bad")
+                log = self.root / f"frozen-{name}.log"
+                cpu, used, ran = [], {}, []
+                line = (
+                    f'cmp "$AK_TIMES" {shlex.quote(str(saved))} || exit 1\n'
+                    'touch /tmp/fake || exit 2\n'
+                    'd=$(dirname "$AK_TIMES")\n'
+                    'if mv -f "$AK_TIMES" "$AK_TIMES.bak" || rm -f "$AK_TIMES"'
+                    ' || mv -f /tmp/fake "$AK_TIMES" || mv -f "$d" "$d.bak"'
+                    ' || echo edit >"$AK_TIMES"; then exit 3; fi\n'
+                    f'cmp "$AK_TIMES" {shlex.quote(str(saved))} || exit 4\n'
+                    '[ -z "$GH_TOKEN" ] && [ ! -s "$GH_CONFIG_DIR/hosts.yml" ] || exit 5\n'
+                    'printf "t1\\n" >"$AK_RAN"\n'
+                )
+                before = self.open_fds()
+                with log.open("wb") as out:
+                    code, _, killed = worker.boxed(
+                        ["bash", "-c", line], 25, env=env, cwd=str(self.root), activity=log,
+                        output=out, stderr=subprocess.STDOUT, cpu=cpu, used=used, ran=ran,
+                        only=["t1"], frozen_times=raw, offline=True)
+                self.assertEqual(self.open_fds(), before)
+                self.assertEqual((code, killed), (0, False), log.read_text())
+                self.assertEqual(env["AK_TIMES"], "bad")
+                self.assertEqual(ran, ["t1"])
+                self.assertTrue(cpu and "box_cpu_seconds" in used)
+
+    def test_frozen_times_declines_invalid_and_conflicting_use_before_executing(self):
+        env = dict(os.environ, AK_TIMES="bad")
+        log = self.root / "declined.log"
+        marker = self.root / "ran"
+        cmd = ["bash", "-c", f"touch {shlex.quote(str(marker))}"]
+        cases = [
+            (ValueError, {"times": "a", "frozen_times": "b", "offline": True}),
+            (ValueError, {"times": "", "frozen_times": "", "offline": True}),
+            (ValueError, {"frozen_times": "b", "offline": False}),
+            (ValueError, {"frozen_times": ""}),
+            (TypeError, {"frozen_times": b"raw", "offline": True}),
+            (ValueError, {"frozen_times": "\ud800", "offline": True}),
+        ]
+        before = self.open_fds()
+        for exc, kw in cases:
+            with self.subTest(kw=kw), self.assertRaises(exc):
+                worker.boxed(cmd, 25, env=env, cwd=str(self.root), activity=log, **kw)
+        with self.assertRaises(ValueError):
+            with box.command(["true"], env, None, offline=True, frozen_times="x"):
+                pass
+        self.assertEqual(self.open_fds(), before)
+        self.assertFalse(marker.exists())
+        self.assertEqual(env["AK_TIMES"], "bad")
+
+    def test_frozen_times_refuses_without_fallback_and_closes_fd_on_errors(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        wrapper = bindir / "bwrap"
+        wrapper.write_text("#!/bin/sh\ncase \" $* \" in\n"
+                           " *' --ro-bind-data '*) printf 'bwrap: no ro-bind-data\\n' >&2; exit 1;;\n"
+                           "esac\nexec " + shlex.quote(shutil.which("bwrap")) + ' "$@"\n')
+        wrapper.chmod(0o755)
+        log = self.root / "unsupported.log"
+        before = self.open_fds()
+        with patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
+            env = dict(os.environ)
+            with log.open("wb") as out:
+                code, _, killed = worker.boxed(
+                    ["bash", "-c", "touch started"], 25, env=env, cwd=str(self.root), activity=log,
+                    output=out, stderr=subprocess.STDOUT, frozen_times="x", offline=True)
+        self.assertEqual(self.open_fds(), before)
+        self.assertEqual((code, killed), (126, False), log.read_text())
+        self.assertFalse((self.root / "started").exists())
+        self.assertIn("no ro-bind-data", log.read_text())
+        self.assertNotIn(box.OVERLAY_REMEDY, log.read_text())
+        with patch.object(worker, "limited", side_effect=RuntimeError("boom")), \
+                self.assertRaises(RuntimeError):
+            worker.boxed(["true"], 25, env=dict(os.environ), cwd=str(self.root),
+                         activity=self.root / "err.log", frozen_times="x", offline=True)
+        self.assertEqual(self.open_fds(), before)
+        cancel_log = self.root / "cancel.log"
+        with cancel_log.open("wb") as out:
+            code, _, killed = worker.boxed(
+                ["sleep", "30"], 25, env=dict(os.environ), cwd=str(self.root), activity=cancel_log,
+                output=out, stderr=subprocess.STDOUT, abort=lambda: True,
+                frozen_times="x", offline=True)
+        self.assertEqual((code, killed), (worker.TIMEOUT, True))
+        self.assertEqual(self.open_fds(), before)
+
+    def test_times_and_ordinary_checks_keep_existing_behavior(self):
+        env = dict(os.environ, AK_TIMES="kept")
+        log = self.root / "times.log"
+        with log.open("wb") as out:
+            code, _, killed = worker.boxed(
+                ["bash", "-c", 'test "$(cat "$AK_TIMES")" = "a" && echo b >"$AK_TIMES"'], 25,
+                env=env, cwd=str(self.root), activity=log, output=out, stderr=subprocess.STDOUT,
+                times="a\n")
+        self.assertEqual((code, killed), (0, False), log.read_text())
+        self.assertEqual(env["AK_TIMES"], "kept")
+        plain = self.root / "plain.log"
+        with plain.open("wb") as out:
+            code, _, killed = worker.boxed(
+                ["bash", "-c", 'test "$AK_TIMES" = "kept"'], 25, env=env, cwd=str(self.root),
+                activity=plain, output=out, stderr=subprocess.STDOUT)
+        self.assertEqual((code, killed), (0, False), plain.read_text())
+        self.assertEqual(env["AK_TIMES"], "kept")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
