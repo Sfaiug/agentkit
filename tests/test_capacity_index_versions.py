@@ -48,8 +48,12 @@ def _setup_dual(test, wt, case):
         return "moved.txt", "base"
     path = "new.txt" if case.startswith("new-") else BYTES_NAME if case == "bytes-name" else "tracked.txt"
     stage(path, "staged")
-    if case in ("assume-unchanged", "skip-worktree"):
-        test.git(wt, "update-index", f"--{case}", path)
+    if case in ("assume-unchanged", "skip-worktree", "split-index"):
+        test.git(wt, "update-index", "--assume-unchanged" if case != "skip-worktree" else "--skip-worktree", path)
+        if case == "split-index":
+            test.git(wt, "update-index", "--split-index")
+            test.git(wt, "config", "splitIndex.maxPercentChange", "0")
+            test.git(wt, "config", "splitIndex.sharedIndexExpire", "now")
     if case in ("delete-working-copy", "new-deleted"):
         (wt / path).unlink()
     elif case in ("file-to-dir", "new-to-dir"):
@@ -62,7 +66,7 @@ def _setup_dual(test, wt, case):
 DUAL_CASES = (
     "tracked-edit", "write-original-back", "delete-working-copy", "file-to-dir",
     "dir-to-file", "staged-file-to-dir", "new-edit", "new-deleted", "new-to-dir",
-    "rename-edited", "assume-unchanged", "skip-worktree", "bytes-name",
+    "rename-edited", "assume-unchanged", "skip-worktree", "split-index", "bytes-name",
 )
 
 
@@ -91,12 +95,20 @@ class IndexVersions(unittest.TestCase):
             self.assertTrue(record.read_state(directory)["checkout_kept"])
 
     def test_controls_still_settle(self):
-        for case in ("staged-same", "move", "intent-to-add", "sandbox-junk", "git-rm"):
+        for case in ("staged-same", "move", "intent-to-add", "sandbox-junk", "git-rm", "sparse-index"):
             for merged in (False, True):
                 with self.subTest(case=case, merged=merged):
                     directory, wt, state = self._checkout(f"ctrl-{case}-{'m' if merged else 's'}", merged)
-                    (wt / "other.txt").write_text("other\n")
-                    if case == "staged-same":
+                    if case == "sparse-index":
+                        for folder in ("docs", "src"):
+                            (wt / folder).mkdir()
+                            (wt / folder / "tracked.txt").write_text("base\n")
+                        self.git(wt, "add", "docs", "src")
+                        self.git(wt, "commit", "-qm", "Track dirs")
+                        self.git(wt, "sparse-checkout", "set", "--cone", "--sparse-index", "src")
+                        (wt / "src" / "tracked.txt").write_text("staged\n")
+                        self.git(wt, "add", "src/tracked.txt")
+                    elif case == "staged-same":
                         (wt / "tracked.txt").write_text("staged\n")
                         self.git(wt, "add", "tracked.txt")
                     elif case == "move":
@@ -112,6 +124,7 @@ class IndexVersions(unittest.TestCase):
                         (wt / "venv").symlink_to(wt)
                     else:
                         self.git(wt, "rm", "-q", "deleted.txt")
+                    (wt / "other.txt").write_text("other\n")
                     logs = []
                     worktrees.settle_run(state, directory, logs.append)
                     self.assertFalse(wt.exists(), logs)
@@ -121,7 +134,8 @@ class IndexVersions(unittest.TestCase):
                         self.assertFalse(record.read_state(directory).get("checkout_kept"))
                         expected = {"staged-same": ("tracked.txt", "staged"),
                                     "move": ("moved.txt", "base"),
-                                    "intent-to-add": ("draft.txt", "draft2")}
+                                    "intent-to-add": ("draft.txt", "draft2"),
+                                    "sparse-index": ("src/tracked.txt", "staged")}
                         if case in expected:
                             file_name, text = expected[case]
                             self.assertEqual(self.git(self.repo, "show", f"{branch}:{file_name}"), text)

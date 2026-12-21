@@ -157,7 +157,7 @@ def _drop_told(state, log, run_dir=None):
                 artifacts = state.get("artifacts", ())
                 gitcall.refuse_undone_deletions(wt, artifacts)
                 gitcall.refuse_mixed_staged(wt, artifacts)
-            except config.Error as exc:
+            except (config.Error, OSError) as exc:
                 log(f"WARN left worktree {wt}: {exc}")
                 return
         drop_checkout(state, log, keep_branch=False)

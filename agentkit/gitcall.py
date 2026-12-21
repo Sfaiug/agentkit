@@ -1208,39 +1208,35 @@ def _text_name(path):
 
 def _diff_paths(wt, *args, env=None, check=False):
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                   "-c", "core.ignoreStat=false", "-c", f"diff.orderFile={os.devnull}",
-                   "diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z",
-                   *args, "--", check=check, env=env, decode=probe_decode)
+                   "-c", "core.ignoreStat=false", "-c", "advice.sparseIndexExpanded=false",
+                   "-c", f"diff.orderFile={os.devnull}", "diff", "--ignore-submodules=none",
+                   "--no-renames", "--name-only", "-z", *args, "--",
+                   check=check, env=env, decode=probe_decode)
     return [p for p in out.split("\0") if p]
 
 
 def _unstaged_for_staged(wt, staged, env):
     """Index-to-worktree diffs for `staged`, ignoring assume-unchanged and skip-worktree flags."""
     staged_set = set(staged)
-    entries = _listing(wt, "ls-files", "-v", "-z", check=True, env=env, decode=probe_decode)
-    flagged = [entry[2:] for entry in entries.split("\0")
+    unstaged = set(_diff_paths(wt, env=env, check=True))
+    entries = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
+                       "ls-files", "-v", "-z", check=True, env=env, decode=probe_decode)
+    flagged = {entry[2:] for entry in entries.split("\0")
                if len(entry) > 2 and (entry[0].islower() or entry[0] == "S")
-               and entry[2:] in staged_set]
+               and entry[2:] in staged_set and entry[2:] not in unstaged}
     if not flagged:
-        return set(_diff_paths(wt, env=env, check=True))
-    source = Path(wt) / git(wt, "rev-parse", "--git-path", "index",
-                            env=env, decode=probe_decode).removesuffix("\n")
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            tmp_index = tmp_dir / "index"
-            shutil.copyfile(source, tmp_index)
-            for shared in source.parent.glob("sharedindex.*"):
-                if shared.is_file():
-                    shutil.copyfile(shared, tmp_dir / shared.name)
-            tmp_env = {**env, "GIT_INDEX_FILE": str(tmp_index)}
-            payload = b"".join(os.fsencode(path) + b"\0" for path in flagged)
-            for flag in ("--no-assume-unchanged", "--no-skip-worktree"):
-                git(wt, "update-index", flag, "-z", "--stdin",
-                    env=tmp_env, decode=bytes, data=payload)
-            return set(_diff_paths(wt, env=tmp_env, check=True))
-    except OSError as exc:
-        raise config.Error(f"could not inspect flagged index entries in {wt}: {exc}") from exc
+        return unstaged
+    stage = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
+                     "ls-files", "--stage", "-z", check=True, env=env, decode=probe_decode)
+    info = b"".join(os.fsencode(entry) + b"\0" for entry in stage.split("\0")
+                    if entry and entry.partition("\t")[2] in flagged)
+    if not info:
+        return unstaged
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_env = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
+            "update-index", "-z", "--index-info", env=tmp_env, decode=bytes, data=info)
+        return unstaged | set(_diff_paths(wt, env=tmp_env, check=True))
 
 
 def refuse_mixed_staged(wt, artifacts=(), env=None):
