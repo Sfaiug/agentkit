@@ -2629,8 +2629,7 @@ def change_session(name, change):
 
 
 def seat_first(record):
-    """Read the mark from the record that resolved the seat so a rename cannot split the two.
-    For edits, `set_seat_first(name, first)` follows any rename since that read under lock."""
+    """Read the mark from the record that resolved the seat so a rename cannot split the two."""
     return (record or {}).get("seat_first") is True
 
 
