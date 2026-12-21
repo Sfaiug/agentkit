@@ -17,7 +17,7 @@ class PinnedReturn(ReturningResume):
         self.enterContext(patch.object(run, "lone_run", return_value=True))
         self.enterContext(patch.object(sys, "orig_argv", [sys.executable, *sys.argv]))
         self.pins = []    # the receipt as the launch enters its checkout
-        self.enter = self.enterContext(patch.object(versions, "enter", side_effect=lambda _p: self.pins.append(record.read_state(self.target))))
+        self.enter = self.enterContext(patch.object(versions, "enter", side_effect=lambda _p, **_kw: self.pins.append(record.read_state(self.target))))
         self.queue = config.RUNS / ".slots.queue"
         self.saved = self.path.read_bytes(), self.log_path.read_bytes(), self.queue.read_bytes()
 
@@ -85,7 +85,7 @@ class PinnedReturn(ReturningResume):
         self.assertEqual(self.resume(granted=notes, obtaining=self.rival), 0)
         self.passed()
         self.assertEqual([(pin["ak_checkout"], pin["frozen_since"], pin["thawed_at"]) for pin in self.pins], [(str(config.REPO), now + 2, now + 1)])
-        self.enter.assert_called_once_with(config.REPO)
+        self.enter.assert_called_once_with(config.REPO, granted=None)
 
     def test_a_rival_waits_for_either_lock_holding_neither(self):
         """The receipt's lock is held through the checkout: a poll or a launch waiting for it under the

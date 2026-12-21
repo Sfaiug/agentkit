@@ -100,7 +100,7 @@ class PinValidation(PinnedReturn):
         self.prepare("rounds", "round_summaries", worktree=None)
         self.assertEqual(self.resume(), 0)
         self.passed()
-        self.enter.assert_called_once_with(config.REPO)
+        self.enter.assert_called_once_with(config.REPO, granted=None)
 
     def test_an_unstarted_slot_is_pinned_through_notes_and_legacy_history(self):
         # a record from before each gate kept its own holds a flat history
