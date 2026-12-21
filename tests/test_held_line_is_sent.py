@@ -100,6 +100,13 @@ class HeldLineIsSent(Seats):
                 self.draw(draft)
                 self.assertEqual(self.unsent(), " ".join(draft.split()))
 
+    def finish_held(self, *, sent):
+        """Run `finish_own_lines` and verify both literal and non-literal keys plus the draft."""
+        draft, before = self.pane, list(self.typed)
+        watch.finish_own_lines(self.cfg, lambda _: None)
+        self.assertEqual((self.keys, self.undrawn, self.typed, self.pane),
+                         (["Enter"] if sent else [], [], before, self.base if sent else draft))
+
     def test_withdrawn_job(self):
         withdrawn = "job job-withdrawn: a.md: BLOCKED: fix needed. Result: x. Decide the next step."
         current = "job job-current: all 1 tasks finished. Result: y. Decide the next step."
@@ -123,19 +130,13 @@ class HeldLineIsSent(Seats):
             jobs.answer_job_line({"run_id": "run-acme"})
             self.assertEqual(jobs.read_job(withdrawn_dir)["card_sent"]["kind"], "resumed")
             self.draw(*self.undrawn)
-            draft = self.pane
-            watch.finish_own_lines(self.cfg, lambda _: None)
-            self.assertEqual(self.keys, [])
-            self.assertEqual(self.pane, draft)
+            self.finish_held(sent=False)
 
             # A withdrawn job receipt joined with a later line makes the whole group ineligible.
             self.pane = self.base
             self.assertFalse(self.type(SECOND))
             self.draw(withdrawn, *self.undrawn)
-            joined = self.pane
-            watch.finish_own_lines(self.cfg, lambda _: None)
-            self.assertEqual(self.keys, [])
-            self.assertEqual(self.pane, joined)
+            self.finish_held(sent=False)
 
             # Control: a still-current delayed job line with its saved mark gets its Enter.
             self.pane, self.keys = self.base, []
@@ -149,9 +150,7 @@ class HeldLineIsSent(Seats):
             self.assertEqual(self.keys, [])
             self.assertEqual(jobs.read_job(current_dir)["handback_typed"]["line"], current)
             self.draw(*self.undrawn)
-            watch.finish_own_lines(self.cfg, lambda _: None)
-            self.assertEqual(self.keys, ["Enter"])
-            self.assertEqual(self.pane, self.base)
+            self.finish_held(sent=True)
 
     def test_job_receipt_eligibility(self):
         jobs_root = self.root / ".agentkit" / "jobs"
@@ -179,10 +178,7 @@ class HeldLineIsSent(Seats):
             self.assertEqual(len(self.undrawn), 1)
             jobs.answer_job_line({"run_id": "run-launch"})
             self.draw(*self.undrawn)
-            draft = self.pane
-            watch.finish_own_lines(self.cfg, lambda _: None)
-            self.assertEqual(self.keys, [])
-            self.assertEqual(self.pane, draft)
+            self.finish_held(sent=False)
 
             # Removed, unreadable, replaced, unmarked, handed-back, and older-untagged fallback.
             for case in ("removed", "unreadable", "replaced", "unmarked",
@@ -222,22 +218,13 @@ class HeldLineIsSent(Seats):
                                                     "finished_at": 9991, "tasks": [],
                                                     "card_sent": {"kind": "resumed", "at": 9991}})
                         self.draw(*self.undrawn)
-                        draft = self.pane
-                        watch.finish_own_lines(self.cfg, lambda _: None)
-                        if case == "handed_back":
-                            self.assertEqual(self.keys, ["Enter"])
-                            self.assertEqual(self.pane, self.base)
-                        else:
-                            self.assertEqual(self.keys, [])
-                            self.assertEqual(self.pane, draft)
+                        self.finish_held(sent=case == "handed_back")
 
             # Untagged receipt remains eligible.
             self.pane, self.keys = self.base, []
             self.assertFalse(self.type(FIRST))
             self.draw(*self.undrawn)
-            watch.finish_own_lines(self.cfg, lambda _: None)
-            self.assertEqual(self.keys, ["Enter"])
-            self.assertEqual(self.pane, self.base)
+            self.finish_held(sent=True)
 
 
 if __name__ == "__main__":
