@@ -129,6 +129,22 @@ class Defaults(unittest.TestCase):
         self.path.write_text(OLD.replace('B = ["opus", "astra", "fable"]', 'B = ["fable"]'))
         self.assertEqual(config.load()["defaults"], {"orchestrator": "fable", "workers": ["fable"]})
 
+    def test_removals_honor_tiers_before_load_converts_them(self):
+        raw = config.shipped()
+        del raw["defaults"]
+        raw["tiers"] = {"A": ["astra"], "B": ["opus", "grok"]}
+        for remove, kept, allowed in ((config.remove_model, "astra", "fable"),
+                                      (config.remove_provider, "openai", "anthropic")):
+            with self.subTest(kept=kept):
+                cfg = copy.deepcopy(raw)
+                with self.assertRaises(config.Error) as caught:
+                    remove(cfg, kept)
+                self.assertEqual(str(caught.exception), "6 Astra is the only orchestrator marked "
+                                                        "for new sessions: mark another first")
+                self.assertEqual(cfg, raw)
+                remove(cfg, allowed)
+                self.assertNotIn("fable", cfg["models"])
+
     def test_a_spent_default_orchestrator_stays_with_a_warn(self):
         cfg = config.load()
         fine = self.providers(cfg)

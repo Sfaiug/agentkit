@@ -928,7 +928,7 @@ def _check_removal(cfg, going, last):
     available = offered(cfg)
     if going.issuperset(available):
         raise Error(f"{last}; add another before removing it")
-    defaults = _effective(dict(cfg.get("defaults", {})), available, "[defaults]")
+    defaults = _effective(dict(_stored_defaults(cfg, {})), available, "[defaults]")
     for role, marks in (("orchestrator", role_choices.names(defaults, "orchestrator", available)),
                         ("builder", defaults["workers"]),
                         ("reviewer", role_choices.reviewers(defaults))):
