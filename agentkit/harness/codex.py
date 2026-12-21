@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import socket
 import stat
@@ -1566,26 +1567,44 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
-def queue_submission(name, expected, line, message_id, allow, deadline=None):
+def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None):
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target):
         nonlocal outcome
+        # A dead server can leave its socket pathname behind.
+        peer = select.poll()
+        peer.register(client.socket, select.POLLRDHUP)
 
         def confirm(current):
-            return current == target and allow() is True
+            if current != target or peer.poll(0):
+                return False
+            _remaining(client.deadline)
+            return allow() is True
 
         @contextlib.contextmanager
         def write_window():
             nonlocal outcome
-            if Client.main_target(name, expected, deadline=client.deadline, confirm=confirm) is None:
-                raise config.Error("Codex queue offer withdrawn")
-            with client._exchange():
-                # Even the same clientUserMessageId can enqueue twice after a lost reply.
-                outcome = "uncertain"
-                yield
+            _remaining(client.deadline)
+            with contextlib.ExitStack() as cleanup:
+                retract = cleanup.enter_context(receipt())
+                try:
+                    verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
+                    if verified is None or peer.poll(0):
+                        raise config.Error("Codex queue offer withdrawn")
+                    with client._exchange():
+                        # Even the same clientUserMessageId can enqueue twice after a lost reply.
+                        outcome = "uncertain"
+                        yield
+                except BaseException:
+                    # Neither truncating nor closing the receipt may mask the original error.
+                    if outcome == "unsent":
+                        cleanup.callback(retract)
+                    with contextlib.suppress(OSError):
+                        cleanup.close()
+                    raise
 
         reply = client.call("thread/queue/add", params, write_window=write_window)
         submission = reply.get("queuedSubmission")

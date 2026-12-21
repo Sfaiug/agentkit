@@ -1177,9 +1177,14 @@ class Harness:
 
     def queue_result(self, name, expected, line, message_id, allow, deadline=None):
         """Offer one result to the idle main conversation. 'accepted' confirms queueing only.
-        Only 'unsent' rules out delivery. Never retry an 'uncertain' offer."""
+        Only 'unsent' rules out delivery. Never retry an 'uncertain' offer. The caller holds
+        the seat's session lock."""
+        def receipt():
+            return input_receipt(name, {"at": time.time(), "source": "ak", "harness": self.name,
+                                        "conversation": expected, "text": line, "message_id": message_id})
+
         hook = self._hook("queue_submission")
-        return hook(name, expected, line, message_id, allow, deadline=deadline) if hook else "unsent"
+        return hook(name, expected, line, message_id, allow, receipt, deadline=deadline) if hook else "unsent"
 
     def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
         """True when the result reached a turn on the verified main conversation, else None.
