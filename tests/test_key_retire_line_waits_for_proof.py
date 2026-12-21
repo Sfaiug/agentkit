@@ -29,7 +29,7 @@ def retirement_check(switch=SWITCH, proven=True):
 
 class RetirementPlan(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.list = self.home.root / "features.json"
         tool = self.home.fake("features", f"#!/bin/sh\ncat {shlex.quote(str(self.list))}\n")

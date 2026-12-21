@@ -9,7 +9,7 @@ from fixtures.gitrig import Rig
 
 class PlanAddRepo(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.primary = Rig(self.home, "acme")
         Seat(self.home, "fix-api", cwd=self.primary.path, record={"repo": str(self.primary.path)},

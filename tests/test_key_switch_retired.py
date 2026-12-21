@@ -76,7 +76,7 @@ def tick(home):
 class ProvenSwitches(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = home = Home()
+        cls.home = home = Home(outside_tmp=True)
         cls.addClassCleanup(home.close)
         akconfig.write(home, ["opus"])
         cls.project = project = Project(home)
@@ -126,7 +126,7 @@ class ProvenSwitches(unittest.TestCase):
 class SwitchInHand(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = home = Home()
+        cls.home = home = Home(outside_tmp=True)
         cls.addClassCleanup(home.close)
         akconfig.write(home, ["opus"])
         project = Project(home)

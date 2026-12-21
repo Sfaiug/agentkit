@@ -32,7 +32,7 @@ from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
 
-from . import box, command_help, config, gitcall, guard, history, look, parsed, task, terminal
+from . import box, command_help, config, gitcall, guard, history, look, parsed, retention, task, terminal
 
 CHECK_LIMIT = 600    # an unfinished check proves nothing
 # an eye line, from before every line had a check, reads done: how a change looks is the
@@ -447,10 +447,97 @@ def _check_env(tree, env):
         if not key or b"=" in key or b"\0" in key or b"\0" in value or key in entries:
             raise config.Error("invalid environment for a plan check")
         entries[key] = value
+    entries.update(dict.fromkeys((b"TMPDIR", b"TMP", b"TEMP"), b"/tmp"))
     bin_dir = tree.parent / "node_modules" / ".bin"
     if bin_dir.is_dir():
         entries[b"PATH"] = entries.get(b"PATH", os.fsencode(os.defpath)) + b":" + os.fsencode(bin_dir)
-    return b"\0".join(key + b"=" + value for key, value in entries.items())
+    return entries
+
+
+def _keep_git(tree, directory):
+    own = retention.git_directory(tree, follow_links=True, resolve=directory)
+    directory(own)
+    common = retention.shared_directory(own, resolve=directory)
+    objects = directory(common / "objects")
+    # A plain --shared clone names one object directory per line, in filesystem bytes.
+    alternates = objects / "info/alternates"
+    if not os.path.lexists(alternates):
+        return
+    for line in retention.read_bytes(alternates).split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        if line.startswith(b'"'):
+            raise config.Error(f"unsupported quoted Git alternate in {alternates}")
+        store = directory(objects / os.fsdecode(line))
+        if os.path.lexists(store / "info/alternates"):
+            raise config.Error(f"unsupported nested Git alternates in {store}")
+
+
+def _check_mounts(tree, entries):
+    roots = (Path("/tmp"), Path("/var/tmp"))
+    targets = {}
+
+    def keep(path, real):
+        if real in roots:
+            raise config.Error(f"cannot share {real} with a plan check")
+        targets[real] = real
+        # A Git pointer or logical PWD can still need the name before resolving links.
+        if ".." not in path.parts:
+            targets[path] = real
+        elif Path(os.path.normpath(path)) != real:
+            raise config.Error(f"unsupported plan input through a link and ..: {path}")
+        return real
+
+    def directory(path):
+        return keep(path, retention.resolved_directory(path))
+
+    checkout = directory(tree)
+    if os.path.lexists(checkout / ".git"):
+        try:
+            _keep_git(checkout, directory)
+        except (ValueError, OSError) as exc:
+            raise config.Error(f"cannot read Git metadata for {checkout}: {exc}") from None
+    modules = tree.parent / "node_modules"
+    if modules.is_dir():
+        directory(modules)
+    if pwd := entries.get(b"PWD"):
+        logical = Path(os.fsdecode(pwd))
+        if logical.is_absolute() and logical.resolve() == checkout:
+            keep(logical, checkout)
+    if sock := entries.get(b"SSH_AUTH_SOCK"):
+        path = checkout / os.fsdecode(sock)
+        if path.is_socket():
+            keep(path, path.resolve(strict=True))
+
+    # Recreate just the names the tmpfs hides, never their containing directories.
+    args = [arg for root in roots for arg in ("--tmpfs", root)]
+    visible = set()
+
+    def hidden(path):
+        return (any(path.is_relative_to(root) for root in roots)
+                and not any(path.is_relative_to(base) for base in visible))
+
+    for path, real in sorted(targets.items()):
+        if hidden(path):
+            args.extend(["--bind" if path == real else "--symlink", real, path])
+            visible.add(path)
+
+    # Hiding a PATH entry can silently select a different validator. Git can
+    # silently use an empty index, and binding the index alone breaks rename.
+    lists = (b"PATH", b"GIT_ALTERNATE_OBJECT_DIRECTORIES")
+    paths = (b"BASH_ENV", b"SSH_AUTH_SOCK", b"GIT_INDEX_FILE", b"GIT_CONFIG", b"GIT_CONFIG_GLOBAL",
+             b"GIT_CONFIG_SYSTEM", b"GIT_DIR", b"GIT_COMMON_DIR", b"GIT_WORK_TREE",
+             b"GIT_OBJECT_DIRECTORY", b"GIT_EXEC_PATH", b"GIT_SHALLOW_FILE", b"GIT_GRAFT_FILE")
+    for key in lists + paths:
+        if not (value := entries.get(key)):
+            continue
+        for name in value.split(b":") if key in lists else [value]:
+            if key == b"GIT_ALTERNATE_OBJECT_DIRECTORIES" and name.startswith(b'"'):
+                raise config.Error("unsupported quoted path in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            path = checkout / os.fsdecode(name)
+            if hidden(Path(os.path.normpath(path))) or hidden(path.resolve()):
+                raise config.Error(f"private temporary storage would hide {os.fsdecode(key)} input {path}")
+    return args
 
 
 def _wait_check(proc):
@@ -479,13 +566,16 @@ def fails(tree, cmd, env):
         bwrap = box._ours("bwrap")
         if not bwrap or not sys.executable:
             raise config.Error("plan checks need bwrap and Python")
-        args = [bwrap, "--dev-bind", "/", "/", "--", sys.executable, "-I", "-S", "-c",
-                _CHECK, tree.absolute(), "bash", "-c", cmd]
+        cwd = tree.absolute()
+        entries = _check_env(cwd, env)
+        mounts = _check_mounts(cwd, entries)
+        args = [bwrap, "--dev-bind", "/", "/", *mounts, "--", sys.executable, "-I", "-S", "-c",
+                _CHECK, cwd, "bash", "-c", cmd]
         # A signal on the main thread could interrupt allocation before we own the fd.
         output = os.memfd_create("plan-verdict")
         files.callback(os.close, output)
         with os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
-            source.write(_check_env(tree, env))
+            source.write(b"\0".join(key + b"=" + value for key, value in entries.items()))
             source.seek(0)
             proc = subprocess.Popen(args, cwd="/", env={}, stdin=source, stdout=output,
                                     stderr=subprocess.DEVNULL, start_new_session=True)

@@ -31,7 +31,7 @@ READINGS = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 8, "load": 2,
 
 class SpacesInsideQuotesTellTwoChecksApart(unittest.TestCase):
     def test_plan_add_takes_a_check_differing_only_by_spaces_inside_quotes_and_refuses_the_suite(self):
-        with Home() as home:
+        with Home(outside_tmp=True) as home:
             rig = Rig(home, "acme", files={
                 "AGENTS.md": f"---\ntests: {SUITE}\nhealth: none\nusers: none\n---\n",
                 "full  suite.sh": 'touch "$HOME/suite-ran"\nexit 1\n',
@@ -104,7 +104,7 @@ class SpacesInsideQuotesTellTwoChecksApart(unittest.TestCase):
             self.assertGreater(notes.index("suite"), review_at, notes)
 
     def test_a_task_check_differing_only_by_spaces_inside_quotes_is_not_linked_to_the_plan_line(self):
-        with Home() as home:
+        with Home(outside_tmp=True) as home:
             home.env.pop("AK_NOTIFY_SINK")
             home.env.pop("AK_MAX_RUNS")
             home.env["AK_HOST_READINGS"] = json.dumps(READINGS)
