@@ -159,7 +159,7 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
     a pair differing from `previous`, or any in an `explicit` role, also needs a model `marks`
     give that role, and an effort it adds needs that model's kept listing, short of the one
-    `prior_record` ran it at in that role with no pair, over `prior_cfg` while it runs the
+    `prior_record` showed it at in that role with no pair, over `prior_cfg` while it runs the
     same model there, else over `cfg`."""
     if FIELD not in record:
         return record
@@ -169,8 +169,8 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
         raise config.Error(f"{where} must be a table of roles")
     marks = record if marks is None else marks
     offered = set(config.offered(cfg)) if cfg is not None else None
-    # a scalar read off another config was accepted for the model it ran there, not its key
-    source, ran = (cfg, offered) if prior_cfg is None else (prior_cfg, _same(prior_cfg, cfg))
+    # a record read over another config showed its efforts for the models offered and run there
+    source, same = (cfg, offered) if prior_cfg is None else (prior_cfg, _same(prior_cfg, cfg))
     kept = {}
     for role, choices in table.items():
         _check_role(role)
@@ -179,16 +179,15 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
         raw_prior = _table(previous, role)
         # only a pair valid as stored was accepted: one mended from a malformed pair is new
         prior = {name: levels for name, levels in raw_prior.items() if _valid(levels)}
-        prior_names = set(names(prior_record, role, offered)) if prior_record is not None else set()
+        shown = marked(source, prior_record, role) if prior_record is not None else {}
         for name, levels in choices.items():
             path = f"{where}.{role}.{name}"
             if not _valid(levels):
                 raise config.Error(f"{path} must list distinct nonblank efforts")
             if cfg is not None and (role in explicit or levels != prior.get(name)):
                 accepted = prior.get(name, ())
-                if not accepted and name not in raw_prior and name in prior_names and name in ran:
-                    if (scalar := scalar_effort(source, prior_record, role, name)) is not None:
-                        accepted = (scalar,)
+                if not accepted and name not in raw_prior and name in same:
+                    accepted = shown.get(name, ())
                 _check_new(cfg, marks, role, name, levels, accepted, path)
             kept.setdefault(role, {})[name] = list(levels)
     return {**record, FIELD: kept} if kept else record

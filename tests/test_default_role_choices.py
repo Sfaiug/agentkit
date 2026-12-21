@@ -199,6 +199,21 @@ class DefaultRoleChoices(ChoiceFiles):
                         self.refused(save, {}, deep, message="'high'")
                     save({}, pair)
                     self.assertEqual(self.reopened()["defaults"][FIELD], {role: pair})
+        orchestrate = lambda cfg: config.save(cfg, {**marks, FIELD: {"orchestrator": {"a": ["high", "xhigh"]}}})
+        self.write({**marks, FIELD: {"orchestrator": {"b": ["balanced"]}}})     # b orchestrated
+        self.refused(orchestrate, {**self.cfg, "models": {"a": self.cfg["models"]["a"]}}, message="'high'")
+        bolt = {**self.cfg["models"]["b"], "provider": "bolt"}  # a orchestrated while b was dormant
+        self.write({**marks, FIELD: {"orchestrator": {"b": ["balanced"]}}}, models={**self.cfg["models"], "b": bolt})
+        orchestrate({**self.cfg, "providers": {"acme": {}, "bolt": {}}})
+        self.assertEqual(self.reopened("orchestrator"), {"a": ["high", "xhigh"]})
+        for text in (config.dump({**self.cfg, "defaults": {**marks, FIELD: "broken"}}),
+                     config.dump({**self.cfg, "defaults": {**marks, FIELD: {"executor": "broken"}}}),
+                     shipped.read_text().replace('orchestrator = "a"', f"orchestrator = 0x{'f' * 4000}")):
+            self.path.write_text(text)      # load() refused it: it showed no effort
+            self.refused(config.save, self.cfg, {**marks, FIELD: {"executor": {"a": ["high", "xhigh"]}}},
+                         message="'high'")
+        config.save(self.cfg, marks)
+        self.assertEqual(self.reopened()["defaults"], marks)
 
 if __name__ == "__main__":
     unittest.main()

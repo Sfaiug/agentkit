@@ -841,8 +841,7 @@ def _load(check_defaults=True):
     # named is, and the first model takes a place it empties, so a seat can still start with
     # Enter.
     if check_defaults:      # else as stored, for a save to mend
-        _effective(defaults, names, f"{path}: [defaults]")
-        cfg["defaults"] = role_choices.checked(defaults, f"{path}: [defaults]")
+        cfg["defaults"] = _as_loaded(defaults, names, f"{path}: [defaults]")
     hosts = provider_hosts()
     for name, entry in cfg["providers"].items():
         if name in hosts and isinstance(entry, dict):
@@ -1154,15 +1153,22 @@ def _names_group(group):
             and len(set(group)) == len(group))
 
 
+def _got(value):
+    try:
+        return f" (got {value!r})"
+    except ValueError:      # a huge int has no repr
+        return ""
+
+
 def _effective(defaults, left, where):
     """`[defaults]` as new seats take them, in place: the marks checked, then kept to models
     `left` (_fall_back)."""
     if not isinstance(defaults.get("orchestrator", ""), str):
-        raise Error(f"{where}.orchestrator must be a model name (got {defaults['orchestrator']!r})")
+        raise Error(f"{where}.orchestrator must be a model name{_got(defaults['orchestrator'])}")
     for key in ("workers", "reviewers"):
         group = defaults.get(key, [])
         if not _names_group(group):
-            raise Error(f"{where}.{key} must list distinct model names (got {group!r})")
+            raise Error(f"{where}.{key} must list distinct model names{_got(group)}")
     if "continue_with" in defaults:
         _check_continue_with(f"{where}.continue_with", defaults["continue_with"])
     # a main to go back to is a moved seat's alone (orch.role_texts): new seats start on theirs
@@ -1170,6 +1176,11 @@ def _effective(defaults, left, where):
     if left:    # a config handed to save may offer none: every pair then fails its mark
         _fall_back(defaults, left, "workers" in defaults)   # workers nobody wrote are no choice
     return defaults
+
+
+def _as_loaded(defaults, left, where):
+    """`[defaults]` as load() gives them: marks as new seats take them, choices' shape checked."""
+    return role_choices.checked(_effective(defaults, left, where), where)
 
 
 def _fall_back(defaults, left, written=True):
@@ -1618,10 +1629,10 @@ def save(cfg, defaults=None):
                     pass
                 else:
                     previous = role_choices.inherited(source, cfg)
-            shown = None    # the marks load() gave, each effort they showed accepted once
+            shown = None    # as load() gave them: each effort their marks showed was accepted
             if before:
                 with suppress(Error):
-                    shown = _effective(dict(before["defaults"]), offered(before), "[defaults]")
+                    shown = _as_loaded(dict(before["defaults"]), offered(before), "[defaults]")
             defaults = role_choices.checked(defaults, "[defaults]", cfg, marks=marks,
                                             previous=previous, prior_record=shown,
                                             prior_cfg=before, explicit=explicit)
