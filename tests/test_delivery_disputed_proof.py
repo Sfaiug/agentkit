@@ -1,14 +1,32 @@
 """A concession leaves independent proofs at the same line to ak's replay."""
 
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
 import test_blocking_gate as gate
 from agentkit import hand_in, prompts
 
 
 CONCEDE = ["concede", "api.py:2", "The flag is correct."]
+
+
+def cli(workspace, channel, *args):
+    channel = Path(channel)
+    return subprocess.run(
+        [sys.executable, str(REPO / "bin/ak"), "hand-in", *args],
+        cwd=workspace,
+        env={**os.environ, "HOME": str(channel.parent), hand_in.ENV: str(channel),
+             "AGENTKIT_RUN": "", "AGENTKIT_RUN_DIR": "", "AGENTKIT_SESSION": "",
+             "AK_PARENT_RUN": "", "AK_RUN_LOG": "", "AK_RUN_CODE": "",
+             "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True, text=True, timeout=30)
 
 
 class DisputeIdentity(unittest.TestCase):
@@ -27,10 +45,85 @@ class DisputeIdentity(unittest.TestCase):
             root = Path(tmp)
             (root / "settings.py").write_text('mode = "fixed"\nflag = "branch"\n')
             (root / "api.py").symlink_to("settings.py")
-            dispute = hand_in.checked(["dispute", "api.py:2", "Intentional", "--quote", 'flag = "branch"'],
+            dispute = hand_in.checked(["dispute", "api.py:2@1", "Intentional", "--quote", 'flag = "branch"'],
                                       root, role="fixer", findings=findings)
         self.assertEqual(dispute["path"], "settings.py")
         self.assertEqual(prompts.disputed_proofs(findings, [dispute]), {hand_in.site_proof(findings[0])})
+
+    def test_select_dispute(self):
+        findings = [
+            {"kind": "finding", "path": "api.py", "line": 2, "what": "flag is wrong",
+             "why": "breaks callers", "evidence": {"run": "check flag", "returncode": 1, "output": ""}},
+            {"kind": "finding", "path": "api.py", "line": 2, "what": "mode is wrong",
+             "why": "breaks callers", "evidence": {"run": "check mode", "returncode": 1, "output": ""}},
+            {"kind": "finding", "path": "api.py", "line": 1, "what": "header is wrong",
+             "why": "breaks callers", "evidence": {"run": "check header", "returncode": 1, "output": ""}},
+            {"kind": "finding", "path": "src/@scope/api.py", "line": 1, "what": "scoped is wrong",
+             "why": "breaks callers", "evidence": {"run": "check scoped", "returncode": 1, "output": ""}},
+        ]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wt = root / "checkout"
+            (wt / "src/@scope").mkdir(parents=True)
+            (wt / "api.py").write_text('mode = "branch"\nflag = "branch"\n')
+            (wt / "src/@scope/api.py").write_text('scoped = "branch"\n')
+            listed = root / "findings.json"
+            listed.write_text(json.dumps(findings))
+            channel = Path(hand_in.start(root, wt, role="fixer", findings=listed))
+
+            # Bare ambiguous site is refused before running evidence and names numbered choices.
+            before = channel.read_bytes()
+            bare = cli(wt, channel, "dispute", "api.py:2", "Intentional", "--run", "touch bare-ran")
+            self.assertEqual(bare.returncode, 2, bare.stderr)
+            for text in ("api.py:2@1", "flag is wrong", "api.py:2@2", "mode is wrong"):
+                self.assertIn(text, bare.stderr)
+            self.assertFalse((wt / "bare-ran").exists())
+            self.assertEqual(channel.read_bytes(), before)
+
+            # Invalid choices and unknown sites are refused before running evidence.
+            for bad in ("api.py:2@0", "api.py:2@3", "api.py:2@two", "api.py:2@", "api.py:2@01",
+                        "api.py:1@2", "api.py:9"):
+                with self.subTest(site=bad):
+                    res = cli(wt, channel, "dispute", bad, "Intentional", "--run", "touch bad-ran")
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    self.assertFalse((wt / "bad-ran").exists())
+                    self.assertEqual(channel.read_bytes(), before)
+
+            # Selecting the second finding saves its finding and leaves the first for replay.
+            second = cli(wt, channel, "dispute", "api.py:2@2", "Mode is right", "--run", "true")
+            self.assertEqual(second.returncode, 0, second.stderr)
+            disputes = hand_in.read(channel).disputes
+            self.assertEqual([(row["path"], row["line"], row["what"]) for row in disputes],
+                             [("api.py", 2, "mode is wrong")])
+            self.assertEqual(prompts.disputed_proofs(findings, disputes),
+                             {hand_in.site_proof(findings[1])})
+
+            # Additional evidence for the same selected finding still works.
+            more = cli(wt, channel, "dispute", "api.py:2@2", "Also quoted", "--quote", 'flag = "branch"')
+            self.assertEqual(more.returncode, 0, more.stderr)
+            self.assertEqual(len(hand_in.read(channel).disputes), 2)
+            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
+                             {hand_in.site_proof(findings[1])})
+
+            # Disputing the other finding at the same site in one channel is refused before running.
+            before = channel.read_bytes()
+            other = cli(wt, channel, "dispute", "api.py:2@1", "Flag is right", "--run", "touch other-ran")
+            self.assertEqual(other.returncode, 2, other.stderr)
+            self.assertFalse((wt / "other-ran").exists())
+            self.assertEqual(channel.read_bytes(), before)
+            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
+                             {hand_in.site_proof(findings[1])})
+
+            # Ordinary PATH:LINE works for unique sites, including paths containing "@".
+            for site in ("api.py:1", "src/@scope/api.py:1"):
+                res = cli(wt, channel, "dispute", site, "Intentional", "--run", "true")
+                self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
+                             {hand_in.site_proof(findings[i]) for i in (1, 2, 3)})
+
+            helped = cli(wt, channel, "dispute", "-h")
+            self.assertEqual(helped.returncode, 0, helped.stderr)
+            self.assertIn("PATH:LINE@N", helped.stdout)
 
 
 class DisputedProof(unittest.TestCase):
@@ -66,6 +159,27 @@ class DisputedProof(unittest.TestCase):
         self.assertEqual(self.review(CONCEDE), "PASS")
         self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", self.prompt())
         self.assertFalse((self.lp.round_dir / "replay-1.log").exists())
+
+    def test_selecting_the_second_finding_keeps_the_first_replayed(self):
+        self.assertEqual(self.review(
+            gate.finding("api.py:2", "flag is wrong", self.flag_fixed),
+            gate.finding("api.py:2", "flag needs fixed mode", self.mode_fixed)), "FAIL")
+        fixer = self.directory / "round-2/executor"
+        fixer.mkdir(parents=True)
+        channel = hand_in.start(fixer, self.wt, role="fixer",
+                                findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
+        chosen = cli(self.wt, channel, "dispute", "api.py:2@2", "Mode is intentional", "--run", "true")
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        self.lp.state.setdefault("dispute_files", []).append(channel)
+        self.assertEqual(self.review(CONCEDE), "FAIL")
+        [blocker] = [row for row in self.lp.state["review_records"] if row["kind"] == "finding"]
+        self.assertEqual(blocker["evidence"]["run"], self.flag_fixed)
+        prompt = self.prompt()
+        self.assertIn("api.py:2 - flag is wrong - still fails (exit 7)", prompt)
+        self.assertIn("api.py:2 - flag needs fixed mode - disputed by the fixer", prompt)
+        self.assertNotIn("flag is wrong - disputed", prompt)
+        [conceded] = self.lp.state["disputes"]
+        self.assertTrue(conceded.startswith("Conceded: api.py:2 - flag needs fixed mode"), conceded)
 
 
 if __name__ == "__main__":
