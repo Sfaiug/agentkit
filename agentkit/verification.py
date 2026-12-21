@@ -57,11 +57,13 @@ def _lineage(repo, previous, target, tip):
 
 
 def _request(repo, env, previous):
-    code, out, _ = gitcall.tool_run(
+    code, out, err = gitcall.tool_run(
         ["git", "-C", str(repo), "for-each-ref", "--count=1",
          "--format=%(refname)%09%(symref)%09%(objectname)%09%(objecttype)", config.RULES_REF],
         env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL=""),
         timeout=1, decode=gitcall.probe_decode)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"git for-each-ref stopped in {repo}: {err.strip()}")
     if code != 0 or not out:
         return
     # The ref pattern also matches descendants, and a direct ref has no default branch name.

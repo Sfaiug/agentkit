@@ -13,7 +13,7 @@ from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import gate, gitcall, land, record, run, suite_maintenance, suite_times, worker
+from agentkit import config, gate, gitcall, land, record, run, suite_maintenance, suite_times, verification, worker
 from agentkit.verification_admission import source
 
 PROJECT = "abcd1234abcd"
@@ -145,6 +145,19 @@ class CostSource(Sandbox):
             source(repo, TARGET, 4, 2)
         git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
         self.assertIsNone(source(repo, TARGET, 4, 2))
+
+    def test_default_read_propagates_a_git_stop_and_keeps_no_ref_and_publication(self):
+        repo = self.project("acme")
+        env = gitcall.project_env(repo)
+        self.assertIsNone(verification._request(repo, env, None))
+        with patch.object(gitcall, "tool_run", return_value=(128, "", "fatal: not a git repository")):
+            self.assertIsNone(verification._request(repo, env, None))
+        for stopped in ((None, "", "timeout"), (128, "", "fatal: terminal prompts disabled")):
+            with self.subTest(stopped=stopped), patch.object(gitcall, "tool_run", return_value=stopped):
+                with self.assertRaises(gitcall.Stopped):
+                    verification._request(repo, env, None)
+                verification.publish({repo: env})
+        self.assertEqual(json.loads((config.STATE / "verification.json").read_bytes()), {})
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
