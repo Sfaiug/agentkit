@@ -411,7 +411,11 @@ def _prime_named(directories):
     except (OSError, RecursionError):
         return
     if scope in _PRIMED_NAMED:
-        return scope
+        # A partial listing can miss unchanged runs. Reload only if one reappears.
+        pending = _PENDING_NAMED.get(scope)
+        missing = pending and pending[3]
+        if not missing or not any(os.path.basename(d) in missing for d in directories):
+            return scope
     _PRIMED_NAMED.add(scope)
     path = os.path.join(tmp, _NAMED_HINT_FILE)
     try:
@@ -425,10 +429,10 @@ def _prime_named(directories):
                 receipt = os.path.join(directory, "run.json")
                 previous[receipt] = tuple(stamp)
                 parsed.keep(receipt, _named, previous[receipt], value)
-        removed = len(entries)
+        missing = set(entries)
     except (OSError, ValueError, RecursionError, MemoryError):
-        previous, removed = {}, 0
-    _PENDING_NAMED[scope] = path, root, previous, removed
+        previous, missing = {}, set()
+    _PENDING_NAMED[scope] = path, root, previous, missing
     return scope
 
 
@@ -510,11 +514,12 @@ def prewarm_unended():
         read_matching(directory, _unended)
     if skipped or (pending := _PENDING_NAMED.pop(scope, None)) is None:
         return
-    target, root, previous, changed = pending
+    target, root, previous, missing = pending
     try:
         # A whole record already held can answer prewarm without confirming a compact hint.
         compact, whole = parsed.confirmed(_named), parsed.confirmed(_state)
         current = {}
+        changed = len(missing)
         for directory in directories:
             path = os.path.join(directory, "run.json")
             stamp, value = whole.get(path) or compact.get(path, (None, None))
@@ -546,10 +551,18 @@ def unended_or_snapshot():
     return runs() if look.passing() else unended()
 
 
-def _read_named(path):
+def _read_named(path, shared=None):
+    def compact(text):
+        named = _named(_parsed_or_none(text))
+        if named and shared is not None:
+            # A fallback scan can afford to pool repeated names, but every run has its own ID.
+            for key, word in named.items():
+                if key != "run_id" and isinstance(word, str):
+                    named[key] = shared.setdefault(word, word)
+        return named
+
     try:
-        return parsed.read(path, _named, prefer=_state,
-                           from_text=lambda text: _named(_parsed_or_none(text)))
+        return parsed.read(path, _named, prefer=_state, from_text=compact)
     except (OSError, UnicodeDecodeError, RecursionError):
         return None
 
@@ -573,9 +586,9 @@ def branches(repo):
     changed since, stamped from the file opened.  A record that cannot be read is skipped, and read
     again by the next look.
     """
-    repo, taken = str(repo), set()
+    repo, taken, shared = str(repo), set(), {}
     for directory in _named_paths():
-        held = _read_named(os.path.join(directory, "run.json"))
+        held = _read_named(os.path.join(directory, "run.json"), shared)
         # A branch that is no name, a damaged record's, reserves none and stops no other.
         if held is not None and held.get("repo") == repo and isinstance(held.get("branch"), str):
             taken.add(held["branch"])

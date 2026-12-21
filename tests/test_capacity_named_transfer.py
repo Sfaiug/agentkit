@@ -92,6 +92,13 @@ class NamedTransfer(unittest.TestCase):
             if stamp[2] == stamp[3]:
                 self.assertIs(stamp[2], stamp[3])
 
+        self.hint.unlink()
+        record.branches(REPO)
+        first, second = (parsed.kept(config.RUNS / name / "run.json", record._named)[1]
+                         for name in ("first", "second"))
+        for key in ("repo", "state", "branch", "change", "pr", "review_pr"):
+            self.assertIs(first[key], second[key])
+
     def test_fresh_admission_and_branches(self):
         self.seed(7790)
         entries = json.loads(self.hint.read_bytes().partition(b"\n")[2])["entries"]
@@ -177,6 +184,18 @@ class NamedTransfer(unittest.TestCase):
         record.prewarm_unended()
         entries = json.loads(self.hint.read_bytes().partition(b"\n")[2])["entries"]
         self.assertEqual(set(entries), self.names.keys() - {"active", "0"})
+
+    def test_partial_listing_does_not_forget_restored_runs(self):
+        self.seed(4)
+        hidden = config.RUNS / "0"
+        hidden.rename(config.TMP / "0")
+        self.assertNotIn("ak/0", record.branches(REPO))
+        with patch.object(record, "_read_named_hints", side_effect=AssertionError):
+            record.unended()
+        (config.TMP / "0").rename(hidden)
+        with parses() as opened:
+            self.assertIn("ak/0", record.branches(REPO))
+        self.assertEqual(opened, [])
 
     def test_confirmed_only_and_once_before_lock(self):
         self.seed(4)
