@@ -2257,22 +2257,39 @@ def ran_to_end(code):
     return code in range(worker.TIMEOUT) and code != SUITE_BUSY
 
 
+def _landing_repo(cwd):
+    # Separate Git stores can share a parent, so key their landing costs on the store.
+    main, separate = gitcall._repository_paths(cwd)
+    return separate or main
+
+
 def _suite_cost_path(command, repo):
     repo = Path(repo).resolve()
     key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
     return config.STATE / f"suite-{key}.json"
 
 
-def suite_cost(command, cwd, run_dir):
-    """A repository and suite's measured scheduling cost, each part the initial estimate
-    until a finished suite measured it."""
+def _measures(paths):
+    """The first valid measurement of each resource, in order of preference."""
+    given = {}
+    for path in paths:
+        cost = read_suite_cost(path)
+        for name in ("cpus", "mem_mb"):
+            if _a_cost(cost.get(name)):
+                given.setdefault(name, cost[name])
+    return given
+
+
+def suite_cost(command, cwd, run_dir, fallback=None):
+    """A command's measured scheduling cost, missing parts taken from the fallback
+    suite when given, then the initial estimates."""
     state = run_record.read_state(run_dir) or {} if run_dir else {}
-    path = _suite_cost_path(command, state.get("repo") or gitcall.main_checkout(cwd))
-    cost = read_suite_cost(path)
-    def measured(name, estimate):
-        value = cost.get(name)
-        return max(estimate, value) if _a_cost(value) else estimate
-    return path, measured("cpus", HEAVY_CPUS), measured("mem_mb", HEAVY_MEM_MB)
+    repo = state.get("repo") or _landing_repo(cwd)
+    paths = [_suite_cost_path(command, repo)]
+    if fallback and fallback != command:
+        paths.append(_suite_cost_path(fallback, repo))
+    cost = _measures(paths)
+    return paths[0], max(HEAVY_CPUS, cost.get("cpus", 0)), max(HEAVY_MEM_MB, cost.get("mem_mb", 0))
 
 
 def _a_cost(value):
@@ -2366,22 +2383,17 @@ def inherit_suite_cost(command, source, cwd, *, landing=True):
     stays the initial estimate, and `command`'s first measured pass replaces the rest as any
     measure.  The lander gives a rewritten `tests:` line the target's, as there ak first meets a
     suite nobody measured, beside the one it replaces (`land._landing_checks`)."""
-    # Landing uses main, a round the checkout on its receipt. They can share missing
-    # measures unless main is just the common parent of separate Git stores.
-    main, separate = gitcall._repository_paths(cwd)
+    # Rounds use the checkout on the receipt. Landing shares costs across its worktrees.
+    main = _landing_repo(cwd)
     repo, fallback = (main, cwd) if landing else (cwd, main)
     path = _suite_cost_path(command, repo)
     sources = [_suite_cost_path(source, repo)]
-    if repo != fallback and not separate:
+    if repo != fallback:
         sources.append(_suite_cost_path(source, fallback))
     try:
         with watch.state_lock():
-            own, given = read_suite_cost(path), {}
-            for candidate in sources:
-                cost = read_suite_cost(candidate)
-                for name in ("cpus", "mem_mb"):
-                    if _a_cost(cost.get(name)) and not _a_cost(own.get(name)):
-                        given.setdefault(name, cost[name])
+            own = read_suite_cost(path)
+            given = {k: v for k, v in _measures(sources).items() if not _a_cost(own.get(k))}
             if given:
                 write_suite_cost(path, given)
     except OSError:
@@ -4065,15 +4077,18 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
 
 def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, checked=None):
     """A round's done-when list, on the suite helper first: one piece of the tree at HEAD, so a
-    command reads what an earlier one left untracked, at the size of a piece of the repository's
-    `tests:` suite, taking no heavy turn here.  Green there is the whole answer.  Anything else
+    command reads what an earlier one left untracked, taking no heavy turn here. A single
+    command uses its own cost where measured, otherwise a piece of the repository's `tests:`
+    suite sizes the helper. Green there is the whole answer. Anything else
     -- no helper, no recipe, no room, a red, the helper failing -- runs the list here at once
     (`run_done_when`), and that decides, below what the piece printed there.  A list naming
     AK_SHARD runs here, as a suite has its own way there (`run_suite`).  `checked` is as
     `run_done_when` takes it: the list on the helper leaves one row."""
     say, there, asked = log or (lambda line: None), "", time.time()
     if cmds and not any(map(names_shard, cmds)):
-        cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
+        suite = gitcall.declared(cwd, "tests") or ""
+        command = cmds[0] if len(cmds) == 1 else suite
+        cost = suite_cost(command, cwd, run_dir, suite)[1:]
         # Each command's header is no record (`$ cmd`, then its exit): those are counted.
         script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
                            f"bash -c {shlex.quote(cmd)} || exit" for cmd in cmds)

@@ -28,6 +28,14 @@ class NightCost(unittest.TestCase):
     def test_the_first_check_in_a_linked_worktree_has_the_main_checkouts_cost(self):
         self.check_cost(self.linked(), fixture.SUITE)
 
+    def test_an_unsharded_round_in_a_linked_worktree_offers_the_landing_cost(self):
+        self.check_cost(self.linked(), "sh ./ci.sh")
+
+    def test_a_separate_git_store_shares_its_landing_cost_with_rounds(self):
+        gitcall.git(self.repo, "init", "-q", "--separate-git-dir", str(self.root / "acme.git"))
+        self.check_cost(self.repo, fixture.SUITE)
+        self.check_cost(self.repo, fixture.SUITE + "  # once")
+
     def test_a_linked_worktree_takes_only_missing_measures_from_its_main_checkout(self):
         linked = self.linked()
         record.save_state(self.run_dir, {"repo": str(linked)})
@@ -38,17 +46,27 @@ class NightCost(unittest.TestCase):
         self.check_cost(self.repo, fixture.SUITE + "  # once")
 
     def check_cost(self, checkout, suite, cpus=1.8):
+        (checkout / "AGENTS.md").write_text(f"---\ntests: {suite}\n---\n")
         measured = gate.suite_cost(suite, self.repo, None)[0]
         gate.write_suite_cost(measured, {"cpus": 1.8, "mem_mb": 970, "quiet": [7]})
         prices = {}
 
+        class Offered(Exception):
+            pass
+
         def launch(directory, state, origin, *args, **kwargs):
-            record.save_state(directory, origin)
+            record.save_state(directory, {**origin, "state": "running"})
             path = directory / "task.md"
             every, once = task.done_when_groups(task.parse_task(path)[1], path)
             command, = every or once
             key = gate.suite_cost(command, checkout, directory if every else None)[0]
             prices[key] = gate.read_suite_cost(key)
+            if every:
+                with (patch.object(gate, "_home_tests", return_value=False),
+                      patch.object(gate.helper, "start", side_effect=Offered) as start,
+                      self.assertRaises(Offered)):
+                    gate.run_round(every, checkout, directory / "check.log", set(), 5, None, 5, directory)
+                self.assertEqual(start.call_args.args[:2], (cpus, 970))
 
         with (patch.object(config, "run_defaults", return_value={"workers": ["opus"]}),
               patch.object(run, "launch_refusal", return_value=None),

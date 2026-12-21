@@ -86,9 +86,11 @@ class CostSource(Sandbox):
         self.assertIsNone(source(linked, TARGET, 4, 2))
         self.assertIn(self.during(linked, lambda: point(repo), lambda: point(other)), (key, None))
 
-    def test_stores_sharing_a_cost_path_keep_distinct_sources_even_after_a_move(self):
+    def test_sibling_stores_have_distinct_costs_and_sources_even_after_a_move(self):
         alpha, beta = (self.project(name, self.root / f"{name}.git") for name in ("alpha", "beta"))
-        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[0], gate.suite_cost(TARGET, beta, None)[0])
+        gate.write_suite_cost(gate.suite_cost(TARGET, alpha, None)[0], {"cpus": 1.8, "mem_mb": 970})
+        gate.inherit_suite_cost(ONCE, TARGET, beta)
+        self.assertEqual(gate.suite_cost(ONCE, beta, None)[1:], (gate.HEAVY_CPUS, gate.HEAVY_MEM_MB))
         first, second = (self.ended(repo.name, repo=str(repo)) for repo in (alpha, beta))
         self.assertNotEqual(gate.suite_cost(TARGET, alpha, first)[0],
                             gate.suite_cost(TARGET, beta, second)[0])
