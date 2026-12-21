@@ -416,19 +416,20 @@ def first_failure(dw_log):
     return said if len(said) <= 200 else said[:199] + "\u2026"
 
 
-def changed_paths(lp, head, *only):
+def changed_paths(lp, head, *only, env=None):
     """Every path the branch changes from its base to `head`, removed ones included, `only`
-    narrowing git's diff (`--diff-filter=D`).  Each name byte for byte (`git_bytes`): every
-    list of them spells a name alike, and handed back to git it is still the file it names."""
+    narrowing git's diff (`--diff-filter=D`) and `env` changing its environment as in `tool_run`.
+    Each name byte for byte (`git_bytes`): every list of them spells a name alike, and handed
+    back to git it is still the file it names."""
     return [p for p in gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", *only,
-                                         f"{lp.base_sha}...{head}").split("\0") if p]
+                                         f"{lp.base_sha}...{head}", env=env).split("\0") if p]
 
 
-def changed_test_paths(lp, head="HEAD", named=True):
-    """The branch's changed tests: test-shaped paths, and with `named` every file a
-    done-when command names."""
+def changed_test_paths(lp, head="HEAD", named=True, changed=None):
+    """The branch's changed tests among `changed`, by default `changed_paths(lp, head)`:
+    test-shaped paths, and with `named` every file a done-when command names."""
     # Include removed paths too: renaming a test out of discovery must remain visible.
-    return [p for p in changed_paths(lp, head) if (
+    return [p for p in (changed_paths(lp, head) if changed is None else changed) if (
         any(part in TEST_DIRS for part in Path(p).parts[:-1]) or test_named(p)
         or (named and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
 

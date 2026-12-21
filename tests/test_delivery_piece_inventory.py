@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import (config, orch, record, suite_maintenance, suite_times, verification_delta,
-                      verification_patterns)
+from agentkit import (config, gitcall, landing_history, orch, record, suite_maintenance, suite_times,
+                      verification_delta, verification_patterns)
 
 
 class DeliveryPieceInventory(unittest.TestCase):
@@ -170,6 +170,77 @@ class DeliveryPieceInventory(unittest.TestCase):
         with patch.object(orch, "replace_file", side_effect=record.StopRequested), \
                 self.assertRaises(record.StopRequested):
             self.observe("2" * 40, ({"y": 1.0}, {}, 1.0, 2))
+
+    def costs(self, tree="1" * 40, commands=("acme suite",)):
+        """What a forecast of `commands` against `tree` reads of the snapshot."""
+        with patch.object(config, "STATE", self.root), \
+                patch.object(suite_maintenance.gitcall, "repository_ids",
+                             return_value=("123456789abc", "0123456789ab")):
+            return landing_history._split(self.root, tree, commands)
+
+    def test_only_the_exact_split_of_the_one_planned_command_tells_its_shared_spend(self):
+        self.observe("1" * 40, ({"a": 1.0}, {"b": (2, 3.5)}, 4.5, 2))
+        raw, path = self.snapshot(), self.root / "verification-times-0123456789ab.json"
+        with patch.object(config, "read_regular", wraps=config.read_regular) as read:
+            self.assertEqual(self.costs(), (hashlib.sha256(raw).hexdigest(), {"b": 3.5}))
+        read.assert_called_once_with(path, verification_delta.LIMIT + 1)
+        for tree, commands in (("2" * 40, ("acme suite",)), ("1" * 40, ("another suite",)),
+                               ("1" * 40, ("acme suite",) * 2), ("1" * 40, ())):
+            with self.subTest(tree=tree, commands=commands):
+                self.assertIsNone(self.costs(tree, commands))
+        body = json.loads(raw)
+        changes = (("another repository", {"repository_id": "123456789abc"}), ("version", {"v": 2}),
+                   ("version as a float", {"v": 1.0}), ("version as true", {"v": True}),
+                   ("extra key", {"extra": 1}), ("single and shared", {"single": {"a": 1.0, "b": 1.0}}),
+                   ("one piece", {"pieces": 1}), ("count of one", {"shared": {"b": [1, 3.5]}}),
+                   ("more than every piece", {"shared": {"b": [3, 3.5]}}),
+                   ("count as a float", {"shared": {"b": [2.0, 3.5]}}),
+                   ("not a pair", {"shared": {"b": [2, 3.5, 1]}}), ("object", {"shared": {"b": {"2": 3.5}}}),
+                   ("negative", {"single": {"a": -1.0}}), ("NaN", {"shared": {"b": [2, float("nan")]}}),
+                   ("infinite", {"single": {"a": float("inf")}}), ("ambiguous", {"shared": {"./b": [2, 3.5]}}),
+                   ("a case", {"single": {"a::x": 1.0}}), ("Git's own", {"single": {"c/.GiT/x": 1.0}}),
+                   ("two lines", {"shared": {"b": [2, 3.5], "c\u2028d": [2, 1]}}), ("blank", {"single": {" ": 1}}),
+                   ("too long", {"single": {"é" * (landing_history._TEST_BYTES // 2 + 1): 1}}),
+                   ("no shared label", {"shared": {}}))
+        texts = [(label, json.dumps({**body, **change}).encode()) for label, change in changes]
+        texts += [("duplicate key", raw.replace(b'"v":1,', b'"v":1,"v":1,')),
+                  ("missing key", json.dumps({k: v for k, v in body.items() if k != "single"}).encode()),
+                  ("not UTF-8", raw.replace(b'"a"', b'"\xff"')),
+                  ("negative single", raw.replace(b'"a":1.0', b'"a":-1e-400')),
+                  ("negative shared", raw.replace(b'3.5]', b'-1e-400]'))]
+        for label, text in texts:
+            with self.subTest(label):
+                self.assertNotEqual(text, raw)
+                path.write_bytes(text)
+                self.assertIsNone(self.costs())
+        path.write_bytes(raw)
+        with patch.object(verification_delta, "LIMIT", len(raw)):
+            self.assertIsNotNone(self.costs())
+            path.write_bytes(raw + b" ")
+            self.assertIsNone(self.costs())
+        path.write_bytes(raw)
+        with patch.object(verification_patterns, "MAX_TESTS", 1):
+            self.assertIsNone(self.costs())
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with self.subTest(stop=stop), patch.object(config, "read_regular", side_effect=stop), \
+                    self.assertRaises(stop):
+                self.costs()
+        path.unlink()
+        self.assertIsNone(self.costs())
+        os.mkfifo(path)
+        self.assertIsNone(self.costs())
+
+    def test_a_sample_spends_every_share_of_a_label_it_already_prices(self):
+        prices = {"direct": 2, "near": 15, "rule": 2, "other": 25}
+        impact = {"related": ["near", "rule", "other"], "patterns": ["rule", "other"]}
+        delta = {"names": ["direct"], "unpriced": ["new"]}
+        # Neither a new file nor a label the forecast has no price for takes one from the split.
+        split = "f" * 64, {"rule": 195, "near": 1, "new": 99, "gone": 1}
+        names, panel = landing_history._sample(delta, impact, prices, split)
+        self.assertEqual(names, ("direct", "new", "near", "other"))
+        self.assertEqual(panel, {"files": sorted(hashlib.sha256(name.encode()).hexdigest() for name in names),
+                                 "known_seconds": 42, "split_hint": "f" * 64})
+        self.assertIsNone(landing_history._sample(delta, impact, prices, ("f" * 64, {"direct": 61})))
 
 
 if __name__ == "__main__":

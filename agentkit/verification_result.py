@@ -2,6 +2,7 @@
 
 `complete` sees only the rows its caller supplies. `clean_split` supplies the sealed decision's
 matching landing checks. `reference` also sees retries within a piece in the same snapshot.
+`comparison` pairs `reference` with the decision's matching focused trial in that snapshot.
 These observations neither confirm defects nor authorize release.
 """
 
@@ -18,6 +19,10 @@ PIECES = 1024       # a larger set is refused unread, so its caller abstains
 TEXT = 1 << 16      # maximum command or alert length
 # One command, so no newline: a stored list holds one command a line.
 _PIECE = re.compile(r"AK_SHARD=([0-9]+)/([0-9]+) ([^\n\0]+)")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_TRIAL_KEYS = frozenset(("v", "forecast", "started_at", "finished_at", "late", "result"))
+_RESULT_KEYS = frozenset(("kind", "asked", "rules", "commit", "tree", "command_sha256", "outcome",
+                          "reported", "labels", "flaky", "absent", "seconds", "box_cpu_seconds", "peak_mb"))
 
 
 def selected(only, ran, failed, flaky, absent, code, killed):
@@ -103,6 +108,82 @@ def reference(decision_id):
     return _read(decision_id, with_alert=True)
 
 
+def comparison(decision_id):
+    """Compare one sealed check's focused trial with its whole landing result."""
+    return _read(decision_id, with_alert=True, with_trial=True)
+
+
+def _json_object(raw):
+    if type(raw) is not str or len(raw) > landing_history._PAYLOAD_BYTES:
+        return None
+    try:
+        data = raw.encode()
+        if len(data) > landing_history._PAYLOAD_BYTES:
+            return None
+        parsed = json.loads(raw, object_pairs_hook=landing_history._unique, parse_constant=int)
+    except (ValueError, RecursionError):
+        return None
+    return (parsed, data) if type(parsed) is dict else None
+
+
+def _trial(forecast_raw, trial_raw, head, tree, digest, began, ended):
+    from . import record, verification_trial
+
+    if not (decoded := _json_object(forecast_raw)):
+        return None
+    forecast, forecast_bytes = decoded
+    sample = forecast.get("sample")
+    asked = sample.get("files") if type(sample) is dict else None
+    if (type(forecast.get("v")) is not int or forecast["v"] != 1
+            or type(asked) is not list or not 1 <= len(asked) <= verification_patterns.MAX_OUTPUT
+            or not all(type(h) is str and _SHA256.fullmatch(h) for h in asked)
+            or asked != sorted(set(asked))):
+        return None
+    if not (decoded_trial := _json_object(trial_raw)):
+        return None
+    trial, _ = decoded_trial
+    if (trial.keys() != _TRIAL_KEYS or type(trial["v"]) is not int or trial["v"] != 1
+            or type(trial["forecast"]) is not str
+            or trial["forecast"] != hashlib.sha256(forecast_bytes).hexdigest()
+            or type(trial["late"]) is not bool):
+        return None
+    started, finished, reply = trial["started_at"], trial["finished_at"], trial["result"]
+    if not (all(_moment(t) and record.finite_number(t) for t in (started, finished))
+            and began <= started <= finished
+            and type(reply) is dict and reply.keys() == _RESULT_KEYS):
+        return None
+    # The trial reports its own AGENTS.md blob id; this read runs no Git to verify its contents.
+    rules = reply["rules"]
+    if not (landing_history._oid(rules) and len(rules) == len(head)):
+        return None
+    pinned = dict(kind="selected", asked=asked, rules=rules, commit=head, tree=tree, command_sha256=digest)
+    measured = verification_trial._measurement(reply, pinned)
+    if measured is None:
+        return None
+    elapsed, whole = finished - began, ended - began
+    if not (record.finite_number(elapsed) and record.finite_number(whole)):
+        return None
+    return measured, elapsed, whole, trial["late"] or finished > ended
+
+
+def _compare(reference, measured, elapsed, whole, late):
+    trial_outcome = measured["outcome"]
+    if trial_outcome == "unknown":
+        verdict, missed = "unknown", []
+    else:
+        seen = set(measured["labels"])
+        missed = [label for label in reference["labels"] if label not in seen]
+        if reference["outcome"] == "fail":
+            verdict = ("miss" if trial_outcome == "pass" else "caught"
+                       if reference["labels"] and measured["labels"] == reference["labels"] else "different")
+        elif reference["clean"]:
+            verdict = "agree" if trial_outcome == "pass" else "extra"
+        else:
+            verdict = "unknown"
+    return dict(reference=reference, result=measured, elapsed=elapsed, whole_seconds=whole,
+                late=late, verdict=verdict, missed=missed)
+
+
 def _alert(raw, outcome):
     if type(raw) is not str or len(raw) > TEXT:
         return None
@@ -127,11 +208,11 @@ def _alert(raw, outcome):
     return data
 
 
-def _read(decision_id, *, with_alert):
+def _read(decision_id, *, with_alert, with_trial=False):
     if type(decision_id) is not int or decision_id <= 0:
         return None
     # Once validated, the alert survives even if the split proof exhausts its read budget.
-    observation = None
+    observation = compared = None
     try:
         with closing(history._connect(readonly=True)) as db:
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
@@ -139,15 +220,16 @@ def _read(decision_id, *, with_alert):
             db.set_progress_handler(True.__bool__, 50_000)
             db.execute("PRAGMA busy_timeout=0")
             db.execute("BEGIN")
-            # The lander adds this column only when it first records an alert.
-            alert = "verification_alert" if with_alert else "NULL"
+            # The lander adds these columns only when it first records each observation.
+            extra = ("verification_alert, verification_forecast, verification_trial" if with_trial
+                     else "verification_alert, NULL, NULL" if with_alert else "NULL, NULL, NULL")
             decision = db.execute(
                 "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
-                f"after_check, through_check, verification_shadow, outcome, {alert} FROM landing_decisions "
-                "WHERE rowid=? AND decision='check'", (decision_id,)).fetchone()
+                f"after_check, through_check, verification_shadow, outcome, {extra} "
+                "FROM landing_decisions WHERE rowid=? AND decision='check'", (decision_id,)).fetchone()
             if not decision:
                 return None
-            line, run, tree, head, began, ended, after, through, seal, outcome, raw = decision
+            line, run, tree, head, began, ended, after, through, seal, outcome, raw, forecast, trial = decision
             digest = landing_history.shadow_digest(seal, line, tree, head)
             if not (digest and outcome in ("pass", "fail")
                     and type(run) is str and run.strip() and "\0" not in run
@@ -159,8 +241,12 @@ def _read(decision_id, *, with_alert):
                 if evidence is None:
                     return None
                 observation = dict(evidence, seal=seal, head_sha=head, outcome=outcome, clean=False)
+                if with_trial:
+                    compared = _trial(forecast, trial, head, tree, digest, began, ended)
+                    if compared is None:
+                        return None
                 if outcome == "fail" or observation["flaky"] or max(observation["attempts"]) > 1:
-                    return observation
+                    return _compare(observation, *compared) if with_trial else observation
             elif outcome != "pass":
                 return None
             # The index's implicit rowid bounds the search even on a run with many later retries.
@@ -174,12 +260,14 @@ def _read(decision_id, *, with_alert):
                 # The byte limit allows four bytes per character. Reject oversized text before
                 # retaining a whole split of it.
                 if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
-                    return observation
+                    return _compare(observation, *compared) if with_trial else observation
                 rows.append(row)
         split = complete(rows, digest, began, ended)
         if observation is None:
             return split
         observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
-        return observation
+        return _compare(observation, *compared) if with_trial else observation
     except (OSError, sqlite3.Error, OverflowError, MemoryError):
+        if with_trial:
+            return _compare(observation, *compared) if compared is not None else None
         return observation

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (config, delivery_latency, gate, gitcall, record, verification_checkout as vc,
+from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, verification_checkout as vc,
                       verification_patterns, verification_service as vs, verification_worker as vw, worker)
 from agentkit.suite_maintenance import expensive
 
@@ -342,6 +342,38 @@ class LocalObjects(Sandbox):
         self.assertEqual(declined + [vw.check(self.source, head, "origin/main", inherited), list(config.TMP.iterdir()),
                                      (self.source / "x").exists(), git(self.source, "status", "--porcelain")],
                          [None] * 5 + [[], False, "M AGENTS.md"])
+
+    def test_selected_reports_count_every_nonblank_name_or_decline_the_file(self):
+        fd = os.open(self.source, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with patch.object(verification_patterns, "MAX_TESTS", 2):
+            for name, count in (("ak-ran", 2), ("ak-failed", 256), ("ak-flaky", 256), ("ak-not-there", 256)):
+                path = self.source / name
+                path.write_bytes(b"test\n" * count + b" \t\n")
+                self.assertEqual(vw._names(fd, name), ["test"] * count)
+                with path.open("ab") as file:
+                    file.write(b"test")
+                self.assertIsNone(vw._names(fd, name))
+
+    def test_selected_report_limits_count_raw_bytes_even_across_blank_lines(self):
+        fd = os.open(self.source, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        path = self.source / "ak-ran"
+        blank = (" " * 5 + "\u2003" * 7).encode()
+        with patch.object(landing_history, "_TEST_BYTES", 4):
+            path.write_bytes(" α \r\n".encode() + blank + b"\nfoo\r")
+            self.assertEqual(vw._names(fd, path.name), [" α ", "foo\r"])
+            for line in ("αβ ".encode(), b"abcd\r", blank + b"x", blank + b"\xe2", b" " * 5 + b"\xe2\n"):
+                path.write_bytes(b"ok\n" + line)
+                self.assertIsNone(vw._names(fd, path.name))
+            path.write_bytes(b"ok\r\n" + blank)
+            info = path.stat()
+            with patch.object(vw, "TRACE_BYTES", info.st_size):
+                self.assertEqual(vw._names(fd, path.name), ["ok"])
+                with path.open("ab") as file:
+                    file.write(b" ")
+                with patch.object(os, "fstat", return_value=info):    # grew after stat
+                    self.assertIsNone(vw._names(fd, path.name))
 
     def test_verification_worker_selected_runs_pinned_selection_with_isolated_guards(self):
         def version(command):

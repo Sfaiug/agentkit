@@ -19,7 +19,7 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import (batch_replay, delivery_latency, gitcall, history, record, suite_maintenance,
+from . import (batch_replay, config, delivery_latency, gitcall, history, record, suite_maintenance,
                suite_times, verification_delta, verification_patterns)
 
 REPLAY = "decision IN ('hold','check')"
@@ -408,6 +408,12 @@ def _digests(names):
     return sorted(found)
 
 
+def _label(name):
+    """Whether a sample can name `name` as one file, on one line, outside Git's own."""
+    return (bool(name.strip()) and suite_maintenance._file(name) and name.splitlines() == [name]
+            and not _GIT_DIR.search(name) and len(name.encode()) <= _TEST_BYTES)
+
+
 def _related(ranked, prices, budget):
     remaining = Decimal(budget)
     chosen = []
@@ -421,14 +427,20 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _sample(delta, impact, prices):
-    """Keep every direct and unpriced file, then alternate related and pattern matches."""
-    # Even a tiny excess over the target must survive summing the decimal prices.
+def _sample(delta, impact, prices, split=None):
+    """Keep every direct and unpriced file, then alternate related and pattern matches. A priced
+    label several pieces of the `split` (_split) shared costs at least what they all spent."""
+    hint, shared = split or (None, {})
+
+    def cost(name):
+        # Even a tiny excess over the target must survive summing the decimal prices.
+        return Fraction(str(max(prices[name], shared.get(name, 0))))
+
     budget = Fraction(str(min(delivery_latency.TARGETS)))
     chosen = dict.fromkeys((*delta["names"], *delta["unpriced"]))
     if len(chosen) > verification_patterns.MAX_OUTPUT:
         return None
-    known = sum((Fraction(str(prices[name])) for name in chosen if name in prices), Fraction(0))
+    known = sum((cost(name) for name in chosen if name in prices), Fraction(0))
     if known > budget:
         return None
     for name in chain.from_iterable(zip_longest(impact["related"], impact["patterns"])):
@@ -436,17 +448,47 @@ def _sample(delta, impact, prices):
             break
         if name is None or name in chosen:
             continue
-        cost = Fraction(str(prices[name]))
-        if known + cost <= budget:
+        if known + (spent := cost(name)) <= budget:
             chosen[name] = None
-            known += cost
-    if not chosen or any(not name.strip() or not suite_maintenance._file(name)
-                         or name.splitlines() != [name] for name in chosen):
+            known += spent
+    if not chosen or not all(map(_label, chosen)):
         return None
-    return tuple(chosen), {"files": _digests(chosen), "known_seconds": float(known)}
+    panel = {"files": _digests(chosen), "known_seconds": float(known)}
+    if hint:
+        panel["split_hint"] = hint
+    return tuple(chosen), panel
 
 
-def _forecast(scratch, base, tree, *, with_names=False):
+def _split(scratch, base, commands):
+    """(SHA-256 of its exact bytes, {label: seconds all its pieces spent}) of the snapshot
+    suite_maintenance._keep saved, if it is this checkout's repository's split of `base` by the
+    one planned command and has shared labels; None for any other, or any doubt about it."""
+    if len(commands) != 1:
+        return None
+    try:
+        repository = gitcall.repository_ids(scratch, strict=True)[1]
+        raw = config.read_regular(suite_maintenance._snapshot(repository), verification_delta.LIMIT + 1)
+        if len(raw) > verification_delta.LIMIT:
+            return None
+        data = json.loads(raw.decode(), object_pairs_hook=_unique)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return None
+    want = {"v": 1, "repository_id": repository, "tree": base,
+            "suite": hashlib.sha256(commands[0].encode()).hexdigest()}
+    # true and 1.0 equal 1, yet no writer of version 1 says either.
+    if not (type(data) is dict and data.keys() == {*want, "pieces", "single", "shared"}
+            and all(type(data[key]) is type(value) and data[key] == value for key, value in want.items())
+            and type(single := data["single"]) is dict and type(shared := data["shared"]) is dict
+            and shared and all(type(pair) is list and len(pair) == 2 for pair in shared.values())
+            and suite_maintenance._usable(single, shared, data["pieces"])
+            and all(map(_label, (*single, *shared)))):
+        return None
+    return hashlib.sha256(raw).hexdigest(), {label: cost for label, (_, cost) in shared.items()}
+
+
+def _forecast(scratch, base, tree, commands=(), *, with_names=False):
     """Price independent comparisons before any command can change the timing record."""
     started = time.monotonic()
     none = (None, None) if with_names else None
@@ -472,7 +514,7 @@ def _forecast(scratch, base, tree, *, with_names=False):
     data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
-    sample = _sample(delta, impact, prices)
+    sample = _sample(delta, impact, prices, _split(scratch, base, commands))
     data["elapsed"] = time.monotonic() - started
     if sample is not None:
         names, panel = sample
@@ -633,7 +675,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
         try:
             payload = _shadow_payload(line, tree, head, shadow)
             if payload and scratch is not None:
-                forecast, names = _forecast(scratch, shadow[0], tree, with_names=True)
+                forecast, names = _forecast(scratch, shadow[0], tree, shadow[2], with_names=True)
         except (gitcall.Stopped, record.StopRequested):
             raise
         except Exception:

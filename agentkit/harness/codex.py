@@ -534,8 +534,8 @@ def user_messages(record, cwd, conversation):
 
 def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
-    reply to a call that Codex 0.163 names, and whose options it lists, and a Plan-mode card's
-    (`picked`)."""
+    reply to a call that Codex 0.163 names, and whose options it lists, if it has any, and a
+    Plan-mode card's (`picked`)."""
     from . import checking_lines, entries
     if checking_lines():
         yield from owner(record, cwd, conversation)[1]
@@ -546,10 +546,10 @@ def answers(record, cwd, conversation):
 
 def card_answers(entry, calls, kept, replies):
     for call, _, asked, answer in replies or ():
-        if isinstance(call, str) and isinstance(asked.get("options"), list):
+        options = asked.get("options", [])    # a Codex 0.179 free-text card has no key
+        if isinstance(call, str) and isinstance(options, list):
             yield {"at": kept["at"], "question": asked.get("title"), "answer": answer,
-                   "choices": [{"label": option, "description": ""}
-                               for option in asked["options"]]}
+                   "choices": [{"label": option, "description": ""} for option in options]}
     yield from picked(entry, calls)
 
 
@@ -673,6 +673,49 @@ def error(record, cwd, conversation):
     return error_at(record, cwd, conversation)[0]
 
 
+def _newer_rollouts(path, thread):
+    """Since Codex 0.178 a reopened thread can keep writing in a new dated rollout."""
+    from glob import escape, iglob
+
+    pair = "[0-9][0-9]"
+    date = f"{pair}{pair}/{pair}/{pair}"
+    if not path.parent.match(date) or not isinstance(thread, str) or "/" in thread:
+        return
+    stamp = date.replace("/", "-") + f"T{pair}-{pair}-{pair}"
+    pattern = f"{date}/rollout-{stamp}-{escape(thread)}_?*.jsonl"
+    saved = None
+    with contextlib.suppress(OSError):
+        info = path.stat()
+        if stat.S_ISREG(info.st_mode):
+            saved = info.st_mtime_ns
+    # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
+    root = path.parents[3]
+    for name in iglob(pattern, root_dir=root):
+        candidate = root / name
+        with contextlib.suppress(OSError):
+            info = candidate.lstat()
+            if stat.S_ISREG(info.st_mode) and (saved is None or info.st_mtime_ns > saved):
+                yield info.st_mtime_ns, candidate
+
+
+def _error_entry(saved, thread, turn):
+    from . import last_entry
+
+    for _, candidate in sorted(_newer_rollouts(Path(saved), thread), reverse=True):
+        try:
+            with config.open_regular(candidate) as fh:
+                entry = json.loads(fh.readline(), **STRICT_JSON)
+                header = entry["payload"] if entry.get("type") == "session_meta" else {}
+                source = header.get("source")
+                if (header.get("id") == thread and header.get("thread_source") != "subagent"
+                        and not (isinstance(source, dict) and "subagent" in source)):
+                    # Keep reading the validated file even if archived. last_entry closes its fd.
+                    return last_entry(os.dup(fh.fileno()), turn)
+        except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+            continue
+    return last_entry(saved, turn)
+
+
 def error_at(record, cwd, conversation):
     """(error, moment) from the same `task_complete` entry `error` reads; the moment is the
     entry's own `timestamp`, or None where no error ends the record or that entry names none."""
@@ -684,7 +727,7 @@ def error_at(record, cwd, conversation):
     # the second login or moved to the third in 240 s.  Owner, 19 Nov 2026: "Obvisouly the
     # account should switch if another has usage remaining. This should happen as fast as
     # possible."; 26 Nov 2026: "All should work the same way with ak."
-    from . import last_entry, moment
+    from . import moment
 
     def turn(entry):
         payload = entry.get("payload")
@@ -694,7 +737,7 @@ def error_at(record, cwd, conversation):
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
-    entry = last_entry(path, turn)
+    entry = _error_entry(path, conversation, turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get("message") if isinstance(failed, dict) else None

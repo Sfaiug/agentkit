@@ -538,13 +538,15 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
 
 
 def dispute_answers(disputes, records):
-    """An answer belongs to a disputed site; an uphold follows every line the fix left there."""
+    """An answer belongs to a disputed site; an explicit concession stands, and otherwise an
+    uphold follows every line the fix left there."""
     answers = {(row["path"], row["line"]): row for row in records if row["kind"] == "concede"}
     for dispute in disputes:
         site = dispute["path"], dispute["line"]
-        answers[site] = next((row for row in records if row["kind"] == "finding"
-                              and "run" in row["evidence"] and row["path"] == site[0]
-                              and row["line"] in dispute["lines"]), answers.get(site))
+        if answers.get(site) is None:
+            answers[site] = next((row for row in records if row["kind"] == "finding"
+                                  and "run" in row["evidence"] and row["path"] == site[0]
+                                  and row["line"] in dispute["lines"]), None)
     return answers
 
 

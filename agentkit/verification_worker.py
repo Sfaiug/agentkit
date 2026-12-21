@@ -8,19 +8,19 @@ reporting to the box's trace records an error; anything else is unknown, never a
 and nothing is retried.
 """
 
+import codecs
 from functools import partial
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import stat
 import subprocess
 import time
 
-from . import (config, delivery_latency, gate, gitcall, record, verification_checkout,
-               verification_history, verification_inputs, verification_result, worker)
+from . import (config, delivery_latency, gate, gitcall, landing_history, record, verification_checkout,
+               verification_history, verification_inputs, verification_patterns, verification_result, worker)
 
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
@@ -44,7 +44,8 @@ SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file tree "HEAD^{tree}" >/dev/nu
 TRACE, TRACE_BYTES = ".git/ak-trace2", 1 << 26
 # Selected-run report files under `.git`, read raw so `verification_result.selected` sees every
 # reported line unchanged instead of `worker.names`'s `splitlines` splitting CR or U+2028.
-REPORTS = (("AK_RAN", "ak-ran"), ("AK_FAILED", "ak-failed"),
+RAN = "ak-ran"
+REPORTS = (("AK_RAN", RAN), ("AK_FAILED", "ak-failed"),
            ("AK_FLAKY", "ak-flaky"), ("AK_NOT_THERE", "ak-not-there"))
 # After a failure naming no test: whether Git in the box reads every object of the revision's
 # history. A shallow or partial source lacks some, and a suite reading them fails for the
@@ -106,11 +107,14 @@ def _run(repo, commit, target, env, only=None):
                 if only is not None:
                     git_fd = os.open(wd / ".git", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                     try:
-                        loaded = [_names(git_fd, name) for _, name in REPORTS]
+                        loaded = []
+                        for _, name in REPORTS:
+                            items = _names(git_fd, name)
+                            if items is None:
+                                return None
+                            loaded.append(items)
                     finally:
                         os.close(git_fd)
-                    if any(items is None for items in loaded):
-                        return None
                     ran, failed, flaky, absent = loaded
                 # The trace is read only once the checkout shows its original entries. What a
                 # Git process stopped short never delivered could have been tests, so then only a
@@ -145,23 +149,45 @@ def _names(git_fd, name):
     Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare CR
     or Unicode line separators, and keeping duplicates) so `verification_result.selected` stays
     the sole judge of every reported name.  Symlinks, non-regular, bad UTF-8 or huge files: None."""
+    def opener(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
+
     try:
-        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                          dir_fd=git_fd), "rb") as file:
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                return None
-            data = file.read(TRACE_BYTES + 1)
+        report = open(name, "rb", opener=opener)
     except FileNotFoundError:
         return []
     except OSError:
         return None
-    if len(data) > TRACE_BYTES:
-        return None
     try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
+        with report:
+            info = os.fstat(report.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > TRACE_BYTES:
+                return None
+            limit = verification_patterns.MAX_TESTS if name == RAN else 256
+            width = landing_history._TEST_BYTES + 2   # room for CRLF
+            remaining, names = TRACE_BYTES, []
+            # Only blank lines can span reads. Even a whitespace character can straddle two.
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            continued = False
+            while True:
+                part = report.readline(min(width, remaining + 1))
+                remaining -= len(part)
+                if remaining < 0:
+                    return None
+                newline = part.endswith(b"\n")
+                eof = not newline and len(part) < width
+                if newline:
+                    part = part[:-1].removesuffix(b"\r")
+                text = decoder.decode(part, final=newline or eof)
+                if text.strip():
+                    if continued or len(part) > landing_history._TEST_BYTES or len(names) >= limit:
+                        return None
+                    names.append(text)
+                if eof:
+                    return names
+                continued = not newline
+    except (OSError, UnicodeDecodeError):
         return None
-    return [line for line in re.split(r"\r?\n", text) if line.strip()]
 
 
 def _cut(trace):

@@ -360,6 +360,22 @@ class RegressionFailsBefore(unittest.TestCase):
                 self.assertFalse(run.verify_work(self.maintenance())[0], env)
             self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
 
+    def test_a_replaced_base_omits_no_test_laid_over_it(self):
+        # The replace ref shows base already holding head's lenient check; base stores the strict.
+        check = self.wt / "tests/check.py"
+        check.write_text('assert open("keep.txt").read() == "new\\n"\n')
+        self.commit("Strict check")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        check.write_text('assert open("keep.txt").read() in ("base\\n", "new\\n")\n')
+        self.commit("Lenient check")
+        view = run.git(self.wt, "commit-tree", "-p", f"{self.base}^", "-m", "Local view",
+                       run.git(self.wt, "rev-parse", "HEAD^{tree}"))
+        run.git(self.wt, "replace", self.base, view)
+        self.change_keep()
+        self.script.write_text("python3 tests/check.py\n")
+        self.assertFalse(run.verify_work(self.maintenance())[0])
+        self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
+
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
         lp = self.maintenance()

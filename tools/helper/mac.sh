@@ -86,11 +86,12 @@ darwin() {
   # matching another of its name elsewhere stays rather than going while a VM uses it.
   bare() { sed -e 's,.*/,,' -e '/:/!s/$/:latest/'; }
   # drop: deletes the images named on stdin, but those a suite here prepared and has not finished
-  # with or a container uses; none while the containers are unknown. Under the build lock, so a
-  # suite either is named here already or finds its image gone and builds it.
+  # with or a container uses; fails, deleting none, while the containers or any suite's image are
+  # unknown. Under the build lock, so a suite either is named here already or finds its image
+  # gone and builds it.
   drop() {
-    vms=$(container ls --all 2>/dev/null) || return 0
-    keep=$({ cat "$ROOT"/*/image/name 2>/dev/null
+    vms=$(container ls --all 2>/dev/null) && pins=$(image_pins 2>/dev/null) || return 1
+    keep=$({ printf '%s\n' "$pins"
       printf '%s\n' "$vms" | awk 'NR > 1 {print $2}'; } | bare)
     while read -r old; do
       [ -z "$old" ] || printf '%s\n' "$keep" | grep -qxF -e "$(printf '%s\n' "$old" | bare)" ||
@@ -120,8 +121,9 @@ darwin() {
     # With this one in place, the repository's other images go once no suite here names them, at
     # the first prepare after, built or not; the base a build fetched goes even when the build
     # failed, so the Mac holds the one image. The owner's own images stay, the base too where they
-    # had it before. The stopped builder goes with its cache: only a changed recipe's build could
-    # use it, and it kept every build's layers (27 GB in ten days).
+    # had it before. A base fetched while a suite's image was unknown stays as theirs: taking it
+    # later could take a tag they pulled since. The stopped builder goes with its cache: only a
+    # changed recipe's build could use it, and it kept every build's layers (27 GB in ten days).
     { [ "$built" != 0 ] || tags "${2%:*}" | grep -vxF "$2"; echo "$base"; } | drop
     container builder delete >/dev/null 2>&1
     [ "$built" = 0 ] || exit 253
@@ -261,17 +263,59 @@ admitted() {
   [ ! -e "$D/$name.lost" ] || exit "$(cat "$D/$name.lost")"
   exit "$code"
 }
-# Never remove files through a mount, even on an unused copy.
+# absent PATH: PATH names nothing, as its nearest existing parent, through further unresolved
+# links but no loop, is no directory or one we can search. It prints the paths it looked at.
+absent() {
+  local path=$1 target hops=0
+  while [ ! -e "$path" ]; do
+    printf '%s\n' "$path"
+    if [ -L "$path" ]; then
+      [ "$((++hops))" -le 40 ] || return 1
+      target=$(readlink -n "$path" && echo .) || return 1
+      target=${target%.}    # keep trailing newlines in the target
+      case $target in
+        /*) path=$target ;;
+        *) path=${path%/*}/$target ;;
+      esac
+    else
+      path=${path%/*}
+      [ -n "$path" ] || path=/
+    fi
+  done
+  printf '%s\n' "$path"
+  [ "$path" != "$1" ] && { [ ! -d "$path" ] || [ -x "$path" ]; }
+}
+# image_pins: the images the suites here prepared, failing unless it read each or found it absent
+# twice along the same paths (a glob silently misses names it cannot reach). Of two looks one saw
+# no change, so any single change fails them or came after the read last looked at what it
+# changed. A ROOT unreadable while listed lists no suite: readable before and after, it was between.
+image_pins() {
+  local suite path seen again names=()
+  [ -r "$ROOT" ] && [ -x "$ROOT" ] || return 1
+  for suite in "$ROOT"/*; do
+    path=$suite/image/name
+    if [ -f "$path" ]; then
+      names+=("$path")
+    else
+      seen=$(absent "$path") && again=$(absent "$path") && [ "$again" = "$seen" ] || return 1
+    fi
+  done
+  [ -r "$ROOT" ] && [ -x "$ROOT" ] || return 1
+  [ "${#names[@]}" = 0 ] || cat "${names[@]}"
+}
+# expire_copy COPY, under its lock: its images go first, as its name is how they are found, and
+# it stays unless they could. Never remove files through a mount, even one that came meanwhile.
 expire_copy() {
-  unmounted "$1" && find "$1" -maxdepth 0 -mtime +7 -exec rm -rf {} +
+  [ -n "$(find "$1" -maxdepth 0 -mtime +7)" ] && tags "ak-helper-${1##*/}" | drop &&
+    unmounted "$1" && rm -rf "$1"
 }
 # expire, from `images` under the build lock: a repository's history unused for a week
 # goes, under its own lock, and its images with it.
 expire() {
   find "$MIRRORS" -mindepth 1 -maxdepth 1 -type d -mtime +7 2>/dev/null | while read -r old; do
     locked "$old.lock" expire_copy "$old"
-    [ -d "$old" ] || tags "ak-helper-${old##*/}" | drop
   done
+  return 0
 }
 # Even init can write outside the copy through Git's inherited paths.
 local_paths() {

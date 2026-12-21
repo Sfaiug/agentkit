@@ -78,11 +78,15 @@ def compare(lp, cmds, head):
     # Read where the history is (a shallow clone's boundary stays there). With code, base takes
     # the changed tests as head has them, each the two hold differently at it or below it, as its
     # literal pathspec reaches: git refuses the whole restore for a test both lack, as one removed
-    # on a base the branch did not start from. Listed by no pathspec an inherited setting reads.
-    tests = prompts.changed_test_paths(lp, head)
-    if tests != prompts.changed_paths(lp, head):
+    # on a base the branch did not start from. Listed by no pathspec an inherited setting reads,
+    # from the stored commits the checkouts open: a replace ref, even one gone before they open,
+    # could show base already holding head's tests, and base would run its own instead.
+    stored = {"GIT_NO_REPLACE_OBJECTS": "1"}
+    changed = prompts.changed_paths(lp, head, env=stored)
+    tests = prompts.changed_test_paths(lp, head, changed=changed)
+    if tests != changed:
         differ = gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", base,
-                                   head).split("\0")
+                                   head, env=stored).split("\0")
         tests = [path for path in tests
                  if any(name == path or name.startswith(path + "/") for name in differ)]
     else:
