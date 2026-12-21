@@ -11,15 +11,15 @@ import sqlite3
 from . import batch_replay, gitcall, history, landing_history, record, verification_result
 
 _ENC = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}
-_RECENT = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-           f"WHERE line=? COLLATE BINARY AND {landing_history.REPLAY} ORDER BY rowid DESC LIMIT ?")
-_COLS = ", ".join((
-    *(f"CASE WHEN decision='check' COLLATE BINARY AND typeof({c})='text' THEN CAST({c} AS BLOB) END"
-      for c in ("members", "tree_sha", "head_sha", "outcome", "verification_shadow", "verification_alert")),
-    "CASE typeof(batch_size) WHEN 'integer' THEN batch_size END",
-    *(f"CASE WHEN typeof({c}) IN ('integer','real') THEN {c} END" for c in ("started_at", "finished_at"))))
-_QUERY = ("SELECT CASE WHEN decision='hold' COLLATE BINARY THEN 0 WHEN decision='check' "
-          f"COLLATE BINARY THEN 1 END, CAST('a' AS BLOB), {_COLS} {_RECENT}")
+_TXT = "CASE typeof({0}) WHEN 'text' THEN CAST({0} AS BLOB) END"
+_WHERE = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+          f"WHERE line=? COLLATE BINARY AND {landing_history.REPLAY}")
+_HEAD = ("SELECT CASE WHEN decision='hold' COLLATE BINARY THEN 0 WHEN decision='check' COLLATE BINARY THEN 1 END, "
+         "CAST('a' AS BLOB), CASE WHEN decision='check' COLLATE BINARY AND typeof(members)='text' THEN "
+         "CAST(members AS BLOB) END, CASE typeof(batch_size) WHEN 'integer' THEN batch_size END FROM landing_decisions WHERE rowid=?")
+_BODY = ("SELECT " + ", ".join((*(map(_TXT.format, ("tree_sha", "head_sha", "outcome", "verification_shadow", "verification_alert"))),
+                                *(f"CASE WHEN typeof({c}) IN ('integer','real') THEN {c} END" for c in ("started_at", "finished_at"))))
+         + " FROM landing_decisions WHERE rowid=?")
 
 
 def labels(line, run_id, command, now):
@@ -42,18 +42,19 @@ def labels(line, run_id, command, now):
                 cursor.row_factory = None
                 if (cursor.execute("SELECT count(*), sum(name IS 'line') FROM "
                                    "pragma_index_info('ak_landing_batch_replay')").fetchone() != (1, 1)
-                        or any(op[1] in ("Column", "SorterOpen") for op in cursor.execute(
-                            "EXPLAIN SELECT rowid " + _RECENT, (line, batch_replay.LIMIT)))):
+                        or any(op[1] == "Column" for op in cursor.execute(
+                            "EXPLAIN SELECT rowid " + _WHERE, (line,)))):
                     return ()
-                for is_check, probe, members, *raws, size, started, finished in cursor.execute(
-                        _QUERY, (line, batch_replay.LIMIT)):
+                for rowid, in cursor.execute(f"SELECT rowid {_WHERE} ORDER BY rowid DESC LIMIT ?",
+                                             (line, batch_replay.LIMIT)).fetchall():
+                    is_check, probe, members, size = cursor.execute(_HEAD, (rowid,)).fetchone()
                     if is_check == 0:
                         continue
                     if (is_check != 1 or not (encoding := _ENC.get(probe))
-                            or (batch := batch_replay._batch(
-                                landing_history._text(members, encoding), size)) is None):
+                            or (batch := batch_replay._batch(landing_history._text(members, encoding), size)) is None):
                         return ()
                     if run_id in batch:
+                        *raws, started, finished = cursor.execute(_BODY, (rowid,)).fetchone()
                         tree, head, outcome, seal, alert = (landing_history._text(r, encoding) for r in raws)
                         if (outcome == "fail" and all(map(verification_result._moment, (started, finished)))
                                 and batch_replay._in_order(now - batch_replay.WINDOW, started, finished, now)
