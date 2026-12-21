@@ -24,7 +24,7 @@ from fixtures.sandbox import Sandbox
 from agentkit import config, history, notify, orch, plan, stop, terminal, usage, watch
 
 
-class PlanLines(Sandbox):
+class PlanCheckout(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {
@@ -67,6 +67,14 @@ class PlanLines(Sandbox):
     def plan_lines(self):
         return config.plan_path("fix-api").read_text().splitlines()
 
+    def land_the_work(self):
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "work")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "work")
+
+
+class PlanLines(PlanCheckout):
     def test_a_check_runs_where_a_runs_checks_do(self):
         # laid out as an install is: ak's history counts a repository under `.agentkit/tmp` as
         # a test suite's throwaway, and agentkit's own tests keep their fixtures in their checkout
@@ -146,17 +154,18 @@ class PlanLines(Sandbox):
     def test_a_check_is_not_rewritten_or_accepted_when_it_never_finishes(self):
         with self.assertRaisesRegex(config.Error, "one shell command"):
             self.ak("add", "multiple commands", "--check", "test -f feature.txt\ntrue")
-        real_popen = subprocess.Popen
-        with patch.object(plan.subprocess, "Popen") as popen, \
-                patch.object(plan.os, "killpg") as kill:
+        real_popen, waitpid = subprocess.Popen, os.waitpid
+        with (patch.object(plan.subprocess, "Popen") as popen, patch.object(plan.os, "killpg") as kill,
+              patch.object(os, "waitpid") as wait, patch.object(plan, "CHECK_LIMIT", 0)):
             proc = popen.return_value
-            popen.side_effect = lambda args, **kw: (proc if args[0] == "bash"
+            popen.side_effect = lambda args, **kw: (proc if kw.get("start_new_session")
                                                    else real_popen(args, **kw))
             proc.pid = 123456789
-            proc.wait.side_effect = [subprocess.TimeoutExpired("check", 600), 0]
+            wait.side_effect = lambda pid, flags: (0, 0) if pid == proc.pid else waitpid(pid, flags)
             with self.assertRaisesRegex(config.Error, "did not finish"):
                 self.ak("add", "an unfinished check proves nothing", "--check", "false")
             kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+            proc.wait.assert_called_once_with()
         self.assertFalse(config.plan_path("fix-api").exists())
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
 
@@ -169,7 +178,7 @@ class PlanLines(Sandbox):
                     patch.object(plan.os, "killpg") as kill:
                 proc = popen.return_value
                 proc.pid = 123456789
-                popen.side_effect = lambda args, **kw: (proc if args[0] == "bash"
+                popen.side_effect = lambda args, **kw: (proc if kw.get("start_new_session")
                                                        else real_popen(args, **kw))
 
                 def terminate():
@@ -183,18 +192,15 @@ class PlanLines(Sandbox):
                         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
                     return result
 
-                def wait(timeout=None, **_kw):
-                    if timeout is not None:
-                        terminate()
-                    return 0
-
-                run.side_effect, proc.wait.side_effect = git, wait
-                with self.assertRaises(SystemExit) as ended:
+                run.side_effect = git
+                with patch.object(plan, "_wait_check", side_effect=lambda proc: terminate()) as wait, \
+                        self.assertRaises(SystemExit) as ended:
                     self.ak("add", "an interrupted check proves nothing", "--check", "false")
                 self.assertEqual(ended.exception.code, 128 + signal.SIGTERM)
                 if stage == "check":
                     kill.assert_called_once_with(proc.pid, signal.SIGKILL)
-                    self.assertEqual(proc.wait.call_count, 2)
+                    wait.assert_called_once_with(proc)
+                    proc.wait.assert_called_once_with()
                 self.assertFalse(config.plan_path("fix-api").exists())
                 self.assertEqual(list(config.WT.glob("plan-*")), [])
                 self.assertEqual(len(self.git("worktree", "list", "--porcelain")
@@ -214,12 +220,6 @@ class PlanLines(Sandbox):
     def listed(self):
         with patch.object(terminal, "width", return_value=400):
             return self.ak()
-
-    def land_the_work(self):
-        self.git("checkout", "-q", "main")
-        self.git("merge", "-q", "--ff-only", "work")
-        self.git("push", "-q", "origin", "main")
-        self.git("checkout", "-q", "work")
 
     def test_a_check_runs_with_the_project_s_env_file(self):
         # git holds none of it: the project's interpreter, say, is named in its env file

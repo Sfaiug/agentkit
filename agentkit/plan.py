@@ -23,15 +23,16 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
 
-from . import command_help, config, gitcall, guard, history, look, parsed, task, terminal
+from . import box, command_help, config, gitcall, guard, history, look, parsed, task, terminal
 
 CHECK_LIMIT = 600    # an unfinished check proves nothing
 # an eye line, from before every line had a check, reads done: how a change looks is the
@@ -422,20 +423,73 @@ def default_branch(repo):
         signal.signal(signal.SIGTERM, previous)
 
 
+# Only Bash's exit gives a verdict. Neither a launcher error nor a helper killed
+# after starting Bash can supply one. Keep the environment out of both launchers
+# (even Python startup can add LC_CTYPE).
+_CHECK = r"""
+import os
+import subprocess
+import sys
+
+entries = sys.stdin.buffer.read().split(b"\0")
+env = dict(entry.split(b"=", 1) for entry in entries if entry)
+status = subprocess.call(sys.argv[2:], cwd=sys.argv[1], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if status >= 0:
+    os.write(1, b"F" if status else b"P")
+"""
+
+
+def _check_env(tree, env):
+    entries = {}
+    for key, value in env.items():
+        key, value = os.fsencode(key), os.fsencode(value)
+        if not key or b"=" in key or b"\0" in key or b"\0" in value or key in entries:
+            raise config.Error("invalid environment for a plan check")
+        entries[key] = value
+    bin_dir = tree.parent / "node_modules" / ".bin"
+    if bin_dir.is_dir():
+        entries[b"PATH"] = entries.get(b"PATH", os.fsencode(os.defpath)) + b":" + os.fsencode(bin_dir)
+    return b"\0".join(key + b"=" + value for key, value in entries.items())
+
+
+def _wait_check(proc):
+    # Popen.wait substitutes zero if another waiter already collected the status.
+    deadline = time.monotonic() + CHECK_LIMIT
+    while True:
+        pid, status = os.waitpid(proc.pid, os.WNOHANG)
+        if pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            return proc.returncode
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
+                               "an unfinished check proves nothing")
+        time.sleep(min(left, 0.02))
+
+
 def fails(tree, cmd, env):
     """Whether `cmd` fails in `tree`; one that does not finish within CHECK_LIMIT is an error."""
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise config.Error("plan checks need default SIGCHLD handling to read the command's exit status")
-    bin_dir = tree.parent / "node_modules" / ".bin"
-    if bin_dir.is_dir():
-        env = {**env, "PATH": os.pathsep.join([env.get("PATH", os.defpath), str(bin_dir)])}
     proc = None
 
     def spawn():
         nonlocal proc
-        proc = subprocess.Popen(["bash", "-c", cmd], cwd=tree, env=env, text=True,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+        bwrap = box._ours("bwrap")
+        if not bwrap or not sys.executable:
+            raise config.Error("plan checks need bwrap and Python")
+        args = [bwrap, "--dev-bind", "/", "/", "--", sys.executable, "-I", "-S", "-c",
+                _CHECK, tree.absolute(), "bash", "-c", cmd]
+        # A signal on the main thread could interrupt allocation before we own the fd.
+        output = os.memfd_create("plan-verdict")
+        files.callback(os.close, output)
+        with os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
+            source.write(_check_env(tree, env))
+            source.seek(0)
+            proc = subprocess.Popen(args, cwd="/", env={}, stdin=source, stdout=output,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        return output
 
     def stop():
         if proc is not None:
@@ -466,19 +520,21 @@ def fails(tree, cmd, env):
             if callable(handler) and threading.current_thread() is threading.main_thread():
                 handlers[sig] = handler
                 signal.signal(sig, cancel)
-        with ThreadPoolExecutor(1) as pool:
+        with ExitStack() as files, ThreadPoolExecutor(1) as pool:
             # submit can queue work before registering the new thread for shutdown.
             pool.submit(lambda: None).result()
             try:
-                pool.submit(spawn).result()
-                proc.wait(timeout=CHECK_LIMIT)
-                return proc.returncode != 0
-            except subprocess.TimeoutExpired:
-                raise config.Error(f"this check did not finish within {CHECK_LIMIT} s; "
-                                   "an unfinished check proves nothing") from None
+                output = pool.submit(spawn).result()
+                status = _wait_check(proc)
+                verdict = os.pread(output, 2, 0)
+                if status != 0 or verdict not in (b"P", b"F"):
+                    raise config.Error("the plan check launcher did not return a valid result")
+                return verdict == b"F"
             finally:
                 cleaning = True
                 pool.submit(stop).result()
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise config.Error(f"cannot run the plan check: {exc}") from None
     finally:
         for sig, handler in handlers.items():
             if signal.getsignal(sig) is cancel:  # SIGTERM's handler can leave it ignored

@@ -71,19 +71,36 @@ class PlanCheckSpawn(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
         resumed = False
 
-        def wait(timeout=None):
+        def wait(_pid, _flags):
             nonlocal resumed
-            if timeout is not None:
-                signal.raise_signal(signal.SIGTERM)
-                resumed = True
+            signal.raise_signal(signal.SIGTERM)
+            resumed = True
 
-        with patch.object(subprocess, "Popen") as popen, patch.object(os, "killpg") as kill:
+        with (patch.object(subprocess, "Popen") as popen, patch.object(os, "killpg") as kill,
+              patch.object(os, "waitpid", wait)):
             proc = popen.return_value
-            proc.wait.side_effect = wait
             with self.assertRaises(KeyboardInterrupt):
                 plan.fails(Path.home(), "sleep 60", {})
             self.assertFalse(resumed)
             kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+
+    def test_interrupted_setup_closes_the_verdict_descriptor(self):
+        create = os.memfd_create
+        opened = []
+
+        def interrupt(name):
+            fd = create(name)
+            opened.append(fd)
+            if name == "plan-verdict":
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+            return fd
+
+        with (tempfile.TemporaryDirectory() as home, patch.object(os, "memfd_create", interrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            plan.fails(Path(home), "true", {})
+        for fd in opened:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
 
     def test_interrupted_check(self):
         subreaper()  # Adopt the group if the probe itself times out.
@@ -116,10 +133,10 @@ class PlanCheckSpawn(unittest.TestCase):
 
         def interrupt(args, **kw):
             nonlocal shell, child
-            kw["stdout"] = subprocess.PIPE
+            pid = Path.home() / "pid"
+            os.mkfifo(pid)
             shell = real_popen(args, **kw)
-            with shell.stdout:
-                child = os.pidfd_open(int(shell.stdout.readline()))
+            child = os.pidfd_open(int(pid.read_text()))
             if leader == "queue":
                 self.assertEqual(shell.wait(), 0)
             elif end == "exit":
@@ -179,7 +196,7 @@ class PlanCheckSpawn(unittest.TestCase):
                   patch.object(subprocess, "Popen", interrupt)):
                 previous = signal.getsignal(signal.SIGINT)
                 with self.assertRaises(cancelled) as caught:
-                    plan.fails(Path.home(), f"sleep 60 & echo $!; {end}", env)
+                    plan.fails(Path.home(), f"sleep 60 & echo $! > pid; {end}", env)
                 self.assertIs(signal.getsignal(signal.SIGINT), previous)
                 if sig == signal.SIGTERM:
                     self.assertEqual(caught.exception.code, 128 + sig)
