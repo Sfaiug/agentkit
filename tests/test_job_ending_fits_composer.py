@@ -402,6 +402,47 @@ class JobEndingFitsComposer(Sandbox):
                         self.assertNotIn("card_sent", saved)
                         self.assertFalse(set(jobs.LINE_STRUCK) & set(saved))
                         self.assertEqual(rc, 1 if via == "launcher" else 0)
+        # Tick leaves the line pending across a notifier error so the next pass delivers once,
+        # and offers before writing the delivery mark; launcher saves card_pending before logging.
+        pending = {"job_id": "job-acme", "seat": SEAT, "tasks": [], "finished_at": 9990,
+                   "handback_pending": f"{card}. Result: x.", "handback_card": card}
+        jobs.save_job(self.job_dir, pending)
+        with patch.object(jobs, "job_hand_back", return_value="gone"), \
+                patch.object(notify, "shaped", side_effect=config.Error("torn seat")):
+            with self.assertRaises(config.Error):
+                jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(jobs.read_job(self.job_dir)["handback_pending"],
+                         pending["handback_pending"])
+        self.cards.clear()
+        with patch.object(jobs, "job_hand_back", return_value="gone"):
+            jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(self.cards, [card])
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"], {"kind": "needs", "at": 9990})
+        jobs.save_job(self.job_dir, pending)
+        self.cards.clear()
+        with patch.object(jobs, "job_hand_back", return_value="gone"), \
+                patch.object(jobs, "save_job", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(self.cards, [card])
+        path.unlink(missing_ok=True)
+        offered = []
+
+        def refuse_and_break(kind, text, **kw):
+            offered.append(kw["event_id"])
+            return 1
+
+        def broken_log(_msg):
+            if offered:
+                raise BrokenPipeError("closed")
+
+        with patch.object(jobs, "job_logger", return_value=broken_log), \
+                patch.object(jobs, "job_hand_back", return_value="gone"), \
+                patch.object(notify, "shaped", side_effect=refuse_and_break):
+            with self.assertRaises(BrokenPipeError):
+                jobs.run_job_loop({}, self.job_dir, {
+                    "job_id": "job-acme", "seat": SEAT, "tasks": [dict(t) for t in merged]})
+        self.assertTrue(jobs.read_job(self.job_dir).get("card_pending"))
         # A job launched with no seat sends no owner notice and records its completion.
         path.unlink(missing_ok=True)
         self.cards.clear()
