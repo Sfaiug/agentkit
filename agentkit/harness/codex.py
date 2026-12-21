@@ -534,8 +534,8 @@ def user_messages(record, cwd, conversation):
 
 def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
-    reply to a call that Codex 0.163 names, and whose options it lists, and a Plan-mode card's
-    (`picked`)."""
+    reply to a call that Codex 0.163 names, and whose options it lists, if it has any, and a
+    Plan-mode card's (`picked`)."""
     from . import checking_lines, entries
     if checking_lines():
         yield from owner(record, cwd, conversation)[1]
@@ -546,10 +546,10 @@ def answers(record, cwd, conversation):
 
 def card_answers(entry, calls, kept, replies):
     for call, _, asked, answer in replies or ():
-        if isinstance(call, str) and isinstance(asked.get("options"), list):
+        options = asked.get("options", [])    # a Codex 0.179 free-text card has no key
+        if isinstance(call, str) and isinstance(options, list):
             yield {"at": kept["at"], "question": asked.get("title"), "answer": answer,
-                   "choices": [{"label": option, "description": ""}
-                               for option in asked["options"]]}
+                   "choices": [{"label": option, "description": ""} for option in options]}
     yield from picked(entry, calls)
 
 
