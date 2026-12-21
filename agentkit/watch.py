@@ -3697,7 +3697,21 @@ def announce_state(session, cfg=None, look=False, **facts):
         # since (a typing preflight's), or an answer or skip, is a reading nobody has published yet
         # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
+        # A run can change between deciding the word and drawing its square.
+        records, mine = facts.get("records"), facts.get("mine")
+        if records is None and mine is None:
+            from . import menu
+            try:
+                records = menu.seat_records(name)
+            except (config.Error, OSError, ValueError):
+                # Keep the two chances the word and bar used to have after a failed scan.
+                records = _health_records()
+                if records is None:
+                    records = _health_records()
+            facts["records"] = records if records is not None else []
         answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
+        if records is None and mine is None:
+            return answer  # Leave the last publication intact until the runs can be read.
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -3710,8 +3724,7 @@ def announce_state(session, cfg=None, look=False, **facts):
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
             notify.observe_displayed(name, ids)
-        statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
-                          mine=facts.get("mine"))
+        statusbar.redress(session, answer, cfg=cfg, records=records, mine=mine)
         if previous.get("word") != answer["word"]:
             statusbar.retell(session, news=answer["word"] == "needs you")
     return answer
