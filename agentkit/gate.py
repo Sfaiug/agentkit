@@ -4193,7 +4193,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
     if before is not None:
-        artifacts.update(set(gitcall.dirty_paths(cwd, check=True)) - before)
+        after = set(gitcall.dirty_paths(cwd, check=True))
+        # A nested repository over a draft the before read named is the executor's, however
+        # new its listing or old its label; a path an earlier gate generated is no draft.
+        drafts = before - artifacts
+        artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
+        artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
     if clean_timings is not None and clean and ok and not held_none:
         clean_timings.update(clean)
     return (None if held_none and ok else ok), text
