@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, look
+from agentkit import config, harness, look
 from agentkit.harness import codex
 
 target = codex.Client.main_target
@@ -134,6 +134,34 @@ class MainTarget(FreshStart):
         config.update_session("acme", transcript=str(self.path))
         self.connection.write_text(old)
         self.assertIsNone(target("acme", "main"))
+
+    def test_result_route(self):
+        def route(name="codex"):
+            return harness.load(name).queues_on(config.session_record("acme"))
+
+        self.assertIs(route("claude"), False)
+        self.assertEqual(route(), "main")
+        launch = self.receipt.read_text()
+        with codex._locked_receipt(self.receipt), harness.strictly():
+            self.assertIsNone(route())
+        for doubt in ('{"ambiguous": true, ', '{"event": {"session_id": "other"}, '):
+            self.receipt.write_text(doubt + launch[1:])
+            self.assertIsNone(route(), doubt)
+        self.receipt.unlink()
+        self.assertIsNone(route())
+        os.mkfifo(self.receipt)
+        self.assertIsNone(route())
+        self.receipt.unlink()
+        self.receipt.write_text(launch)
+        config.update_session("acme", codex_queues=None)
+        self.assertIs(route(), False)
+        resumed = codex.prepare("acme", self.root, "main")
+        self.assertIsNone(route())
+        codex.capture(resumed, self.event | {"source": "resume"})
+        self.assertEqual(route(), "main")
+        self.path.unlink()
+        os.mkfifo(self.path)
+        self.assertEqual(route(), "main")
 
     def test_sessions_directory(self):
         other = codex.seat_conversations("other") / "sessions"
