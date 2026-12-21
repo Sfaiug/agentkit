@@ -737,12 +737,8 @@ if [ "$ROLE" = server ] && { have claude || have codex; }; then
 fi
 
 # --- (4) the rulebook: agentkit's sessions only, never the user's own files ---
-# The rules an agentkit session is opened with are `orchestrator.md` here, handed to that one
-# session by its adapter at launch, so nothing is installed into ~/.claude or ~/.codex and
-# every other Claude Code and Codex the user runs is their own again.  What an older install
-# linked is undone: a symlink of ours goes, and the file it displaced -- the newest
-# `<file>.bak-YYYYMMDD` beside it -- comes back.  A real file that is not our link is not ours
-# to touch, whatever it says.
+# Adapters now pass `orchestrator.md` to each session at launch. Undo only our old
+# rulebook links and restore the newest backup beside each one.
 REPO_REAL=$(cd -- "$REPO" && pwd -P)
 for target in "$HOME/.codex/AGENTS.md" "$HOME/.claude/CLAUDE.md"; do
   [ -L "$target" ] || continue
@@ -919,8 +915,8 @@ PY
   fi
 fi
 
-# Codex watches the nearest existing parent of each skills directory. Without these
-# parents, ordinary opens in $HOME and /etc wake every app server.
+# Each app server watches the nearest existing parent of each skills directory.
+# Without these parents, ordinary opens in $HOME and /etc wake every server.
 if [ "$ROLE" = server ] && [ "$OS" = Linux ] && [ "$SANDBOX" = 0 ] && program codex; then
   [ -e "$HOME/.agents" ] || [ -L "$HOME/.agents" ] ||
     mkdir -m 700 -- "$HOME/.agents" 2>/dev/null || true
@@ -937,8 +933,7 @@ fi
 # Muse's launcher checks its channel hourly and replaces the binary in the background unless
 # MUSE_NO_AUTO_UPDATE=1 is in the environment. The adapter sets it for headless runs and in
 # the command it emits for interactive/detached seats; update.py sets it for version checks.
-# The shell export below also covers manual commands. Codex is an npm package and never moves
-# on its own.
+# The shell export below also covers manual commands.
 
 # (d) Shell aliases, in one block this script owns
 case "$(uname -s)" in
