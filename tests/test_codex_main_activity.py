@@ -91,6 +91,15 @@ class CodexMainActivity(LocalPeer, FreshStart):
                     self.assertFalse(watch.takes_line(SEAT, cfg=self.cfg, pane=pane))
                     self.assertFalse(watch.quiet_prompt(SEAT, "acme", cfg=self.cfg))
 
+        # Held Stop (kind="held") also resolves via verified main activity without allowing keys.
+        self.hook("Stop", at=9991.0, kind="held")
+        sock = self.serve_thread("idle")
+        live, decision = self.observe(approved)
+        self.assertEqual(sock.fileno(), -1)
+        self.assertEqual((live["hooked_event"], live["state"], decision["word"],
+                          watch._free("codex", live)),
+                         ("Stop/held", "at_prompt", "idle", False))
+
         # Once the busy indicator clears, typing is allowed again without calling the server.
         clean = tail("sub-agent-done")
         with patch.object(harness.Harness, "main_activity") as activity:
@@ -151,6 +160,16 @@ class CodexMainActivity(LocalPeer, FreshStart):
                 if expect_exchanges:
                     self.assertTrue(all(limit <= watch.MAIN_ACTIVITY_WAIT - delay + 1e-9
                                         for _, limit in self.exchanges))
+
+        # Oversized damaged receipt stays conservative without reading or opening a socket.
+        saved = self.receipt.read_bytes()
+        with self.receipt.open("r+") as out:
+            out.truncate(128 << 20)
+        self.serve_thread("idle")
+        live, decision = self.observe(pane)
+        self.assertEqual((live["state"], decision["word"], self.exchanges),
+                         ("working", "working", []))
+        self.receipt.write_bytes(saved)
 
         # Unreadable / missing socket
         os.unlink(self.sock)

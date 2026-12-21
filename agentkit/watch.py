@@ -39,6 +39,7 @@ import mmap
 import os
 import re
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -3082,20 +3083,34 @@ def _resolve_busy_conflict(name, harness, fact, found, record=None):
     an ambiguous pane."""
     found["screen_busy"] = False
     if (found["state"] != "working" or found["authority"] != "screen"
-            or found["hooked"] != "at_prompt" or found["hooked_event"] != "Stop"):
+            or found["hooked"] != "at_prompt"
+            or not isinstance(found["hooked_event"], str)
+            or found["hooked_event"].partition("/")[0] != "Stop"):
         return found
     plugin = harness_load(harness)
     if not (hasattr(plugin.module, "result_thread") and hasattr(plugin.module, "read_thread_status")):
         return found
     hooked, event, spoken, when = hook_state(harness, fact)
-    if (hooked != "at_prompt" or event != "Stop"
+    if (hooked != "at_prompt" or event.partition("/")[0] != "Stop"
             or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
         return found
     deadline = time.monotonic() + MAIN_ACTIVITY_WAIT
     seat = record if isinstance(record, dict) else config.session_record(name)
     if not isinstance(seat, dict) or time.monotonic() >= deadline:
         return found
-    expected = plugin.queues_on(seat)
+    path_for = getattr(plugin.module, "path_for", None)
+    receipt = path_for(seat) if callable(path_for) else None
+    if receipt is not None:
+        with suppress(OSError):
+            info = os.lstat(receipt)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+                return found
+    if time.monotonic() >= deadline:
+        return found
+    try:
+        expected = plugin.queues_on(seat)
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return found
     if not isinstance(expected, str) or not expected or time.monotonic() >= deadline:
         return found
     activity = plugin.main_activity(name, expected, deadline=deadline)
