@@ -16,8 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import (box, config, deliver, gate, gitcall, handback, host, notify, orch, retention, run,
-               staffing, task as taskfile, transitions, turns, watch)
+from . import (box, config, deliver, gate, gitcall, handback, harness, host, notify, orch, retention,
+               run, staffing, task as taskfile, transitions, turns, watch)
 from . import land, local_clone, record
 
 JOB_PICKER_INTERVAL = 60  # the executor picker is re-run on every job tick, at most this often
@@ -497,6 +497,14 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
 
 
 def _offer_job_line(seat, line, log, typed, receipt):
+    if isinstance(typed, dict) and "message_id" in typed:
+        # A result offered to its conversation directly went in through no composer, so only
+        # its own turn seen there delivers it: whatever else is read (no seat, no input
+        # receipt, another line pending since) never says it did not arrive, so it waits.
+        seen = harness.load(typed.get("harness")).result_seen(
+            seat, typed.get("conversation"), typed.get("text"), typed.get("message_id"),
+            deadline=time.monotonic() + watch.SENT_WAIT)
+        return "sent" if seen is True else "busy"
     refusal = watch.too_long(line)
     if refusal:
         log(f"WARN {line[:60]}… not handed to {seat}: {refusal}")

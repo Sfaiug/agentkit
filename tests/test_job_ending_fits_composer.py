@@ -14,8 +14,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
 from agentkit import config, job as jobs, notify, orch, watch
+from agentkit.harness import codex
 
 SEAT = "seat-acme"
 REASON = ("The done-when command reads fixtures/api.json, which the task never names, so no "
@@ -154,6 +156,40 @@ class JobEndingFitsComposer(Sandbox):
             self.assertEqual(jobs.read_job(first)["handback_typed"], waiting)
             self.assertNotIn("handback_pending", jobs.read_job(later))
             self.assertEqual(self.cards, [])
+
+    def test_direct_offer(self):
+        """A result offered to the conversation directly is reconciled against that offer alone:
+        its seat renamed, no input receipt and another line pending say nothing, and only its
+        turn seen strikes it."""
+        mark = {"harness": "codex", "conversation": "main",
+                "message_id": "01a15a00-0000-7000-8000-000000000001",
+                "text": "job job-acme: all tasks finished.", "source": "ak", "at": 100}
+        config.rename_session("old", SEAT)
+        jobs.save_job(self.job_dir, {"job_id": "job-acme", "seat": "old", "finished_at": 9990,
+                                     "handback_pending": "job job-acme: a.md: PASS",
+                                     "handback_card": "job finished", "handback_typed": mark})
+        clock, asked, answers = Clock(None), [], iter((None, True))
+        clock.monotonic = lambda: 50.0
+
+        def seen(*args, deadline=None):
+            asked.append((*args, deadline))
+            return next(answers)
+
+        with patch.object(codex, "read_result_seen", side_effect=seen), \
+                patch.object(jobs, "time", clock):
+            jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(jobs.read_job(self.job_dir)["handback_typed"], mark)
+            self.assertEqual(jobs.read_job(self.job_dir)["handback_pending"],
+                             "job job-acme: a.md: PASS")
+            for _ in range(2):
+                jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(asked, [(SEAT, "main", mark["text"], mark["message_id"],
+                                  50.0 + watch.SENT_WAIT)] * 2)
+        self.assertEqual((self.typed, self.cards), ([], []))
+        self.assertFalse(config.seat_file("input", SEAT).exists())
+        done = jobs.read_job(self.job_dir)
+        self.assertEqual(done["card_sent"], {"kind": "handback", "at": 9990})
+        self.assertFalse(set(jobs.LINE_STRUCK) & set(done))
 
     def test_a_seat_forgotten_during_line_preparation_leaves_a_card(self):
         config.rename_session("old", SEAT)
