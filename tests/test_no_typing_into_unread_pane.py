@@ -4,6 +4,7 @@ A real pty pair, a fake tmux naming its slave tty, and fixtures.seats' throwaway
 server or real harness. Reading the slave is the program taking its input, never a repaint.
 """
 
+import errno
 import os
 import select
 import tty
@@ -175,6 +176,122 @@ class UnreadPane(Seats):
                 self.assertTrue(watch._send_line(self.seat, "Run finished.", lambda _: None))
                 self.assertTrue(watch._send_enter(self.seat, lambda _: None))
                 self.assertEqual(self.typed[-1], "Run finished.")
+
+    def test_receipt_line(self):
+        path = config.seat_file("input", SEAT)
+        prior = (b'{"at": 1, "text": "prior", "source": "ak", "harness": "claude",'
+                 b' "conversation": "thread", "after": 0}')
+
+        for accept in (False, True):
+            with self.subTest(accept=accept):
+                path.write_bytes(prior)
+                seen, typed = [], Mock()
+
+                def put():
+                    seen.extend(row["text"] for row in self.receipts())
+                    return accept
+
+                self.assertIs(watch._send_line(self.seat, "Run finished.", lambda _: None,
+                                               typed, put=put), accept)
+                self.assertEqual(seen, ["prior", "Run finished."])
+                if accept:
+                    typed.assert_called_once_with()
+                    self.assertEqual([row["text"] for row in self.receipts()],
+                                     ["prior", "Run finished."])
+                else:
+                    typed.assert_not_called()
+                    self.assertEqual(path.read_bytes(), prior)
+                    self.assertEqual([row["text"] for row in self.receipts()], ["prior"])
+
+        # An uncertain send keeps its receipt so the line is not later mistaken for owner text.
+        path.write_bytes(prior)
+        typed = Mock()
+        with self.assertRaisesRegex(RuntimeError, "uncertain"):
+            watch._send_line(self.seat, "Run finished.", lambda _: None, typed,
+                             put=lambda: (_ for _ in ()).throw(RuntimeError("uncertain")))
+        typed.assert_not_called()
+        self.assertEqual([row["text"] for row in self.receipts()], ["prior", "Run finished."])
+
+        # Failed and short appends undo partial bytes without sending, using the saved offset
+        # directly even if a fresh stat would fail, and surviving one transient truncate error.
+        real_open, real_fstat, real_write, real_ftruncate = (
+            os.open, os.fstat, os.write, os.ftruncate)
+        for mode in ("short", "error", "refuse"):
+            with self.subTest(mode=mode):
+                path.write_bytes(prior)
+                receipt_fd, stats, truncates = [], [0], [0]
+
+                def fake_open(target, flags, *args, **kwargs):
+                    fd = real_open(target, flags, *args, **kwargs)
+                    if os.fspath(target) == os.fspath(path) and (flags & os.O_RDWR):
+                        receipt_fd.append(fd)
+                    return fd
+
+                def fake_fstat(fd):
+                    if receipt_fd and fd == receipt_fd[-1]:
+                        stats[0] += 1
+                        if stats[0] > 1:
+                            raise OSError(errno.EIO, "stat failed")
+                    return real_fstat(fd)
+
+                def fake_write(fd, data):
+                    if receipt_fd and fd == receipt_fd[-1] and mode != "refuse":
+                        partial = real_write(fd, data[:5])
+                        if mode == "error":
+                            raise OSError(errno.ENOSPC, "no space")
+                        return partial
+                    return real_write(fd, data)
+
+                def fake_ftruncate(fd, length):
+                    if receipt_fd and fd == receipt_fd[-1]:
+                        truncates[0] += 1
+                        if truncates[0] == 1:
+                            raise OSError(errno.EINTR, "transient truncate failure")
+                    return real_ftruncate(fd, length)
+
+                put, typed = Mock(return_value=False), Mock()
+                with patch.object(os, "open", side_effect=fake_open), \
+                        patch.object(os, "fstat", side_effect=fake_fstat), \
+                        patch.object(os, "write", side_effect=fake_write), \
+                        patch.object(os, "ftruncate", side_effect=fake_ftruncate):
+                    if mode == "refuse":
+                        self.assertFalse(watch._send_line(self.seat, "Run finished.",
+                                                          lambda _: None, typed, put=put))
+                        put.assert_called_once_with()
+                    else:
+                        with self.assertRaises(OSError):
+                            watch._send_line(self.seat, "Run finished.",
+                                             lambda _: None, typed, put=put)
+                        put.assert_not_called()
+                typed.assert_not_called()
+                self.assertEqual(truncates[0], 2)
+                self.assertEqual(path.read_bytes(), prior)
+
+        # Refusal rolls back the original open descriptor without touching a replacement file.
+        path.write_bytes(prior)
+        replacement = b'{"text": "replacement"}\n'
+        original = os.open(path, os.O_RDONLY)
+        self.addCleanup(os.close, original)
+
+        def replace_and_refuse():
+            temp = path.with_suffix(".tmp")
+            temp.write_bytes(replacement)
+            temp.replace(path)
+            return False
+
+        self.assertFalse(watch._send_line(self.seat, "Run finished.", lambda _: None,
+                                          put=replace_and_refuse))
+        self.assertEqual(path.read_bytes(), replacement)
+        self.assertEqual(os.pread(original, 4096, 0), prior)
+
+        # A FIFO at the receipt path fails immediately without blocking or sending.
+        path.unlink()
+        os.mkfifo(path)
+        self.addCleanup(path.unlink, missing_ok=True)
+        put = Mock(return_value=True)
+        with self.assertRaises(OSError):
+            watch._send_line(self.seat, "Run finished.", lambda _: None, put=put)
+        put.assert_not_called()
 
 
 if __name__ == "__main__":

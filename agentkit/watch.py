@@ -56,7 +56,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, _plugins, entries, load as harness_load, says
+from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
 
@@ -5121,17 +5121,13 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None)
     record = config.session_records().get(name, {})
     plugin = orch.seat_plugin(record)
     sent = plugin.receipt(record, plugin.conversation(record, record.get("cwd")), text, source)
-    config.STATE.mkdir(parents=True, exist_ok=True)
-    with config.seat_file("input", name).open("a+", encoding="utf-8") as fh:
-        before = fh.tell()
-        # A restart between text and Enter must still know whose line is in the composer.
-        fh.write(json.dumps(sent, ensure_ascii=False) + "\n")
-        fh.flush()
+    # A restart between text and Enter must still know whose line is in the composer.
+    with input_receipt(name, sent) as retract:
         rc, out = (orch.tmux_out("send-keys", "-t", _pane(session), "-l", text,
                                  socket=orch.seat_socket(session)) if put is None
                    else (0, "") if put() else (1, "its editor did not put the line in"))
         if rc != 0:
-            fh.truncate(before)
+            retract()
             log(f"WARN could not type into the {name} seat: {out[-200:]}")
             return False
     typed()
