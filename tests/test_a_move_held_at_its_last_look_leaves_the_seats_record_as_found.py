@@ -101,7 +101,7 @@ class HeldAtItsLastLook(unittest.TestCase):
                 self.assertTrue([line for line in self.logs
                                  if "account reopen failed" in line and "disk gone" in line])
 
-    def test_a_failed_link_is_reported_and_leaves_the_facts_in_backup(self):
+    def test_both_rollback_failures_are_reported(self):
         self.pane = EMPTY
         watch.seat_write(NAME, usage_refusal={"line": "Usage limit reached", "at": self.now - 60})
         facts = config.hook_facts_path(NAME)
@@ -109,16 +109,18 @@ class HeldAtItsLastLook(unittest.TestCase):
 
         def refuse(*args, **kwargs):
             if "respawn-pane" in args:
+                update.side_effect = OSError(errno.ENOSPC, "session full")
                 return 1, "respawn refused"
             return self.tmux(*args, **kwargs)
 
-        with patch.object(orch, "tmux_out", side_effect=refuse), \
-                patch.object(os, "link", side_effect=OSError(errno.EIO, "disk gone")):
+        with patch.object(config, "update_session", wraps=config.update_session) as update, \
+                patch.object(orch, "tmux_out", side_effect=refuse), \
+                patch.object(os, "link", side_effect=OSError(errno.EIO, "disk gone")) as link:
             self.tick()
         self.assertEqual((self.record()[0], self.commands), ("default", []))
-        self.assertTrue([line for line in self.logs
-                         if "account reopen failed" in line and "disk gone" in line])
-        self.assertEqual(Path(f"{facts}.last").read_text(), '{"event":"Stop"}')
+        self.assertEqual(link.call_args.args[0].read_text(), '{"event":"Stop"}')
+        self.assertTrue([line for line in self.logs if "account reopen failed" in line
+                         and "session full" in line and "disk gone" in line])
 
     def test_a_word_added_to_the_refused_prompt_put_back_leaves_the_record_as_found(self):
         put_back(self)

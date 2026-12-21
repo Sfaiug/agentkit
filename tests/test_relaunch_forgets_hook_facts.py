@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, orch
+from agentkit import config, gc, orch, retention
 
 SEAT = "acme-api"
 FACT = {"session": SEAT, "event": "UserPromptSubmit", "kind": "", "text": "", "at": 9000.0}
@@ -47,7 +47,7 @@ class RelaunchForgetsHookFacts(Sandbox):
 
     def test_launch_backup(self):
         facts = config.hook_facts_path(SEAT)
-        last = facts.with_name(f"{facts.name}.last")
+        last = facts.with_suffix(".last")
 
         def fail(*_args, **_kw):
             update.side_effect = OSError("session unwritable")
@@ -69,6 +69,17 @@ class RelaunchForgetsHookFacts(Sandbox):
                     orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation",
                                 session={"pane": "%7"}, still=lambda pane: False)
             self.assertFalse(facts.exists())
+            self.assertEqual(json.loads(last.read_text()), FACT)
+
+    def test_a_failed_restore_leaves_the_backup_with_its_seat(self):
+        with patch.object(orch, "start", side_effect=config.Error("no tmux")), \
+                patch.object(os, "link", side_effect=OSError("cannot restore")) as link:
+            with self.assertRaisesRegex(OSError, "cannot restore"):
+                orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation")
+        backup = link.call_args.args[0]
+        self.assertEqual(json.loads(backup.read_text()), FACT)
+        later = backup.stat().st_mtime + 2 * retention.EPHEMERAL_AGE
+        self.assertIsNone(gc.collect_seat_file(backup, later))
 
     def test_a_fact_the_running_harness_wrote_meanwhile_outlives_a_failed_start(self):
         # its hooks publish by rename, holding none of ak's locks: one landing just before the

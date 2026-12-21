@@ -3108,7 +3108,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             def aside():
                 nonlocal last
                 with suppress(FileNotFoundError):
-                    last = facts.replace(facts.with_name(f"{facts.name}.last"))
+                    last = facts.replace(facts.with_suffix(".last"))
                 return True
 
             if not still:
@@ -3145,11 +3145,19 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                 raise
         finally:
             if last is not None:
-                # Even a failed record rollback owes the running harness its facts.
-                if failed is not None and not up:
-                    with suppress(FileExistsError):     # its hooks wrote a newer fact
-                        os.link(last, facts)
-                last.unlink(missing_ok=True)
+                # The watcher sees only the escaping error. Keep a failed record rollback
+                # visible even if putting back the running harness's facts also fails.
+                pending = sys.exception() if failed is not None and not up else None
+                try:
+                    if pending is not None:
+                        with suppress(FileExistsError):     # its hooks wrote a newer fact
+                            os.link(last, facts)
+                    last.unlink(missing_ok=True)
+                except OSError as exc:
+                    if pending is not None and pending is not failed:
+                        raise config.Error(f"could not restore session ({pending}) "
+                                           f"or hook facts ({exc})") from exc
+                    raise
         # The moment from which an answer is this harness's (watch.follow_model): the one it
         # replaces was sent SIGHUP and its terminal closed when the respawn returned.
         config.update_session(current, launched=time.time())
