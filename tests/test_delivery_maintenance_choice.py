@@ -7,6 +7,7 @@ import hashlib
 from itertools import count
 import json
 import os
+from pathlib import Path
 import sqlite3
 import tempfile
 import threading
@@ -15,8 +16,8 @@ from unittest.mock import patch
 
 import test_delivery_scoreboard_proof as proof
 from test_delivery_slow_evidence import A, B, C, CMD, COLUMN, D, REPO, T1, T2, T3, T4, UNICODE, head, slow
-from agentkit import (batch_replay, care_claim, deliver, delivery_latency, history, landing_history,
-                      record, suite_care, suite_maintenance)
+from agentkit import (batch_replay, care_claim, care_release, deliver, delivery_latency, history,
+                      landing_history, record, suite_care, suite_maintenance)
 
 DONE = {"state": "pass", "verdict": "PASS", "target": "main", "repo": "/tmp/acme", "run_id": "done",
         "started_at": 12.0, "finished_at": 23.0, "merged": True, "live_at": 26.0,
@@ -551,6 +552,102 @@ class MaintenanceChoice(unittest.TestCase):
                        "run_id='done', maintenance='[]'", "maintenance='{'"):
             self.db.executescript(f"UPDATE landing_decisions SET {change} WHERE rowid={latest[0]}")
             self.assertIsNone(candidate())
+
+    def test_proposal_picks_highest_available_and_rechecks_after_classify(self):
+        self.delivered()
+        line = deliver.merge_lock_path(DONE["delivery_origin"], "origin/main").name
+        ask = lambda **fields: suite_care.proposal({**DONE, **fields}, {"models": {"unused": {}}}, 27)
+        files = {UNICODE: (A, 1000.0), "tests/Z.py": (B, 600.0), "tests/a.py": (C, 600.0)}
+        with self.db:
+            self.db.execute("UPDATE landing_decisions SET line=?, maintenance=? WHERE line='main'",
+                            (line, slow(files, total=4000.0)))
+        first = self.nominate(line=line)
+        second = self.nominate(line=line, asked=[first[-1]])
+        third = self.nominate(line=line, asked=[first[-1], second[-1]])
+        row = care_claim.ticket(self.db, line)
+        with patch.object(history, "_connect", self.bounded):
+            self.assertEqual(ask(), (row, REPO, first, None))
+        self.assertFalse(care_claim._has(self.db, "care_repository"))     # read-only
+        self.assertIsNone(ask(health_failures=1))
+        key, child = first[-1], f"20261010-1111-maintain-{first[-1]}"
+        self.assertTrue(self.claim(child, line=line, request=key, ticket=row))
+        older, = self.db.execute("SELECT min(rowid) FROM landing_decisions WHERE line=?", (line,)).fetchone()
+        win = lambda got, name: self.assertTrue(
+            care_claim.reserve(self.db, line, got[0], got[1], got[2][-1], name, got[3]))
+        mark = lambda i, r="NULL", k="NULL", c="NULL": (
+            f"UPDATE landing_decisions SET care_repository={r}, care_key={k}, care_child={c} WHERE rowid={i}")
+        def classify_with(reply, mutate=None):
+            def end(db, got_key, got_child, now):
+                self.assertEqual((got_key, got_child, now, db.in_transaction,
+                                  db.execute("PRAGMA busy_timeout").fetchone()), (key, child, 27, False, (0,)))
+                mutate and self.db.executescript(mutate)
+                return reply
+            return patch.object(care_release, "classify", end)
+        for reply in (None, "other", "complete"):
+            with classify_with(reply):
+                self.assertIsNone(ask())
+        with classify_with("unused"):
+            self.assertEqual(got := ask(), (row, REPO, first, (key, child, "unused")))
+        win(got, "retry-1")
+        self.db.executescript(mark(older, f"'{REPO}'", f"'{key}'", f"'{child}'") + ";" + mark(row[0]))
+        self.db.backup(pristine := self.enterContext(closing(sqlite3.connect(":memory:"))))
+        for reply, expected in (("unused", (row, REPO, first, (key, child, "unused"))),
+                                ("complete", (row, REPO, second, (key, child, "complete")))):
+            with classify_with(reply):
+                self.assertEqual(got := ask(), expected)
+            win(got, "next-1")
+            pristine.backup(self.db)
+        hold = f"INSERT INTO landing_decisions (line, decision) VALUES ('{line}', 'hold')"
+        for reply, sql in (
+                ("unused", hold), ("unused", probes(f"'health', '{C}', 1, 26, 26")),
+                ("unused", f"UPDATE landing_decisions SET started_at=started_at+0.1 WHERE rowid={row[0]}"),
+                ("unused", f"UPDATE landing_decisions SET care_child='other' WHERE rowid={older}"),
+                ("unused", f"UPDATE landing_decisions SET care_repository=NULL WHERE rowid={older}"),
+                ("complete", mark(row[0], "'fedcba987654'", "'k'", "'c'"))):
+            with self.subTest(sql=sql), classify_with(reply, sql):
+                self.assertIsNone(ask())
+            pristine.backup(self.db)
+        spent = lambda k, c: (f"INSERT INTO landing_decisions (line, decision, care_key, care_child) "
+                              f"VALUES ('x', 'check', '{k}', '{c}')")
+        calls = count(1)
+        def after_recheck(db, name, ticket=care_claim.ticket):
+            found = ticket(db, name)
+            next(calls) == 2 and self.db.executescript(hold)     # after post-classify snapshot opens
+            return found
+        with classify_with("complete", spent(second[-1], "c2")), patch.object(care_claim, "ticket", after_recheck):
+            self.assertEqual(ask(), (row, REPO, third, (key, child, "complete")))
+        self.assertIsNone(ask())
+        pristine.backup(self.db)
+        self.db.executescript(spent(second[-1], "c2") + ";" + spent(third[-1], "c3"))
+        with classify_with("complete"):
+            self.assertIsNone(ask())     # every earned version already spent
+        pristine.backup(self.db)
+        with self.db:
+            self.db.execute("UPDATE landing_decisions SET care_repository=NULL WHERE rowid=?", (older,))
+            self.db.executemany("INSERT INTO landing_decisions (line, decision) VALUES ('other', 'hold')", [()] * 10000)
+        no_classify = patch.object(care_release, "classify", side_effect=AssertionError("unexpected"))
+        with no_classify, patch.object(history, "_connect", self.bounded):
+            self.assertEqual(got := ask(), (row, REPO, second, None))
+        win(got, "done-2")
+        self.db.executescript(f"UPDATE landing_decisions SET care_repository=NULL WHERE rowid={row[0]}")
+        with no_classify:
+            self.assertIsNone(ask())     # ticket permanently spent
+        pristine.backup(self.db)
+        for sql in ("DROP INDEX ak_care_key", "DROP INDEX ak_care_child",
+                    mark(row[0], "'fedcba987654'", "'k'", "'c'"), mark(row[0], f"'{REPO}'", "'k'", "'c'")):
+            self.db.executescript(sql)
+            with no_classify:
+                self.assertIsNone(ask())
+            pristine.backup(self.db)
+        for error, raises in ((RuntimeError("boom"), False), (record.StopRequested, True)):
+            with patch.object(care_release, "classify", side_effect=error):
+                self.assertRaises(record.StopRequested, ask) if raises else self.assertIsNone(ask())
+        copy = Path(self.enterContext(tempfile.TemporaryDirectory())) / "history.db"
+        self.db.execute("VACUUM INTO ?", (str(copy),))
+        with patch.object(history, "path", return_value=copy), closing(sqlite3.connect(copy)) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            self.assertIsNone(ask())
+            writer.rollback()
 
 
 if __name__ == "__main__":

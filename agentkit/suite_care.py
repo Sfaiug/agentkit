@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import re
 
-from . import (batch_replay, care_claim, deliver, delivery_latency, history, record,
-               suite_maintenance, transitions)
+from . import (batch_replay, care_claim, care_release, deliver, delivery_latency, history,
+               landing_history, record, suite_maintenance, transitions)
 
 _ID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
@@ -42,7 +42,29 @@ def _landing(db, state, line):
         lines = (deliver.merge_lock_path(origin, name).name for name in dict.fromkeys((upstream, target)))
     for name in lines:
         if row := care_claim.ticket(db, name):
-            return dict(zip(care_claim._TICKET, row, strict=True))
+            return row, dict(zip(care_claim._TICKET, row, strict=True))
+
+
+def _checked(db, state, now, line=None, repository=None):
+    if not (found := _landing(db, state, line)):
+        return None
+    row, ticket = found
+    if (ticket["decision"] != "check" or ticket["outcome"] != "pass"
+            or ticket["run_id"] != state["run_id"] or not _live(db, state, now, ticket)):
+        return None
+    if repository is None:
+        raw = ticket["maintenance"]
+        repository = (type(raw) is str
+                      and json.loads(raw, object_pairs_hook=landing_history._unique)["repository_id"])
+        if not landing_history._suite(ticket["line"], repository, state["final_check"]["suite"], 0, now):
+            return None
+    return row, ticket, repository
+
+
+def _offer(db, state, now, ticket, repository, asked):
+    final = state["final_check"]
+    return suite_maintenance.offer(db, ticket["line"], repository, final["suite"],
+                                   final["tree_sha"], now, state["run_id"], asked)
 
 
 def nominate(state, cfg, now, line, repository, asked=()):
@@ -53,13 +75,43 @@ def nominate(state, cfg, now, line, repository, asked=()):
             return None
         with closing(history._connect(readonly=True)) as db:
             db.executescript("PRAGMA busy_timeout=0; BEGIN")
-            ticket = _landing(db, state, line)
-            if ticket and ticket["run_id"] == state["run_id"] and _live(db, state, now, ticket):
-                if repository is None:
-                    repository = json.loads(ticket["maintenance"])["repository_id"]
-                final = state["final_check"]
-                return suite_maintenance.offer(db, ticket["line"], repository, final["suite"],
-                                               final["tree_sha"], now, state["run_id"], asked)
+            if found := _checked(db, state, now, line, repository):
+                return _offer(db, state, now, found[1], found[2], asked)
+    except record.StopRequested:
+        raise
+    except Exception:   # An uncertain observation cannot justify maintenance.
+        return None
+
+
+def proposal(state, cfg, now):
+    """(row, repository, choice, prior) fit for `care_claim.reserve`, or None.
+    For a caller holding `watch.state_lock`; classifies any holder outside a transaction."""
+    try:
+        if not reviewed(state, cfg):
+            return None
+        with closing(history._connect(readonly=True)) as db:
+            db.executescript("PRAGMA busy_timeout=0; BEGIN")
+            if not (found := _checked(db, state, now)):
+                return None
+            row, ticket, repository = found
+            prior = None
+            if holder := care_claim.held(db, repository):
+                key, child = holder
+                if (type(key) is not str or type(child) is not str
+                        or care_claim.availability(db, row[0], repository, True) is None):
+                    return None
+                db.rollback()
+                decision = care_release.classify(db, key, child, now)
+                if type(decision) is not str or decision not in ("unused", "complete"):
+                    return None
+                prior = key, child, decision
+                db.execute("BEGIN")
+                if (not (rechecked := _checked(db, state, now)) or rechecked[0] != row
+                        or care_claim.held(db, repository) != holder):
+                    return None
+            taken = care_claim.availability(db, row[0], repository, bool(prior and prior[2] == "unused"))
+            if taken is not None and (choice := _offer(db, state, now, ticket, repository, taken)):
+                return row, repository, choice, prior
     except record.StopRequested:
         raise
     except Exception:   # An uncertain observation cannot justify maintenance.

@@ -139,13 +139,10 @@ def offer(db, line, repository, command, tree, until, member, asked=()):
 
 def _price(files, line, repository, command, tree, asked):
     deadline = Fraction(max(delivery_latency.TARGETS))
-    asked = set(asked)
-    best = None
+    skip = asked if callable(asked) else set(asked).__contains__
+    ranked = []
     for path, (blob, seen) in sorted(files.items()):
         if seen[0][1] != tree:
-            continue
-        key = hashlib.sha256(json.dumps([line, repository, command, path, blob]).encode()).hexdigest()
-        if key in asked:
             continue
         shares, excesses = [], []
         for _, _, seconds, total, _ in seen:
@@ -155,9 +152,12 @@ def _price(files, line, repository, command, tree, asked):
         score = sum(shares) - max(shares)
         if min(excesses) > 0:
             score = max(score, (sum(excesses) - max(excesses)) / deadline)
-        if score >= 1 and (best is None or score > best[3]):
-            best = path, blob, len(seen), score, key
-    return best
+        if score >= 1:
+            key = hashlib.sha256(json.dumps([line, repository, command, path, blob]).encode()).hexdigest()
+            ranked.append((path, blob, len(seen), score, key))
+    for choice in sorted(ranked, key=lambda item: -item[3]):
+        if not skip(choice[4]):
+            return choice
 
 
 def expensive(cwd, tree, report):
