@@ -2643,17 +2643,21 @@ def _confirmed_ids(fact, seen):
 
 
 def _open_form(fact, seen, when):
-    """(text, since, identity) of the first form `fact` still lists among `seen`, naming each one
-    still listed, else None.  The one form a list holds is also its native id and when it was
-    asked: the plugin keeps both while it stays open, so one Discord took is no news again
-    (`_send_card`)."""
+    """(text, since, identity) of the first form `fact` still lists among `seen`, else None.
+    Only a complete list can prove that Discord already took every open form."""
     ids = _confirmed_ids(fact, seen)
-    form = next((form for form in fact.get("forms") or () if isinstance(form, dict) and form.get("id") in ids), None)
+    forms = fact.get("forms") or ()
+    form = next((f for f in forms if isinstance(f, dict) and f.get("id") in ids), None)
     if form is None:
         return None
     since = when if (at := _stamp(form.get("at"))) is None else at
-    sole = {"current_form": [ids[0], since]} if len(ids) == 1 and ids == _question_ids(fact) else {}
-    return " ".join(str(form.get("text") or "").split()), since, {"question_ids": ids, **sole}
+    identity = {"question_ids": ids}
+    if ids == _question_ids(fact):
+        if len(ids) == 1:
+            identity["current_form"] = [ids[0], since]
+        elif len(forms) == len(ids) and all(_stamp(f.get("at")) is not None for f in forms):
+            identity["current_form"] = sorted([f["id"], f["at"]] for f in forms)
+    return " ".join(str(form.get("text") or "").split()), since, identity
 
 
 def _single_question(fact, when):

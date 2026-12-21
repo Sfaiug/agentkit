@@ -271,7 +271,9 @@ class OpencodeLiveQuestions(Sandbox):
             got = self.look(pane, looked=pane == finished)
             self.assertEqual((got["word"], "question_ids" in got, "current_question" in state(True)), ("needs you", False, False))
             forms.write_text(json.dumps({SESSION: [color, other]}))
-            self.assertEqual(state(True)["question_ids"], ["frm_1"])
+            partial = state(True)
+            self.assertEqual(partial["question_ids"], ["frm_1"])
+            self.assertNotIn("current_form", partial)
             # Even identical words and first sight cannot identify a form this look never saw.
             forms.write_text(json.dumps({SESSION: [other]}))
             self.assertNotIn("question_ids", state(True))
@@ -518,13 +520,67 @@ class OpencodeLiveQuestions(Sandbox):
         forms.mkdir()
         self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
 
+    def form_gap(self):
+        plain = opencode._plain
+
+        def unreadable(path):
+            if path.name == "forms.json":
+                raise OSError(f"{path}: busy")
+            return plain(path)
+
+        with patch.object(opencode, "_plain", unreadable):
+            return self.look(CLIPPED)["word"], self.card_pass()
+
+    def test_form_group_read_error(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("UserPromptSubmit")
+        shape = {"id": "frm_shape", "text": "Which shape?", "at": self.now}
+        color = {"id": "frm_color", "text": "Which color?", "at": self.now + 0.5}
+        size = dict(color, id="frm_size")
+
+        def check(posts, *listed, opened=None):
+            forms.write_text(json.dumps({SESSION: listed}))
+            self.assertEqual(self.look(CLIPPED)["reason"], listed[0]["text"])
+            if opened:
+                forms.write_text(json.dumps({SESSION: [*listed, opened]}))
+            self.assertEqual(self.card_pass(), [CARD] * posts)
+            self.assertEqual(self.form_gap(), ("working", [CARD] * posts))
+
+        self.status = "pending"
+        check(1, shape, color)
+        self.status = "delivered"
+        check(2, shape, color)
+        check(2, shape, color)
+        check(2, color, shape)
+        check(2, color)
+        check(3, shape, color, size)
+        check(3, size, shape)
+        check(4, shape, dict(size, at=self.now))
+        check(5, color)    # only the last delivery counts
+        check(6, color, opened=shape)
+        check(6, color)    # the partial card still asked for the same sole form
+        check(7, shape, color)
+        # A form opening between look and send leaves a partial card. Only delivery supersedes the group.
+        self.status = "pending"
+        check(8, shape, color, opened=size)
+        check(8, shape, color)
+        self.status = "delivered"
+        check(9, shape, color, opened=size)
+        check(10, shape, color)
+        check(11, shape, size)    # one new id in a group of the same size
+        check(12, color)
+        for posts, listed in ((13, (color, shape)), (14, (shape, color))):
+            check(posts, *listed, opened=size)
+            check(posts, color)
+
     def test_form_read_error(self):
         """A sole form Discord took, seen again after a read of its unchanged list failed, is no
         news; another id with the same text, the same id asked afresh, or a form read beside
         another, is.  A form's delivery leaves the SQLite question's on record."""
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
-        plain = opencode._plain
+        gap = self.form_gap
         self.write_hook("UserPromptSubmit")
 
         def put(*listed):
@@ -533,15 +589,6 @@ class OpencodeLiveQuestions(Sandbox):
         def ask(fid, at):
             put((fid, at))
             return self.look(CLIPPED)["word"], self.card_pass()
-
-        def unreadable(path):
-            if path.name == "forms.json":
-                raise OSError(f"{path}: busy")
-            return plain(path)
-
-        def gap():
-            with patch.object(opencode, "_plain", unreadable):
-                return self.look(CLIPPED)["word"], self.card_pass()
 
         self.status = "pending"
         at = self.now
