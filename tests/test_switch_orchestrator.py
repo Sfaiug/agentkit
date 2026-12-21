@@ -189,6 +189,7 @@ class Switch(Sandbox):
                       "**opus:** the endpoint", self.handover())
 
     def test_a_seat_whose_orchestrators_model_was_removed_moves_to_another(self):
+        self.cfg["defaults"]["orchestrator"] = "astra"
         config.remove_model(self.cfg, "opus")     # fix-api is still open on it
         selected = self.selected()                # its record reads, on the models left
         self.assertEqual(selected["orchestrator"], "opus")

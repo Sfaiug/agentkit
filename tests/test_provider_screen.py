@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_config_matrix import (DOWN, ENTER, ESC, REPO, RIGHT, UP, Screen, headings,
+from test_config_matrix import (DOWN, ENTER, ESC, HAIKU, REPO, RIGHT, UP, Screen, headings,
                                 highlighted)
 from fixtures.sandbox import menu_input
 from agentkit import config, menu, terminal
@@ -84,7 +84,9 @@ provider = "anthropic"
 [providers.anthropic]
 mode = "subscription"
 """
-SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
+DEFAULT = (REPO / "config.default.toml").read_text()
+SHIPPED = tomllib.loads(DEFAULT)
+ASTRA = DEFAULT.replace('orchestrator = "opus"', 'orchestrator = "astra"') + HAIKU
 MATRIX, PAGE = "agentkit · config", "agentkit · config · subscriptions"
 ADD = "agentkit · config · add a subscription"
 # the key line on every page, on `+ add`'s list on a provider, and under a question; `a`
@@ -286,7 +288,7 @@ class ProviderScreen(unittest.TestCase):
         self.assertFalse((home / "verbs.log").exists())
 
     def test_a_subscription_s_row_asks_to_remove_it(self):
-        screen = Screen(self, child=CHILD)
+        screen = Screen(self, child=CHILD, text=ASTRA)
         before = screen.path.read_bytes()
         # every subscription has its row, and `− remove` under it asks, Enter keeping
         meters = providers(screen.frame())
@@ -384,7 +386,7 @@ terminal.read_key = read_key
         self.assertEqual(made[0].cfg, left)
 
     def test_a_removed_provider_takes_its_models_and_its_usage_row(self):
-        screen = Screen(self, child=CHILD)
+        screen = Screen(self, child=CHILD, text=ASTRA)
         remove_asked(screen, "Claude")
         screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
         lines = back(screen)
@@ -395,7 +397,6 @@ terminal.read_key = read_key
         saved = screen.saved()
         self.assertNotIn("anthropic", saved["providers"])
         self.assertFalse({"fable", "opus", "haiku"} & set(saved["models"]))
-        # [defaults] passes over its models: the first model left takes the orchestrator's place
         self.assertEqual(saved["defaults"], {"orchestrator": "astra", "workers": ["astra"]})
         screen.leave()
         # the menu's usage rows are the providers the config has, read from this HOME's file
@@ -434,16 +435,24 @@ terminal.read_key = read_key
                         self.assertIn("draft", cfg["models"])
                         self.assertEqual(list(cfg["providers"]), ["anthropic"])
 
-    def test_the_last_provider_stays(self):
-        screen = Screen(self, child=CHILD, text=ONE)
+    def refused(self, text, line):
+        screen = Screen(self, child=CHILD, text=text)
         open_row(screen, "Claude")
         before, mark = screen.path.read_bytes(), len(screen.text())
-        removing(screen, lambda lines: "the config needs one provider" in lines[-3])
+        removing(screen, lambda lines: line in lines[-3])
         self.assertNotIn("and its models?", screen.text()[mark:])      # nothing asked
         self.assertEqual(screen.path.read_bytes(), before)
         back(screen)
         screen.leave()
-        self.assertEqual(list(screen.saved()["providers"]), ["anthropic"])
+        return screen.saved()
+
+    def test_the_last_provider_stays(self):
+        saved = self.refused(ONE, "the config needs one provider")
+        self.assertEqual(list(saved["providers"]), ["anthropic"])
+
+    def test_the_only_orchestrator_keeps_its_provider_without_asking(self):
+        self.refused(None, "Opus 5.5 is the only orchestrator marked for new sessions: "
+                           "mark another first")
 
     def test_a_phone_draws_the_row_and_the_add_step_in_forty_columns(self):
         screen = Screen(self, child=CHILD, rows=24, cols=40)

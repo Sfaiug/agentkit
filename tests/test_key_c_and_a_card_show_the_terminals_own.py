@@ -34,7 +34,7 @@ class CAndACardShowTheTerminalsOwn(unittest.TestCase):
         self.home = home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
-        akconfig.write(home, {"fable": "claude", "astra": "codex"})
+        akconfig.write(home, {"fable": "claude", "astra": "codex"}, orchestrator="astra")
         week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "error": None}
         home.write(".agentkit/state/usage.json", {"fetched_at": time.time(), "providers": {
             "anthropic": week, "openai": week}})

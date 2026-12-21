@@ -1,11 +1,8 @@
-"""Taking out on `Models` the model new seats orchestrate with moves its place to the first model
-left, on `c` and in config.toml alike.
+"""The only marked orchestrator stays on Models, on `c` and in config.toml.
 
-Before, the place stayed with the model gone: no orchestrator mark was full and config.toml kept
-naming it.  Black-box: the program `AK_BIN` names, in a
-person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
-tests/fixtures/fakeadapter.py, judged by what the terminal shows and config.toml; this test
-fails against `/bin/false`.  The terminal has no colour (NO_COLOR).
+Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py),
+its harnesses the fakes of tests/fixtures/fakeadapter.py, judged by what the terminal shows
+and config.toml; this test fails against `/bin/false`.  The terminal has no colour (NO_COLOR).
 """
 
 import sys
@@ -41,13 +38,14 @@ def orch_mark(screen, label):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ModelsPageDefaults(unittest.TestCase):
-    def test_taking_out_new_seats_orchestrator_hands_its_place_to_the_first_model_left(self):
+    def test_the_only_orchestrator_stays_marked(self):
         home = Home()
         self.addCleanup(home.close)
         fakes = fakeadapter.install(home, claude="pass", codex="pass")
         fakes["claude"].answer("models", FABLE_LISTED)
         akconfig.write(home, {"fable": "claude", "astra": {"harness": "codex", "effort": "high"}},
                        workers=["fable", "astra"])
+        before = akconfig.read(home)
         term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
@@ -59,15 +57,15 @@ class ModelsPageDefaults(unittest.TestCase):
         term.keys("Enter")
         term.wait(lambda screen: "›   ■ Fable 5.1" in lines(screen))
         term.keys("Space")
-        term.wait(lambda screen: "›   □ Fable 5.1" in lines(screen))
+        screen = term.wait("Fable 5.1 is the only orchestrator marked for new sessions: "
+                           "mark another first")
+        self.assertIn("›   ■ Fable 5.1", lines(screen))
         term.keys("Escape")
         term.wait(lambda screen: "› Claude Code" in screen and "■" not in screen)
         term.keys("Escape")
         screen = term.wait(lambda screen: key_line(screen) == OPEN_KEYS and "› Models" in screen)
-        self.assertEqual(orch_mark(screen, "6 Astra"), "●")
-        self.assertFalse(any(line[2:].startswith("Fable 5.1 ") for line in lines(screen)), screen)
-        self.assertEqual(akconfig.read(home)["defaults"],
-                         {"orchestrator": "astra", "workers": ["astra"]})
+        self.assertEqual(orch_mark(screen, "Fable 5.1"), "●")
+        self.assertEqual(akconfig.read(home), before)
 
 
 if __name__ == "__main__":

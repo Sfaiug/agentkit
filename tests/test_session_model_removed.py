@@ -77,6 +77,7 @@ class RemovedModel(Sandbox):
 
     def test_a_removed_orchestrator_keeps_its_name_and_the_seat_still_reads_its_groups(self):
         self.save()
+        self.cfg["defaults"]["orchestrator"] = "astra"
         config.remove_model(self.cfg, "opus")
         with patch.dict(os.environ, {"AGENTKIT_SESSION": "fix-api"}):
             active = config.active_session(self.cfg)     # what `ak run` in the seat reads first

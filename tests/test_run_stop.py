@@ -454,6 +454,7 @@ class RunStop(Sandbox):
                                     pid=None, verdict="PASS", merged=True, review=review,
                                     repo=str(self.root / "repo"), round_summaries=[])
                 cfg = copy.deepcopy(self.cfg)
+                cfg["defaults"]["orchestrator"] = "fable"
                 config.remove_model(cfg, removed)      # its review can no longer be judged today
                 task = {"name": "b.md", "title": "B", "state": "running", "run_id": kept.name}
                 job_dir, job = self.old_job(f"20260101-090000-merged-{removed}", task)

@@ -80,7 +80,8 @@ def opened(screen, keys, label):
 
 class ModelsPage(unittest.TestCase):
     def test_a_harness_ticks_its_models_in_and_out(self):
-        screen = Screen(self, child=CHILD, text=TWO, session=None)
+        text = TWO.replace('"opus"', '"flash"')
+        screen = Screen(self, child=CHILD, text=text, session=None)
         lines = models_page(screen)
         self.assertEqual([line[2:].split("  ")[0] for line in lines[2:4]],
                          ["Claude Code", "OpenCode"])
@@ -108,10 +109,15 @@ class ModelsPage(unittest.TestCase):
             "provider": "anthropic"})
         self.assertEqual(opened(screen, SPACE, "□ Haiku 5"), "□ Haiku 5")
         self.assertEqual(opened(screen, UP * 2 + SPACE, "■ Opus 5.5"), "■ Opus 5.5")
-        # OpenCode lists what it runs now, Anthropic to log in to: out, its free provider
-        # with it, and back as both were
-        lines = screen.press(ESC + DOWN + ENTER, lambda lines: any("■ DeepSeek" in line
-                                                                   for line in lines))
+        self.assertEqual(screen.saved(), tomllib.loads(text))
+        screen.press(ESC + ESC, lambda lines: lines[0].startswith("agentkit · config  "))
+        screen.leave()
+
+    def test_a_free_model_takes_its_provider_out_and_back(self):
+        screen = Screen(self, child=CHILD, text=TWO, session=None)
+        models_page(screen)
+        lines = screen.press(DOWN + ENTER, lambda lines: any("■ DeepSeek" in line
+                                                             for line in lines))
         self.assertFalse(any("Lyra" in line for line in lines), lines)
         self.assertTrue(any("Anthropic log in" in line for line in lines), lines)
         self.assertEqual(opened(screen, SPACE, "□ DeepSeek"), "□ DeepSeek V4.1 Flash Free")

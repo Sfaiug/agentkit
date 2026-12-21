@@ -132,7 +132,8 @@ class ModelsPageNewestRelease(unittest.TestCase):
         akconfig.write(home, {"bolt": {"harness": "claude", "model": "claude-bolt-4-8",
                                        "label": "Bolt 4.8"},
                               "astra": "codex"},
-                       workers=["bolt", "astra"])
+                       extra='[defaults.role_choices.orchestrator]\n'
+                             'bolt = ["high"]\nastra = ["high"]')
         term = open_models(home, "Bolt 4.8")
         term.keys("Enter")
         listed = ticks(term.wait(lambda screen: on_list(screen) and "■ Bolt 4.8" in screen))

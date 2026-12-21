@@ -35,6 +35,7 @@ class ModelsSingleSourceOfTruth(unittest.TestCase):
                         cfg, providers, ["acme-one"], reviewers=["bolt-two"]))
                     self.assertIn("acme", usage.marked_providers(cfg))
 
+                    cfg["defaults"]["orchestrator"] = "bolt-two"
                     config.remove_model(cfg, "acme-one")
                     config.save(cfg, cfg["defaults"])
                     reloaded = config.load()

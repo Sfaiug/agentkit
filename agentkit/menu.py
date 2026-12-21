@@ -5995,14 +5995,22 @@ def config_remove_provider(cfg, picked):
     config.remove_provider takes a provider's table, its models and their places in
     [defaults], and with its table goes its meter; a subscription leaves only the provider's
     `accounts`.  Once saved, the subscription that went is signed out on this machine
-    (_signed_out) under a wait no key leaves (waited).  The last provider is refused without
-    asking.  What to say under the screen, or "".
+    (_signed_out) under a wait no key leaves (waited).  Ask only for a removal the config
+    allows.  What to say under the screen, or "".
     """
     (name, account, label), title = picked, f"config · {picked[2]}"
     # a provider listing no subscription has its usual login alone
     last = len(config.accounts(cfg, name)) < 2
     if last and len(cfg["providers"]) < 2:
         return "the config needs one provider"
+    after = copy.deepcopy(cfg)
+    try:
+        if last:
+            config.remove_provider(after, name)
+        else:
+            after["providers"][name]["accounts"].remove(account)
+    except (config.Error, OSError) as exc:
+        return str(exc)
     shown = config.provider_name(cfg, name) if last else label
     question, means = REMOVE_PROVIDER_ASK if last else REMOVE_SUBSCRIPTION_ASK
     clock, leaving = motion.Clock(), []     # the page's own: the card on it comes up
@@ -6014,14 +6022,8 @@ def config_remove_provider(cfg, picked):
     if not asking(clock, asked)(question.format(shown), means, "Remove"):
         return ""
     fade_out(clock, leaving)
-    before, harness = copy.deepcopy(cfg), logins.harness(cfg, name)
-    try:
-        if last:
-            config.remove_provider(cfg, name)
-        else:
-            cfg["providers"][name]["accounts"].remove(account)
-    except (config.Error, OSError) as exc:
-        return str(exc)
+    before, harness = cfg.copy(), logins.harness(cfg, name)
+    cfg.update(after)
 
     def remove():
         # _saving would put the dismissed card back after a slow save.
@@ -6789,13 +6791,15 @@ def models_page(cfg, keyboard):
         if names and len(names) == len(config.offered(cfg)):
             return "the config needs one model"
         if names:
-            gone[key] = [(name, cfg["models"][name]) for name in names]
+            try:
+                config.remove_model(cfg, *names)
+            except config.Error as exc:
+                return str(exc)
+            gone[key] = [(name, before["models"][name]) for name in names]
             if model.get("older"):
                 ran[harness].pop(model["id"], None)
             else:
                 ran[harness][model["id"]] = model["label"]
-            for name in names:
-                config.remove_model(cfg, name)
             return _saved(cfg, cfg, before)
         first = next((cfg["models"][name] for name in on(harness)), {})
         # never a name one taken out here comes back under
