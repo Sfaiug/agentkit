@@ -2363,6 +2363,13 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         chrome = 2 + len(meters) + 2 + 1 + keys
         return height - 2 - chrome
 
+    # The new row's warning says why Enter makes nothing there, so it outranks the release news,
+    # then the worker token's line: each goes from a screen too short, even with no usage drawn,
+    # for all of the warning beside it.
+    if asked and not ask:
+        notice = notice if _room((), False, True) >= 0 else []
+        standing = standing if _room((), False, True) >= 0 else ""
+
     # The usage stays on top and the keys at the bottom, whatever the number of seats: those
     # that do not fit between them turn pages.  Its form is the screen's size alone, so it
     # keeps it while seats come, go and open (the owner, 29 Oct 2026): the whole block wherever

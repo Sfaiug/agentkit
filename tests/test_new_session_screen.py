@@ -35,7 +35,7 @@ SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
 CHILD = r"""
 import json, os, sys
 sys.path.insert(0, os.environ["SCREEN_REPO"])
-from agentkit import config, menu, motion, orch
+from agentkit import config, menu, motion, orch, watch
 motion.FADE = 0     # each page as drawn from its first frame: test_page_comes_up.py's
 motion.Clock.light = lambda clock, now, moves: None    # nothing fading: test_highlight_glows.py's
 
@@ -60,6 +60,10 @@ if not dry_run:     # a dry run keeps the real listing, rows, probe, notices, cr
     orch.sessions = lambda: []
     orch.held_names = lambda: set()
     menu.usage.collect = lambda cfg, **kwargs: json.loads(os.environ["SCREEN_PROVIDERS"])
+    notices = json.loads(os.environ["SCREEN_NOTICES"])
+    if notices:     # the worker token's line and the release news, as a test stands them
+        watch.token_standing = lambda now=None: notices[0]
+        menu.release_notice = lambda cfg: notices[1]
     orch.job_notices = lambda: []
     orch.listing = lambda reconcile=True: []
     menu.usage_lines = lambda cfg, width, **_kw: []
@@ -83,7 +87,7 @@ class Screen:
     """One child menu on a pty: what it wrote so far, and keys sent to it."""
 
     def __init__(self, case, providers=None, dry_run=False, rows=40, cols=100, models="", reviewers=None,
-                 orchestrator="opus"):
+                 orchestrator="opus", notices=()):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="new-session-screen-")
         case.addCleanup(home.cleanup)
@@ -117,6 +121,7 @@ class Screen:
                     "LC_ALL": "C.UTF-8", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
                     "AGENTKIT_ADAPTER_DIR": str(self.home / "adapters"),
                     "SCREEN_REPO": str(REPO), "SCREEN_PROVIDERS": json.dumps(providers or {}),
+                    "SCREEN_NOTICES": json.dumps(notices),
                     "SCREEN_DRY_RUN": "1" if dry_run else "0"})
         self.proc = subprocess.Popen([sys.executable, "-c", CHILD], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=env,
@@ -363,6 +368,22 @@ class NewSessionScreen(unittest.TestCase):
         screen.saw("<created new opus opus,astra opus,astra>")
         screen.leave()
 
+    def test_another_models_refusal_is_not_this_ones_once_that_models_cap_has_reset(self):
+        # Fable's cap, refused two minutes ago and rolled over a minute later; the refusal stands
+        made = time.time() - 120
+        refused = {"anthropic": usage.with_refusal(SHIPPED, "anthropic", {"meters": [
+            {"name": "weekly_all", "used": 35, "window_secs": 604800, "resets_at": made + 86400},
+            {"name": "weekly_scoped", "scope": "Fable", "used": 100, "window_secs": 604800,
+             "resets_at": made + 60}]}, until=made + 1920, model="fable", now=made)}
+        self.assertEqual(usage.parked_until(SHIPPED, "fable", refused["anthropic"]), made + 1920)
+        screen = Screen(self, providers=refused)
+        screen.menu()
+        screen.send(b"n")
+        screen.born()
+        screen.start()                             # Opus's first Enter starts it
+        screen.saw("<created new opus opus,astra opus,astra>")
+        screen.leave()
+
     def test_a_small_screen_shows_the_whole_used_up_line_whatever_the_models_name(self):
         label = "Acme Preview" + " With Long Inputs" * 8
         screen = Screen(self, providers=EVERYTHING_SPENT, rows=7, cols=40, orchestrator="long",
@@ -379,6 +400,27 @@ class NewSessionScreen(unittest.TestCase):
         screen.start()
         screen.saw("<created new long opus,astra opus,astra>")
         screen.leave()
+
+    def test_a_small_screen_drops_its_notices_for_the_whole_used_up_line(self):
+        token = "acme worker token expired 2026-12-01"
+        news = "Acme Reasoning 5.5  newer: Acme Reasoning 5.6  c then Models"
+        # the release news goes first, the token's line only where the warning needs its row too
+        for rows, notices, kept in ((7, (token, news), ["  " + token]), (5, (token, ""), [])):
+            with self.subTest(rows=rows):
+                screen = Screen(self, providers=EVERYTHING_SPENT, rows=rows, cols=40,
+                                notices=notices)
+                screen.menu()
+                screen.send(b"n")
+                self.assertIn("  " + token, screen.born())
+                mark = len(screen.text())
+                screen.start()
+                lines = screen.drawn("anyway", after=mark)
+                self.assertIn(USED_UP, " ".join(line.strip() for line in lines))
+                self.assertEqual(lines[:-4], kept)     # then the row, the warning, the keys
+                self.assertNotIn("<created", screen.text())
+                screen.start()
+                screen.saw("<created new opus opus,astra opus,astra>")
+                screen.leave()
 
     def test_a_long_model_name_is_cut_and_every_line_fits_a_phone(self):
         long = "m" * 40       # the model's id, the name its row shows
