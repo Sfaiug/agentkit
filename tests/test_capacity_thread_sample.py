@@ -1,5 +1,4 @@
-"""`host.host_readings` measures the thread budget a run shares with its live peers (`task_room`)
-from temporary control files and /proc (`host.PROC`), hooks changing them at chosen reads."""
+"""The thread budget a run shares with its live peers (`task_room`), from fake cgroups and /proc."""
 
 import json
 import os
@@ -19,8 +18,8 @@ OWN = "agentkit-run-w.scope"
 class CapacityThreadSample(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="thread-sample-")))
-        self.cg, self.proc, self.membership = (self.root / name for name in ("cg", "proc", "own"))
-        self.parent = self.cg / "agentkit.slice"
+        self.cg, self.proc = self.root / "cg", self.root / "proc"
+        self.membership, self.parent = self.proc / "self/cgroup", self.cg / "agentkit.slice"
         self.runs, self.app = self.parent / "agentkit-runs.slice", self.cg / "app.slice/other.scope"
         self.enterContext(patch.object(host, "PROC", self.proc))
         self.enterContext(patch.dict(os.environ, AK_HOST_READINGS=""))
@@ -34,10 +33,11 @@ class CapacityThreadSample(unittest.TestCase):
             if value is not None:
                 (group / name).write_text(value if isinstance(value, str) else f"{value}\n")
 
-    def join(self, pid, group):
-        """Place `pid` (this process for None) in `group`; a None group ends it."""
-        path = self.membership if pid is None else self.proc / str(pid) / "cgroup"
+    def join(self, pid, group, state="S"):
+        """Place `pid` (this process for None) in `group` in `state`; a None group ends it."""
+        path = self.proc / str(pid or "self") / "cgroup"
         path.parent.mkdir(parents=True, exist_ok=True)
+        path.with_name("stat").write_text(f"{pid} (run) {state}" + " 1" * 19)
         path.unlink() if group is None else path.write_text(f"0::/{group.relative_to(self.cg).as_posix()}\n")
 
     def peer(self, name, tasks=None, *, units=None, place=None):
@@ -143,9 +143,9 @@ class CapacityThreadSample(unittest.TestCase):
         first, twin, mine = self.peer(s1.name), self.peer(s1.name), self.peer(OWN)
         gone = [(self.peer(f"s{n}.scope"), self.runs / f"s{n}.scope") for n in (2, 3)]
 
-        def leave(n):     # in the first and second passes, freeing what it held or leaving a task
-            pid, unit = gone[n // 2]
-            self.join(pid, None)
+        def leave(n):     # in the first and second passes: reaped, its unit gone, or a zombie
+            pid, unit = gone[n // 2]     # still in its unit beside a task left there
+            self.join(pid, None if freed else unit, "Z")
             if freed:
                 shutil.rmtree(unit)
                 self.tasks(self.runs, start + 3 - n // 2)

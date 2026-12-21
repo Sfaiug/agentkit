@@ -1809,16 +1809,17 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers):
         return (relative[len(prefix):] if relative.startswith(prefix) else "").partition("/")[::2]
 
     def holders():
-        """This process's unit, then (unit, index) for each peer in another, or None."""
+        """This process's unit, then (unit, index) for each peer running in another, its stat
+        read after the membership a zombie keeps, or None."""
         own, below = unit(process_cgroup(cgroup_file=cgroup_file))
         return None if below or own not in run_units else (own, [
             (name, index) for index, pid, units in peers
-            if (name := unit(process_cgroup(pid))[0]) in units and name != own])
+            if (name := unit(process_cgroup(pid))[0]) in units and name != own
+            and (stat := proc_stat(pid, PROC)) is not None and not stat.exited])
 
     def walk(names, confirm=None):
-        """(the fewest tasks a pids.max from the root to `runs` leaves, and the identity of each
-        group on that path by depth, with each of `names`' (identity, tasks) directly under
-        `runs`); retracing `confirm`, an earlier walk's, keeps its counts and reads none."""
+        """(the fewest tasks a pids.max from the root to `runs` leaves, each group's identity there
+        by depth, and `names`' (identity, tasks) directly under `runs`), counts from `confirm`."""
         left, found = [], {}
         for level, (_, fd, _) in enumerate(_cpu_path(root, parts)):
             found[level] = _cpu_identity(None, fd)
