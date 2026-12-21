@@ -568,6 +568,11 @@ class OpencodeLiveQuestions(Sandbox):
         self.status = "delivered"
         check(9, shape, color, opened=size)
         check(10, shape, color)
+        check(11, shape, size)    # one new id in a group of the same size
+        check(12, color)
+        for posts, listed in ((13, (color, shape)), (14, (shape, color))):
+            check(posts, *listed, opened=size)
+            check(posts, color)
 
     def test_form_read_error(self):
         """A sole form Discord took, seen again after a read of its unchanged list failed, is no

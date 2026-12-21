@@ -1435,10 +1435,10 @@ def _carry_card(session, card):
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
-    # A partial delivery supersedes the group. Keep a sole receipt only for the same confirmed id.
+    # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
-        if prior and (isinstance(prior[0], list) or ids != [prior[0]]):
+        if prior and (isinstance(prior[0], list) or prior[0] not in ids):
             del carried["delivered_form"]
     return carried
 
