@@ -1554,7 +1554,13 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(notify, "record", side_effect=OSError("disk")), self.assertRaises(OSError):
             notify.answered(SEAT, reply, replies=ids[:1])
         self.assertEqual(notify._card_read(SEAT), card)
-        self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
+        write = notify._card_write
+        def write_locked(name, data):
+            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                self.assertFalse(free)    # a hook could keep the same id after the pending check
+            write(name, data)
+        with patch.object(notify, "_card_write", side_effect=write_locked):
+            self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
         self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:]})
         self.now = reply + 2

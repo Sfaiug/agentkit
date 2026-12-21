@@ -669,7 +669,8 @@ def answered(session, at, typed=None, replies=None):
             record(session, previous["kind"], previous["text"],
                    **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
             if notice_ids:
-                _prune_delivered(session, notice_ids)
+                with watch.seat_lock(session):
+                    _prune_delivered(session, notice_ids)
 
         if replies is not None and previous:
             matched = card_answered(previous, replies, reply_at, renewed, again(took), renewed_at)
