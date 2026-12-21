@@ -14,9 +14,11 @@ import test_checkout_removal_keeps_work as removal
 from agentkit import gitcall, record, worktrees
 
 DIAGNOSTIC = "fatal: index file corrupt"
-STAGES = {"tracked": lambda cmd: "diff" in cmd and "--cached" not in cmd,
+STAGES = {"tracked": lambda cmd: "diff" in cmd and "--cached" not in cmd and "HEAD" in cmd,
           "untracked": lambda cmd: "--others" in cmd,
-          "ignore rules": lambda cmd: "check-ignore" in cmd}
+          "ignore rules": lambda cmd: "check-ignore" in cmd,
+          "staged diff": lambda cmd: "diff" in cmd and "--cached" in cmd and "HEAD" in cmd,
+          "index diff": lambda cmd: "diff" in cmd and "--cached" not in cmd and "HEAD" not in cmd}
 
 
 class InventoryFailure(unittest.TestCase):
@@ -26,16 +28,18 @@ class InventoryFailure(unittest.TestCase):
     edit = removal.CheckoutRemoval.edit
     assert_saved = removal.CheckoutRemoval.assert_saved
 
-    def failing(self, stage, reads):
+    def failing(self, stage, reads, *, seen=None, code=128):
         """Git as it is, except that `stage` fails in the inventories `reads` (1: before saving,
-        2: verification), each starting with its tracked listing."""
+        2: verification), each starting with its tracked listing against HEAD."""
         real, inventories = gitcall.tool_run, []
 
         def tool_run(cmd, *args, **kwargs):
             if STAGES["tracked"](cmd):
                 inventories.append(cmd)
-            if STAGES[stage](cmd) and len(inventories) in reads:
-                return 128, "", DIAGNOSTIC
+                if seen is not None:
+                    seen.append(cmd)
+            if STAGES[stage](cmd) and (reads is None or len(inventories) in reads):
+                return code, "", DIAGNOSTIC
             return real(cmd, *args, **kwargs)
         return patch.object(gitcall, "tool_run", tool_run)
 
@@ -46,9 +50,12 @@ class InventoryFailure(unittest.TestCase):
             with self.subTest(stage=stage, reads=reads):
                 directory, wt, state = self.checkout(f"fix-api-{case}")
                 self.edit(wt)
-                lines = []
-                with self.failing(stage, reads):
+                tip = self.git(self.repo, "rev-parse", state["branch"])
+                lines, seen = [], []
+                with self.failing(stage, reads, seen=seen):
                     self.assertFalse(worktrees.stop_checkout(state, lines.append, keep_branch=True))
+                self.assertEqual(len(seen), min(reads))
+                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]) == tip, 1 in reads)
                 self.assertEqual((wt / "new file.txt").read_text(), "new work\n")
                 self.assertEqual(len(lines), 1)
                 self.assertTrue(lines[0].startswith(f"WARN left worktree {wt}: "))
@@ -58,6 +65,32 @@ class InventoryFailure(unittest.TestCase):
 
                 self.assertTrue(worktrees.stop_checkout(state, lines.append, keep_branch=True))
                 self.assert_saved(wt, state)
+
+    def test_a_failed_index_comparison_keeps_stopped_and_merged_checkouts(self):
+        for stage in ("staged diff", "index diff"):
+            for merged, code in ((False, 128), (False, 0), (True, 128), (True, 0)):
+                with self.subTest(stage=stage, merged=merged, code=code):
+                    tag = f"cmp-{stage.split()[0]}-{'m' if merged else 's'}-{code}"
+                    directory, wt, state = self.checkout(
+                        tag, state="pass" if merged else "stopped",
+                        verdict="PASS" if merged else None, merged=merged)
+                    self.edit(wt)
+                    tip = self.git(self.repo, "rev-parse", state["branch"])
+                    lines = []
+                    with self.failing(stage, None, code=code):
+                        worktrees.settle_run(state, directory, lines.append)
+                    self.assertTrue(wt.exists())
+                    self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
+                    self.assertEqual(len(lines), 1)
+                    self.assertTrue(lines[0].startswith(f"WARN left worktree {wt}: "))
+                    self.assertTrue(lines[0].endswith(DIAGNOSTIC))
+                    if not merged:
+                        self.assertTrue(record.read_state(directory)["checkout_kept"])
+                        self.assertTrue(worktrees.stop_checkout(state, lines.append, keep_branch=True))
+                        self.assert_saved(wt, state)
+                    else:
+                        worktrees.settle_run(state, directory, lines.append)
+                        self.assertFalse(wt.exists())
 
     def test_a_name_like_pathspec_magic_is_read_as_work(self):
         directory, wt, state = self.checkout()
