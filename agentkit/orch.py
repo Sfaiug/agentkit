@@ -1727,7 +1727,9 @@ def server_sessions(socket, marked_only, legacy, finding=None):
             created = int(created)
         except ValueError:
             created = int(time.time())
-        path = os.fsdecode(os.fsencode(path).decode("unicode_escape").encode("latin-1"))
+        # back to tmux's bytes as they were read (UTF-8), then a path as this process names one
+        path = os.fsdecode(path.encode(errors="surrogateescape").decode("unicode_escape")
+                           .encode("latin-1"))
         found.append({"name": name, "path": path, "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
                       "legacy": legacy, "resumable": False, "id": sid})
