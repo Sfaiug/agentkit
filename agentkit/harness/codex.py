@@ -1607,11 +1607,15 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return None
     accepted = _result_content(line)
     params = {"threadId": expected, "limit": 2, "deferImages": True}
-    # startedAt is in whole seconds: a turn started in the offer's own second may be the result.
-    # Compared, as math.isfinite raises on a saved int too large for a float.
+    # A hint is a time.time(): positive and finite, compared as a saved int may not fit a float.
+    # startedAt is in whole seconds, so a turn started in the offer's own second may be the result.
     since = (math.floor(offered_at)
-             if all(type(value) in (int, float) and -math.inf < value < math.inf
-                    for value in (offered_at, deadline)) else None)
+             if all(type(value) in (int, float) for value in (offered_at, deadline))
+             and 0 < offered_at < math.inf and deadline < math.inf else None)
+
+    def named(turn):
+        return (turn["id"] if isinstance(turn, dict) and isinstance(turn.get("id"), str)
+                and turn["id"].strip() else None)
 
     def read(client, target):
         page, cursors, seen = client.call("thread/turns/list", params), set(), set()
@@ -1619,25 +1623,24 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
             turns, cursor = page.get("data"), page.get("nextCursor")
             if not isinstance(turns, list):
                 return None
-            if any(isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"].strip()
-                   and isinstance(turn.get("items"), list)
+            if any(named(turn) and isinstance(turn.get("items"), list)
                    and any(isinstance(entry, dict) and entry.get("type") == "userMessage"
                            and entry.get("clientId") == message_id
                            and entry.get("content") in accepted
                            for entry in turn["items"])
                    for turn in turns):
                 return True
-            found = [(turn.get("id"), turn.get("startedAt")) if isinstance(turn, dict)
-                     else (None, None) for turn in turns]
-            # a turn started before the offer puts the result, had it arrived, on a page read, and
-            # a turn read before means the pages stopped going back
-            if (since is None or not isinstance(cursor, str) or not cursor or cursor in cursors
-                    or not found or any(type(turn_id) is not str or turn_id in seen
-                                        or type(at) is not int or at < since
-                                        for turn_id, at in found)):
+            if (since is None or not turns or not isinstance(cursor, str) or not cursor
+                    or cursor in cursors):
                 return None
+            for turn in turns:
+                # a turn started before the offer puts the result, had it arrived, on a page read,
+                # and a turn read before means the pages stopped going back
+                if (not named(turn) or turn["id"] in seen or type(turn.get("startedAt")) is not int
+                        or turn["startedAt"] < since):
+                    return None
+                seen.add(turn["id"])
             cursors.add(cursor)
-            seen.update(turn_id for turn_id, _ in found)
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
     return _with_main(name, expected, deadline, on_known=read)
