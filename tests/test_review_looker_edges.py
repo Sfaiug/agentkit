@@ -6,6 +6,7 @@ while it read, or handed an event heard under other adapters, refuses it; and on
 starts leaves the current socket be.
 """
 
+from contextlib import chdir
 import inspect
 import json
 import os
@@ -142,7 +143,7 @@ class LookerLifecycle(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         config.ensure_dirs()
-        self.name = warm.place(str(config.REPO))[1] + ".look"
+        self.name = warm.hook_name(warm.place(str(config.REPO))[1])
 
     def pipes(self):
         r, w = os.pipe()
@@ -151,17 +152,21 @@ class LookerLifecycle(unittest.TestCase):
         return r, w
 
     def start(self, read, parent=None):
+        with chdir(config.STATE):
+            listener, ino = warm._bind(self.name)
         pid = os.fork()
         if pid == 0:
             try:
+                os.chdir(config.STATE)
                 with patch.object(menu, "run_records", side_effect=read):
                     if parent is not None:
                         with patch.object(os, "getppid", side_effect=parent):
-                            self.looker.serve()
+                            self.looker.serve(listener, ino)
                     else:
-                        self.looker.serve()
+                        self.looker.serve(listener, ino)
             finally:
                 os._exit(1)
+        listener.close()
 
         def finish():
             try:

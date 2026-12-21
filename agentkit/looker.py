@@ -28,7 +28,7 @@ def ask(repo, seat, owner="", event="", *kind):
     answer (`turn_end.judge`).  In a session of its own: a harness ending the hook group ends
     none of it."""
     import _socket
-    from warm import WAIT, place     # beside this file: run as a script, it imports no agentkit
+    from warm import WAIT, hook_name, place  # beside this file: as a script, it imports no agentkit
     if os.getpgrp() != os.getpid():     # where it may, as a group leader may not
         os.setsid()
     said, *text = sys.stdin.read().split("\0")
@@ -40,7 +40,7 @@ def ask(repo, seat, owner="", event="", *kind):
         os.chdir(state)        # the socket by its name: a sandbox's path is past 108 bytes
         conn = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
         conn.settimeout(WAIT)
-        conn.connect(name + ".look")   # beside the server's socket, lock and log
+        conn.connect(hook_name(name))
         # in the environment it is heard in, as a cold hearing is: its pane, the adapters that
         # say what it means, where its harness keeps its conversations (`_take`)
         data = b"\0".join([*map(os.fsencode, (seat, owner, event, said)), b"%d" % len(fact),
@@ -197,12 +197,11 @@ def look(seat, answered, event, said, records=None):
                     records=records)
 
 
-def serve(reader=None, server=None):
+def serve(listener, ino, reader=None, server=None):
     """Serve until the reader or its original server goes, the install changes or the socket
     is no longer ours. A refused event goes cold."""
     import select
     import signal
-    import socket
     # turn_end too, what each fork judges with, imported once here
     from . import config, host, menu, turn_end, update, warm  # noqa: F401
     reader = os.getppid() if reader is None else reader
@@ -218,16 +217,9 @@ def serve(reader=None, server=None):
 
     records = menu.run_records(cache=False, rest_may_lag=True)   # no SQLite crosses a fork
     if gone() or update.outdated():
-        os._exit(0)            # its server went, or was installed over, as it read: no socket
-    state, name = warm.place(str(config.REPO))
-    os.chdir(state)            # the socket by its name, as `ask` reaches it
-    sock = name + ".look"
-    if os.path.lexists(sock):
-        os.unlink(sock)        # an earlier looker's, which leaves once it is not its own
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(sock)
-    listener.listen(16)
-    ino = os.stat(sock).st_ino
+        os._exit(0)            # its server went, or was installed over, as it read
+    sock = listener.getsockname()
+    listener.listen()
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each look reaped as it ends
     watch = select.poll()
     watch.register(listener, select.POLLIN)

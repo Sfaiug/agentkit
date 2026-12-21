@@ -18,7 +18,6 @@ for the server (`warm.WAIT`).
 import os
 from pathlib import Path
 import shlex
-import socket
 import sys
 import time
 import unittest
@@ -27,37 +26,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.hookdrive import ROOT, Hooks
+from fixtures.hookdrive import Hooks
+from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 OWES, WAITS, PARKS = "acme", "beta", "gamma"    # an open plan line, a run going, a run parking
 GOING, PARKED = "20261113-0100-fix-parser", "20261113-0200-fix-schema"
 SPENT = "three rounds spent: split or re-scope the task"
 BOUND = 120       # seconds a judgement may take on a loaded host
-# `python3 script args`, with `pid<TAB>ppid<TAB>event<TAB>what` to $LOOK_READS for each open
-# under HOME, each agentkit module imported and each socket bound, and for the hook's client as
-# it starts
-AUDIT = r"""
-import os, runpy, sys
-def _read(event, args, home=os.environ["HOME"] + "/",
-          log=os.open(os.environ["LOOK_READS"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)):
-    what = (event == "open" and args[0] or event == "socket.bind" and args[1]
-            or event == "client" and "-" or event == "import" and str(args[0]))
-    if isinstance(what, (str, os.PathLike)) and (
-            event in ("socket.bind", "client") or os.fspath(what).startswith(home)
-            or event == "import" and what.partition(".")[0] == "agentkit"):
-        os.write(log, f"{os.getpid()}\t{os.getppid()}\t{event}\t{os.fspath(what)}\n".encode())
-sys.addaudithook(_read)
-del sys.argv[0]
-sys.path.insert(0, os.path.dirname(sys.argv[0]))
-if sys.argv[0].endswith("looker.py"):
-    sys.audit("client")
-    __import__("warm").WAIT = None
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class JudgedWarm(unittest.TestCase):
+class JudgedWarm(WarmAudit, unittest.TestCase):
     def setUp(self):
         self.home = home = Home(tmux_log=False)
         self.addCleanup(home.close)
@@ -95,23 +74,6 @@ class JudgedWarm(unittest.TestCase):
                              f"exec {shlex.quote(sys.executable)} -c {shlex.quote(AUDIT)} \"$@\";; "
                              f"esac\nexec {shlex.quote(sys.executable)} \"$@\"\n")
 
-    def warm(self):
-        """The warm server up in this Home, its looker listening: the looker's pid."""
-        done = self.home.run("sh", "-c", 'python3 "$0" serve </dev/null >/dev/null 2>&1 &',
-                             str(ROOT / "agentkit" / "warm.py"), env={"LOOK_READS": str(self.reads)})
-        self.assertEqual(done.code, 0, done.err)
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.state)                # a socket by its name: a Home's path may be past 108 bytes
-        deadline = time.monotonic() + BOUND
-        while True:
-            bound = [(pid, what) for pid, _, event, what in self.read()
-                     if event == "socket.bind" and what.endswith(".look")]
-            with socket.socket(socket.AF_UNIX) as probe:    # refused until it listens
-                if bound and probe.connect_ex(bound[0][1]) == 0:
-                    return bound[0][0]
-            self.assertLess(time.monotonic(), deadline, "no looker came up")
-            time.sleep(0.05)
-
     def stop(self, name, said):
         """What the hooks printed back at the seat's Stop, its last words `said`."""
         fired = self.hooks.fire("Stop", {"background_tasks": [], "last_assistant_message": said,
@@ -135,12 +97,6 @@ class JudgedWarm(unittest.TestCase):
         self.assertEqual([answer.get("decision") for answer in back], ["block"], back)
         self.assertEqual(self.stop(WAITS, f"Waiting on run {GOING}."), [])
         return back
-
-    def read(self):
-        """(pid, its parent, event, what) for each written down."""
-        lines = self.reads.read_text().splitlines() if self.reads.exists() else []
-        return [(int(pid), int(parent), event, what) for pid, parent, event, what in (
-            line.split("\t") for line in lines)]
 
     def clients(self):
         """What the hook's clients, and any Python they started, opened or imported."""

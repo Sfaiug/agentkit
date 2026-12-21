@@ -14,7 +14,7 @@ import time
 import unittest
 
 from test_warm_menu import Home, WARM
-from agentkit import host
+from agentkit import host, warm
 
 
 def serve():
@@ -37,6 +37,16 @@ def serve():
         os.write(log, f"{os.getpid()} {event}\n".encode())
         if event == os.environ.get("PAUSE"):
             os.kill(os.getpid(), signal.SIGSTOP)
+
+    def listen(sock, *args, original=socket.socket.listen):
+        hook = sock.getsockname().endswith(".look")
+        if hook:
+            note("before listen")
+        original(sock, *args)
+        if hook:
+            note("listening")
+
+    socket.socket.listen = listen
 
     def parse(text, original=record._parsed):
         state = original(text)
@@ -89,12 +99,12 @@ def serve():
     runpy.run_path(str(WARM), run_name="__main__")
 
 
-class SharedArchive(unittest.TestCase):
+class WarmProcesses(unittest.TestCase):
     def setUp(self):
         self.home = Home(self)
         self.log = self.home.root / "events"
         self.log.touch()
-        self.look = self.home.socket.with_suffix(".look")
+        self.look = self.home.state / warm.hook_name(self.home.socket.stem)
         self.archive = self.home.root / ".agentkit" / "runs" / "20261221-0100-fix-api"
         self.archive.mkdir(parents=True)
         self.write("first")
@@ -108,12 +118,12 @@ class SharedArchive(unittest.TestCase):
         self.server = subprocess.Popen([sys.executable, __file__, "serve"],
                                        env={**self.home.env, **env}, start_new_session=True,
                                        stdin=subprocess.DEVNULL)
-        self.addCleanup(self.stop)
+        self.addCleanup(self.stop, self.server)
 
-    def stop(self):
+    def stop(self, server):
         with suppress(ProcessLookupError):
-            os.killpg(self.server.pid, signal.SIGKILL)  # including stopped or orphaned children
-        self.server.wait()
+            os.killpg(server.pid, signal.SIGKILL)  # including stopped or orphaned children
+        server.wait()
 
     def until(self, check, what):
         deadline = time.monotonic() + 20
@@ -148,6 +158,23 @@ class SharedArchive(unittest.TestCase):
         self.shared(**env)
         self.until(lambda: len(self.pids("looker first")) >= 2, "listening looker")
 
+    def check_popup(self):
+        client, master = self.home.popup()
+        # A cold popup would already have become bin/ak.
+        argv = Path(f"/proc/{client.pid}/cmdline").read_bytes().split(b"\0")
+        os.write(master, b"\x1b")
+        self.assertEqual(client.wait(timeout=20), 0)
+        self.assertIn(os.fsencode(WARM), argv)
+        self.assertIsNone(self.server.poll())
+
+    def lose_server(self):
+        os.kill(self.reader, signal.SIGSTOP)
+        self.stopped(self.reader)
+        self.server.kill()
+        self.server.wait()
+
+
+class SharedArchive(WarmProcesses):
     def test_looker_keeps_listening_above_the_select_descriptor_limit(self):
         self.listening(WIDE="1121")
 
@@ -157,15 +184,6 @@ class SharedArchive(unittest.TestCase):
         self.assertEqual(self.heard("reader second"), self.reader)
         self.assertEqual(self.heard("looker second"), self.looker)
         self.check_popup()
-
-    def check_popup(self):
-        client, master = self.home.popup()
-        # A cold popup would already have become bin/ak.
-        argv = Path(f"/proc/{client.pid}/cmdline").read_bytes().split(b"\0")
-        os.write(master, b"\x1b")
-        self.assertEqual(client.wait(timeout=20), 0)
-        self.assertIn(os.fsencode(WARM), argv)
-        self.assertIsNone(self.server.poll())
 
     def check_reaping(self, event, **env):
         self.listening(**env)
@@ -196,17 +214,12 @@ class SharedArchive(unittest.TestCase):
         self.exited(reader)
         self.assertNotIn(reader, self.pids("fork"))
 
-    def lose_server(self):
-        os.kill(self.reader, signal.SIGSTOP)
-        self.stopped(self.reader)
-        self.server.kill()
-        self.server.wait()
-
     def test_looker_orphaned_during_startup_leaves_the_new_socket_alone(self):
         self.shared(PAUSE="looker first")
         self.stopped(self.looker)
         self.lose_server()
         with chdir(self.home.state), socket.socket(socket.AF_UNIX) as replacement:
+            self.look.unlink()
             replacement.bind(self.look.name)
             replacement.listen()
             inode = self.look.stat().st_ino
