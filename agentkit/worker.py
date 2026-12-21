@@ -651,9 +651,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         if on_spawn is not None:
             on_spawn()
         if limit is not None or silence is not None or abort is not None:
-            thread = threading.Thread(target=watch_output)
-            thread.start()
-            monitor = thread
+            monitor = threading.Thread(target=watch_output)
+            monitor.start()
         if output is None:
             out, _ = proc.communicate()
         else:
@@ -678,7 +677,10 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     finally:
         finished.set()
         if monitor is not None:
-            monitor.join()
+            try:
+                monitor.join()
+            except RuntimeError:
+                pass
     killed = expired.is_set()
     return (TIMEOUT if killed else proc.returncode), out or "", killed
 
