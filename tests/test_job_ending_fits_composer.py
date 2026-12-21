@@ -56,13 +56,14 @@ class JobEndingFitsComposer(Sandbox):
         self.job_dir.mkdir(parents=True)
 
     def send(self, session, text, log, harness=None, guard=nullcontext,
-             veto=lambda _name: False, typed=lambda: None, **_kw):
+             veto=lambda _name: False, typed=lambda: None, prepare=None, **_kw):
         """The confirmed send, minus tmux: the real lock is taken and the real veto read."""
         with guard() as held:
-            if veto(held if held is not None else session["name"]):
-                return False
-        typed()
-        self.typed.append(text)
+            with prepare or nullcontext(typed) as publish:
+                if veto(held if held is not None else session["name"]):
+                    return False
+                self.typed.append(text)
+                publish()
         return True
 
     def assert_fits(self, line, reason):
@@ -137,10 +138,11 @@ class JobEndingFitsComposer(Sandbox):
                 config.rename_session(SEAT, "beta")
             return seat_line(directory, line)
 
-        def offer(session, line, log, typed, receipt, **_kw):
+        def offer(session, line, log, typed, prepare, **_kw):
             offers.append((session["name"], line, typed))
             if line == "first" and not typed:
-                receipt(waiting)
+                with prepare(waiting) as publish:
+                    publish()
             return line != "first"
 
         with patch.object(orch, "sessions", return_value=[{"name": "beta"}, {"name": "gamma"}]), \

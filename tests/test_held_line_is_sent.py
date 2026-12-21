@@ -6,23 +6,36 @@ text as the owner's unsent words for 16 hours.  fixtures.seats' throwaway seat, 
 tmux faked: no tmux server or real harness.
 """
 
-import io
 from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import config, job as jobs, watch
+from agentkit import config, job as jobs, orch, watch
 
 FIRST = "run 20261022-1750-acme-parser ended PASS, merged. Decide the next step."
 SECOND = "run 20261022-1740-acme-docs ended PASS, merged; your wait is over."
 OWNER = "and also look at the login page"
 
 
+def fail_publication():
+    replace = Path.replace
+
+    def publish(path, target):
+        if path.name == "job.tmp" and "handback_typed" in json.loads(path.read_text()):
+            raise OSError("cannot publish job receipt")
+        return replace(path, target)
+
+    return patch.object(Path, "replace", publish)
+
+
 class HeldLineIsSent(Seats):
     def setUp(self):
         super().setUp()
-        self.undrawn = []
+        self.keys, self.undrawn = [], []
 
     def tmux(self, *args, **kwargs):
         """The harness takes keys at once and draws them late, when `draw` says."""
@@ -46,7 +59,7 @@ class HeldLineIsSent(Seats):
         return watch.unsent(SEAT, "claude", found, self.seat, self.cfg)
 
     def test_two_lines_drawn_joined_get_one_enter_and_both_read_delivered(self):
-        self.keys, marks = [], []
+        marks = []
         self.assertFalse(self.type(FIRST, receipt=marks.append))
         self.assertEqual(self.keys, [], "the first line's Enter waits: its composer reads empty")
         self.assertEqual(self.unsent(), "")
@@ -83,7 +96,7 @@ class HeldLineIsSent(Seats):
     def test_owner_text_above_a_cropped_composer_keeps_aks_lines_back(self):
         parts = [f"acme notice segment {at:02d}." for at in range(13)]
         first, second = "".join(parts[:6]), "".join(parts[6:])
-        self.keys, marks = [], []
+        marks = []
         for line in (first, second):
             self.assertFalse(self.type(line, receipt=marks.append))
         self.pane = self.base.replace(self.empty, "❯ " + OWNER + "\n" + "\n".join(parts) + "\n")
@@ -107,12 +120,101 @@ class HeldLineIsSent(Seats):
         self.assertEqual((self.keys, self.undrawn, self.typed, self.pane),
                          (["Enter"] if sent else [], [], before, self.base if sent else draft))
 
+    def jobs_home(self, name="jobs"):
+        root = self.root / ".agentkit" / name
+        root.mkdir(parents=True, exist_ok=True)
+        return patch.object(config, "JOBS", root)
+
+    def test_prepare_job_mark(self):
+        self.enterContext(self.jobs_home())
+        directory = config.JOBS / "job-acme"
+        directory.mkdir()
+        tmp = directory / "job.tmp"
+        write = Path.write_text
+        attempts = []
+
+        def full(path, text, *args, **kwargs):
+            if path == tmp and "handback_typed" in (job := json.loads(text)):
+                attempts.append(job)
+                path = Path("/dev/full")
+            return write(path, text, *args, **kwargs)
+
+        def tick():
+            jobs.deliver_job_handbacks(lambda _: None)
+
+        with patch.object(Path, "write_text", full), redirect_stdout(io.StringIO()):
+            jobs.run_job_loop({}, directory, {"job_id": directory.name, "seat": SEAT, "tasks": []})
+            pending = jobs.read_job(directory)
+            line = pending["handback_pending"]
+            self.assertNotIn("handback_typed", pending)
+            tick()
+        mark = {"line": line, "seat": self.seat["created"]}
+        self.assertEqual(attempts, [dict(pending, handback_typed=mark)] * 2)
+        self.assertEqual(jobs.read_job(directory), pending)
+        self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
+
+        drafted = []
+
+        def draw_on_stage(path, text, *args, **kwargs):
+            written = write(path, text, *args, **kwargs)
+            if path == tmp and "handback_typed" in json.loads(text):
+                drafted.append(True)
+                self.draw(OWNER)
+            return written
+
+        (directory / "job.json").unlink()
+        with patch.object(Path, "write_text", draw_on_stage), redirect_stdout(io.StringIO()):
+            jobs.run_job_loop({}, directory, {"job_id": directory.name, "seat": SEAT, "tasks": []})
+            pending = jobs.read_job(directory)
+            self.assertEqual(pending["handback_pending"], line)
+            self.assertNotIn("handback_typed", pending)
+            self.assertNotIn("card_sent", pending)
+            self.assertEqual(drafted, [True])
+            self.assertFalse(tmp.exists())
+            self.assertIn(OWNER, self.pane)
+            self.pane = self.base
+            tick()
+        self.assertEqual(drafted, [True, True])
+        self.assertFalse(tmp.exists())
+        self.assertIn(OWNER, self.pane)
+        self.assertEqual(jobs.read_job(directory), pending)
+        self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
+        self.pane = self.base
+        staged = dict(pending, handback_typed=mark)
+
+        refused = []
+
+        def reject(*args, **kwargs):
+            if args[0] == "send-keys" and "-l" in args:
+                self.assertEqual(jobs.read_job(directory), pending)
+                self.assertEqual(json.loads(tmp.read_text()), staged)
+                refused.append(args[-1])
+                return 1, "refused"
+            return self.tmux(*args, **kwargs)
+
+        with patch.object(orch, "tmux_out", side_effect=reject):
+            tick()
+        self.assertEqual(refused, [line])
+        self.assertFalse(tmp.exists())
+        self.assertEqual(jobs.read_job(directory), pending)
+        self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
+
+        tick()
+        self.assertEqual(jobs.read_job(directory), staged)
+        self.draw(*self.undrawn)
+        tick()    # Enter the newly drawn line
+        tick()    # confirm it left
+        tick()    # nothing more owed
+        self.assertEqual((self.typed, self.keys), ([line], ["Enter"]))
+        self.assertEqual([row["text"] for row in self.receipts()], [line])
+        done = jobs.read_job(directory)
+        self.assertEqual(done["card_sent"]["kind"], "handback")
+        self.assertFalse(set(jobs.LINE_STRUCK) & set(done))
+
     def test_withdrawn_job(self):
         withdrawn = "job job-withdrawn: a.md: BLOCKED: fix needed. Result: x. Decide the next step."
         current = "job job-current: all 1 tasks finished. Result: y. Decide the next step."
-        jobs_root = self.root / ".agentkit" / "jobs"
-        jobs_root.mkdir(parents=True, exist_ok=True)
-        with patch.object(config, "JOBS", jobs_root):
+        with self.jobs_home():
             withdrawn_dir = config.JOBS / "job-withdrawn"
             withdrawn_dir.mkdir()
             jobs.save_job(withdrawn_dir, {
@@ -120,8 +222,7 @@ class HeldLineIsSent(Seats):
                 "tasks": [{"name": "a.md", "state": "blocked", "run_id": "run-acme"}],
                 "handback_pending": withdrawn,
             })
-            self.keys = []
-            with patch.object(jobs, "save_job", side_effect=OSError("disk full")):
+            with fail_publication():
                 jobs.deliver_job_handbacks(lambda _: None)
             self.assertEqual(self.keys, [])
             self.assertEqual(self.undrawn, [withdrawn])
@@ -153,22 +254,11 @@ class HeldLineIsSent(Seats):
             self.finish_held(sent=True)
 
     def test_job_receipt_eligibility(self):
-        jobs_root = self.root / ".agentkit" / "jobs"
-        jobs_root.mkdir(parents=True, exist_ok=True)
-        real_save = jobs.save_job
-
-        def fail_typed(job_dir, job):
-            if "handback_typed" in job:
-                raise OSError("disk full")
-            real_save(job_dir, job)
-
-        with patch.object(config, "JOBS", jobs_root):
+        with self.jobs_home():
             # Launcher path tags its receipt and keeps the tag even when saving handback_typed fails.
             launch_dir = config.JOBS / "job-launch"
             launch_dir.mkdir()
-            self.keys = []
-            with patch.object(jobs, "save_job", side_effect=fail_typed), \
-                    redirect_stdout(io.StringIO()):
+            with fail_publication(), redirect_stdout(io.StringIO()):
                 jobs.run_job_loop({}, launch_dir, {
                     "job_id": "job-launch", "seat": SEAT,
                     "tasks": [{"name": "a.md", "state": "blocked", "run_id": "run-launch",
@@ -176,6 +266,8 @@ class HeldLineIsSent(Seats):
                 })
             self.assertEqual(self.keys, [])
             self.assertEqual(len(self.undrawn), 1)
+            self.assertEqual(self.receipts()[-1]["job"]["id"], launch_dir.name)
+            self.assertNotIn("handback_typed", jobs.read_job(launch_dir))
             jobs.answer_job_line({"run_id": "run-launch"})
             self.draw(*self.undrawn)
             self.finish_held(sent=False)
@@ -184,9 +276,7 @@ class HeldLineIsSent(Seats):
             for case in ("removed", "unreadable", "replaced", "unmarked",
                          "handed_back", "fallback_blocked"):
                 with self.subTest(case=case):
-                    case_jobs = self.root / ".agentkit" / f"jobs-{case}"
-                    case_jobs.mkdir(parents=True, exist_ok=True)
-                    with patch.object(config, "JOBS", case_jobs):
+                    with self.jobs_home(f"jobs-{case}"):
                         self.pane, self.keys = self.base, []
                         line = f"job job-{case}: all 1 tasks finished. Result: z. Decide the next step."
                         if case == "fallback_blocked":
@@ -198,8 +288,10 @@ class HeldLineIsSent(Seats):
                                   "tasks": [], "handback_pending": line}
                         jobs.save_job(job_dir, record)
                         if case == "unmarked":
-                            with patch.object(jobs, "save_job", side_effect=OSError("disk full")):
+                            with fail_publication():
                                 jobs.deliver_job_handbacks(lambda _: None)
+                            self.assertEqual(self.undrawn, [line])
+                            self.assertEqual(jobs.read_job(job_dir), record)
                         else:
                             jobs.deliver_job_handbacks(lambda _: None)
                         self.assertEqual(self.keys, [])
