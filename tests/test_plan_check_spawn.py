@@ -116,10 +116,10 @@ class PlanCheckSpawn(unittest.TestCase):
 
         def interrupt(args, **kw):
             nonlocal shell, child
-            kw["stdout"] = subprocess.PIPE
+            pid = Path.home() / "pid"
+            os.mkfifo(pid)
             shell = real_popen(args, **kw)
-            with shell.stdout:
-                child = os.pidfd_open(int(shell.stdout.readline()))
+            child = os.pidfd_open(int(pid.read_text()))
             if leader == "queue":
                 self.assertEqual(shell.wait(), 0)
             elif end == "exit":
@@ -179,7 +179,7 @@ class PlanCheckSpawn(unittest.TestCase):
                   patch.object(subprocess, "Popen", interrupt)):
                 previous = signal.getsignal(signal.SIGINT)
                 with self.assertRaises(cancelled) as caught:
-                    plan.fails(Path.home(), f"sleep 60 & echo $!; {end}", env)
+                    plan.fails(Path.home(), f"sleep 60 & echo $! > pid; {end}", env)
                 self.assertIs(signal.getsignal(signal.SIGINT), previous)
                 if sig == signal.SIGTERM:
                     self.assertEqual(caught.exception.code, 128 + sig)

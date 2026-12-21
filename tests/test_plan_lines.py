@@ -24,7 +24,7 @@ from fixtures.sandbox import Sandbox
 from agentkit import config, history, notify, orch, plan, stop, terminal, usage, watch
 
 
-class PlanLines(Sandbox):
+class PlanCheckout(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {
@@ -67,6 +67,14 @@ class PlanLines(Sandbox):
     def plan_lines(self):
         return config.plan_path("fix-api").read_text().splitlines()
 
+    def land_the_work(self):
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "work")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "work")
+
+
+class PlanLines(PlanCheckout):
     def test_a_check_runs_where_a_runs_checks_do(self):
         # laid out as an install is: ak's history counts a repository under `.agentkit/tmp` as
         # a test suite's throwaway, and agentkit's own tests keep their fixtures in their checkout
@@ -150,7 +158,7 @@ class PlanLines(Sandbox):
         with patch.object(plan.subprocess, "Popen") as popen, \
                 patch.object(plan.os, "killpg") as kill:
             proc = popen.return_value
-            popen.side_effect = lambda args, **kw: (proc if args[0] == "bash"
+            popen.side_effect = lambda args, **kw: (proc if kw.get("start_new_session")
                                                    else real_popen(args, **kw))
             proc.pid = 123456789
             proc.wait.side_effect = [subprocess.TimeoutExpired("check", 600), 0]
@@ -169,7 +177,7 @@ class PlanLines(Sandbox):
                     patch.object(plan.os, "killpg") as kill:
                 proc = popen.return_value
                 proc.pid = 123456789
-                popen.side_effect = lambda args, **kw: (proc if args[0] == "bash"
+                popen.side_effect = lambda args, **kw: (proc if kw.get("start_new_session")
                                                        else real_popen(args, **kw))
 
                 def terminate():
@@ -214,12 +222,6 @@ class PlanLines(Sandbox):
     def listed(self):
         with patch.object(terminal, "width", return_value=400):
             return self.ak()
-
-    def land_the_work(self):
-        self.git("checkout", "-q", "main")
-        self.git("merge", "-q", "--ff-only", "work")
-        self.git("push", "-q", "origin", "main")
-        self.git("checkout", "-q", "work")
 
     def test_a_check_runs_with_the_project_s_env_file(self):
         # git holds none of it: the project's interpreter, say, is named in its env file
