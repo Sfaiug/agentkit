@@ -16,7 +16,6 @@ Offline: `git grep` over the tracked files of this checkout, and Python's parse 
 """
 
 import ast
-import functools
 import importlib.util
 import re
 import subprocess
@@ -341,44 +340,48 @@ WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1781}
 # Each recovery helper's home: the file of the module owning it.
 HOMES = {helper: (module.replace(".", "/") + ".py",)
          for module, helpers in RECOVERY.items() for helper in helpers}
-HELPERS = re.compile("|".join(HOMES))
 
 
-@functools.cache    # by text: an unchanged file parses once for every rule, an edited one again
-def helper_references(text, where):
-    """(home, receiver, line) of each attribute in Python `text` naming a recovery helper on a
-    receiver written as Python reads it, at the line the attribute ends on."""
-    found = []
-    for node in ast.walk(ast.parse(text, where)):
-        if isinstance(node, ast.Attribute) and node.attr in HOMES:
-            receiver = ast.unparse(node.value)
-            # Python reads each name as NFKC normalizes it (`wªtch` is `watch`): that is no
-            # spelling of ak's.
-            if receiver == re.sub(r"#.*|[\s()\\]", "", ast.get_source_segment(text, node.value)):
-                found.append((HOMES[node.attr], receiver, node.end_lineno))
-    return found
-
-
-def references(rule):
-    """Each `path:line` outside the rule's home where one of its home's recovery helpers is
-    reached through one of the rule's receivers."""
-    found = set()
+def references(rules):
+    """By rule name, each `path:line` outside a rule's home where one of its home's recovery
+    helpers is reached through one of the rule's receivers: one scan serves every rule given."""
+    found = {rule["name"]: set() for rule in rules}
+    helpers = {helper: rule for helper, home in HOMES.items() for rule in rules
+               if rule["home"] == home}
     for path in (path for folder in PRODUCT for path in python_files(REPO / folder)):
         where = str(path.relative_to(REPO))
+        # as tests/every_file.py's import check reads it, so what it refuses cannot reach here
         text = importlib.util.decode_source(path.read_bytes())
         # A helper may be written in other letters NFKC turns into it; most files still name
         # none and need no parse.
-        if where not in rule["home"] and HELPERS.search(unicodedata.normalize("NFKC", text)):
-            found.update((where, line) for home, receiver, line in helper_references(text, where)
-                         if home == rule["home"] and receiver in rule["receivers"])
-    return [f"{where}:{line}" for where, line in sorted(found)]
+        normal = unicodedata.normalize("NFKC", text)
+        if not any(helper in normal for helper in helpers):
+            continue
+        for node in ast.walk(ast.parse(text, where)):
+            rule = helpers.get(node.attr) if isinstance(node, ast.Attribute) else None
+            if rule and where not in rule["home"]:
+                receiver = ast.unparse(node.value)
+                # Python reads each name as NFKC normalizes it (`wªtch` is `watch`): that is no
+                # spelling of ak's.
+                written = re.sub(r"#.*|[\s()\\]", "", ast.get_source_segment(text, node.value))
+                if receiver == written and receiver in rule["receivers"]:
+                    found[rule["name"]].add((where, node.end_lineno))
+    return {name: [f"{where}:{line}" for where, line in sorted(lines)]
+            for name, lines in found.items()}
+
+
+def counts(rules):
+    """Each rule's lines outside its home, by name: the rules with `receivers` share one scan."""
+    shared = references([rule for rule in rules if "receivers" in rule])
+    return {rule["name"]: shared[rule["name"]] if rule["name"] in shared else outside(rule)
+            for rule in rules}
 
 
 def outside(rule):
     """Each `path:line: text` matching the rule outside its home; a `path:line` for a rule with
     `receivers`."""
     if "receivers" in rule:
-        return references(rule)
+        return references([rule])[rule["name"]]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],
@@ -430,9 +433,10 @@ class Boundaries(unittest.TestCase):
                         "left origin/main; a max only goes down")
 
     def test_no_count_rises_above_its_max(self):
+        counted = counts(RULES)
         for rule in RULES:
             with self.subTest(rule["name"]):
-                found = outside(rule)
+                found = counted[rule["name"]]
                 self.assertLessEqual(
                     len(found), rule["max"],
                     f"{rule['name']}: {len(found)} lines outside {', '.join(rule['home'])}, "

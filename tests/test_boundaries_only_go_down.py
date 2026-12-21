@@ -27,6 +27,7 @@ class Maxima(unittest.TestCase):
         result = unittest.TestResult()
         with patch.object(boundaries, "RULES", rules), \
                 patch.object(boundaries, "outside", return_value=[]), \
+                patch.object(boundaries, "references", return_value={}), \
                 patch.object(boundaries.subprocess, "run", side_effect=answer) as git, \
                 redirect_stdout(output):
             unittest.defaultTestLoader.loadTestsFromTestCase(boundaries.Boundaries).run(result)
