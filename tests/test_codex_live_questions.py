@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, notify, orch, record, watch
+from agentkit import config, history, look, notify, orch, record, watch
 from agentkit.harness import codex
 
 SEAT = "fix-api"
@@ -612,9 +612,9 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(config._read_json(path), receipt)
         watch.turn_ended(SEAT)
         with notify.session_lock(SEAT):
-            notify.ask_kept(SEAT)
-        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids)
-        retry(1)
+            self.assertFalse(notify.ask_kept(SEAT))      # its Stop asks nothing skipped
+        self.assertEqual((notify.last(SEAT), watch.seat_read(SEAT).get("unasked")), (None, None))
+        retry(0)
 
         pair = queue("partial", 2)
         config._write_json(path, {"launch": token, "skipped_questions": ids + pair[:1]})
@@ -650,6 +650,42 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.card_event()["status"], "pending")
         path.write_bytes(b"[]")
         retry(1)
+
+    def test_dismissed_promotion(self):
+        def launch(token, skipped):
+            config.update_session(SEAT, codex_launch=token)
+            config._write_json(codex.path_for(config.session_record(SEAT)),
+                               {"launch": token, "skipped_questions": skipped})
+
+        def kept():
+            return [q["id"] for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
+
+        # a skipped one beside others: the same title under another id, and an id no native one
+        skip, same, size, alone, later = (codex.question_id("call_1", n) for n in range(5))
+        launch("a" * 32, [skip])
+        watch.keep(SEAT, "Which shape?", question_id=same)
+        watch.keep(SEAT, "Which shape?", question_id=skip)
+        watch.keep(SEAT, "Which size?", question_id=size)
+        watch.keep(SEAT, "Which port?", question_id=[])
+        watch.turn_ended(SEAT)
+        with notify.session_lock(SEAT):
+            self.assertTrue(notify.ask_kept(SEAT, ended=True))
+        notice = notify.last(SEAT)
+        self.assertEqual(notify.questions(notice), ["Which shape?", "Which size?", "Which port?"])
+        self.assertEqual((notify.notice_question_ids(notice), kept()), ([same, size], []))
+
+        # all its turn kept skipped on a launch begun since this pass first read the seat's
+        # record, one kept since in a turn still going, as a look finds them
+        with look.one_look():
+            config.session_records()
+            with look.aside():
+                launch("b" * 32, [alone])
+                watch.keep(SEAT, "Which colour?", question_id=alone)
+                watch.turn_ended(SEAT)
+                watch.keep(SEAT, "Which font?", question_id=later)
+            with notify.session_lock(SEAT):
+                self.assertFalse(notify.ask_kept(SEAT))
+        self.assertEqual((notify.last(SEAT), kept()), (notice, [later]))
 
     def test_queued_retry_after_reply(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
