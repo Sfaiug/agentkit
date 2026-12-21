@@ -20,7 +20,6 @@ from pathlib import Path
 import re
 import select
 import shlex
-import signal
 import socket
 import stat
 import struct
@@ -1545,7 +1544,7 @@ def connection_file(home, *, read=Path.read_bytes):
     return data if _valid_socket(sock) else None
 
 
-def _peer_is_ancestor(conn, caller=None):
+def _peer_is_ancestor(conn, hook=None):
     """For a plain hook require the script's original $PPID, still its direct parent.
     Each guard starts its server in a separate session, so a replacement that adopted
     the script before bash started cannot pass as its caller either."""
@@ -1556,10 +1555,13 @@ def _peer_is_ancestor(conn, caller=None):
             "iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
     except (OSError, AttributeError, struct.error):
         return False
-    if peer_pid <= 1 or peer_uid != os.geteuid() or caller not in (None, peer_pid):
+    if peer_pid <= 1 or peer_uid != os.geteuid():
         return False
-    pid = os.getpid() if caller is None else os.getppid()
-    seen, child_start = set(), None
+    pid, seen, child_start = os.getpid(), set(), None
+    if hook is not None:
+        pid, caller = hook
+        if caller != peer_pid:
+            return False
     while pid > 1 and pid not in seen:
         seen.add(pid)
         stat = host.proc_stat(pid)
@@ -1568,25 +1570,25 @@ def _peer_is_ancestor(conn, caller=None):
         if stat.ppid == peer_pid:
             peer = host.proc_stat(peer_pid)
             return (peer is not None and not peer.exited and peer.start <= stat.start
-                    and (caller is None or stat.session in (peer.session, pid)))
-        if caller is not None:
+                    and (hook is None or stat.session == peer.session))
+        if hook is not None:
             return False
         pid, child_start = stat.ppid, stat.start
     return False
 
 
-def prove_connection(conn, sock, home, capture_path=None, *, caller=None):
+def prove_connection(conn, sock, home, capture_path=None, *, hook=None):
     """Record `sock` on this hook's existing launch receipt when `conn`'s same-user peer is a
     live ancestor of this hook and the receipt matches its launch and `home`."""
     path = os.environ.get(CAPTURE_ENV) if capture_path is None else capture_path
     if not (isinstance(path, str) and path and "\x00" not in path
-            and _valid_socket(sock) and home and _peer_is_ancestor(conn, caller)):
+            and _valid_socket(sock) and home and _peer_is_ancestor(conn, hook)):
         return False
     try:
         receipt_path = Path(path)
         want_parent, want_home = receipt_path.parent.resolve(), Path(home).resolve()
-        load = json.load if caller is None else _bounded_receipt
-        with _locked_receipt_file(receipt_path, blocking=caller is None, load=load) as (receipt, fh):
+        load = json.load if hook is None else _bounded_receipt
+        with _locked_receipt_file(receipt_path, blocking=hook is None, load=load) as (receipt, fh):
             if receipt is None:
                 return False
             expected = path_for({"codex_launch": receipt.get("launch")})
@@ -1607,36 +1609,30 @@ def prove_connection(conn, sock, home, capture_path=None, *, caller=None):
         return False
 
 
-def plain_stop(caller):
+def plain_stop(script, caller):
     """Before the wrapper, the server ran the shell hook directly. A connect alone
     identifies its peer, without asking a server waiting on its hook to reply."""
     home = os.environ.get("CODEX_HOME")
     if not home or not os.environ.get(CAPTURE_ENV):
         return
-    age = host.process_age(os.getppid())
+    age = host.process_age(script)
     if age is None or age >= HOOK_TIMEOUT - 1:
         return
 
     def read(path):
         with config.open_regular(path) as fh:
+            os.set_blocking(fh.fileno(), False)
             return _bounded_read(fh)
 
-    # This child has only the proof left to do. Let the kernel end it even inside
-    # publication, leaving a second for the shell to return its original result.
-    signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
-    signal.setitimer(signal.ITIMER_REAL, min(1, HOOK_TIMEOUT - 1 - age))
     try:
         data = connection_file(home, read=read)
         if data and set(data) == {"socket"}:
             with socket.socket(socket.AF_UNIX) as conn:
                 conn.setblocking(False)
                 conn.connect(data["socket"])
-                prove_connection(conn, data["socket"], home, caller=caller)
+                prove_connection(conn, data["socket"], home, hook=(script, caller))
     except (OSError, ValueError):
         pass
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def _with_main(name, expected, deadline, on_idle=None, on_known=None):

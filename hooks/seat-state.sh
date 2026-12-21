@@ -229,16 +229,18 @@ main() {
     news "$payload"
   elif [[ $event = Stop ]]; then
     # A launch can outlive its configured model. Its capture variable still names the
-    # adapter. Run it in a child so even cancellation leaves the Stop as it was.
+    # adapter. Bound the whole child, including interpreter and adapter startup.
     for capture in "${!AGENTKIT_@}"; do
       [[ $capture =~ ^AGENTKIT_([A-Z0-9_]+)_CAPTURE$ && -n ${!capture} ]] || continue
-      /usr/bin/env python3 -c '
+      # The old registration fixed 600 seconds. Leave room for startup and SECONDS rounding.
+      (( SECONDS + 2 < 600 )) || return 0
+      /usr/bin/timeout --foreground -s KILL 1 python3 -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import harness
-harness.load(sys.argv[2].lower()).plain_stop(int(sys.argv[3]))
-' "${BASH_SOURCE[0]}" "${BASH_REMATCH[1]}" "$PPID" >/dev/null 2>&1
+harness.load(sys.argv[2].lower()).plain_stop(int(sys.argv[3]), int(sys.argv[4]))
+' "${BASH_SOURCE[0]}" "${BASH_REMATCH[1]}" "$$" "$PPID" >/dev/null 2>&1
     done
   fi
 }

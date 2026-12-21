@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS.parent), str(TESTS)]
@@ -114,7 +115,7 @@ sys.stdin.read()
 
     def test_an_adopted_hook_does_not_prove_its_new_parent(self):
         # Release the script only after the old server has exited. Even bash's
-        # initial $PPID then names this server, but the launch session survives.
+        # initial $PPID then names this server, whether the hook kept its session or started one.
         prctl = ctypes.CDLL(None).prctl
         self.assertEqual(prctl(36, 1, 0, 0, 0), 0)  # PR_SET_CHILD_SUBREAPER
         self.addCleanup(prctl, 36, 0, 0, 0, 0)
@@ -123,16 +124,20 @@ child = os.fork()
 if child:
     print(child)
 else:
+    if sys.argv.pop(1) == "new":
+        os.setsid()
     os.read(0, 1)
     os.execvp(sys.argv[1], sys.argv[1:])
 """
-        with subprocess.Popen([sys.executable, "-c", launch, *PLAIN], env=self.env, start_new_session=True,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as old:
-            self.assertEqual(old.wait(timeout=20), 0)
-            pid, _ = old.communicate(b' {"hook_event_name":"Stop"}', timeout=20)
-        self.assertEqual(os.waitpid(int(pid), 0)[1], 0)
-        self.assertEqual(json.loads(self.fact.read_text())["event"], "Stop")
-        self.assert_unproven()
+        for session in ("kept", "new"):
+            self.fact.unlink(missing_ok=True)
+            with subprocess.Popen([sys.executable, "-c", launch, session, *PLAIN], env=self.env,
+                                  start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as old:
+                self.assertEqual(old.wait(timeout=20), 0)
+                pid, _ = old.communicate(b' {"hook_event_name":"Stop"}', timeout=20)
+            self.assertEqual(os.waitpid(int(pid), 0)[1], 0)
+            self.assertEqual(json.loads(self.fact.read_text())["event"], "Stop")
+            self.assert_unproven()
 
     def test_only_a_bare_connection_with_a_capture_is_tried(self):
         for extra in ({"launch": self.record["codex_launch"]}, {"other": True}):
@@ -164,19 +169,41 @@ else:
             self.stop()
         self.assert_unproven()
 
-    def test_deadline_can_interrupt_publication_after_bookkeeping(self):
+    def test_both_evidence_reads_are_nonblocking(self):
+        modes, read = {}, codex._bounded_read
+
+        def observe(fh):
+            modes[Path(fh.name)] = os.get_blocking(fh.fileno())
+            return read(fh)
+
+        with (patch.dict(os.environ, self.env), patch.object(codex, "_bounded_read", observe),
+              patch.object(codex, "_peer_is_ancestor", return_value=True)):
+            codex.plain_stop(os.getpid(), os.getppid())
+        self.assertEqual(modes, {self.connection: False, self.receipt: False})
+
+    def test_deadline_covers_adapter_load_and_publication_after_bookkeeping(self):
         marker = self.fact.with_suffix(".seen")
         with (Path(self.env["HOME"]) / "sitecustomize.py").open("a") as setup:
             setup.write(f"""
-import signal
+import signal, sys
 def stalled(*args, **kwargs):
     Path({str(marker)!r}).write_bytes(Path({str(self.fact)!r}).read_bytes())
     signal.pause()
-os.setxattr = stalled
+class SlowAdapter:
+    def find_spec(self, fullname, *args):
+        if fullname == "agentkit.harness.codex":
+            stalled()
+if os.environ.get("ACME_SLOW_IMPORT"):
+    sys.meta_path.insert(0, SlowAdapter())
+else:
+    os.setxattr = stalled
 """)
-        self.stop()
-        self.assertEqual(marker.read_bytes(), self.fact.read_bytes())
-        self.assert_unproven()
+        for slow_import in ("", "yes"):
+            self.env["ACME_SLOW_IMPORT"] = slow_import
+            self.stop()
+            self.assertEqual(marker.read_bytes(), self.fact.read_bytes())
+            marker.unlink()
+            self.assert_unproven()
 
 
 if __name__ == "__main__":
