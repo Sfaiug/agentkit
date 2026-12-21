@@ -1,4 +1,4 @@
-"""One unreadable suite pin defers image collection on either kind of helper."""
+"""Image collection retries after a pin or engine failure on either kind of helper."""
 
 import os
 import unittest
@@ -124,6 +124,21 @@ chmod u+x "$FAKE/outer/protected"''')
         self.denied(self.pin)
         self.recovered()
 
+    def engine_failure(self, command):
+        engine = self.fake / self.engine
+        saved = engine.rename(self.fake / "engine")
+        self.tool(self.engine, f'''[ "$1 $2" != "image {command}" ] || exit 1
+exec "$FAKE/engine" "$@"''')
+        self.deferred()
+        saved.replace(engine)
+        self.recovered()
+
+    def test_failed_image_listing(self):
+        self.engine_failure("ls")
+
+    def test_failed_image_deletion(self):
+        self.engine_failure(self.delete)
+
     def test_name_unreadable_once_expiry_holds_the_mirror(self):
         self.tool("flock", '''[ "$1" != "$MIRRORS/other.lock" ] || chmod 0 "$ROOT/busy/image/name"
 exec /usr/bin/flock "$@"''')
@@ -172,6 +187,7 @@ exec /bin/cat "$@"''')
 
 
 class Darwin(ImagePins, unittest.TestCase):
+    engine, delete = "container", "delete"
     old = QUALIFIED
 
     def test_a_base_fetched_while_a_pin_is_unreadable_stays_as_the_owner_s(self):
@@ -220,6 +236,8 @@ exec "$FAKE/container-real" "$@"''')
 
 
 class Linux(ImagePins, unittest.TestCase):
+    engine, delete = "docker", "rm"
+
     def setUp(self):
         super().setUp()
         self.tool("uname", "echo Linux")

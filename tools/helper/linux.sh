@@ -99,7 +99,6 @@ linux() {
   drop() {
     pins=$(image_pins 2>/dev/null) || return 1
     grep -vxF -f /dev/fd/3 3<<<"$pins" | xargs -r docker image rm >/dev/null 2>&1
-    return 0
   }
   # build KEY IMAGE: the suite's image, built unless the machine has it, handed the machine's user
   # and group ids so a recipe may make `ak` match the user turns run as.
