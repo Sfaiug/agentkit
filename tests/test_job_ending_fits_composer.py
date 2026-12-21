@@ -185,8 +185,8 @@ class JobEndingFitsComposer(Sandbox):
         clock, asked, answers = Clock(None), [], iter((None, True))
         clock.monotonic = lambda: 50.0
 
-        def seen(*args, deadline=None):
-            asked.append((*args, deadline))
+        def seen(*args, deadline=None, offered_at=None):
+            asked.append((*args, deadline, offered_at))
             return next(answers)
 
         with patch.object(codex, "read_result_seen", side_effect=seen), \
@@ -197,7 +197,7 @@ class JobEndingFitsComposer(Sandbox):
             for _ in range(2):
                 jobs.deliver_job_handbacks(self.logs.append)
         self.assertEqual(asked, [(SEAT, "main", mark["text"], mark["message_id"],
-                                  50.0 + watch.SENT_WAIT)] * 2)
+                                  50.0 + watch.SENT_WAIT, mark["at"])] * 2)
         self.assertEqual((self.typed, self.cards), ([], []))
         self.assertFalse(config.seat_file("input", SEAT).exists())
         done = jobs.read_job(self.job_dir)
