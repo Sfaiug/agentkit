@@ -159,6 +159,14 @@ class DeliveryJobLive(Sandbox):
         self.end(self.merged("a"), self.merged("b"))
         self.assertEqual(len(self.typed), 1, self.logs)
 
+    def test_a_renamed_seat_follows_its_plan_while_waiting_for_live(self):
+        config.rename_session("old-acme", SEAT)
+        job = {"job_id": "job-acme", "seat": "old-acme",
+               "opts": {"--in-order": True}, "tasks": [self.merged("a")]}
+        self.assertTrue(jobs.waits_live(job))
+        plan.write(SEAT, ["- [ ] the API answers"])
+        self.assertFalse(jobs.waits_live(job))
+
 
 if __name__ == "__main__":
     unittest.main()

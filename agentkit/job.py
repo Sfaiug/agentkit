@@ -143,7 +143,7 @@ def waits_live(job):
     from . import stop  # here, not at the top: it imports this module
     if (not (job.get("opts") or {}).get("--in-order") or job.get("handback_typed")
             or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])
-            or stop.owed_line(config.resolve_session(job["seat"]), check=False) is not None):
+            or stop.owed_line(job["seat"], check=False) is not None):
         return False
     states = (record.read_state(config.RUNS / task["run_id"])
               for task in job["tasks"] if task.get("run_id"))
@@ -486,21 +486,27 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
     A mark of a result offered directly (`_direct`) is only looked for in its conversation.
     """
+    try:
+        seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
+    except config.Error:                        # a seat unread says nothing either way
+        return "busy"
     if _direct(typed):
         try:
             seen = harness.load(typed.get("harness")).result_seen(
-                config.resolve_session(seat), typed.get("conversation"), typed.get("text"),
+                seat, typed.get("conversation"), typed.get("text"),
                 typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT,
                 offered_at=typed.get("at"))
-        except (OSError, config.Error):     # a seat or mark unread says nothing either way
+        except (OSError, config.Error):     # a mark or conversation unread says nothing either way
             seen = None
         return "sent" if seen else "busy"
-    seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
     # A typed line waits for its own Enter, independently of whether the seat takes new lines.
     fresh = busy is not None and not typed
     if fresh and seat in busy:
         return "busy"
-    answer = _offer_job_line(seat, line, log, typed, receipt)
+    try:
+        answer = _offer_job_line(seat, line, log, typed, receipt)
+    except config.Error:                        # a seat unread mid-offer says nothing either way
+        answer = "busy"
     if fresh and answer == "busy":
         busy.add(seat)
     return answer
