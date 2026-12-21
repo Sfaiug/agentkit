@@ -741,6 +741,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             continue
         evidence = row["evidence"]
         kind = was = row["kind"]
+        same_submission = None
         # Without --before, prove it on both commits: passing on base and failing here
         # shows the change caused it, wherever the reviewer placed its site.
         deferred = kind == "follow-up" and "before" not in row
@@ -764,6 +765,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             command = evidence["run"]
             evidence = {"run": command, "commit": head or "workspace",
                         **proof_on(lp, command, lp.round_dir / f"proof-{index}-commit.log", head)}
+            # Compare before `evidence` replaces `row["evidence"]`, without retaining the handed copy.
+            same_submission = history.same_submission_excerpt(row["evidence"], evidence)
             if not lp.scratch:
                 evidence["base"] = {"sha": lp.base_sha, **proof_on(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)}
@@ -786,6 +789,9 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                                 since, head)
             outside = on_since["returncode"] != 0 or on_since["killed"]
         row = {**row, "kind": "note" if outside else kind, "evidence": evidence}
+        row.pop("same_submission_excerpt", None)
+        if same_submission is not None:
+            row["same_submission_excerpt"] = same_submission
         if outside:
             row["outside"] = f"the fix delta since {since[:12]}; judged in an earlier round"
             lp.log(f"Kept as a note {row['path']}:{row['line']}: outside the fix delta")
@@ -812,6 +818,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
             row = {**row, "line": line}
+            row.pop("same_submission_excerpt", None)
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"
