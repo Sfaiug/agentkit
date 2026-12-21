@@ -10634,7 +10634,7 @@ def after_merge_live(seat):
 
 
 def after_merge_fallback(repo_key):
-    """The newest live seat whose runs merged into that repository, or None.
+    """The newest live seat not paused whose runs merged into that repository, or None.
 
     Newest by the seat's own birth, by name where two share it: the seat most likely
     to still be working the repository the target broke in.
@@ -10654,7 +10654,8 @@ def after_merge_fallback(repo_key):
             name = config.resolve_session(name)
         except (config.Error, OSError):
             pass
-        live[name] = seat
+        if not config.paused(name):
+            live[name] = seat
     if not live:
         return None
     try:
@@ -10715,7 +10716,7 @@ def after_merge_deliver(run_dir, run_state, repo_key, line, log, cfg=None, typed
 def after_merge_seat(run_state, repo_key, typed):
     """The seat an after-merge notice goes to: the one its line was typed into (`typed`, the
     mark naming it by its `created`) while that is live, else its own when live (none while it
-    is `slept`), else the fallback."""
+    is `slept`) and not paused, else the fallback."""
     marked = typed.get("seat") if isinstance(typed, dict) else None
     if marked is not None:
         try:
@@ -10735,7 +10736,7 @@ def after_merge_seat(run_state, repo_key, typed):
             seat = orch.find(session)
         except (config.Error, OSError, ValueError, AttributeError):
             seat = None
-        if after_merge_live(seat):
+        if after_merge_live(seat) and not config.paused(session):
             return seat
     return after_merge_fallback(repo_key)
 
