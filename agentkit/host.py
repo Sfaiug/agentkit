@@ -1743,8 +1743,10 @@ def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None, *, cgroup_file=None, rates
         groups.setdefault(_cpu_identity(root) or root, (None, set()))[1].add(cpus)
         steady = getattr(rates, "steady", ())
         used = {identity: rates[group] for group, identity in identities.items() if group in steady}
-        readings["cpu_groups"] = [(limit, used.get(identity))
-                                  for identity, (_, limits) in groups.items() for limit in limits]
+        # Which group sets each ceiling, for a reader confirming that the same one still does.
+        readings["cpu_ceilings"] = ceilings = [(identity, limit) for identity, (_, limits)
+                                               in groups.items() for limit in limits]
+        readings["cpu_groups"] = [(limit, used.get(identity)) for identity, limit in ceilings]
     return readings
 
 

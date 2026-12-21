@@ -470,15 +470,28 @@ class CheckCpuCeiling(unittest.TestCase):
             return lambda: self.write(directory, name, text)
 
         # The 2-CPU affinity holds it beside two at 0.5; not beside 1.6, an unknown price or the
-        # pinned 3, nor once the pin falls to 0 after the sample, nor a poll after it began.
+        # pinned 3, nor once the pin falls to 0 after the sample, nor with a setting unknown.
         self.assertTrue(fits((*COST, None), (*COST, None)))
         for others in ([(1.6, 1, None)], [None], [(0.1, 1, None)] * 3):
             self.assertFalse(fits(*others))
         self.assertFalse(fits(change=writes(config.HOME, config.CONFIG_NAME, "max_gates = 0\n")))
+        pin.write_text(f"min_free_mb = 1{'0' * 309}\n")
+        self.assertFalse(fits())
+        pin.unlink()
+        pin.symlink_to(self.root / "gone.toml")
+        self.assertFalse(fits())
+        pin.unlink()
         pin.write_text("max_gates = 3\n")
-        with patch.object(gate.time, "monotonic", return_value=0) as clock, around(
-                False, lambda: None, lambda: setattr(clock, "return_value", gate.GATE_POLL + 1)):
-            self.assertFalse(fits())
+        # Nor a poll after its sample began, spent waiting for the places lock or sampling.
+        with patch.object(gate.time, "monotonic", return_value=0) as clock:
+            allows = gate.spare_capacity(COST)
+            self.assertTrue(allows([]))
+            clock.return_value = gate.GATE_POLL + 1
+            self.assertFalse(allows([]))
+            clock.return_value = 0
+            with around(False, lambda: None,
+                        lambda: setattr(clock, "return_value", gate.GATE_POLL + 1)):
+                self.assertFalse(fits())
         # Memory under a ceiling is charged too, and a cap lifted only while memory is read
         # still holds; `max` and a missing controller set none.
         self.write(self.runs_dir, "memory.current", "0\n")
@@ -507,7 +520,7 @@ class CheckCpuCeiling(unittest.TestCase):
             self.assertFalse(fits())
         self.membership.write_text(f"0::{self.worker_rel}\n")
         # A cap set after the sample, or lifted only while it ran, or a capped parent's own use,
-        # leaves no room.
+        # even with its cap moved to an idle child only while the sample ran, leaves no room.
         with around(False, lambda: None, writes(self.slice_dir, "cpu.max", "100000 100000\n")):
             self.assertFalse(fits())
         self.assertTrue(fits())
@@ -515,11 +528,19 @@ class CheckCpuCeiling(unittest.TestCase):
         with around(False, writes(self.slice_dir, "cpu.max", "100000 100000\n"),
                     writes(self.slice_dir, "cpu.max", "20000 100000\n")):
             self.assertFalse(fits())
-        self.write(self.slice_dir, "cpu.max", "100000 100000\n")
-        with patch.object(host.time, "sleep", side_effect=lambda _: self.write(
-                self.slice_dir, "cpu.stat", "usage_usec 1600000\n")), \
-                patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]):
-            self.assertFalse(fits())
+        def one_core(on_slice=True):    # on the busy slice, or on its idle runs slice instead
+            cap = "100000 100000\n"
+            return lambda: (self.write(self.slice_dir, "cpu.max", cap if on_slice else None),
+                            self.write(self.runs_dir, "cpu.max", None if on_slice else cap))
+
+        one_core()()
+        for during in (one_core(), one_core(False)):
+            self.write(self.slice_dir, "cpu.stat", "usage_usec 1000000\n")
+            with patch.object(host.time, "sleep", side_effect=lambda _: self.write(
+                    self.slice_dir, "cpu.stat", "usage_usec 1600000\n")), \
+                    patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]), \
+                    around(False, during, one_core()):
+                self.assertFalse(fits())
         with patch.object(host, "_cpu_rates", side_effect=record.StopRequested), \
                 self.assertRaises(record.StopRequested):
             gate.spare_capacity(COST)
@@ -527,9 +548,11 @@ class CheckCpuCeiling(unittest.TestCase):
         snap = {"cpus": 8, "slice_cpu_used": 0, "slice_cpu_quota": 8, "check_cpu_limit": 2,
                 "free_mb": 16000, "mem_total_mb": 32000}
         for bad in ({}, {"cpu_groups": []}, {"cpu_groups": [[1, -1]]}, {"cpu_groups": [[1]]},
-                    {"memory_groups": [["/a.scope", 0]]}, {"slice_memory_pressure": "?"}):
+                    {"memory_groups": [["/a.scope", 0]]}, *({"slice_memory_pressure": value}
+                                                            for value in ("?", None, -1))):
             with patch.dict(os.environ, AK_HOST_READINGS=json.dumps({**snap, **bad})):
                 self.assertEqual(fits(), not bad, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

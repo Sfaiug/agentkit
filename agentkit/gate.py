@@ -1621,9 +1621,8 @@ def spare_capacity(cost):
     at, before = time.monotonic(), ceilings()    # a change from here on shows at the end
     sampled, finite = _run_readings(check=True, all_limits=True), run_record.finite_number
 
-    def bounds(readings):    # what bounds a CPU reading, its use left out
-        return [*map(readings.get, ("cpus", "check_cpu_limit", "slice_cpu_quota")),
-                *(ceiling for ceiling, _ in readings.get("cpu_groups") or ())]
+    def bounds(readings):    # what bounds a CPU reading, each ceiling with the group setting it
+        return [*map(readings.get, ("cpus", "check_cpu_limit", "slice_cpu_quota", "cpu_ceilings"))]
 
     def fits(others):
         if (None in others or os.environ.get("AK_MAX_RUNS") == "0" or before is None
@@ -1631,8 +1630,12 @@ def spare_capacity(cost):
             return False
         now = {**sampled, **_run_readings(check=True, all_limits=True, memory_only=True)}
         pressure = now.get("slice_memory_pressure")
+        sourced = before.get("pressure", "slice_memory_pressure" in now)    # a file, or a value
         try:    # one read of the settings, without waiting on what is no regular file
-            cfg = config._read_toml(config.HOME / config.CONFIG_NAME, config.read_regular) or {}
+            cfg = config._read_toml(path := config.HOME / config.CONFIG_NAME, config.read_regular)
+            if cfg is None and os.path.lexists(path):    # a link to no file sets nothing knowable
+                return False
+            cfg = cfg or {}
             pinned, reserve = config.max_gates(cfg), config.min_free_mb(
                 _total_mb(now), fallback=None, cfg=cfg)
             memory = _shared_memory(now, True, others, reserve)
@@ -1645,10 +1648,10 @@ def spare_capacity(cost):
             rooms += [(free, 1) for free in (memory[0], *(free for _, free, _ in memory[3]))]
             more = _more(now, len(others), *cost, False, others, memory=memory)
             caps = Counter((group, cap) for group, _, cap in now.get("memory_groups") or ())
-        except (config.Error, TypeError, ValueError):    # an unreadable or partial snapshot
+        except (config.Error, TypeError, ValueError, OverflowError):    # unreadable or partial
             return False
         return (bool(groups) and (pinned is None or len(others) < pinned)
-                and (finite(pressure) or pressure is None and not before.get("pressure"))
+                and (finite(pressure) and pressure >= 0 or pressure is None and not sourced)
                 and Counter(before.get("memory", ())) <= caps    # each cap the refresh read
                 and all(finite(room) and _fits(room - sum(price[part] for price in others),
                                                cost[part]) > 0 for room, part in rooms)
