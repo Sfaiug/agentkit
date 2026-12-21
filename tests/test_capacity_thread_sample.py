@@ -181,15 +181,16 @@ class CapacityThreadSample(unittest.TestCase):
         self.peer(s1.name, 48)
         last = self.peer(s2.name, 10)
         self.tasks(self.runs, 70, 100)
-        self.tasks(self.parent, 60, "max")
         rows, renewed = [(48, [0]), (10, [1])], (30, 2, [(10, [0]), (10, [1])])
+        link = lambda old, new: new.symlink_to(old)
+        move = lambda old, new: (new.mkdir(), [(old / n).rename(new / n) for n in os.listdir(old)])
+        with self.at(self.cg, lambda _: self.replace(self.parent, move), (2,)):     # between walks
+            self.assertEqual(self.room(), (30, 2, rows))
         with self.at(self.runs, lambda _: self.replace(self.parent), (1, 3, 5)):     # in every pass
             self.assertIsNone(self.room())
         with self.at(self.runs, lambda _: shutil.rmtree(self.replace(self.parent)), name="pids.max"):
             self.assertEqual(self.room(), (30, 2, rows))     # mid-read
         renew = lambda _: (self.replace(group, how), self.tasks(s1, 10))     # a unit or its path
-        link = lambda old, new: new.symlink_to(old)
-        move = lambda old, new: (new.mkdir(), [(old / n).rename(new / n) for n in os.listdir(old)])
         for how in (shutil.copytree, move, link):
             for group in (self.parent, self.runs, s1, self.runs / OWN):
                 self.tasks(s1, 48)
