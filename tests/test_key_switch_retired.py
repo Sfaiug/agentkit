@@ -150,7 +150,7 @@ class SwitchInHand(unittest.TestCase):
 class NoSeatAtWork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = home = Home()
+        cls.home = home = Home(outside_tmp=True)
         cls.addClassCleanup(home.close)
         akconfig.write(home, ["opus"])
         project = Project(home)

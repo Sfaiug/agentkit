@@ -53,11 +53,7 @@ class PrivateTemp(unittest.TestCase):
     def test_linked_checkout_borrowed_objects_modules_and_agent(self):
         source = Path("/var/tmp") / os.fsdecode(b"source \xff")
         repo = Path("/tmp/repo")
-        git("init", "-q", source)
-        (source / "file").write_text("base")
-        git("-C", source, "add", "file")
-        git("-C", source, "-c", "user.name=Acme", "-c", "user.email=a@example.test",
-            "commit", "-qm", "base")
+        repository(source)
         git("clone", "-q", "--shared", source, repo)
         self.assertFalse(plan.fails(repo, "git cat-file -e HEAD:file", {}))
         git("-C", repo, "worktree", "add", "-q", "--detach", self.tree)
@@ -81,20 +77,39 @@ class PrivateTemp(unittest.TestCase):
         '''
         env = {"SOURCE": source, "SSH_AUTH_SOCK": agent / "socket"}
         self.assertFalse(plan.fails(self.tree, check, env))
-        for bad in (b'"unsupported"\n', b"/tmp\n"):
+        for bad in (b'"unterminated\n', b"/tmp\n"):
             (repo / ".git/objects/info/alternates").write_bytes(bad)
             with self.subTest(alternate=bad), self.assertRaises(config.Error):
                 plan.fails(self.tree, "false", {})
 
+    def test_visible_and_missing_alternates_stay_with_git(self):
+        repo = Path("/opt/main")
+        repository(repo)
+        git("clone", "-q", "--shared", repo, "/opt/shared")
+        nested = Path("/opt/nested")
+        git("clone", "-q", "--shared", "/opt/shared", nested)
+        self.assertFalse(plan.fails(nested, "git cat-file -e HEAD", {}))
+        (nested / ".git/objects/info/alternates").write_bytes(b'"/opt/main/.git/objects"\n')
+        self.assertFalse(plan.fails(nested, "git cat-file -e HEAD", {}))
+        (repo / ".git/objects/info/alternates").write_text("/opt/gone\n")
+        self.assertFalse(plan.fails(repo, "git cat-file -e HEAD", {}))
+
+    def test_stale_setup_paths_hide_nothing(self):
+        env = {"PATH": f"/tmp/gone:{os.defpath}", "SSH_AUTH_SOCK": "/tmp/gone/agent",
+               "BASH_ENV": "/var/tmp/gone"}
+        self.assertFalse(plan.fails(self.tree, "true", env))
+
     def test_no_fallback_to_a_different_tool_or_empty_index(self):
         external = Path("/tmp/tools")
-        external.mkdir()
-        for directory, status in ((self.tree, 0), (external, 7)):
+        for directory, status in ((self.tree, 0), (external, 7), (Path("/opt/seven"), 7)):
+            directory.mkdir(exist_ok=True)
             tool = directory / "validator"
             tool.write_text(f"#!/bin/sh\nexit {status}\n")
             tool.chmod(0o755)
         (self.tree / "tools").symlink_to(external)
-        for directory in (external, "tools"):
+        Path("/tmp/current").symlink_to("/opt/seven")
+        Path("/opt/tools").symlink_to("/tmp/current")
+        for directory in (external, "tools", "/opt/tools"):
             with self.subTest(path=directory), self.assertRaises(config.Error):
                 plan.fails(self.tree, "validator", {"PATH": f"{directory}:.:{os.defpath}"})
         git("init", "-q", self.tree)
@@ -113,11 +128,19 @@ class PrivateTemp(unittest.TestCase):
                                     {"GIT_INDEX_FILE": local, "PATH": f"{self.tree}:{os.defpath}"}))
 
 
+def repository(source):
+    git("init", "-q", source)
+    (source / "file").write_text("base")
+    git("-C", source, "add", "file")
+    git("-C", source, "-c", "user.name=Acme", "-c", "user.email=a@example.test",
+        "commit", "-qm", "base")
+
+
 def git(*args):
     subprocess.run(["git", *args], check=True, env={"PATH": os.defpath})
 
 
 if __name__ == "__main__":
     os.execlp("bwrap", "bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
-              "--ro-bind", REPO, "/mnt", "--chdir", "/mnt/tests", "--", sys.executable,
+              "--tmpfs", "/opt", "--ro-bind", REPO, "/mnt", "--chdir", "/mnt/tests", "--", sys.executable,
               "-m", "unittest", Path(__file__).stem)

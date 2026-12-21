@@ -15,8 +15,10 @@ file the menu's bar counts, and a line names its outcome, its check, the project
     - [ ] each session sees its project · check: `python3 tests/test_x.py` · agentkit · written 2026-10-02 12:40 on 0123456789ab
 """
 
+import codecs
 import fcntl
 import json
+import marshal
 import os
 import re
 import shutil
@@ -427,12 +429,20 @@ def default_branch(repo):
 # after starting Bash can supply one. Keep the environment out of both launchers
 # (even Python startup can add LC_CTYPE).
 _CHECK = r"""
+import marshal
 import os
 import subprocess
 import sys
 
-entries = sys.stdin.buffer.read().split(b"\0")
-env = dict(entry.split(b"=", 1) for entry in entries if entry)
+env, inputs = marshal.load(sys.stdin.buffer)
+for path, dev, ino in inputs:
+    try:
+        info = os.stat(path)
+    except OSError:
+        info = None
+    if not info or (info.st_dev, info.st_ino) != (dev, ino):
+        os.write(1, b"!" + path)
+        sys.exit(1)
 status = subprocess.call(sys.argv[2:], cwd=sys.argv[1], env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 if status >= 0:
@@ -454,23 +464,31 @@ def _check_env(tree, env):
     return entries
 
 
+def _alternate(name):
+    if name.startswith(b'"'):
+        if not re.fullmatch(rb'"(?:[^"\\]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))*"', name):
+            raise config.Error("invalid quoted Git alternate")
+        name = codecs.escape_decode(name[1:-1])[0]
+    return os.fsdecode(name)
+
+
 def _keep_git(tree, directory):
     own = retention.git_directory(tree, follow_links=True, resolve=directory)
     directory(own)
     common = retention.shared_directory(own, resolve=directory)
-    objects = directory(common / "objects")
-    # A plain --shared clone names one object directory per line, in filesystem bytes.
-    alternates = objects / "info/alternates"
-    if not os.path.lexists(alternates):
-        return
-    for line in retention.read_bytes(alternates).split(b"\n"):
-        if not line or line.startswith(b"#"):
+    pending = [common / "objects"]
+    seen = set()
+    while pending:
+        objects = directory(pending.pop())
+        alternates = objects / "info/alternates"
+        if objects in seen or not os.path.lexists(alternates):
             continue
-        if line.startswith(b'"'):
-            raise config.Error(f"unsupported quoted Git alternate in {alternates}")
-        store = directory(objects / os.fsdecode(line))
-        if os.path.lexists(store / "info/alternates"):
-            raise config.Error(f"unsupported nested Git alternates in {store}")
+        seen.add(objects)
+        for line in retention.read_bytes(alternates).split(b"\n"):
+            if line and not line.startswith(b"#"):
+                store = objects / _alternate(line)
+                if store.is_dir():
+                    pending.append(store)
 
 
 def _check_mounts(tree, entries):
@@ -480,12 +498,7 @@ def _check_mounts(tree, entries):
     def keep(path, real):
         if real in roots:
             raise config.Error(f"cannot share {real} with a plan check")
-        targets[real] = real
-        # A Git pointer or logical PWD can still need the name before resolving links.
-        if ".." not in path.parts:
-            targets[path] = real
-        elif Path(os.path.normpath(path)) != real:
-            raise config.Error(f"unsupported plan input through a link and ..: {path}")
+        targets[path] = targets[real] = real
         return real
 
     def directory(path):
@@ -511,33 +524,32 @@ def _check_mounts(tree, entries):
 
     # Recreate just the names the tmpfs hides, never their containing directories.
     args = [arg for root in roots for arg in ("--tmpfs", root)]
-    visible = set()
-
-    def hidden(path):
-        return (any(path.is_relative_to(root) for root in roots)
-                and not any(path.is_relative_to(base) for base in visible))
-
-    for path, real in sorted(targets.items()):
-        if hidden(path):
-            args.extend(["--bind" if path == real else "--symlink", real, path])
-            visible.add(path)
-
-    # Hiding a PATH entry can silently select a different validator. Git can
-    # silently use an empty index, and binding the index alone breaks rename.
-    lists = (b"PATH", b"GIT_ALTERNATE_OBJECT_DIRECTORIES")
-    paths = (b"BASH_ENV", b"SSH_AUTH_SOCK", b"GIT_INDEX_FILE", b"GIT_CONFIG", b"GIT_CONFIG_GLOBAL",
-             b"GIT_CONFIG_SYSTEM", b"GIT_DIR", b"GIT_COMMON_DIR", b"GIT_WORK_TREE",
-             b"GIT_OBJECT_DIRECTORY", b"GIT_EXEC_PATH", b"GIT_SHALLOW_FILE", b"GIT_GRAFT_FILE")
-    for key in lists + paths:
-        if not (value := entries.get(key)):
+    for path, real in targets.items():
+        if ".." in path.parts or not any(root in path.parents for root in roots):
             continue
-        for name in value.split(b":") if key in lists else [value]:
-            if key == b"GIT_ALTERNATE_OBJECT_DIRECTORIES" and name.startswith(b'"'):
-                raise config.Error("unsupported quoted path in GIT_ALTERNATE_OBJECT_DIRECTORIES")
-            path = checkout / os.fsdecode(name)
-            if hidden(Path(os.path.normpath(path))) or hidden(path.resolve()):
-                raise config.Error(f"private temporary storage would hide {os.fsdecode(key)} input {path}")
-    return args
+        if targets.keys().isdisjoint(path.parents):
+            args.extend(["--bind" if path == real else "--symlink", real, path])
+
+    # Check the same names inside the mounts before running Bash. Even when both
+    # ends of a link chain survive, losing a link can silently select another tool.
+    required = set(targets) | {checkout / ".git"}
+    for name in entries.get(b"PATH", b"").split(b":"):
+        required.add(checkout / os.fsdecode(name))
+    for name in entries.get(b"GIT_ALTERNATE_OBJECT_DIRECTORIES", b"").split(b":"):
+        required.add(checkout / _alternate(name))
+    for key in (b"BASH_ENV", b"SSH_AUTH_SOCK", b"GIT_INDEX_FILE", b"GIT_CONFIG", b"GIT_CONFIG_GLOBAL",
+                b"GIT_CONFIG_SYSTEM", b"GIT_DIR", b"GIT_COMMON_DIR", b"GIT_WORK_TREE",
+                b"GIT_OBJECT_DIRECTORY", b"GIT_EXEC_PATH", b"GIT_SHALLOW_FILE", b"GIT_GRAFT_FILE"):
+        if name := entries.get(key):
+            required.add(checkout / os.fsdecode(name))
+    inputs = []
+    for path in required:
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        inputs.append((os.fsencode(path), info.st_dev, info.st_ino))
+    return args, inputs
 
 
 def _wait_check(proc):
@@ -568,14 +580,14 @@ def fails(tree, cmd, env):
             raise config.Error("plan checks need bwrap and Python")
         cwd = tree.absolute()
         entries = _check_env(cwd, env)
-        mounts = _check_mounts(cwd, entries)
+        mounts, inputs = _check_mounts(cwd, entries)
         args = [bwrap, "--dev-bind", "/", "/", *mounts, "--", sys.executable, "-I", "-S", "-c",
                 _CHECK, cwd, "bash", "-c", cmd]
         # A signal on the main thread could interrupt allocation before we own the fd.
         output = os.memfd_create("plan-verdict")
         files.callback(os.close, output)
         with os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
-            source.write(b"\0".join(key + b"=" + value for key, value in entries.items()))
+            marshal.dump((entries, inputs), source)
             source.seek(0)
             proc = subprocess.Popen(args, cwd="/", env={}, stdin=source, stdout=output,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
@@ -616,7 +628,9 @@ def fails(tree, cmd, env):
             try:
                 output = pool.submit(spawn).result()
                 status = _wait_check(proc)
-                verdict = os.pread(output, 2, 0)
+                verdict = os.pread(output, 4096, 0)
+                if verdict.startswith(b"!"):
+                    raise config.Error(f"private temporary storage would hide plan input {os.fsdecode(verdict[1:])}")
                 if status != 0 or verdict not in (b"P", b"F"):
                     raise config.Error("the plan check launcher did not return a valid result")
                 return verdict == b"F"
