@@ -1217,7 +1217,7 @@ def launch_for_seat(directory, state, origin, cfg=None, opts=None, task_file=Non
                  else None) or state
     except config.Error:
         now, lists = None, state
-    receipt = {**origin, "launched_session": session, "seat_created": state.get("seat_created"),
+    receipt = {**origin, "launched_session": session,
                **_bound_lists(lists),
                **(config.run_marks(now, lists) if now else {}),
                **({"notify_sink": state["notify_sink"]} if state.get("notify_sink") else {})}
@@ -1498,9 +1498,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         going = wanted and next((other["run_id"] for directory, other in run_record.unended()
                                  if directory.name != run_dir.name
                                  and wanted in transitions.pr_keys(other)), None)
-        # a receipt that names its seat's moment keeps it: a job's or a fix run's seat may be gone
-        state = stamp_origin({"seat_created": config.seat_created(session_at_launch), **receipt,
-                         "run_id": run_dir.name, "state": "queued", "verdict": None,
+        state = stamp_origin({**receipt, "run_id": run_dir.name, "state": "queued", "verdict": None,
                          "launched_session": session_at_launch, "plan_line": plan_line,
                          "started_at": time.time(),
                          "queued_at": time.time(), "slot_waiting": True,

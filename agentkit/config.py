@@ -2650,16 +2650,6 @@ def seat_first(record):
     return (record or {}).get("seat_first") is True
 
 
-def seat_created(name):
-    """When the seat `name` leads to was made, None for none or one that cannot be read.  A run
-    keeps it as `seat_created` beside its seat's name: a later seat may take the name, by a
-    launch or a rename, but never the moment, which a rename carries along."""
-    try:
-        return (resolved_record(name) or {}).get("created")
-    except (Error, OSError):
-        return None
-
-
 def set_seat_first(name, first):
     def change(record, cfg):
         if first:
