@@ -407,6 +407,71 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertFalse(run.verify_work(self.maintenance())[0])
         self.assertIn("[exit 0]", base_log.read_text())
 
+    def test_inherited_shallow_or_git_dir_omits_no_test_laid_over_base(self):
+        # Cutting the real fork off on a merged target exposes an older fork matching head's test.
+        check = self.wt / "tests/check.sh"
+        relaxed = "grep -Eqx 'base|new' keep.txt\n"
+        check.write_text(relaxed)
+        self.commit("Accept both values in the old check")
+        older_fork = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "switch", "-qc", "fixture-side")
+        (self.wt / "side.txt").write_text("side update\n")
+        self.commit("Update the side branch")
+        run.git(self.wt, "switch", "-q", "ak/fix-api")
+        check.write_text("grep -qx new keep.txt\n")
+        self.commit("Require the new value at the real fork")
+        run.git(self.wt, "switch", "-qc", "fixture-target")
+        (self.wt / "target.txt").write_text("target update\n")
+        self.commit("Update the target branch")
+        boundary = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "merge", "-q", "--no-ff", "-m", "Merge side update", "fixture-side")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "switch", "-q", "ak/fix-api")
+        check.write_text(relaxed)
+        head = self.change_keep()
+        self.script.write_text("bash tests/check.sh\n")
+        (shallow := self.root / "other-shallow").write_text(boundary + "\n")
+        other = self.root / "other"
+        run.git(self.root, "clone", "-q", "--shared", str(self.wt), str(other))
+        run.git(other, "remote", "remove", "origin")
+        (other_git := other / ".git").joinpath("shallow").write_text(boundary + "\n")
+        base_log = self.directory / "round-1/regression-base.log"
+        for env in ({"GIT_SHALLOW_FILE": str(shallow)}, {"GIT_DIR": str(other_git)},
+                    {"GIT_COMMON_DIR": str(other_git)}):
+            base_log.unlink(missing_ok=True)
+            with patch.dict(os.environ, env):
+                self.assertEqual(run.git(self.wt, "merge-base", self.base, head), older_fork, env)
+                self.assertFalse(run.verify_work(self.maintenance())[0], env)
+                self.assertIn("[exit 0]", base_log.read_text())
+
+    def test_maintenance_reads_promised_fork_tree_in_a_partial_clone(self):
+        # Ignoring replace refs still lets a treeless partial clone fetch the stored fork tree.
+        fork_tree = run.git(self.wt, "rev-parse", f"{self.base}^{{tree}}")
+        run.git(self.wt, "config", "uploadpack.allowFilter", "true")
+        run.git(self.wt, "config", "uploadpack.allowAnySHA1InWant", "true")
+        run.git(self.wt, "switch", "-q", "main")
+        (self.wt / "target.txt").write_text("target\n")
+        self.commit("Independent target update")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "switch", "-q", "ak/fix-api")
+        (self.wt / "tests/check.py").write_text("from broken import first\nassert first([]) is None\n")
+        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
+        self.commit("Handle empty input")
+        head = run.git(self.wt, "rev-parse", "HEAD")
+        thin = self.root / "thin"
+        run.git(self.root, "clone", "-q", "--filter=tree:0", "-b", "ak/fix-api",
+                self.wt.as_uri(), str(thin))
+        run.git(thin, "switch", "-q", "main")
+        run.git(thin, "switch", "-q", "ak/fix-api")
+        self.wt = thin
+        run.git(self.wt, "replace", "--graft", self.base, head)
+        absent = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        self.assertEqual(run.git(self.wt, "cat-file", "-t", fork_tree, check=False, env=absent), "")
+        self.script.write_text("PYTHONPATH=. python3 tests/check.py\n")
+        ok, text = run.verify_work(self.maintenance())
+        self.assertTrue(ok, text)
+        self.assertIn("[exit 1]", (self.directory / "round-1/regression-base.log").read_text())
+
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
         lp = self.maintenance()
