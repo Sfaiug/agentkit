@@ -2265,20 +2265,26 @@ def ask_kept(name, ended=False):
 
     The caller holds `session_lock(name)`.  With `ended` it asks only those whose turn's end
     is already on record, which are the first kept: the caller has not looked at the seat
-    itself, and one kept since, in a turn still going, waits for its own.  The tick's card
-    pass sends the card, like any other's.
+    itself, and one kept since, in a turn still going, waits for its own.  So does one kept
+    after an end on record where it has looked: it came after that end.  The tick's card
+    pass sends the card, like any other's.  One the owner skipped is dropped unasked
+    (`questions.unskipped`), and where none is left no notice is made.
     """
-    from . import watch
+    from . import questions, watch
     kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
-    if ended:
+    if ended or kept and "ended" in kept[0]:
         kept = list(itertools.takewhile(lambda question: "ended" in question, kept))
     if not kept:
         return False
-    stamps = [question.get("ended") for question in kept]
-    spoken = [question.get("at") for question in kept]
-    before = again(kept)
-    took = [q for q in kept if q.get("asked_again", -math.inf) < before]     # one takes their place
-    active = [q for q in kept if q not in took]
+    asking = questions.unskipped(name, kept)
+    if not asking:
+        watch.kept_asked(name, kept)
+        return False
+    stamps = [question.get("ended") for question in asking]
+    spoken = [question.get("at") for question in asking]
+    before = again(asking)
+    took = [q for q in asking if q.get("asked_again", -math.inf) < before]     # one takes their place
+    active = [q for q in asking if q not in took]
     times, ids = {}, {}
     for q in active:
         key, qid = question_key(q["text"]), q.get("id") or None
