@@ -95,9 +95,10 @@ linux() {
   running() { [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
   tags() { docker image ls --format '{{.Repository}}:{{.Tag}}' "$1"; }
   # drop: deletes the images named on stdin, but those a suite here prepared and has not finished
-  # with; docker keeps those a container uses.
+  # with; docker keeps those a container uses. It fails, deleting none, while a pin is unknown.
   drop() {
-    grep -vxF -f <(cat "$ROOT"/*/image/name 2>/dev/null) | xargs -r docker image rm >/dev/null 2>&1
+    pins=$(image_pins 2>/dev/null) || return 1
+    grep -vxF -f /dev/fd/3 3<<<"$pins" | xargs -r docker image rm >/dev/null 2>&1
     return 0
   }
   # build KEY IMAGE: the suite's image, built unless the machine has it, handed the machine's user
