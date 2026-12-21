@@ -1,4 +1,4 @@
-"""Verification coverage retains unpaid obligations across coalesced commit windows."""
+"""Verification coverage across coalesced commit windows and shadow splits."""
 
 import copy
 import json
@@ -9,7 +9,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit.verification_coverage import carry, outstanding
+from agentkit.verification_coverage import _MAX_TESTS, _PIECES, carry, outstanding, partition
 
 A, B, C, D = "0" * 39 + "a", "b" * 39 + "2", "c" * 39 + "3", "d" * 39 + "4"
 A64, B64, C64 = "0" * 63 + "a", "b" * 63 + "2", "c" * 63 + "3"
@@ -20,6 +20,10 @@ class VerificationCoverage(unittest.TestCase):
     def test_module_imports_nothing_else_of_agentkit(self):
         self.assertEqual({name for name in sys.modules if name.startswith("agentkit")},
                          {"agentkit", "agentkit.verification_coverage"})
+
+        from agentkit import verification_patterns, verification_result
+        self.assertEqual(_PIECES, verification_result.PIECES)
+        self.assertEqual(_MAX_TESTS, verification_patterns.MAX_TESTS)
 
     def test_masked_failure_stays_outstanding_after_later_repair(self):
         window = [
@@ -267,6 +271,100 @@ class Carry(unittest.TestCase):
         ):
             with self.subTest(observation=bad):
                 self.assertIsNone(carry(state, bad, 1))
+
+
+class Partition(unittest.TestCase):
+    def setUp(self):
+        self.scope = dict(commit=A64, tree=B64, rules=C64, command_sha256=X,
+                          times_sha256=Y, environment_sha256=Z)
+        self.ref = dict(self.scope, total=2, ran=[X, Y, Z])
+        self.one = dict(self.scope, kind="piece", share="1/2", ran=[X, Z], outcome="pass",
+                        labels=[], absent=[], flaky=[], seconds=1.5, box_cpu_seconds=0)
+        self.two = dict(self.one, share="2/2", ran=[Y], seconds=3, box_cpu_seconds=2)
+
+    def test_unordered_work_and_failures_are_independent_of_inputs(self):
+        result = dict(kind="split", outcome="pass", reported=3, labels=[],
+                      summed_seconds=4.5, box_cpu_seconds=2)
+        self.assertEqual(partition(self.ref, [self.two, self.one]), result)
+        rows = [dict(self.two, outcome="fail", labels=[Y]), dict(self.one, outcome="fail", labels=[Z])]
+        before = copy.deepcopy((self.ref, rows))
+        got = partition(self.ref, rows)
+        self.assertEqual(got, dict(result, outcome="fail", labels=[Y, Z]))
+        got["labels"].clear()
+        self.assertEqual((self.ref, rows), before)
+
+    def test_identities_must_be_valid_even_when_every_piece_agrees(self):
+        for key in self.scope:
+            with self.subTest(key=key):
+                self.assertIsNone(partition(self.ref, [self.one, dict(self.two, **{key: W})]))
+                for bad in (A, "0" * 64, Y.upper(), [], None):
+                    change = {key: bad}
+                    self.assertIsNone(partition(dict(self.ref, **change),
+                                                [dict(self.one, **change), dict(self.two, **change)]))
+
+    def test_complete_canonical_shares(self):
+        for rows in (None, {}, [self.one], [self.one, None], [self.one, self.two, self.two]):
+            self.assertIsNone(partition(self.ref, rows))
+        for total in (True, 2.0, "2", 1, 3):
+            self.assertIsNone(partition(dict(self.ref, total=total), [self.one, self.two]))
+        for share in ("1/2", "2/3", "0/2", "02/2", "2/02", "2/2\n", [], 2):
+            self.assertIsNone(partition(self.ref, [self.one, dict(self.two, share=share)]))
+
+    def test_exact_inventory_even_when_counts_match(self):
+        for ran in ([], [Z, X], [X, X], [Y, Z], [X, W], [X, []], [X], [X, Y, Z]):
+            self.assertIsNone(partition(self.ref, [dict(self.one, ran=ran), self.two]))
+        for ran in (None, [Y, X, Z], [X, Y, Y], [X, Y, W]):
+            self.assertIsNone(partition(dict(self.ref, ran=ran), [self.one, self.two]))
+        for bad in ("0" * 64, A, X.upper(), {}):
+            self.assertIsNone(partition(dict(self.ref, ran=[bad, Y, Z]),
+                                        [dict(self.one, ran=[bad, Z]), self.two]))
+        rows = [dict(self.one, ran=[]), dict(self.two, ran=self.ref["ran"])]
+        self.assertIsNone(partition(self.ref, rows))
+        self.assertIsNone(partition(dict(self.ref, ran=[X, Y, Y]), [dict(self.one, ran=[X, Y]), self.two]))
+
+    def test_only_definite_results_with_local_failures(self):
+        for key in self.one.keys() - {"box_cpu_seconds"}:
+            row = self.one.copy()
+            del row[key]
+            self.assertIsNone(partition(self.ref, [row, self.two]), key)
+        for change in (dict(kind="whole"), dict(outcome="unknown"), dict(outcome="fail"),
+                       dict(labels=[Z]), dict(absent=[X]), dict(flaky=[X])):
+            self.assertIsNone(partition(self.ref, [dict(self.one, **change), self.two]))
+        for labels in ([Y], [W], [Z, X], [X, X], [[]], X, None):
+            row = dict(self.one, labels=labels, outcome="fail")
+            self.assertIsNone(partition(self.ref, [row, self.two]))
+
+    def test_unknown_cpu_does_not_hide_invalid_measurements(self):
+        missing = self.one.copy()
+        del missing["box_cpu_seconds"]
+        for row in (missing, dict(self.one, box_cpu_seconds=None)):
+            self.assertIsNone(partition(self.ref, [row, self.two])["box_cpu_seconds"])
+        for key in ("seconds", "box_cpu_seconds"):
+            for bad in (True, False, -1, "0", float("inf"), float("nan"), 10 ** 400):
+                self.assertIsNone(partition(self.ref, [missing, dict(self.two, **{key: bad})]))
+            rows = [dict(piece, **{key: 1e308}) for piece in (self.one, self.two)]
+            self.assertIsNone(partition(self.ref, rows))
+
+    def test_inventory_and_piece_limits(self):
+        ran = [f"{i:064x}" for i in range(1, _MAX_TESTS + 1)]
+
+        def split(total, ran):
+            return [dict(self.one, share=f"{i + 1}/{total}", ran=ran[i::total]) for i in range(total)]
+
+        ref = dict(self.ref, ran=ran, total=_PIECES)
+        self.assertEqual(partition(ref, split(_PIECES, ran))["reported"], _MAX_TESTS)
+        self.assertIsNone(partition(dict(ref, total=_PIECES + 1), split(_PIECES + 1, ran)))
+        rows = split(_PIECES, ran + [W])
+        self.assertIsNone(partition(ref, rows))
+        self.assertIsNone(partition(dict(ref, ran=ran + [W]), rows))
+
+    def test_failure_budget_is_per_piece(self):
+        ran = [f"{i:064x}" for i in range(1, 258)]
+        one = dict(self.one, ran=ran, labels=ran[:256], outcome="fail")
+        two = dict(self.two, ran=[Y], labels=[Y], outcome="fail")
+        ref = dict(self.ref, ran=ran + [Y])
+        self.assertEqual(partition(ref, [one, two])["labels"], ran[:256] + [Y])
+        self.assertIsNone(partition(ref, [dict(one, labels=ran), two]))
 
 
 if __name__ == "__main__":

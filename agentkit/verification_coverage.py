@@ -1,21 +1,90 @@
-"""Coverage of verification obligations across a coalesced window of commits.
+"""Coverage of verification obligations across commits and split observations.
 
 When a scheduler coalesces arrivals and checks only a later revision, a repair can mask a
 regression on an earlier revision.  `outstanding` tracks which required actions in an ordered
 window still lack interchangeable passing evidence, without launching work or authorizing a
 merge.  `carry` keeps unpaid revisions and the first failure across inspections.
+`partition` compares a shadow split with an independent inventory.
 """
 
 from collections.abc import Mapping
-from itertools import islice
+from itertools import islice, pairwise
+import math
 import re
 
 _HEX = re.compile(r"[0-9a-f]+")
+# Importing verification_result or verification_patterns here would pull in the worker.
+_PIECES, _MAX_TESTS = 1024, 20_000
 
 
 def _hex_id(value, widths):
     return (isinstance(value, str) and len(value) in widths
             and _HEX.fullmatch(value) is not None and bool(value.strip("0")))
+
+
+def _digests(values):
+    return (all(_hex_id(value, (64,)) for value in values)
+            and all(a < b for a, b in pairwise(values)))
+
+
+def _sum_seconds(values):
+    if not all(type(v) in (int, float) and 0 <= v < math.inf for v in values):
+        return None
+    try:
+        return math.fsum(values)
+    except OverflowError:
+        return None
+
+
+def partition(reference, pieces):
+    """Summarize one complete shadow split as work, never as a whole check or elapsed time."""
+    if not isinstance(reference, dict) or not isinstance(pieces, list):
+        return None
+    total, expected = reference.get("total"), reference.get("ran")
+    if (type(total) is not int or not 2 <= total <= _PIECES or len(pieces) != total
+            or not isinstance(expected, list) or not 1 <= len(expected) <= _MAX_TESTS):
+        return None
+    # Bound the combined inventory before inspecting any digest.
+    if not all(isinstance(p, dict) and isinstance(p.get("ran"), list) and p["ran"] for p in pieces):
+        return None
+    if sum(len(p["ran"]) for p in pieces) != len(expected):
+        return None
+
+    commit = reference.get("commit")
+    git = ("commit", "tree", "rules")
+    hashes = ("command_sha256", "times_sha256", "environment_sha256")
+    if (not _hex_id(commit, (40, 64))
+            or not all(_hex_id(reference.get(k), (len(commit),)) for k in git[1:])
+            or not all(_hex_id(reference.get(k), (64,)) for k in hashes)
+            or not _digests(expected)):
+        return None
+
+    shares = {f"{i}/{total}" for i in range(1, total + 1)}
+    reported, failed = [], []
+    for piece in pieces:
+        share, ran, labels = piece.get("share"), piece["ran"], piece.get("labels")
+        if (piece.get("kind") != "piece" or not isinstance(share, str) or share not in shares
+                or any(piece.get(k) != reference[k] for k in git + hashes)
+                or piece.get("absent") != [] or piece.get("flaky") != []
+                or not isinstance(labels, list) or len(labels) > 256
+                or piece.get("outcome") != ("fail" if labels else "pass")
+                or not _digests(ran) or not _digests(labels) or not set(ran).issuperset(labels)):
+            return None
+        shares.remove(share)
+        reported.extend(ran)
+        failed.extend(labels)
+
+    # gate.unlike requires each label exactly once on both sides. expected is strictly sorted.
+    if sorted(reported) != expected:
+        return None
+    seconds = _sum_seconds([p.get("seconds") for p in pieces])
+    known = [p["box_cpu_seconds"] for p in pieces if p.get("box_cpu_seconds") is not None]
+    cpu = _sum_seconds(known)
+    if seconds is None or cpu is None:
+        return None
+    return dict(kind="split", reported=len(reported), labels=sorted(failed),
+                outcome="fail" if failed else "pass", summed_seconds=seconds,
+                box_cpu_seconds=cpu if len(known) == total else None)
 
 
 def _identity(commit, name, token):
