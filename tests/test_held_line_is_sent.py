@@ -6,10 +6,13 @@ text as the owner's unsent words for 16 hours.  fixtures.seats' throwaway seat, 
 tmux faked: no tmux server or real harness.
 """
 
+import io
+from contextlib import redirect_stdout
 import unittest
+from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import watch
+from agentkit import config, job as jobs, watch
 
 FIRST = "run 20261022-1750-acme-parser ended PASS, merged. Decide the next step."
 SECOND = "run 20261022-1740-acme-docs ended PASS, merged; your wait is over."
@@ -96,6 +99,132 @@ class HeldLineIsSent(Seats):
                 self.assertFalse(self.type(earlier))
                 self.draw(draft)
                 self.assertEqual(self.unsent(), " ".join(draft.split()))
+
+    def finish_held(self, *, sent):
+        """Run `finish_own_lines` and verify both literal and non-literal keys plus the draft."""
+        draft, before = self.pane, list(self.typed)
+        watch.finish_own_lines(self.cfg, lambda _: None)
+        self.assertEqual((self.keys, self.undrawn, self.typed, self.pane),
+                         (["Enter"] if sent else [], [], before, self.base if sent else draft))
+
+    def test_withdrawn_job(self):
+        withdrawn = "job job-withdrawn: a.md: BLOCKED: fix needed. Result: x. Decide the next step."
+        current = "job job-current: all 1 tasks finished. Result: y. Decide the next step."
+        jobs_root = self.root / ".agentkit" / "jobs"
+        jobs_root.mkdir(parents=True, exist_ok=True)
+        with patch.object(config, "JOBS", jobs_root):
+            withdrawn_dir = config.JOBS / "job-withdrawn"
+            withdrawn_dir.mkdir()
+            jobs.save_job(withdrawn_dir, {
+                "job_id": "job-withdrawn", "seat": SEAT, "finished_at": 9990,
+                "tasks": [{"name": "a.md", "state": "blocked", "run_id": "run-acme"}],
+                "handback_pending": withdrawn,
+            })
+            self.keys = []
+            with patch.object(jobs, "save_job", side_effect=OSError("disk full")):
+                jobs.deliver_job_handbacks(lambda _: None)
+            self.assertEqual(self.keys, [])
+            self.assertEqual(self.undrawn, [withdrawn])
+            self.assertNotIn("handback_typed", jobs.read_job(withdrawn_dir))
+
+            jobs.answer_job_line({"run_id": "run-acme"})
+            self.assertEqual(jobs.read_job(withdrawn_dir)["card_sent"]["kind"], "resumed")
+            self.draw(*self.undrawn)
+            self.finish_held(sent=False)
+
+            # A withdrawn job receipt joined with a later line makes the whole group ineligible.
+            self.pane = self.base
+            self.assertFalse(self.type(SECOND))
+            self.draw(withdrawn, *self.undrawn)
+            self.finish_held(sent=False)
+
+            # Control: a still-current delayed job line with its saved mark gets its Enter.
+            self.pane, self.keys = self.base, []
+            current_dir = config.JOBS / "job-current"
+            current_dir.mkdir()
+            jobs.save_job(current_dir, {
+                "job_id": "job-current", "seat": SEAT, "finished_at": 9995,
+                "tasks": [], "handback_pending": current,
+            })
+            jobs.deliver_job_handbacks(lambda _: None)
+            self.assertEqual(self.keys, [])
+            self.assertEqual(jobs.read_job(current_dir)["handback_typed"]["line"], current)
+            self.draw(*self.undrawn)
+            self.finish_held(sent=True)
+
+    def test_job_receipt_eligibility(self):
+        jobs_root = self.root / ".agentkit" / "jobs"
+        jobs_root.mkdir(parents=True, exist_ok=True)
+        real_save = jobs.save_job
+
+        def fail_typed(job_dir, job):
+            if "handback_typed" in job:
+                raise OSError("disk full")
+            real_save(job_dir, job)
+
+        with patch.object(config, "JOBS", jobs_root):
+            # Launcher path tags its receipt and keeps the tag even when saving handback_typed fails.
+            launch_dir = config.JOBS / "job-launch"
+            launch_dir.mkdir()
+            self.keys = []
+            with patch.object(jobs, "save_job", side_effect=fail_typed), \
+                    redirect_stdout(io.StringIO()):
+                jobs.run_job_loop({}, launch_dir, {
+                    "job_id": "job-launch", "seat": SEAT,
+                    "tasks": [{"name": "a.md", "state": "blocked", "run_id": "run-launch",
+                               "after": [], "verdict_line": "a.md: BLOCKED: needs input"}],
+                })
+            self.assertEqual(self.keys, [])
+            self.assertEqual(len(self.undrawn), 1)
+            jobs.answer_job_line({"run_id": "run-launch"})
+            self.draw(*self.undrawn)
+            self.finish_held(sent=False)
+
+            # Removed, unreadable, replaced, unmarked, handed-back, and older-untagged fallback.
+            for case in ("removed", "unreadable", "replaced", "unmarked",
+                         "handed_back", "fallback_blocked"):
+                with self.subTest(case=case):
+                    case_jobs = self.root / ".agentkit" / f"jobs-{case}"
+                    case_jobs.mkdir(parents=True, exist_ok=True)
+                    with patch.object(config, "JOBS", case_jobs):
+                        self.pane, self.keys = self.base, []
+                        line = f"job job-{case}: all 1 tasks finished. Result: z. Decide the next step."
+                        if case == "fallback_blocked":
+                            self.assertFalse(self.type(line))
+                            self.undrawn.clear()
+                        job_dir = config.JOBS / f"job-{case}"
+                        job_dir.mkdir()
+                        record = {"job_id": f"job-{case}", "seat": SEAT, "finished_at": 9991,
+                                  "tasks": [], "handback_pending": line}
+                        jobs.save_job(job_dir, record)
+                        if case == "unmarked":
+                            with patch.object(jobs, "save_job", side_effect=OSError("disk full")):
+                                jobs.deliver_job_handbacks(lambda _: None)
+                        else:
+                            jobs.deliver_job_handbacks(lambda _: None)
+                        self.assertEqual(self.keys, [])
+                        if case == "removed":
+                            (job_dir / "job.json").unlink()
+                        elif case == "unreadable":
+                            (job_dir / "job.json").write_text("{corrupt")
+                        elif case == "replaced":
+                            jobs.save_job(job_dir, {**jobs.read_job(job_dir), "finished_at": 9999})
+                        elif case == "handed_back":
+                            jobs.save_job(job_dir, {"job_id": f"job-{case}", "seat": SEAT,
+                                                    "finished_at": 9991, "tasks": [],
+                                                    "card_sent": {"kind": "handback", "at": 9991}})
+                        elif case == "fallback_blocked":
+                            jobs.save_job(job_dir, {"job_id": f"job-{case}", "seat": SEAT,
+                                                    "finished_at": 9991, "tasks": [],
+                                                    "card_sent": {"kind": "resumed", "at": 9991}})
+                        self.draw(*self.undrawn)
+                        self.finish_held(sent=case == "handed_back")
+
+            # Untagged receipt remains eligible.
+            self.pane, self.keys = self.base, []
+            self.assertFalse(self.type(FIRST))
+            self.draw(*self.undrawn)
+            self.finish_held(sent=True)
 
 
 if __name__ == "__main__":

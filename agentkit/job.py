@@ -479,7 +479,44 @@ def seat_line(job_dir, line):
     return said + tail
 
 
-def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, busy=None):
+def _receipt_fields(job_dir, job):
+    """Identify this job and attempt on a seat's keyboard input receipt (`watch._send_line`)."""
+    return {"job": {"id": Path(job_dir).name,
+                    **{key: job[key] for key in ("pid", "finished_at", "interrupted_at")
+                       if key in job}}}
+
+
+def receipt_eligible(sent):
+    """Whether a seat input receipt is still eligible to be finished from the composer.
+
+    Untagged receipts pass through.  A job's keyboard receipt stays eligible only while the
+    same attempt of that job still holds a matching keyboard `handback_typed` mark on its
+    pending line or has recorded `card_sent` as `"handback"` (drawing can lag behind either);
+    one answered (`"resumed"`), unmarked, carded, removed, unreadable or replaced is rejected.
+    """
+    if not isinstance(sent, dict) or "job" not in sent:
+        return True
+    tag = sent["job"]
+    job_id = tag.get("id") if isinstance(tag, dict) else None
+    if (not isinstance(job_id, str) or not job_id
+            or Path(job_id).name != job_id or job_id in (".", "..")):
+        return False
+    current = read_job(config.JOBS / job_id)
+    if current is None or not handback.same_attempt(tag, current):
+        return False
+    card = current.get("card_sent")
+    if isinstance(card, dict) and card.get("kind") == "handback":
+        return True
+    text = sent.get("text")
+    typed = current.get("handback_typed")
+    return (bool(current.get("handback_pending"))
+            and isinstance(text, str) and bool(text)
+            and isinstance(typed, dict) and not _direct(typed)
+            and typed.get("line") == text)
+
+
+def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, busy=None,
+                  receipt_fields=None):
     """Type a finished job's line into its seat: `sent`, `busy` or `gone`.
 
     The seat has to be found and typed into in the same world -- see `launcher_world` -- and
@@ -509,7 +546,7 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     if fresh and seat in busy:
         return "busy"
     try:
-        answer = _offer_job_line(seat, line, log, typed, receipt)
+        answer = _offer_job_line(seat, line, log, typed, receipt, receipt_fields=receipt_fields)
     except (OSError, config.Error):             # a seat unread mid-offer says nothing either way
         answer = "busy"
     if fresh and answer == "busy":
@@ -524,7 +561,7 @@ def _direct(typed):
     return isinstance(typed, dict) and "message_id" in typed
 
 
-def _offer_job_line(seat, line, log, typed, receipt):
+def _offer_job_line(seat, line, log, typed, receipt, *, receipt_fields=None):
     refusal = watch.too_long(line)
     if refusal:
         log(f"WARN {line[:60]}… not handed to {seat}: {refusal}")
@@ -533,7 +570,7 @@ def _offer_job_line(seat, line, log, typed, receipt):
         if not live:
             return "busy" if watch.slept(seat) else "gone"
         if watch.type_at_prompt(orch.find(seat) or {"name": seat}, line, log,
-                                typed=typed, receipt=receipt):
+                                typed=typed, receipt=receipt, receipt_fields=receipt_fields):
             return "sent"
     return "busy"
 
@@ -620,7 +657,8 @@ def deliver_job_handbacks(log):
                 continue
             answer = job_hand_back(
                 seat, line, log, job.get("handback_typed"),
-                lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy)
+                lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
+                receipt_fields=_receipt_fields(job_dir, job))
             if answer == "busy":
                 continue
             # the card says what the job's own card says, never the typed line: that one
@@ -1849,7 +1887,8 @@ def run_job_loop(cfg, job_dir, job):
         save()
         answer = ("live" if waits_live(job) else job_hand_back(
             seat, line, log, job.get("handback_typed"),
-            lambda mark: _marked(job_dir, job, handback_typed=mark))) if seat else "gone"
+            lambda mark: _marked(job_dir, job, handback_typed=mark),
+            receipt_fields=_receipt_fields(job_dir, job))) if seat else "gone"
         if answer == "gone":
             mark_job_delivery(job_dir, job, **LINE_STRUCK)
         if not seat:
