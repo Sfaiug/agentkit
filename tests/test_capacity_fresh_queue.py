@@ -157,6 +157,20 @@ class CapacityFreshQueue(LiveRuns):
         self.assertEqual(run.main([str(self.task_c), "--bg"]), 0)
         self.assertEqual(len(self.seat_runs()), 3)
 
+    def test_rename_between_reading_the_seat_and_counting_its_runs(self):
+        self.assertEqual(run.main([str(self.task_a), "--bg"]), 0)
+        winner, = self.seat_runs()
+        seat_full = gate.seat_full
+
+        def rename_then_count(seat, launches):
+            config.rename_session(seat, RENAMED)
+            return seat_full(seat, launches)
+
+        with patch.object(gate, "seat_full", rename_then_count):
+            with self.assertRaisesRegex(config.Error, f"`ak wait {winner}`"):
+                run.main([str(self.task_b), "--bg"])
+        self.assertEqual(self.seat_runs(), [winner])
+
     def test_admission_lock_serializes_check_and_publication_with_git_outside_lock(self):
         """Inside gate.admission(), check_seat_queue(1) runs before claim/allocation and
         after any earlier holder saves its receipt, while task_repo stays outside the lock."""
@@ -272,6 +286,10 @@ class CapacityFreshQueue(LiveRuns):
             run.main([str(self.task_b), str(self.task_c), "--bg"])
         self.assertEqual(jobs.job_dirs(), [])
         config.rename_session(SEAT, RENAMED)
+        # A rename can also land just before the check looks for the seat's record.
+        with patch.object(config, "current_session", return_value=SEAT):
+            with self.assertRaisesRegex(config.Error, f"`ak wait {winner}`"):
+                run.check_seat_queue(1)
         with self.assertRaisesRegex(config.Error, f"`ak wait {winner}`"):
             run.main([str(self.task_b), "--bg"])
         self.assertEqual(self.seat_runs(), [winner])
