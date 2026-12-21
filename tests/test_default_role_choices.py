@@ -170,6 +170,35 @@ class DefaultRoleChoices(ChoiceFiles):
         self.assertEqual(config.load_session(config.load(), "acme")["efforts"]["a"]["effort"], "high")
         self.assertEqual(self.reopened("executor"), {**A, "b": ["high"]})
 
+    def test_previous_scalar(self):
+        marks = {"orchestrator": "a", "workers": ["a"], "reviewers": ["a", "b"]}
+        (shipped := self.root / "shipped.toml").write_text(config.dump({**self.cfg, "defaults": marks}))
+        self.stack.enter_context(patch.object(config, "DEFAULT_CONFIG_NAME", shipped))
+        self.listed(["xhigh"])      # a runs high, which its listing dropped
+        deep = {"b": ["high", "deep"]}  # b ran high only as a reviewer
+        for start, text in (("no file", None), ("settings", "max_runs = 3\n"),
+                            ("full", shipped.read_text())):
+            for role in config.ROLE_EFFORTS:
+                with self.subTest(start=start, role=role):
+                    self.path.unlink(missing_ok=True)
+                    if text:
+                        self.path.write_text(text)
+                    cfg = config.load()
+
+                    def save(a, choices):
+                        models = {**cfg["models"], "a": {**cfg["models"]["a"], **a}}
+                        config.save({**cfg, "models": models},
+                                    {**marks, "workers": ["a", "b"], FIELD: {role: choices}})
+                    self.refused(save, {"effort": "low"}, {"a": ["low", "xhigh"]}, message="'low'")
+                    self.refused(save, {"model": "acme-b"}, {"a": ["high", "balanced"]},
+                                 message="'high'")
+                    pair = {"a": ["high", "xhigh"]}
+                    if role == "reviewer":
+                        pair = {**pair, **deep}
+                    else:
+                        self.refused(save, {}, deep, message="'high'")
+                    save({}, pair)
+                    self.assertEqual(self.reopened()["defaults"][FIELD], {role: pair})
 
 if __name__ == "__main__":
     unittest.main()

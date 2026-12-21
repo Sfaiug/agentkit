@@ -137,22 +137,30 @@ def _bindings(cfg):
     return bindings
 
 
+def _same(source, cfg):
+    """Keys that still run the same model."""
+    old = _bindings(source)
+    return {name for name, binding in _bindings(cfg).items() if old.get(name) == binding}
+
+
 def inherited(source, cfg):
     """Previous choices for keys that still run the same model on a first personal save."""
     if not all(isinstance(source.get(key), dict) for key in ("models", "providers")):
         return None
-    old = _bindings(source)
-    same = {name for name, binding in _bindings(cfg).items() if old.get(name) == binding}
+    same = _same(source, cfg)
     defaults = source.get("defaults")
     return {FIELD: {role: {name: levels for name, levels in _table(defaults, role).items() if name in same}
                     for role in config.ROLE_EFFORTS}}
 
 
-def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=None, explicit=()):
+def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=None,
+            prior_cfg=None, explicit=()):
     """`record` with its choices' shape checked and empty roles dropped, read as written: a
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
     a pair differing from `previous`, or any in an `explicit` role, also needs a model `marks`
-    give that role, and an effort it adds needs that model's kept listing."""
+    give that role, and an effort it adds needs that model's kept listing, short of the one
+    `prior_record` ran it at in that role with no pair, over `prior_cfg` while it runs the
+    same model there, else over `cfg`."""
     if FIELD not in record:
         return record
     record, where = dict(record), f"{where}.{FIELD}"
@@ -161,6 +169,8 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
         raise config.Error(f"{where} must be a table of roles")
     marks = record if marks is None else marks
     offered = set(config.offered(cfg)) if cfg is not None else None
+    # a scalar read off another config was accepted for the model it ran there, not its key
+    source, ran = (cfg, offered) if prior_cfg is None else (prior_cfg, _same(prior_cfg, cfg))
     kept = {}
     for role, choices in table.items():
         _check_role(role)
@@ -176,8 +186,8 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
                 raise config.Error(f"{path} must list distinct nonblank efforts")
             if cfg is not None and (role in explicit or levels != prior.get(name)):
                 accepted = prior.get(name, ())
-                if not accepted and name not in raw_prior and name in prior_names:
-                    if (scalar := scalar_effort(cfg, prior_record, role, name)) is not None:
+                if not accepted and name not in raw_prior and name in prior_names and name in ran:
+                    if (scalar := scalar_effort(source, prior_record, role, name)) is not None:
                         accepted = (scalar,)
                 _check_new(cfg, marks, role, name, levels, accepted, path)
             kept.setdefault(role, {})[name] = list(levels)

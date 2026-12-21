@@ -1573,6 +1573,10 @@ def save(cfg, defaults=None):
             held = _stored_defaults(home)
         except Error:
             home = held = None       # nothing readable to keep: `cfg`'s are written
+        try:
+            before = _load(check_defaults=False)    # a save may mend what load() refuses
+        except Error:
+            before = None       # no entries readable: no seat had efforts off them to keep
         field, explicit = role_choices.FIELD, ()
         mend = defaults is None and isinstance(held, dict)  # passed over once checked as written
         if defaults is None:
@@ -1614,15 +1618,16 @@ def save(cfg, defaults=None):
                     pass
                 else:
                     previous = role_choices.inherited(source, cfg)
+            shown = None    # the marks load() gave, each effort they showed accepted once
+            if before:
+                with suppress(Error):
+                    shown = _effective(dict(before["defaults"]), offered(before), "[defaults]")
             defaults = role_choices.checked(defaults, "[defaults]", cfg, marks=marks,
-                                            previous=previous, explicit=explicit)
+                                            previous=previous, prior_record=shown,
+                                            prior_cfg=before, explicit=explicit)
         if mend:
             defaults = passed_over(defaults, cfg)
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
-        try:
-            before = _load(check_defaults=False)    # a save may mend what load() refuses
-        except Error:
-            before = None       # no entries readable: no seat had efforts off them to keep
         for name in session_records() if before else ():
             keep_efforts(before, name)
         tmp = path.with_suffix(".tmp")
