@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import cleanup_children, plan
+from agentkit import cleanup_children, config, plan
 
 
 def subreaper():
@@ -38,6 +38,34 @@ def children():
 
 
 class PlanCheckSpawn(unittest.TestCase):
+    def test_check_needs_child_status(self):
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run([sys.executable, __file__, "--child-status"],
+                           env={"HOME": home, "PATH": os.defpath}, check=True, timeout=30)
+
+    def child_status(self):
+        def reap(*_):
+            with suppress(ChildProcessError):
+                os.waitpid(-1, os.WNOHANG)
+
+        tree = Path.home()
+        cmd = "touch ran; exit 29"
+
+        def refused():
+            with self.assertRaises(config.Error):
+                plan.fails(tree, cmd, {})
+            self.assertFalse((tree / "ran").exists())
+            self.assertIs(signal.getsignal(signal.SIGCHLD), handler)
+
+        with ThreadPoolExecutor(1) as pool:
+            for handler in (signal.SIG_IGN, reap):
+                signal.signal(signal.SIGCHLD, handler)
+                refused()
+                pool.submit(refused).result()
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        self.assertTrue(plan.fails(tree, cmd, {}))
+        self.assertTrue((tree / "ran").exists())
+
     def test_ctrl_c_inside_sigterm_does_not_resume_the_wait(self):
         previous = signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
@@ -170,7 +198,9 @@ class PlanCheckSpawn(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--probe"]:
+    if sys.argv[1:2] == ["--child-status"]:
+        PlanCheckSpawn().child_status()
+    elif sys.argv[1:2] == ["--probe"]:
         PlanCheckSpawn().probe(signal.Signals[sys.argv[2]], sys.argv[3])
     else:
         unittest.main()
