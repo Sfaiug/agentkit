@@ -186,14 +186,14 @@ class HeavySuiteTurns(unittest.TestCase):
             self.addCleanup(hold.release)
             hold.take(lambda: False)
             finishing = hold.idle[0]
-            # Delay the sibling's unlock until admission has probed the same handle.
+            # The shed closes its handle; a duplicate delays the unlock until admission has probed.
+            delayed = os.fdopen(os.dup(finishing.fileno()), "a")
             with patch.object(fcntl, "flock"):
                 hold.shed()
-            def finish(*_args, **_kw):
-                fcntl.flock(finishing, fcntl.LOCK_UN)
-                return 2
-            limit.side_effect = finish
-            self.assertIs(hold.take(lambda: False), finishing)
+            # Its probe counted it held: room for one more selects it in this look, locked again.
+            limit.side_effect = lambda *_args, **_kw: delayed.close() or 3
+            self.assertEqual(hold.take(lambda: False).name, finishing.name)
+        self.assertTrue(finishing.closed)
         self.assertEqual(len(gate._heavy_held()), 2)
 
     def test_red_pieces_going_again_whole_hold_a_turn_each_then_one(self):
