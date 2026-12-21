@@ -9,6 +9,9 @@ import time
 from . import (batch_replay, config, gitcall, history, landing_history, record, verification_patterns,
                verification_result, verification_service, waiter)
 
+# What a selected answer holds beside its pins. One missing is no answer; more are ignored.
+_ANSWER = {"outcome", "reported", "labels", "flaky", "absent", "seconds", "box_cpu_seconds", "peak_mb"}
+
 
 def _decision(db, line, head, tree, sample, asked):
     row, started, seal, digest, _ = sample
@@ -39,7 +42,8 @@ def _decision(db, line, head, tree, sample, asked):
 
 
 def _measurement(reply, pinned):
-    if type(reply) is not dict or any(reply.get(key) != value for key, value in pinned.items()):
+    if (type(reply) is not dict or not reply.keys() >= _ANSWER
+            or any(reply.get(key) != value for key, value in pinned.items())):
         return
     outcome, count = reply["outcome"], reply["reported"]
     if not (type(outcome) is str and outcome in ("pass", "fail", "unknown")

@@ -10,15 +10,23 @@ checkout, and a probe on a suite helper passes it only on names the helper hande
 probe silence stopped before it ended them is red in them, as one failing them is; one the
 shell or a signal ended, here or there, proves nothing of what it named, nor does such a step.
 
+An independent red on the default branch narrows alike, a probe a step, from a pass before it to
+its tip, until a pass and that same failure stand on adjacent revisions; a probe off its rule,
+unpinned, unknown or failing other tests ends the search with nothing.
+
 Offline: real Git and checks, the suite a shell runner that runs only those asked for and
 names each it runs and each that fails, sandbox records, fake processes and wakes; a helper's
 piece runs here, its names read back through a stand-in for its ssh.
 """
 
+import hashlib
+import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -26,7 +34,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander
 import test_merge_train
-from agentkit import gate, helper, land, record, run
+from agentkit import (gate, gitcall, helper, land, local_objects, record, run, verification,
+                      verification_history, verification_isolation)
 
 # t_fine then t_tax, or just those AK_ONLY lists; t_tax fails on a tree holding broken.txt.
 NAMED = ('if [ -n "$AK_ONLY" ]; then tests=$(cat "$AK_ONLY"); else tests="t_fine t_tax"; fi; '
@@ -276,6 +285,81 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
                                      here=True))
         self.assertEqual(run.git(self.scratch, "rev-parse", "HEAD"), head)
         self.assertIs(self.probe(GONE + "exit 1", here=True), True)
+
+
+# A suite command a selected probe can split.
+SPLIT = ': "$AK_SHARD"; sh suite.sh'
+
+
+class AnIndependentRedIsNarrowedOneProbeAtATime(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.git("init", "-q")
+        self.files, self.labels = ["tests/case.py"], [hashlib.sha256(b"tests/case.py").hexdigest()]
+        self.ids = [self.commit(SPLIT) for _ in range(3)]
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True,
+                                       env={**os.environ, **gitcall.STAMP}).strip()
+
+    def commit(self, suite, note=""):
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {suite}\n---\n{note}")
+        self.git("add", ".")
+        self.git("commit", "--allow-empty", "-qm", "step")
+        return self.git("rev-parse", "HEAD")
+
+    def answer(self, at, labels=()):
+        """The worker's selected answer on self.ids[at]: a pass, or a failure of `labels`."""
+        tree, rules, command = verification_history.subject(self.repo, self.ids[at])
+        return dict(commit=self.ids[at], tree=tree, rules=rules, kind="selected",
+                    command_sha256=hashlib.sha256(json.dumps([command]).encode()).hexdigest(),
+                    asked=self.labels, reported=2, labels=list(labels), outcome="fail" if labels else "pass",
+                    flaky=[], absent=[], seconds=0.1, peak_mb=None, box_cpu_seconds=None)
+
+    def step(self, replies, before=0, tip=-1, files=None, labels=None):
+        return verification_isolation.step(self.repo, self.ids[before], self.ids[tip],
+                                           self.files if files is None else files,
+                                           self.labels if labels is None else labels, replies)
+
+    def test_one_revision_is_narrowed_by_before_and_tip_alone(self):
+        self.assertEqual(self.step([], 1), dict(check=self.ids[1]))
+        self.assertEqual(self.step([self.answer(1)], 1), dict(check=self.ids[2]))
+        self.assertEqual(self.step([self.answer(1), self.answer(2, self.labels)], 1),
+                         dict(passed=self.ids[1], failed=self.ids[2]))
+
+    def test_only_before_passing_and_tip_failing_the_same_tests_open_the_bracket(self):
+        ok, red = self.answer(0), self.answer(2, self.labels)
+        self.assertEqual(self.step([ok, red]), dict(check=self.ids[1]))
+        self.assertEqual(self.step([ok, red, self.answer(1)]), dict(passed=self.ids[1], failed=self.ids[2]))
+        self.assertEqual(self.step([ok, red, self.answer(1, self.labels)]),
+                         dict(passed=self.ids[0], failed=self.ids[1]))
+        self.assertEqual(ok["tree"], self.answer(1)["tree"])
+        unpriced = {key: value for key, value in ok.items() if key != "peak_mb"}
+        for replies in ([self.answer(0, self.labels)], [ok, self.answer(2)], [ok, self.answer(2, ["0" * 64])],
+                        [ok, red, self.answer(1, ["0" * 64])],
+                        [ok, red, ok],      # another commit of the same tree
+                        [unpriced], [dict(ok, flaky=self.labels)], [dict(ok, asked=["0" * 64])]):
+            with self.subTest(replies=replies):
+                self.assertIsNone(self.step(replies))
+
+    def test_a_revision_off_before_s_rule_is_never_asked(self):
+        self.ids += [self.commit(SPLIT, "note: revised\n"), self.commit("sh suite.sh"), self.commit(SPLIT)]
+        self.assertEqual(self.step([], 0, 3), dict(check=self.ids[0]))
+        self.assertIsNone(self.step([self.answer(0)], 0, 3))     # another rule blob, same command
+        self.assertIsNone(self.step([], 4, 5))                   # a suite no probe can split
+
+    def test_no_search_without_its_window_files_or_labels(self):
+        for before, tip in ((0, 0), (2, 0)):
+            self.assertIsNone(self.step([], before, tip))
+        with patch.object(verification, "MAX_PENDING", 1):
+            self.assertIsNone(self.step([]))
+        for labels in ([], self.labels * 2, [self.labels[0].upper()], [1]):
+            self.assertIsNone(self.step([], labels=labels))
+        for files in ([], ["tests/case.py\n"], ["../case.py"]):
+            self.assertIsNone(self.step([], files=files))
+        self.assertIsNone(self.step(()))
+        with patch.object(local_objects, "reader", side_effect=gitcall.Stopped("stop")):
+            self.assertRaises(gitcall.Stopped, self.step, [])
 
 
 if __name__ == "__main__":
