@@ -32,6 +32,8 @@ def _pairs(value, width):
 def _usable(reply, pin):
     if type(reply) is not dict:
         return None
+    # A reply naming its kind pays only as a whole run; one naming none predates kinds.
+    pin = (*pin, ("kind", _SUITE)) if "kind" in reply else pin
     outcome, digest, seconds = reply.get("outcome"), reply.get("command_sha256"), reply.get("seconds")
     # `pin` is (key, value) pairs, so a key pinned to two values admits no reply.
     if (all(type(reply.get(key)) is str and reply.get(key) == value for key, value in pin)

@@ -335,10 +335,11 @@ class ObjectProof(Sandbox):
             go(repo, fx["base"], fx["tip"], 3, lambda _r, c: {**good(c, "fail", 0), "command_sha256": "0" * 64}),
             {"commit": fx["tip"], "tree": tree(fx["tip"]), "outcome": "fail",
              "command_sha256": "0" * 64, "seconds": 0, "unanswered": line})
-        self.assertEqual([go(repo, fx["merged"], fx["tip"], 1, lambda _r, c, o=o: good(c, o))["unanswered"]
+        self.assertEqual([go(repo, fx["merged"], fx["tip"], 1, lambda _r, c, o=o: good(c, o, kind="whole"))["unanswered"]
                           for o in ("pass", "fail")], [[], line[-1:]])
 
-        # Mismatched, malformed, subclassed or missing replies yield unknown with no digest or timing.
+        # Mismatched, malformed, subclassed, missing or not whole replies yield unknown with no digest
+        # or timing, from the one probe call.
         class SubDict(dict): pass
         class SubStr(str): pass
         base_reply = good(fx["tip"])
@@ -354,9 +355,12 @@ class ObjectProof(Sandbox):
             {**base_reply, "seconds": -1}, {**base_reply, "seconds": True},
             {**base_reply, "seconds": float("inf")}, {**base_reply, "seconds": float("nan")},
             {k: v for k, v in base_reply.items() if k != "seconds"},
+            *({**base_reply, "kind": kind} for kind in ("selected", "piece", "split", None, SubStr("whole"))),
         ):
             with self.subTest(reply=repr(reply)):
-                self.assertEqual(go(repo, fx["base"], fx["tip"], 3, lambda _r, _c, r=reply: r), unknown)
+                calls.clear()
+                self.assertEqual((go(repo, fx["base"], fx["tip"], 3, lambda _r, c, r=reply: (calls.append(c), r)[1]), calls),
+                                 (unknown, [fx["tip"]]))
 
         # Exceptions including stops propagate from both the window read and the probe.
         for exc in (RuntimeError("boom"), gitcall.Stopped("stopped")):
