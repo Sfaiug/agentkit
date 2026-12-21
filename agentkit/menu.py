@@ -3124,7 +3124,7 @@ class _SeatRecords(_RunRecords):
 
     def confirm(self, shown, mine, candidates, seat, damaged):
         """`select`'s (shown, mine): a recovered run is `seat`'s once a walk strict at every hop after selection
-        ends there, then its stamp holds, else a peer; a proof lasts through reads that may pass, no damage."""
+        ends there and then its stamp holds, else a peer.  A proof outlives reads that may pass, no damaged chain."""
         names = dict.fromkeys(damaged, False)
 
         def owner(state):     # where its walk ends; None: a read that may pass failed, False: for good
@@ -3194,7 +3194,7 @@ def seat_records(name):
         return run_records()
     paths, seats, damaged = {}, {}, set()
 
-    def owned(state):     # by a walk strict at every hop, else by a name a damaged chain still ends at
+    def owned(state):     # by a walk strict at every hop, else by resolve_session, which keeps historical names
         if (launched := transitions.launched_name(state)) is not None and launched not in seats:
             seats[launched] = None
             for walk in (lambda: config.followed_session(launched)[0], lambda: config.resolve_session(launched)):
