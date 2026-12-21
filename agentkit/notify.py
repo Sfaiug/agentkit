@@ -402,6 +402,10 @@ def _name_now(session):
         return config.resolve_session(session)
 
 
+def pending_clears():
+    return outbox().glob("*.clear")
+
+
 @contextmanager
 def session_lock(session, wait=True):
     """Serialize repeat checks, posts, acknowledgement and project votes across concurrent ak processes.
@@ -424,7 +428,7 @@ def session_lock(session, wait=True):
                 continue       # a rename won while this writer waited for the lock
             _HELD.names.add(session)
             try:
-                for path in outbox().glob("*.clear"):
+                for path in pending_clears():
                     request = config._read_json(path)
                     if request and _name_now(request["session"]) == session:
                         clear(session, prefix=request["prefix"])

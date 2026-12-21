@@ -14,7 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, orch, run
+from agentkit import config, notify, orch, run
 from agentkit import record as run_record
 
 
@@ -116,6 +116,17 @@ class SeatProjectFiled(Sandbox):
         for args in ([], ["fix-api", "acme", "extra"]):
             with self.subTest(args=args), self.assertRaisesRegex(config.Error, "usage:"):
                 orch.main(["project", *args])
+
+    def test_a_filed_launch_passes_a_busy_bar_but_settles_a_deferred_clear(self):
+        self.file("bramble")
+        config.session_path("old-api").write_text('{"renamed": "fix-api"}\n')
+        with notify.name_lock("fix-api"):
+            with patch.object(notify, "name_lock", side_effect=AssertionError):
+                self.assertEqual(run.join_session_project("old-api"), str(self.bramble))
+            notify.clear("old-api", prefix="ended", wait=False)
+        request, = notify.pending_clears()
+        self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertFalse(request.exists())
 
     def test_filed_seat_stays_whatever_its_runs_vote(self):
         self.file("bramble")
