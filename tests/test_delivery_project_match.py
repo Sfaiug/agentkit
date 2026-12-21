@@ -176,8 +176,13 @@ class DeliveryProjectMatch(ProjectMatchFixture):
     def test_locked_claim_uses_current_source_and_saved_receipt(self):
         changing = self.write_task("changing.md", self.alpha)
         alpha_other = self.o_md
-        with patch.object(run, "require_project_contract",
-                          side_effect=lambda _: self.write_task("changing.md", self.beta)):
+        real_capture = run.capture_launch
+
+        def switch_before_capture(*args, **kwargs):
+            self.write_task("changing.md", self.beta)
+            return real_capture(*args, **kwargs)
+
+        with patch.object(run, "capture_launch", side_effect=switch_before_capture):
             self.assertEqual(run.main([str(changing), "--bg"]), 0)
         run_dir, = record.run_dirs()
         st = record.read_state(run_dir)
@@ -189,7 +194,6 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         alias, swapped = self.root / "current", self.root / "swapped"
         alias.symlink_to(self.beta, target_is_directory=True)
         aliased = self.write_task("aliased.md", alias)
-        real_capture = run.capture_launch
 
         def retarget(*args, **kwargs):
             result = real_capture(*args, **kwargs)
