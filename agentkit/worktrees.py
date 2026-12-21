@@ -148,13 +148,15 @@ def _drop_told(state, log, run_dir=None):
     if not isinstance(state, dict):
         return
     if state.get("merged") or state.get("state") == "not_needed":
-        # A merged run's leftovers go with its checkout; a staged deletion every other cleanup
-        # refuses to undo holds the checkout instead, as does one whose deletions git cannot list.
+        # A merged run's leftovers go with its checkout; a staged deletion or dual-version edit
+        # every other cleanup refuses to lose holds the checkout instead, as does an unreadable index.
         wt = state.get("worktree")
         if (state.get("merged") and isinstance(wt, str) and checkout_removable(state)
                 and os.path.lexists(wt)):
             try:
-                gitcall.refuse_undone_deletions(wt, state.get("artifacts", ()))
+                artifacts = state.get("artifacts", ())
+                gitcall.refuse_undone_deletions(wt, artifacts)
+                gitcall.refuse_mixed_staged(wt, artifacts)
             except config.Error as exc:
                 log(f"WARN left worktree {wt}: {exc}")
                 return
@@ -348,6 +350,7 @@ def preserve_checkout(state, wt, log):
             raise config.Error(f"the checkout is off {branch} or a rebase or merge is unfinished")
         # A listing git could not finish is not an empty one: what it missed would go with the checkout.
         paths, _junk = gitcall.committable_paths(wt, artifacts, check=True)
+        gitcall.refuse_mixed_staged(wt, artifacts)
         if paths:
             # --only takes these paths, leaving staged junk and done-when artifacts out.
             # Hooks may rewrite or refuse work; saving it must do neither.
@@ -358,8 +361,9 @@ def preserve_checkout(state, wt, log):
         remaining, junk = gitcall.committable_paths(wt, artifacts, check=True)
         # Work staged differently from the working file may be invisible to diff HEAD.
         # It must stay too, unless the classifier already left it out as junk or an artifact.
-        staged = gitcall.git(wt, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD").split("\0")
-        if remaining or any(path and path not in junk and path not in artifacts for path in staged):
+        staged = gitcall._diff_paths(wt, "--cached", "HEAD", env=gitcall.project_env(wt), check=True)
+        if remaining or any(path not in junk and path not in artifacts
+                            and not gitcall.leftover_junk(wt, path) for path in staged):
             raise config.Error("uncommitted work remains")
         if (gitcall.git(state["repo"], "rev-parse", "--verify", f"refs/heads/{branch}")
                 != gitcall.git(wt, "rev-parse", "HEAD")):

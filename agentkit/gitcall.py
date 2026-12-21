@@ -1201,6 +1201,40 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     return real, sandbox
 
 
+def _diff_paths(wt, *args, env=None, check=False):
+    out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
+                   "-c", f"diff.orderFile={os.devnull}", "diff", "--ignore-submodules=none",
+                   "--no-renames", "--name-only", "-z", *args, "--",
+                   check=check, env=env, decode=probe_decode)
+    return [p for p in out.split("\0") if p]
+
+
+def refuse_mixed_staged(wt, artifacts=(), env=None):
+    """Refuse any path staged differently from HEAD that also differs on disk.
+
+    Staging or discarding the checkout would lose at least one version, including when
+    the original was written back, the working copy was deleted, or a file and directory
+    swapped places.  Sandbox junk (`leftover_junk`) stays out unless recorded as a
+    done-when artifact, matching `refuse_undone_deletions`.  `env` is `wt`'s own unless
+    given (`project_env`), and both listings are checked so a read error holds the checkout.
+    """
+    call_env = project_env(wt) if env is None else env
+    staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
+    if not staged:
+        return
+    unstaged = set(_diff_paths(wt, env=call_env, check=True))
+    mixed = []
+    for path in staged:
+        if path not in unstaged:
+            continue
+        name = os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        if name in artifacts or not leftover_junk(wt, path):
+            mixed.append(name)
+    if mixed:
+        raise config.Error(f"a cleanup would lose staged work for {', '.join(mixed[:3])}: "
+                           "index and disk hold different versions")
+
+
 def refuse_undone_deletions(wt, artifacts=(), env=None):
     """Refuse every staged deletion a cleanup would undo: of a done-when artifact, which is left
     out as output, or of a name staging adds back (`_restaged`).  Junk's own deletions are
