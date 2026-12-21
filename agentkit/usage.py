@@ -2240,6 +2240,16 @@ def model_exhausted(cfg, name, providers, *, reading=None):
     return True, f"{worst['name']} {worst['used']}% used >= 100"
 
 
+def spent_now(cfg, name, prov):
+    """Whether `name` is spent now for a seat on `prov`, one login's reading however long it
+    has been held: a refusal in force parks it there, or a meter gating it reads 100% used with
+    no credits left (`model_exhausted`).  As read (`unheld`), for a part held refuses no seat,
+    and off the meters `legible` now alone, for a window that has rolled over since the reading
+    was taken answers for nothing: no read keeps one (`collect`)."""
+    reading = {**_record(prov), "meters": legible(prov, time.time())}
+    return model_exhausted(cfg, name, unheld({config.model(cfg, name)["provider"]: reading}))[0]
+
+
 def running_low(meters, every):
     """How low these meters run: 0 when none runs low, else higher the less the tightest meter
     has left, capped where nothing is left.

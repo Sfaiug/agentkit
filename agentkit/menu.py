@@ -2934,8 +2934,8 @@ def start_born(born, dry_run, keyboard):
     (`seat_auth` False), that harness's `login` runs on this terminal, as `config · add a
     subscription` runs one (_adapter_verbs): one that does not finish makes nothing, and says
     so under the row (`said`).  Before any login, where that account's reading, as the row took
-    it (`born["providers"]`), has the model used up as Tab's screen dims one (`usage.spent_meter`),
-    the first Enter on that model and account makes nothing and says so there; the next starts
+    it (`born["providers"]`), has the model spent for a seat by now (`usage.spent_now`), the
+    first Enter on that model and account makes nothing and says so there; the next starts
     the seat.  `keyboard` gives the terminal back once the seat is made, for
     it to open on, or where its harness takes this terminal itself (`orch.create`)."""
     born["said"] = ""
@@ -2957,10 +2957,11 @@ def start_born(born, dry_run, keyboard):
         # when it is used up, with a warning … and you switch if you want to."  Said here, where
         # Enter knows the account the seat opens on, so the line is never of another login.
         reading = usage.account_reading((born.get("providers") or {}).get(provider), account)
-        if (born.get("warned") != (model, account)
-                and usage.spent_meter(cfg, model, {provider: reading})):
+        if born.get("warned") != (model, account) and usage.spent_now(cfg, model, reading):
             born["warned"] = model, account
-            born["said"] = f"{config.model_name(cfg, model)} is used up: Enter starts on it anyway"
+            # The row names the model.  Its name in this line, which can be any length, pushed
+            # the rest of it, why Enter made nothing, off a small screen.
+            born["said"] = "its orchestrator is used up: Enter starts on it anyway"
             return None
         if (harness_plugin(harness).seat_auth(account, provider)[0] is False
                 and (failed := _adapter_verbs(keyboard, harness, ("login",), model, account, provider))):

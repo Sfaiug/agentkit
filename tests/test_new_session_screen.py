@@ -29,7 +29,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests.fixtures.draws import draws
-from agentkit import config, terminal
+from agentkit import config, terminal, usage
 
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
 CHILD = r"""
@@ -76,12 +76,14 @@ EVERYTHING_SPENT = {**{name: {"meters": [{"name": "weekly_all", "used": 100,
                                           "resets_at": time.time() + 86400}]}
                        for name in ("anthropic", "meta", "xai", "google", "mimo")},
                     "openai": {"meters": [{"name": "weekly_all", "used": 100}]}}
+USED_UP = "its orchestrator is used up: Enter starts on it anyway"
 
 
 class Screen:
     """One child menu on a pty: what it wrote so far, and keys sent to it."""
 
-    def __init__(self, case, providers=None, dry_run=False, rows=40, cols=100, models="", reviewers=None):
+    def __init__(self, case, providers=None, dry_run=False, rows=40, cols=100, models="", reviewers=None,
+                 orchestrator="opus"):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="new-session-screen-")
         case.addCleanup(home.cleanup)
@@ -93,7 +95,8 @@ class Screen:
         tmux.chmod(0o755)
         (self.home / "adapters").mkdir()
         (self.home / ".agentkit" / "state").mkdir(parents=True)
-        text = (REPO / "config.default.toml").read_text() + "\n" + models
+        text = (REPO / "config.default.toml").read_text().replace(
+            '\norchestrator = "opus"\n', f'\norchestrator = "{orchestrator}"\n') + "\n" + models
         if reviewers is not None:
             text = text.replace("\n[defaults]\n", "\n[defaults]\nreviewers = "
                                 + json.dumps(reviewers) + "\n")
@@ -296,8 +299,8 @@ class NewSessionScreen(unittest.TestCase):
         mark = len(screen.text())
         screen.start()
         # used up on the login the seat opens on: the first Enter makes nothing and says so
-        said = screen.drawn("Opus 5.5 is used up: Enter starts on it anyway", after=mark)
-        self.assertRegex(said[said.index(highlighted(said)) + 1], r"^     Opus 5.5 is used up")
+        said = screen.drawn(USED_UP, after=mark)
+        self.assertRegex(said[said.index(highlighted(said)) + 1], r"^     its orchestrator is used up")
         self.assertNotIn("<created", screen.text())
         screen.send(TAB)
         screen.picker()
@@ -325,13 +328,57 @@ class NewSessionScreen(unittest.TestCase):
         screen.picker(lambda lines: full("opus") in highlighted(lines)
                       and marks(highlighted(lines)) == "○□□")
         screen.start()
-        screen.saw("Fable 5.1 is used up: Enter starts on it anyway")
+        screen.saw(USED_UP)
         screen.start()
         screen.saw("<created new fable  astra>")
         self.assertEqual(json.loads((screen.home / ".agentkit/state/session-new.json")
                                     .read_text())["workers"], [])
         screen.leave()
         self.assertEqual(screen.text().count("<created"), 1)
+
+    def test_a_login_its_provider_refused_is_used_up_whatever_its_meter_reads(self):
+        refused = {"anthropic": usage.with_refusal(
+            SHIPPED, "anthropic", {"meters": [{"name": "weekly_all", "used": 25}]},
+            until=time.time() + 1800, model="opus")}
+        screen = Screen(self, providers=refused)
+        screen.menu()
+        screen.send(b"n")
+        screen.born()
+        screen.start()
+        screen.saw(USED_UP)
+        self.assertNotIn("<created", screen.text())
+        screen.start()
+        screen.saw("<created new opus opus,astra opus,astra>")
+        screen.leave()
+
+    def test_a_week_that_reset_since_the_row_opened_is_not_used_up(self):
+        # the row's reading as an Enter after its week's reset finds it: no read keeps that week
+        reset = {"anthropic": {"meters": [{"name": "weekly_all", "used": 100,
+                                           "resets_at": time.time() - 60}]}}
+        screen = Screen(self, providers=reset)
+        screen.menu()
+        screen.send(b"n")
+        screen.born()
+        screen.start()                             # the first Enter starts it
+        screen.saw("<created new opus opus,astra opus,astra>")
+        screen.leave()
+
+    def test_a_small_screen_shows_the_whole_used_up_line_whatever_the_models_name(self):
+        label = "Acme Preview" + " With Long Inputs" * 8
+        screen = Screen(self, providers=EVERYTHING_SPENT, rows=7, cols=40, orchestrator="long",
+                        models='[models.long]\nharness = "codex"\nmodel = "acme-preview"\n'
+                        f'label = "{label}"\neffort = "xhigh"\nprovider = "openai"\n')
+        screen.menu()
+        screen.send(b"n")
+        screen.born()
+        mark = len(screen.text())
+        screen.start()
+        lines = screen.drawn("anyway", after=mark)
+        self.assertIn(USED_UP, " ".join(line.strip() for line in lines))
+        self.assertNotIn("<created", screen.text())
+        screen.start()
+        screen.saw("<created new long opus,astra opus,astra>")
+        screen.leave()
 
     def test_a_long_model_name_is_cut_and_every_line_fits_a_phone(self):
         long = "m" * 40       # the model's id, the name its row shows
