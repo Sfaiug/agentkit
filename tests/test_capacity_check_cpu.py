@@ -442,6 +442,117 @@ class CheckCpuCeiling(unittest.TestCase):
                 finally:
                     os.sched_setaffinity(0, orig)
 
+    def test_spare_capacity_charges_each_price_and_confirms_what_it_sampled(self):
+        pin, mb, read = config.HOME / config.CONFIG_NAME, 1024 ** 2, gate._run_readings
+        pin.write_text("max_gates = 3\n")
+        for group in (self.worker_dir, *self.worker_dir.parents):
+            if group.is_relative_to(self.cgroups):
+                self.write(group, "cpu.stat", "usage_usec 1000000\n")
+
+        def fits(*others, change=lambda: None):
+            allows = gate.spare_capacity(COST)
+            change()
+            return allows(list(others))
+
+        def around(refresh, first, then):
+            """`first` and `then` on each side of the CPU sample, or of the memory refresh."""
+            def reading(**modes):
+                if bool(modes.get("memory_only")) != refresh:
+                    return read(**modes)
+                first()
+                try:
+                    return read(**modes)
+                finally:
+                    then()
+            return patch.object(gate, "_run_readings", reading)
+
+        def writes(directory, name, text):
+            return lambda: self.write(directory, name, text)
+
+        # The 2-CPU affinity holds it beside two at 0.5; not beside 1.6, an unknown price or the
+        # pinned 3, nor once the pin falls to 0 after the sample, nor with a setting unknown.
+        self.assertTrue(fits((*COST, None), (*COST, None)))
+        for others in ([(1.6, 1, None)], [None], [(0.1, 1, None)] * 3):
+            self.assertFalse(fits(*others))
+        self.assertFalse(fits(change=writes(config.HOME, config.CONFIG_NAME, "max_gates = 0\n")))
+        pin.write_text(f"min_free_mb = 1{'0' * 309}\n")
+        self.assertFalse(fits())
+        pin.unlink()
+        pin.symlink_to(self.root / "gone.toml")
+        self.assertFalse(fits())
+        pin.unlink()
+        pin.write_text("max_gates = 3\n")
+        # Nor a poll after its sample began, spent waiting for the places lock or sampling.
+        with patch.object(gate.time, "monotonic", return_value=0) as clock:
+            allows = gate.spare_capacity(COST)
+            self.assertTrue(allows([]))
+            clock.return_value = gate.GATE_POLL + 1
+            self.assertFalse(allows([]))
+            clock.return_value = 0
+            with around(False, lambda: None,
+                        lambda: setattr(clock, "return_value", gate.GATE_POLL + 1)):
+                self.assertFalse(fits())
+        # Memory under a ceiling is charged too, and a cap lifted only while memory is read
+        # still holds; `max` and a missing controller set none.
+        self.write(self.runs_dir, "memory.current", "0\n")
+        self.write(self.runs_dir, "memory.max", f"{1000 * mb}\n")
+        self.assertEqual((fits((*COST, None)), fits((*COST, None), (*COST, None))), (True, False))
+        self.write(self.runs_dir, "memory.max", f"{300 * mb}\n")
+        with around(True, writes(self.runs_dir, "memory.max", "max\n"),
+                    writes(self.runs_dir, "memory.max", f"{300 * mb}\n")):
+            self.assertFalse(fits())
+        self.write(self.runs_dir, "memory.max", "max\n")
+        self.assertTrue(fits())
+        self.write(self.runs_dir, "memory.max", None)
+        # A ceiling or pressure there but unread or unlike one, or a cgroup unread, leaves no room
+        # known.
+        for directory, name in ((self.runs_dir, "memory.max"), (self.slice_dir, "memory.pressure")):
+            (directory / name).symlink_to(self.root / "nowhere")
+            self.assertFalse(fits())
+            (directory / name).unlink()
+        for name, text in (("cpu.max", "lots\n"), ("cpu.max", "max junk\n"),
+                           ("cpuset.cpus.effective", "max\n")):
+            self.write(self.runs_dir, name, text)
+            self.assertFalse(fits())
+            self.write(self.runs_dir, name, None)
+        for membership in ("", "0::/gone.scope\n"):
+            self.membership.write_text(membership)
+            self.assertFalse(fits())
+        self.membership.write_text(f"0::{self.worker_rel}\n")
+        # A cap set after the sample, or lifted only while it ran, or a capped parent's own use,
+        # even with its cap moved to an idle child only while the sample ran, leaves no room.
+        with around(False, lambda: None, writes(self.slice_dir, "cpu.max", "100000 100000\n")):
+            self.assertFalse(fits())
+        self.assertTrue(fits())
+        self.write(self.slice_dir, "cpu.max", "20000 100000\n")
+        with around(False, writes(self.slice_dir, "cpu.max", "100000 100000\n"),
+                    writes(self.slice_dir, "cpu.max", "20000 100000\n")):
+            self.assertFalse(fits())
+        def one_core(on_slice=True):    # on the busy slice, or on its idle runs slice instead
+            cap = "100000 100000\n"
+            return lambda: (self.write(self.slice_dir, "cpu.max", cap if on_slice else None),
+                            self.write(self.runs_dir, "cpu.max", None if on_slice else cap))
+
+        one_core()()
+        for during in (one_core(), one_core(False)):
+            self.write(self.slice_dir, "cpu.stat", "usage_usec 1000000\n")
+            with patch.object(host.time, "sleep", side_effect=lambda _: self.write(
+                    self.slice_dir, "cpu.stat", "usage_usec 1600000\n")), \
+                    patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]), \
+                    around(False, during, one_core()):
+                self.assertFalse(fits())
+        with patch.object(host, "_cpu_rates", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            gate.spare_capacity(COST)
+        # An injected snapshot fits only whole, every CPU group with its use and pressure read.
+        snap = {"cpus": 8, "slice_cpu_used": 0, "slice_cpu_quota": 8, "check_cpu_limit": 2,
+                "free_mb": 16000, "mem_total_mb": 32000}
+        for bad in ({}, {"cpu_groups": []}, {"cpu_groups": [[1, -1]]}, {"cpu_groups": [[1]]},
+                    {"memory_groups": [["/a.scope", 0]]}, *({"slice_memory_pressure": value}
+                                                            for value in ("?", None, -1))):
+            with patch.dict(os.environ, AK_HOST_READINGS=json.dumps({**snap, **bad})):
+                self.assertEqual(fits(), not bad, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -187,15 +187,15 @@ def max_runs_at():
     return (), _count_setting("max_runs", cfg)
 
 
-def max_gates():
+def max_gates(cfg=None):
     """Pinned heavy-suite turns, or None when the config leaves the count derived.
 
     An explicit `max_gates` in the home config file pins the host-wide count, 0
     still meaning no cap; a missing file or a missing key means the count is
-    derived from the slice's live headroom, never a shipped number.
+    derived from the slice's live headroom, never a shipped number.  `cfg` is that file read.
     """
     path = HOME / CONFIG_NAME
-    data = _read_toml(path) or {}
+    data = (_read_toml(path) or {}) if cfg is None else cfg
     if "max_gates" not in data:
         return None
     value = data["max_gates"]
@@ -213,8 +213,9 @@ def _count_setting(key, cfg):
     return value
 
 
-def _resource_setting(key, environment, default):
-    """Read one host gate setting without requiring the model tables in config.toml."""
+def _resource_setting(key, environment, default, cfg=None):
+    """Read one host gate setting without requiring the model tables in config.toml, or from
+    `cfg`, that file read."""
     override = os.environ.get(environment)
     if override is not None:
         try:
@@ -225,14 +226,14 @@ def _resource_setting(key, environment, default):
             raise Error(f"{environment} must be a non-negative number")
         return value
     path = HOME / CONFIG_NAME
-    value = (_read_toml(path) or {}).get(key, default)
+    value = ((_read_toml(path) or {}) if cfg is None else cfg).get(key, default)
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or not math.isfinite(value) or value < 0):
         raise Error(f"{path}: {key} must be a non-negative number")
     return value
 
 
-def min_free_mb(mem_total_mb=None, *, fallback=3072):
+def min_free_mb(mem_total_mb=None, *, fallback=3072, cfg=None):
     """Minimum MemAvailable, defaulting to 20% of RAM or `fallback` when RAM is unknown."""
     if mem_total_mb is None:
         mem_total_mb = host.memory_mb("MemTotal")
@@ -241,7 +242,7 @@ def min_free_mb(mem_total_mb=None, *, fallback=3072):
               and math.isfinite(mem_total_mb)
               and mem_total_mb > 0)
     default = mem_total_mb * 0.20 if usable else fallback
-    return _resource_setting("min_free_mb", "AK_MIN_FREE_MB", default)
+    return _resource_setting("min_free_mb", "AK_MIN_FREE_MB", default, cfg)
 
 
 def max_load(cpus=None):
