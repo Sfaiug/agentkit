@@ -101,8 +101,9 @@ class MainReceipt(LocalPeer, FreshStart):
                      turns(started(107, 106), nextCursor=1), turns([], nextCursor="older")):
             with self.subTest(page=page):
                 self.check(None, page, at=100.5)
-        for turn in [None, NEWER, *({"id": name, "items": [OTHER], "startedAt": 106}
-                                    for name in (None, "", "  ", "turn-107")),
+        for turn in [None, NEWER, {"items": [OTHER], "startedAt": 106},
+                     *({"id": name, "items": [OTHER], "startedAt": 106}
+                       for name in (None, "", "  ", "turn-107")),
                      *(NEWER | {"startedAt": value} for value in (None, 106.0, "106", True))]:
             with self.subTest(turn=turn):
                 self.check(None, turns(started(107) + [turn], nextCursor="older"), at=100.5)
