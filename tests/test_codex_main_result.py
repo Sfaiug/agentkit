@@ -105,10 +105,19 @@ class MainResult(LocalPeer, FreshStart):
         self.allow.assert_not_called()
 
     def test_permission_error(self):
+        prior = b'{"text":"prior"}'
+        self.inputs.write_bytes(prior)
+        for error in (OSError("delivery mark"), config.Error("delivery state"), KeyError("state")):
+            with self.subTest(error=error):
+                self.allow.side_effect = error
+                self.check("unsent")
+                self.allow.assert_called_once_with()
+                self.assertEqual(self.inputs.read_bytes(), prior)
+
         self.allow.side_effect = LookupError("permission")
         with self.assertRaisesRegex(LookupError, "permission"):
             self.check("unsent")
-        self.assertEqual(self.inputs.read_bytes(), b"")
+        self.assertEqual(self.inputs.read_bytes(), prior)
         self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
 
     def test_permission_error_survives_receipt_cleanup_failure(self):

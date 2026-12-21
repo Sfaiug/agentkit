@@ -1569,7 +1569,6 @@ def _result_content(line):
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None):
     outcome = "unsent"
-    permission_error = None
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
@@ -1580,22 +1579,17 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
         peer.register(client.socket, select.POLLRDHUP)
 
         def confirm(current):
-            nonlocal permission_error
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            try:
-                return allow() is True
-            except BaseException as exc:
-                # Receipt cleanup and transport errors must not mask a caller's failure.
-                permission_error = exc
-                return False
+            return allow() is True
 
         @contextlib.contextmanager
         def write_window():
             nonlocal outcome
             _remaining(client.deadline)
-            with receipt() as retract:
+            with contextlib.ExitStack() as cleanup:
+                retract = cleanup.enter_context(receipt())
                 try:
                     verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
                     if verified is None or peer.poll(0):
@@ -1604,9 +1598,13 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                         # Even the same clientUserMessageId can enqueue twice after a lost reply.
                         outcome = "uncertain"
                         yield
-                finally:
+                except BaseException:
+                    # Neither truncating nor closing the receipt may mask the original error.
                     if outcome == "unsent":
-                        retract()
+                        cleanup.callback(retract)
+                    with contextlib.suppress(OSError):
+                        cleanup.close()
+                    raise
 
         reply = client.call("thread/queue/add", params, write_window=write_window)
         submission = reply.get("queuedSubmission")
@@ -1617,8 +1615,6 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             outcome = "accepted"
 
     _with_main(name, expected, deadline, offer)
-    if permission_error is not None:
-        raise permission_error
     return outcome
 
 
