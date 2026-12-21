@@ -10,6 +10,7 @@ from agentkit import config, gate, history, orch, parsed, record
 
 ROOMY = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 32, "load": 1}
 BASE = ["active", "broken"]
+REPO = "acme/" + "component/" * 75 + "widgets-🌱"
 
 
 def probe(mode, extra_mb):
@@ -26,7 +27,7 @@ def probe(mode, extra_mb):
                 result = [gate.slot_counts(me), [s["run_id"] for s in gate._holders(me)],
                           gate.claim_slot(me, 2, readings=ROOMY), under]
         else:
-            result = sorted(record.branches("acme"))
+            result = sorted(record.branches(REPO))
     whole = sorted(Path(p).parent.name for p, fn in parsed._KEPT if fn is record._state)
     print(json.dumps([opened, whole, result]))
 
@@ -52,7 +53,7 @@ class NamedTransfer(unittest.TestCase):
         path.parent.mkdir(exist_ok=True)
         self.names[name] = branch or "ak/" + name
         owner = record.process_owner() if state == "running" else {}
-        path.write_text(json.dumps(dict(run_id=name, repo="acme", branch=self.names[name],
+        path.write_text(json.dumps(dict(run_id=name, repo=REPO, branch=self.names[name],
                                         state=state, notes="private", **owner, **fields)))
         return path
 
@@ -97,7 +98,8 @@ class NamedTransfer(unittest.TestCase):
         self.assertEqual(set(entries), self.names.keys() - {"active"})
         self.assertTrue(all("notes" not in value for _, value in entries.values()))
         self.check("admit", BASE)
-        self.check("branches", BASE)
+        # A separate wide string for each copy of REPO would alone exceed this budget.
+        self.check("branches", BASE, extra_mb=22)
 
         path = config.RUNS / "0/run.json"
         before = path.stat()
@@ -140,8 +142,8 @@ class NamedTransfer(unittest.TestCase):
         extra = {**body["entries"], "0": [stamp, dict(state, notes="unrelated")]}
         retry = {**body["entries"], "0": [stamp, dict(state, error_retry_at=["history"])]}
         # A stale archive can fit in memory as bytes but exhaust it during decoding.
-        stale = {f"old-{i}": [stamp, dict(state, run_id=f"old-{i}", branch=f"ak/old-{i}", pr=None)]
-                 for i in range(14000)}
+        stale = {name: [stamp, dict(state, repo="acme", run_id=name, branch="ak/" + name, pr=None)]
+                 for name in (f"old-{i}" for i in range(14000))}
         for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken},
                        {"entries": extra}, {"entries": retry}, {"entries": stale}):
             payload = json.dumps({**body, **change}).encode()
@@ -164,13 +166,23 @@ class NamedTransfer(unittest.TestCase):
             self.hint.unlink()
             self.hint.write_bytes(b"small")
             with patch.object(file, "read", side_effect=AssertionError):
-                record._prime_named()
+                record._named_paths()
+
+    def test_removed_runs_count_toward_refresh_without_entering_the_cache(self):
+        self.seed(2)
+        gone = config.RUNS / "0"
+        gone.rename(config.TMP / "0")
+        record.branches(REPO)
+        self.assertIsNone(parsed.kept(gone / "run.json", record._named))
+        record.prewarm_unended()
+        entries = json.loads(self.hint.read_bytes().partition(b"\n")[2])["entries"]
+        self.assertEqual(set(entries), self.names.keys() - {"active", "0"})
 
     def test_confirmed_only_and_once_before_lock(self):
         self.seed(4)
         path = config.RUNS / "0/run.json"
         local = record._read_named(path)
-        record._prime_named()
+        record._named_paths()
         self.assertEqual(list(parsed.confirmed(record._named)), [str(path)])
         self.assertIs(parsed.kept(path, record._named)[1], local)
         # A failed scan must not replace the archive with just the one local confirmation.

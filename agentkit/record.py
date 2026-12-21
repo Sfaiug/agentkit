@@ -376,16 +376,20 @@ def _read_named_hints(path, root):
         payload = file.read(size - header + 1)
     if len(payload) + header != size or digest != hashlib.sha256(payload).hexdigest().encode() + b"\n":
         return {}
-    # Share names during validation. A JSON hook can turn MemoryError into SystemError
-    # and prevent the fallback to individual receipts.
-    data = json.loads(payload)
-    del payload
+    payload = payload.decode()   # Release the bytes before building the entries.
+    with share_strings():
+        try:
+            data = json.loads(payload, object_pairs_hook=_SHARED.get())
+        except SystemError as error:
+            # CPython can report a failed allocation as a hook returning with an exception set.
+            if not isinstance(error.__cause__, MemoryError):
+                raise
+            return {}
     if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
             or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
             or not isinstance(entries := data.get("entries"), dict)):
         return {}
     fields = frozenset(_NAMED_FIELDS)
-    shared = {name: name for name in entries}
     for name, item in entries.items():
         if (name in ("", ".", "..") or os.sep in name or "\0" in name or not os.fsencode(name)
                 or not isinstance(item, list) or len(item) != 2
@@ -394,15 +398,12 @@ def _read_named_hints(path, root):
                 or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
                 or not value.keys() <= fields or _bad_retry_stamp(value)):
             return {}
-        for key, word in value.items():
-            if isinstance(word, str):
-                value[key] = shared.setdefault(word, word)
         if stamp[2] == stamp[3]:
             stamp[3] = stamp[2]
     return entries
 
 
-def _prime_named():
+def _prime_named(directories):
     try:
         runs, tmp = os.fsdecode(config.RUNS), config.TMP
         root = os.path.realpath(runs)
@@ -416,13 +417,25 @@ def _prime_named():
     try:
         entries = _read_named_hints(path, root)
         previous = {}
-        for name, (stamp, value) in entries.items():
-            previous[name] = tuple(stamp)
-            parsed.keep(os.path.join(runs, name, "run.json"), _named, previous[name], value)
+        for directory in directories:
+            if not entries:
+                break
+            if (item := entries.pop(os.path.basename(directory), None)) is not None:
+                stamp, value = item
+                receipt = os.path.join(directory, "run.json")
+                previous[receipt] = tuple(stamp)
+                parsed.keep(receipt, _named, previous[receipt], value)
+        removed = len(entries)
     except (OSError, ValueError, RecursionError, MemoryError):
-        previous = {}
-    _PENDING_NAMED[scope] = path, root, previous
+        previous, removed = {}, 0
+    _PENDING_NAMED[scope] = path, root, previous, removed
     return scope
+
+
+def _named_paths():
+    directories = _run_paths()
+    _prime_named(directories)
+    return directories
 
 
 def _parsed_or_none(text):
@@ -466,9 +479,8 @@ def _name(path):
 
 def matching(want, *, exclude=None):
     """Each (directory, record) from `read_matching` in `run_dirs` order, skipping `exclude`."""
-    _prime_named()
     excluded = _name(exclude) if exclude is not None else None
-    for directory in _run_paths():
+    for directory in _named_paths():
         if excluded is not None and _name(directory) == excluded:
             continue
         if (state := read_matching(directory, want)) is not None:
@@ -493,12 +505,12 @@ def prewarm_unended():
         directories = run_paths(config.RUNS, skipped=skipped)
     except OSError:
         return
-    scope = _prime_named()
+    scope = _prime_named(directories)
     for directory in directories:
         read_matching(directory, _unended)
     if skipped or (pending := _PENDING_NAMED.pop(scope, None)) is None:
         return
-    target, root, previous = pending
+    target, root, previous, changed = pending
     try:
         # A whole record already held can answer prewarm without confirming a compact hint.
         compact, whole = parsed.confirmed(_named), parsed.confirmed(_state)
@@ -508,8 +520,8 @@ def prewarm_unended():
             stamp, value = whole.get(path) or compact.get(path, (None, None))
             if value and value.get("state") in ENDED:
                 current[os.path.basename(directory)] = stamp, _named(value) if path in whole else value
-        changed = len(previous.keys() - current.keys()) + sum(
-            previous.get(name) != stamp for name, (stamp, _) in current.items())
+                changed += previous.pop(path, None) != stamp
+        changed += len(previous)
         if not changed or changed * changed < len(current):
             return
         # ASCII escapes round-trip surrogateescaped bytes in root and run names.
@@ -561,9 +573,8 @@ def branches(repo):
     changed since, stamped from the file opened.  A record that cannot be read is skipped, and read
     again by the next look.
     """
-    _prime_named()
     repo, taken = str(repo), set()
-    for directory in _run_paths():
+    for directory in _named_paths():
         held = _read_named(os.path.join(directory, "run.json"))
         # A branch that is no name, a damaged record's, reserves none and stops no other.
         if held is not None and held.get("repo") == repo and isinstance(held.get("branch"), str):
