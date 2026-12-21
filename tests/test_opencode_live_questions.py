@@ -269,7 +269,8 @@ class OpencodeLiveQuestions(Sandbox):
         for pane in (QUESTION, finished):
             forms.write_text(json.dumps({SESSION: [color]}))
             got = self.look(pane, looked=pane == finished)
-            self.assertEqual((got["word"], "question_ids" in got, "current_question" in state(True)), ("needs you", False, False))
+            self.assertEqual((got["word"], "question_ids" in got, state(True).get("current_question")),
+                             ("needs you", False, ["frm_1", 10_005.0]))
             forms.write_text(json.dumps({SESSION: [color, other]}))
             self.assertEqual(state(True)["question_ids"], ["frm_1"])
             # Even identical words and first sight cannot identify a form this look never saw.
@@ -517,6 +518,36 @@ class OpencodeLiveQuestions(Sandbox):
         forms.unlink()
         forms.mkdir()
         self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
+
+    def test_form_read_error(self):
+        """A form Discord took, seen again after a read of its unchanged list failed, is no news;
+        another id with the same text, or the same id asked afresh, is."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        plain = opencode._plain
+        self.write_hook("UserPromptSubmit")
+
+        def ask(fid, at):
+            forms.write_text(json.dumps({SESSION: [{"id": fid, "text": "Which size?", "at": at}]}))
+            return self.look(CLIPPED)["word"], self.card_pass()
+
+        def unreadable(path):
+            if path.name == "forms.json":
+                raise OSError(f"{path}: busy")
+            return plain(path)
+
+        def gap():
+            with patch.object(opencode, "_plain", unreadable):
+                return self.look(CLIPPED)["word"], self.card_pass()
+
+        self.status = "pending"
+        at = self.now
+        self.assertEqual((ask("frm_a", at), gap()), (("needs you", [CARD]), ("working", [CARD])))
+        # Readable again, the card Discord did not take goes out once more; one it took, never.
+        self.status = "delivered"
+        for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 4)):
+            self.assertEqual((ask(fid, when), gap(), ask(fid, when), gap()),
+                             (("needs you", [CARD] * sent), ("working", [CARD] * sent)) * 2)
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only

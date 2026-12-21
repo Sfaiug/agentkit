@@ -1778,10 +1778,11 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
-    # Only a wholly new group starts another minute. A look without ids proves no
-    # change, and the episode's own start still decides which replies answer it.
+    # Only a wholly new group starts another minute: forms by their ids, a sole SQLite call by
+    # [id, at]. A look without ids proves no change, and the episode's own start still decides
+    # which replies answer it.
     displayed = card.get("displayed", {})
-    ids = [current] if (current := answer.get("current_question")) else answer.get("question_ids")
+    ids = answer.get("question_ids") or ([current] if (current := answer.get("current_question")) else None)
     prior = displayed.get("ids")
     if ids and ids != prior:
         displayed = dict(displayed, ids=ids)
