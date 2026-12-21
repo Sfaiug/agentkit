@@ -1566,7 +1566,7 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
-def queue_submission(name, expected, line, message_id, allow, deadline=None):
+def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None):
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
@@ -1580,12 +1580,17 @@ def queue_submission(name, expected, line, message_id, allow, deadline=None):
         @contextlib.contextmanager
         def write_window():
             nonlocal outcome
-            if Client.main_target(name, expected, deadline=client.deadline, confirm=confirm) is None:
-                raise config.Error("Codex queue offer withdrawn")
-            with client._exchange():
-                # Even the same clientUserMessageId can enqueue twice after a lost reply.
-                outcome = "uncertain"
-                yield
+            with receipt() as retract:
+                try:
+                    if Client.main_target(name, expected, deadline=client.deadline, confirm=confirm) is None:
+                        raise config.Error("Codex queue offer withdrawn")
+                    with client._exchange():
+                        # Even the same clientUserMessageId can enqueue twice after a lost reply.
+                        outcome = "uncertain"
+                        yield
+                finally:
+                    if outcome == "unsent":
+                        retract()
 
         reply = client.call("thread/queue/add", params, write_window=write_window)
         submission = reply.get("queuedSubmission")

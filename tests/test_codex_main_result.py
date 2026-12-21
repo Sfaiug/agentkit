@@ -1,5 +1,6 @@
 """One offer to the verified idle main thread, even when its answer is lost."""
 import json
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -26,14 +27,15 @@ class MainResult(LocalPeer, FreshStart):
         super().setUp()
         self.queue = harness.load("codex").queue_result
         self.allow = Mock(return_value=True)
+        self.inputs = config.seat_file("input", "acme")
 
-    def check(self, outcome, *replies, **changes):
+    def check(self, outcome, *replies, deadline=112, **changes):
         sock = self.serve(self.listener)
         thread = {"id": "main", "ephemeral": False, "path": str(self.path),
                   "status": {"type": "idle"}, **changes}
         self.chunks += [frame({"id": 2, "result": {"thread": thread}}), *replies]
         self.allow.reset_mock()
-        self.assertEqual(self.queue("acme", "main", LINE, MESSAGE, self.allow, deadline=112), outcome)
+        self.assertEqual(self.queue("acme", "main", LINE, MESSAGE, self.allow, deadline=deadline), outcome)
         self.assertEqual(sock.fileno(), -1)
         packets = [unframe(packet) for packet in self.sent[3:]]
         self.assertEqual(packets, [READ] if outcome == "unsent" else [READ, ADD])
@@ -53,6 +55,60 @@ class MainResult(LocalPeer, FreshStart):
         for change in ({"id": "side"}, {"status": {"type": "active"}}, {"status": {}}):
             self.check("unsent", **change)
             self.allow.assert_not_called()
+            self.assertFalse(self.inputs.exists())
+
+    def test_input_receipt(self):
+        prior = b'{"text":"prior"}'
+        expected = [{"text": "prior"}, {"at": 10000, "source": "ak", "harness": "codex",
+                                        "conversation": "main", "text": LINE, "message_id": MESSAGE}]
+
+        def allow():
+            self.assertEqual(list(harness.entries(self.inputs)), expected)
+            return self.allow.return_value
+
+        self.allow.side_effect = allow
+        for outcome, replies in (("accepted", [ack(SUBMISSION)]), ("uncertain", []), ("unsent", [])):
+            self.inputs.write_bytes(prior)
+            self.allow.return_value = outcome != "unsent"
+            self.check(outcome, *replies)
+            self.allow.assert_called_once_with()
+            if outcome == "unsent":
+                self.assertEqual(self.inputs.read_bytes(), prior)
+            else:
+                self.assertEqual(list(harness.entries(self.inputs)), expected)
+
+        self.allow.return_value = True
+        self.check_append(prior, lambda: setattr(self, "now", 112))
+        self.check_append(prior, lambda: setattr(self, "now", 115), deadline=200)  # RPC budget
+        self.check_append(prior, lambda: os.unlink(self.sock))
+
+    def check_append(self, prior, change, deadline=112):
+        write = os.write
+
+        def append(fd, data):
+            size = write(fd, data)
+            change()
+            return size
+
+        self.now = 100
+        self.inputs.write_bytes(prior)
+        with patch.object(os, "write", side_effect=append) as appending:
+            self.check("unsent", deadline=deadline)
+            appending.assert_called_once()
+        self.allow.assert_not_called()
+        self.assertEqual(self.inputs.read_bytes(), prior)
+
+    def test_receipt_failure(self):
+        self.inputs.mkdir()
+        self.check("unsent")
+        self.allow.assert_not_called()
+
+    def test_permission_error(self):
+        self.allow.side_effect = LookupError("permission")
+        with self.assertRaisesRegex(LookupError, "permission"):
+            self.check("unsent")
+        self.assertEqual(self.inputs.read_bytes(), b"")
+        self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
 
     def test_new_launch_during_read(self):
         read = codex.Client.thread_activity
@@ -83,6 +139,7 @@ class MainResult(LocalPeer, FreshStart):
         self.allow.side_effect = switch
         self.check("unsent", ack(SUBMISSION))
         self.allow.assert_called_once_with()
+        self.assertEqual(self.inputs.read_bytes(), b"")
 
     def test_switch_during_permission(self):
         self.check_switch(lambda: config.update_session("acme", conversation="side"))
