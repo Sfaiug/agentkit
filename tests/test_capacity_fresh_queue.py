@@ -211,6 +211,24 @@ class CapacityFreshQueue(LiveRuns):
                     run.main([str(self.task_b), "--bg"])
         self.assertEqual(self.seat_runs(), [winner])
 
+    def test_a_pipe_cannot_serve_as_a_seat_lock(self):
+        lock = config.record_lock_path(config.session_path(SEAT))
+        lock.unlink()
+        os.mkfifo(lock)
+        worker, outcome = self.launch_in_thread(self.task_a)
+        worker.start()
+        worker.join(10)
+        try:
+            self.assertFalse(worker.is_alive())
+            self.assertIsInstance(outcome[0][1], config.Error)
+        finally:
+            # Release a stuck writer on regression. Even with a reader the pipe is invalid.
+            self.addCleanup(os.close, os.open(lock, os.O_RDONLY | os.O_NONBLOCK))
+            worker.join(10)
+        with self.assertRaises(config.Error):
+            run.main([str(self.task_a), "--bg"])
+        self.assertEqual(self.seat_runs(), [])
+
     def test_rename_keeps_the_oldest_supported_alias_visible_before_flattening(self):
         self.assertEqual(run.main([str(self.task_a), "--bg"]), 0)
         winner, = self.seat_runs()

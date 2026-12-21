@@ -2386,7 +2386,14 @@ def _record_lock(path, *, wait=True):
     replaces the whole file, and they share the one temporary file beside it.  Always taken
     last, inside any other lock, and held only for that access (the logins' across their asks,
     which take none), so it orders with nothing."""
-    with record_lock_path(path).open("a") as fh:
+    # Admission holds the host lock during open too. Never wait for a FIFO reader
+    # or take another lock through a link.
+    lock = record_lock_path(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(lock, flags, 0o600), "ab") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError(f"{lock} must be a regular file with one link")
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
@@ -2744,7 +2751,7 @@ def session_selections(cfg, records):
     return selections
 
 
-def _redirect_aliases(old, new):
+def _redirect_aliases(old, new, *, min_hops=1):
     """Point every alias leading to old straight at new, even across a chain too deep
     for a normal lookup."""
     with look.aside():
@@ -2757,7 +2764,7 @@ def _redirect_aliases(old, new):
         while step != old and step in pointers and step not in seen:
             seen.add(step)
             step = pointers[step]
-        if step != old:
+        if step != old or len(seen) < min_hops:
             continue
         with _record_lock(session_path(name)):
             try:
@@ -2768,15 +2775,15 @@ def _redirect_aliases(old, new):
                 _write_json(session_path(name), {"renamed": new}, prepare=False)
 
 
-def rename_session(old, new):
-    """Move the selection to its new name and leave a pointer at the old one."""
+def rename_session(old, new, *, publish=None):
+    """Move the selection and publish the new name once both names resolve to it."""
     target, _ = followed_session(new)
     if target not in (old, new):
         raise Error(f"{new!r} points at another session; pick a name that is not a rename")
     ensure_dirs()
-    # Shorten legacy chains before adding a hop: even a chain at the limit must
-    # resolve while we redirect the older names to the new one.
-    _redirect_aliases(old, old)
+    # Only chains at the limit need shortening before adding a hop. Move every
+    # shorter alias just once, straight to the new name after publication.
+    _redirect_aliases(old, old, min_hops=RENAME_HOPS)
     # under both records' locks: a field written to the old one meanwhile moves with it
     with _record_lock(session_path(old)), _record_lock(session_path(new)), look.aside():
         selection = _strict_session_json(session_path(old))
@@ -2789,6 +2796,8 @@ def rename_session(old, new):
             # A legacy seat has no selection to overwrite its former pointer with.
             session_path(new).unlink(missing_ok=True)
         _write_json(session_path(old), {"renamed": new}, prepare=False)
+    if publish:
+        publish()
     _redirect_aliases(old, new)
     # The running orchestrator keeps reading the rulebook it was started on, its hooks keep the
     # turn's latch and its ssh shim the turn's live reach under the name it was started with,

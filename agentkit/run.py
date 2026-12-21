@@ -890,6 +890,8 @@ def launch_admission(tasks):
                     check_seat_queue(tasks)
             except config.RecordBusy as busy:
                 wait = busy.wait
+            except OSError as exc:
+                raise config.Error(f"cannot check the seat queue: {exc}") from exc
             else:
                 yield
                 return
