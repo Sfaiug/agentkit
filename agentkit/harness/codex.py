@@ -1644,9 +1644,18 @@ def result_thread(record):
     launch from before `prepare` marked it.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
+
+    def bounded(fh):
+        limit = 1 << 20
+        if os.fstat(fh.fileno()).st_size > limit:
+            raise ValueError("oversized receipt")
+        raw = fh.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("oversized receipt")
+        return json.loads(raw, **STRICT_JSON)
+
     try:    # `read` raises inside `harness.strictly`; a route only waits
-        found = _first_start(record, read(record, blocking=False,
-                                          load=lambda fh: json.load(fh, **STRICT_JSON)))
+        found = _first_start(record, read(record, blocking=False, load=bounded))
     except (OSError, ValueError, RecursionError):
         return None
     return found[0] if found else None

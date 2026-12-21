@@ -39,7 +39,6 @@ import mmap
 import os
 import re
 import signal
-import stat
 import struct
 import subprocess
 import sys
@@ -3098,19 +3097,7 @@ def _resolve_busy_conflict(name, harness, fact, found, record=None):
     seat = record if isinstance(record, dict) else config.session_record(name)
     if not isinstance(seat, dict) or time.monotonic() >= deadline:
         return found
-    path_for = getattr(plugin.module, "path_for", None)
-    receipt = path_for(seat) if callable(path_for) else None
-    if receipt is not None:
-        with suppress(OSError):
-            info = os.lstat(receipt)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
-                return found
-    if time.monotonic() >= deadline:
-        return found
-    try:
-        expected = plugin.queues_on(seat)
-    except (OSError, ValueError, RecursionError, MemoryError):
-        return found
+    expected = plugin.queues_on(seat)
     if not isinstance(expected, str) or not expected or time.monotonic() >= deadline:
         return found
     activity = plugin.main_activity(name, expected, deadline=deadline)
