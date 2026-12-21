@@ -27,15 +27,6 @@ def _digests(values):
             and all(a < b for a, b in pairwise(values)))
 
 
-def _sum_seconds(values):
-    if not all(type(v) in (int, float) and 0 <= v < math.inf for v in values):
-        return None
-    try:
-        return math.fsum(values)
-    except OverflowError:
-        return None
-
-
 def partition(reference, pieces):
     """Summarize one complete shadow split as work, never as a whole check or elapsed time."""
     if not isinstance(reference, dict) or not isinstance(pieces, list):
@@ -77,14 +68,17 @@ def partition(reference, pieces):
     # gate.unlike requires each label exactly once on both sides. expected is strictly sorted.
     if sorted(reported) != expected:
         return None
-    seconds = _sum_seconds([p.get("seconds") for p in pieces])
+    seconds = [p.get("seconds") for p in pieces]
     known = [p["box_cpu_seconds"] for p in pieces if p.get("box_cpu_seconds") is not None]
-    cpu = _sum_seconds(known)
-    if seconds is None or cpu is None:
+    try:
+        if not all(type(v) in (int, float) and v >= 0 and math.isfinite(v) for v in seconds + known):
+            return None
+        work = math.fsum(seconds)
+        cpu = math.fsum(known) if len(known) == total else None
+    except OverflowError:
         return None
     return dict(kind="split", reported=len(reported), labels=sorted(failed),
-                outcome="fail" if failed else "pass", summed_seconds=seconds,
-                box_cpu_seconds=cpu if len(known) == total else None)
+                outcome="fail" if failed else "pass", summed_seconds=work, box_cpu_seconds=cpu)
 
 
 def _identity(commit, name, token):

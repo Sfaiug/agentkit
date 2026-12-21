@@ -334,6 +334,17 @@ class Partition(unittest.TestCase):
             row = dict(self.one, labels=labels, outcome="fail")
             self.assertIsNone(partition(self.ref, [row, self.two]))
 
+    def test_unknown_cpu_needs_no_representable_subtotal(self):
+        ref = dict(self.ref, total=3)
+        rows = [dict(self.one, share=f"{i}/3", ran=[digest], seconds=1, box_cpu_seconds=1e308)
+                for i, digest in enumerate(ref["ran"], 1)]
+        expected = dict(kind="split", reported=3, labels=[], outcome="pass",
+                        summed_seconds=3, box_cpu_seconds=None)
+        del rows[-1]["box_cpu_seconds"]
+        self.assertEqual(partition(ref, rows), expected)
+        rows[-1]["box_cpu_seconds"] = None
+        self.assertEqual(partition(ref, rows), expected)
+
     def test_unknown_cpu_does_not_hide_invalid_measurements(self):
         missing = self.one.copy()
         del missing["box_cpu_seconds"]
