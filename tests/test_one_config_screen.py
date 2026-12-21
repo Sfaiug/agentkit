@@ -243,12 +243,12 @@ class Menu:
         part.write_text(text)
         os.replace(part, self.config)
 
-    def leave(self):
+    def leave(self, extra=()):
         os.write(self.master, ESC)
         self.case.assertEqual(self.proc.wait(15), 0, self.text()[-3000:])
         calls = self.tmux_calls.read_text().split("\n") if self.tmux_calls.exists() else []
         self.case.assertEqual([call for call in calls if call and "list-sessions" not in call],
-                              [])     # tmux was asked what it holds, and nothing else
+                              list(extra))     # tmux was asked what it holds, and nothing else
 
 
 def born(lines):
@@ -288,7 +288,10 @@ class OneConfigScreen(unittest.TestCase):
         self.assertIn("fix-api", highlighted(lines))
         self.assertNotIn(full("opus"), highlighted(lines))
         # and so does the next run it starts: its executor and its reviewer
-        menu.leave()
+        # `session_mark` checks `orch.switch_lines` before the Switch card; here fake `tmux`
+        # exits 1 on `list-sessions`, which does not prove absence (transient socket/client
+        # failure also exits non-zero), so it falls through to this one pane read.
+        menu.leave(["-L agentkit-test show-options -qv -t =fix-api: @ak_harness_pane"])
         menu.saw("<picks fable astra>")
 
     def test_a_refusal_is_one_line_and_leaves_the_record_alone(self):

@@ -88,6 +88,8 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
 
     def test_a_move_in_place_takes_its_pick_as_its_main(self):
         self.term.keys("Down", "Space")     # Acme Two's orchestrator mark
+        self.term.wait("  × Switch")
+        self.term.keys("Down", "Enter")
         self.assertEqual(self.seat.wait_lines(2), ["/model acme-two", "/effort high"])
         self.assertEqual(self.state(), ("acme-two", None))
 

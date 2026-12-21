@@ -82,6 +82,8 @@ class CodexReadsIts0167Prompt(unittest.TestCase):
         term.keys("c")
         term.wait(lambda shown: key_line(shown) == KEYS and "› 6 Astra" in shown)
         term.keys("Down", "Space")     # the other Codex model's orchestrator mark
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         self.assertEqual(seat.wait_lines(1), ["/model gpt-5.6-luna --reasoning=high"])
         state = home.path / ".agentkit" / "state" / f"seat-{SEAT}.json"
         deadline = time.monotonic() + 30

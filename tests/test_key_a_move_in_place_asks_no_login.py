@@ -69,6 +69,8 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
     def test_another_model_of_its_harness_and_login_runs_no_auth(self):
         pid = self.pid()
         self.term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
+        self.term.wait("  × Switch")
+        self.term.keys("Down", "Enter")
         self.assertEqual(self.seat.wait_lines(2),
                          ["/model claude-fable-5-1", "/effort xhigh"])
         screen = self.term.wait(lambda screen: key_line(screen) == KEYS

@@ -91,10 +91,15 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         """Fable 5.1 picked for `role` and back, the keys from Opus's `role` effort and onto it."""
         group = {"effort": "orchestrator", "exec_effort": "workers", "review_effort": "reviewers"}
         self.term.keys("Left", "Down", "Space")     # Fable 5.1's mark
+        if role == "effort":
+            self.term.wait("  × Switch")
+            self.term.keys("Down", "Enter")
         self.until(lambda: "fable" in self.record()[group[role]], "Fable was never picked")
         self.marked("Fable 5.1")
         if role == "effort":    # Opus's mark takes the orchestrator back
             self.term.keys("Up", "Space")
+            self.term.wait("  × Switch")
+            self.term.keys("Down", "Enter")
         else:                   # Fable's own lets it go from a group
             self.term.keys("Space")
             self.marked("Fable 5.1", "□")
