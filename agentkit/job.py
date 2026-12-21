@@ -750,8 +750,10 @@ def answer_job_line(state):
     waiting for its seat, as it answers the run's own (`handback.clear_delivery`): that line
     speaks of an ending the run no longer has, so it is typed to no seat and carded to no owner,
     and the seat's wait on the job is told by the run's own ending to come.  A line telling of
-    several tasks stays until each of their runs is resumed.  Under the job's delivery lock,
-    which a tick typing that line holds until it is said."""
+    several tasks stays until each of their runs is resumed.  A line marked handed back is
+    answered too: its harness can still be drawing it, and its Enter waits on that mark
+    (`receipt_eligible`).  Under the job's delivery lock, which a tick typing that line holds
+    until it is said."""
     found = state.get("run_id") and job_for_run(state["run_id"])
     if not found:
         return
@@ -760,7 +762,9 @@ def answer_job_line(state):
         job = read_job(job_dir) or {}
         ender = job_ender(job)
         told = {each["name"] for each in ([ender] if ender else job_failed(job))}
-        if not job.get("handback_pending") or task["name"] not in told:
+        said = (job.get("handback_pending")
+                or (job.get("card_sent") or {}).get("kind") == "handback")
+        if not said or task["name"] not in told:
             return
         answered = sorted({*(job.get("handback_answered") or ()), task["name"]})
         if told - {*answered}:

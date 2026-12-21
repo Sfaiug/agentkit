@@ -253,6 +253,30 @@ class HeldLineIsSent(Seats):
             self.draw(*self.undrawn)
             self.finish_held(sent=True)
 
+    def test_resume_withdraws_late_handback(self):
+        """A tick reads a typed job line's undrawn composer as the line taken and marks it handed
+        back: its Enter is withdrawn once each run its line tells of resumes, and no sooner."""
+        for resumed in ((), ("a.md",), ("a.md", "b.md")):
+            with self.subTest(resumed=resumed), self.jobs_home(f"jobs-{len(resumed)}"):
+                self.pane, self.keys = self.base, []
+                job_id = f"job-late{len(resumed)}"
+                line = f"job {job_id}: a.md, b.md: BLOCKED. Result: x. Decide the next step."
+                job_dir = config.JOBS / job_id
+                job_dir.mkdir()
+                jobs.save_job(job_dir, {
+                    "job_id": job_id, "seat": SEAT, "finished_at": 9990, "handback_pending": line,
+                    "tasks": [{"name": name, "state": "blocked", "run_id": f"{job_id}-{name}"}
+                              for name in ("a.md", "b.md")],
+                })
+                jobs.deliver_job_handbacks(lambda _: None)
+                jobs.deliver_job_handbacks(lambda _: None)
+                self.assertEqual(jobs.read_job(job_dir)["card_sent"]["kind"], "handback")
+                self.assertEqual((self.keys, self.undrawn), ([], [line]))
+                for name in resumed:
+                    jobs.answer_job_line({"run_id": f"{job_id}-{name}"})
+                self.draw(*self.undrawn)
+                self.finish_held(sent=len(resumed) < 2)
+
     def test_job_receipt_eligibility(self):
         with self.jobs_home():
             # Launcher path tags its receipt and keeps the tag even when saving handback_typed fails.
