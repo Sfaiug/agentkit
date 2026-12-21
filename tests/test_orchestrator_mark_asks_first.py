@@ -115,8 +115,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             return lines(*args, **kw)
 
         changes = [("none", "high", "Switch"), ("high", "none", "Restart")]
-        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
-                patch.object(orch, "launch_pane", return_value="%7"), \
+        with patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", return_value=(0, "0")), \
                 patch.object(config, "run_adapter", return_value=reply), \
                 patch.object(orch, "switch_lines", check), patch.object(watch, "move_behind"):
@@ -140,8 +139,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             finally:
                 path.write_text(before)    # repaired before the menu handles the error
 
-        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
-                patch.object(orch, "launch_pane", return_value="%7"), \
+        with patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", return_value=(0, "0")), \
                 patch.object(orch, "switch_lines", check):
             for entry in ("high", {}):
@@ -163,8 +161,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             self.assertTrue(shown.wait(5))
             return None
 
-        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
-                patch.object(terminal, "frame", side_effect=framed), \
+        with patch.object(terminal, "frame", side_effect=framed), \
                 patch.object(orch, "switch_lines", side_effect=no_lines):
             self.screen(Key("space"), Key("esc"))
         self.assertEqual([question for question, *_ in self.asked], ["Restart fix-api on Fable 5.1?"])

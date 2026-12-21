@@ -8152,9 +8152,6 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
 
             @look.one_look()
             def in_place():
-                # A seat tmux does not hold cannot switch in place; avoid asking for its pane.
-                if not orch.find(name):
-                    return None
                 # Another page may have saved a new effort. If the raw record fails,
                 # let the session reader diagnose that same record.
                 try:
