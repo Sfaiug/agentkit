@@ -260,9 +260,24 @@ class CodexQueueSkip(Sandbox):
             self.assertIn(color, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
         self.assertIsNone(notify.last(SEAT))
 
-        # Mutations while reading the transcript are seen by the reminder read that follows last_message().
+        # Skipping or resolving during stuck-notice cleanup is reflected in the final reminder and unfinished-work gate.
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        self.seat(unasked=pair, queued_questions=[Q_SHAPE, Q_COLOR])
+        orig_clear = notify.clear
+        def skip_during_clear(name, **kw):
+            if kw.get("prefix") == turn_end.STUCK:
+                self.assertIsNotNone(self.observe(color_pane))
+            return orig_clear(name, **kw)
+        latch()
+        with patch.object(notify, "clear", side_effect=skip_during_clear):
+            out = turn_end.held(SEAT, {"last_assistant_message": "Done."}, [])
+        self.assertEqual((shape in out, color in out), (False, False))   # Q_SHAPE already skipped on receipt, Q_COLOR skipped in clear
+        self.assertEqual(out, turn_end.REASON)
+
+        # Mutations while reading the transcript and late closing transcript entries are both observed.
         transcript = self.root / "transcript.jsonl"
-        transcript.write_text(json.dumps({"type": "assistant", "message": {"content": [{"text": "Done."}]}}) + "\n")
+        entry = lambda msg: json.dumps({"type": "assistant", "message": {"content": [{"text": msg}]}}) + "\n"
+        transcript.write_text(entry("Done."))
         config.plan_path(SEAT).unlink()
         for case, setup, mutate in (
                 ("keep", lambda: None, lambda: watch.keep(SEAT, color, question_id=fresh)),
@@ -283,6 +298,21 @@ class CodexQueueSkip(Sandbox):
             with patch.object(turn_end, "last_message", side_effect=read_msg):
                 res = turn_end.held(SEAT, {"transcript_path": str(transcript)}, [])
             self.assertEqual(color in res, case == "keep", case)
+
+        self.seat()
+        notify.clear(SEAT)
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        transcript.write_text("")
+        latch()
+        real_pending, reads = questions.pending, [0]
+        def append_on_second(name):
+            out = real_pending(name)
+            reads[0] += 1
+            if reads[0] == 2:
+                transcript.write_text(entry("Done."))
+            return out
+        with patch.object(questions, "pending", side_effect=append_on_second):
+            self.assertEqual(turn_end.held(SEAT, {"transcript_path": str(transcript)}, []), turn_end.REASON)
 
         # Fresh question with a different id and identical words is not hidden by the dismissed card.
         config.plan_path(SEAT).write_text("- [ ] finish acme\n")
