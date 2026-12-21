@@ -903,19 +903,27 @@ def grant(state):
 
 
 def _check_grant(run_dir, state, current):
-    """A broken or displaced grant gives this launch no receipt to pin or finish: `state` as it won
-    it, or as `grant` took it into the version it entered."""
+    """A broken, linked or displaced grant gives this launch no receipt to pin or finish: `state` as
+    it won it, or as `grant` took it into the version it entered."""
     # Compare as saved so 0 differs from False and a float from an integer, even inside process_identity.
     granted = lambda s: json.dumps({key: s[key] for key in GRANTED if key in s}, sort_keys=True)
     if (granted(current) != granted(state) or not _valid_resume_receipt(current, reporting=False)
-            or any(key in state and key not in current for key in HELD)):
+            or any(key in state and key not in current for key in HELD) or (run_dir / "run.json").is_symlink()):
         raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
 
 
 @contextmanager
-def run_slot(run_dir, prior=None, validate=None):
+def run_slot(run_dir, prior=None, validate=None, held=None):
     between = functools.partial(pickup_while_queued, run_dir, validate=validate)
-    state = gate.wait_for_slot(run_dir, between=between, validate=validate)
+    try:
+        state = gate.wait_for_slot(run_dir, between=between, validate=validate)
+    except Exception:
+        if validate is not None:
+            # Failing to take up its slot, it may have lost the receipt: under the lock until drive
+            # has written the ending (`held`), it ends only its own launch.
+            held.enter_context(run_record.recovery_lock(run_dir))
+            validate(run_record.read_state(run_dir) or {})
+        raise
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
         # The receipt's lock is held from this read through the checkout and its entry, taken before
         # the versions lock as every version's pin takes it: the slot read here is the one pinned,
@@ -2682,7 +2690,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
                 gate.own_launch(run_dir, current)
                 raise
             os.environ[_CHECKOUT_CHECKED_ENV] = str(run_dir)
-        with run_slot(run_dir, prior, validate):
+        with run_slot(run_dir, prior, validate, held):
             os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
             state = job() if job else loop(cfg, run_dir, run_dir / "task.md", opts, log, prior)
     except run_record.StopRequested:

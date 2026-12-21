@@ -804,6 +804,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if waiting_behind:
                 behind = True
                 continue
+        limit = config.max_runs()
         # Entering the pinned checkout keeps the pid and slot but loses the parsed records.
         # The first read only suggests skipping the inventory. Both locks decide ownership.
         if first_poll and mine(run_record.read_state(run_dir) or {}):
@@ -839,8 +840,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 wait_kind = "count"
                 behind = False
             first_poll = False
-            # read once the launch is known its own: a config it cannot read ends only that launch
-            limit = config.max_runs()
             _REFUSAL.kind = _REFUSAL.cpus = None
             try:
                 admitted = claim_slot(state, limit)
