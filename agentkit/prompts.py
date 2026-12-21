@@ -791,6 +791,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                                 since, head)
             outside = on_since["returncode"] != 0 or on_since["killed"]
         row = {**row, "kind": "note" if outside else kind, "evidence": evidence}
+        row.pop("same_submission_excerpt", None)
         if outside:
             row["outside"] = f"the fix delta since {since[:12]}; judged in an earlier round"
             lp.log(f"Kept as a note {row['path']}:{row['line']}: outside the fix delta")
@@ -817,6 +818,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
             row = {**row, "line": line}
+            row.pop("same_submission_excerpt", None)
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"

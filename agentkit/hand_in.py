@@ -173,8 +173,7 @@ class Review:
 
     @property
     def history_records(self):
-        return [{**row, "same_submission_excerpt": self.submission_excerpts[index]}
-                if index in self.submission_excerpts else row
+        return [{**row, "same_submission_excerpt": self.submission_excerpts.get(index)}
                 for index, row in enumerate(self.records)]
 
     @property

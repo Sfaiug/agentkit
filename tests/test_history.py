@@ -1267,16 +1267,18 @@ class HistoryTests(unittest.TestCase):
 
         submitted_rows = [
             {"kind": "concede", "path": "api.py", "line": 3, "why": "agreed"},
-            *(rec("finding", line, cmd, handed) for cmd, line, handed, *_ in finding_cases),
+            *(rec("finding", line, cmd, handed,
+                  extra={"same_submission_excerpt": 1} if cmd == "blank-cand" else None)
+              for cmd, line, handed, *_ in finding_cases),
             rec("finding", 3, quote="changed = 'r2'"),
             rec("follow-up", 1, "followup-kept", (2, shared, False), before_proof="unchanged = 1"),
             rec("follow-up", 3, "followup-promoted", (2, shared, False)),
             {"kind": "done"},
         ]
         replayed = [
-            (rec("finding", 3, "replay-fail", (2, shared, False)),
+            (rec("finding", 3, "replay-fail", (2, shared, False), extra={"same_submission_excerpt": 1}),
              {"run": "replay-fail", "commit": head, "returncode": 2, "output": shared, "killed": False}, True),
-            (rec("finding", 3, "replay-fixed", (2, shared, False)),
+            (rec("finding", 3, "replay-fixed", (2, shared, False), extra={"same_submission_excerpt": 1}),
              {"run": "replay-fixed", "commit": head, "returncode": 0, "output": "ok\n", "killed": False}, False),
         ]
         with patch.object(prompts, "proof_on", side_effect=fake_proof):
@@ -1285,6 +1287,9 @@ class HistoryTests(unittest.TestCase):
         # Candidate+base per command finding, plus since for down-outside and follow-up checks only.
         self.assertEqual(len(proof_calls), len(finding_cases) * 2 + 1 + 1 + 2)
         self.assertTrue(all("same_submission_excerpt" not in row for row in weighed.records))
+        # Direct `Review.history_records` also clears any carried value absent from `submission_excerpts`.
+        stale = rec("finding", 3, "blank-cand", (2, shared, False), extra={"same_submission_excerpt": 1})
+        self.assertIsNone(hand_in.Review([stale]).history_records[0]["same_submission_excerpt"])
         with patch.object(prompts, "proof_on", side_effect=fake_proof):
             same_verdict = prompts.weigh_review(
                 lp, hand_in.Review([rec("finding", 3, "base-pass-ne", (2, c_only, False)), {"kind": "done"}]), head)
