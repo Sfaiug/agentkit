@@ -82,24 +82,43 @@ class HeldAtItsLastLook(unittest.TestCase):
         self.assertFalse([line for line in self.logs if "reopen failed" in line])
 
     def test_what_fails_to_go_back_after_its_last_look_is_reported(self):
-        for owner, method, gone in ((Path, "unlink", lambda: config.seat_file("launch", NAME).with_suffix("")),
-                                    (os, "link", lambda: config.hook_facts_path(NAME)),
-                                    (Path, "replace", lambda: config.seat_state_path(NAME))):
-            with self.subTest(method):
-                self.setUp()
-                self.pane, self.drafted, real, path = EMPTY, "", getattr(owner, method), str(gone())
+        for method, gone in (("unlink", lambda: config.seat_file("launch", NAME).with_suffix("")),
+                             ("replace", lambda: config.session_path(NAME)),
+                             ("replace", lambda: config.seat_state_path(NAME))):
+            self.setUp()
+            path = str(gone())
+            with self.subTest(path=path):
+                self.pane, self.drafted, real = EMPTY, "", getattr(Path, method)
                 watch.seat_write(NAME, usage_refusal={"line": "Usage limit reached", "at": self.now - 60})
-                Path(f"{config.hook_facts_path(NAME)}.last").write_text("{}")   # a killed launch's
 
                 def failing(*args, **kwargs):   # by name: each launch file has a suffix of its own
                     if self.pane == "" and any(str(arg).startswith(path) for arg in args):
                         raise OSError(errno.EIO, "disk gone")
                     return real(*args, **kwargs)
-                with patch.object(owner, method, failing):
+                with patch.object(Path, method, failing):
                     self.tick()
                 self.assertEqual((self.record()[0], self.commands), ("default", []))
                 self.assertTrue([line for line in self.logs
                                  if "account reopen failed" in line and "disk gone" in line])
+
+    def test_a_failed_link_is_reported_and_leaves_the_facts_in_backup(self):
+        self.pane = EMPTY
+        watch.seat_write(NAME, usage_refusal={"line": "Usage limit reached", "at": self.now - 60})
+        facts = config.hook_facts_path(NAME)
+        facts.write_text('{"event":"Stop"}')
+
+        def refuse(*args, **kwargs):
+            if "respawn-pane" in args:
+                return 1, "respawn refused"
+            return self.tmux(*args, **kwargs)
+
+        with patch.object(orch, "tmux_out", side_effect=refuse), \
+                patch.object(os, "link", side_effect=OSError(errno.EIO, "disk gone")):
+            self.tick()
+        self.assertEqual((self.record()[0], self.commands), ("default", []))
+        self.assertTrue([line for line in self.logs
+                         if "account reopen failed" in line and "disk gone" in line])
+        self.assertEqual(Path(f"{facts}.last").read_text(), '{"event":"Stop"}')
 
     def test_a_word_added_to_the_refused_prompt_put_back_leaves_the_record_as_found(self):
         put_back(self)

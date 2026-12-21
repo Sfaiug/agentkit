@@ -45,6 +45,31 @@ class RelaunchForgetsHookFacts(Sandbox):
                 orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation")
         self.assertEqual(json.loads(config.hook_facts_path(SEAT).read_text()), FACT)
 
+    def test_launch_backup(self):
+        facts = config.hook_facts_path(SEAT)
+        last = facts.with_name(f"{facts.name}.last")
+
+        def fail(*_args, **_kw):
+            update.side_effect = OSError("session unwritable")
+            raise config.Error("no tmux")
+
+        with self.subTest("session rollback fails"):
+            with patch.object(config, "update_session", wraps=config.update_session) as update, \
+                    patch.object(orch, "start", side_effect=fail):
+                with self.assertRaisesRegex(OSError, "session unwritable"):
+                    orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation")
+            self.assertEqual(json.loads(facts.read_text()), FACT)
+            self.assertFalse(last.exists())
+
+        with self.subTest("veto before moving any facts"):
+            facts.unlink(missing_ok=True)
+            last.write_text(json.dumps(FACT))   # abandoned by an earlier launch
+            with patch.object(orch, "tmux_out", return_value=(0, "")):
+                with self.assertRaises(orch.Kept):
+                    orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation",
+                                session={"pane": "%7"}, still=lambda pane: False)
+            self.assertFalse(facts.exists())
+
     def test_a_fact_the_running_harness_wrote_meanwhile_outlives_a_failed_start(self):
         # its hooks publish by rename, holding none of ak's locks: one landing just before the
         # move, or just before the put-back, is the one kept
