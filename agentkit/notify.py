@@ -408,8 +408,16 @@ def _clear_paths():
 
 def _pending_clears(session):
     for path in _clear_paths():
-        request = config._read_json(path)
-        if request and _name_now(request["session"]) == session:
+        try:
+            request = config._read_json(path)
+            if (not isinstance(request, dict) or not isinstance(request.get("session"), str)
+                    or not isinstance(request.get("prefix"), str)):
+                continue
+            target = _name_now(request["session"])
+        except config.Error:
+            # Another seat's unreadable record or request cannot abort this seat; leave it queued.
+            continue
+        if target == session:
             yield path, request["prefix"]
 
 

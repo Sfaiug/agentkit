@@ -2134,9 +2134,14 @@ def _lookup_session(name, retry):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
-    if isinstance(name, str) and " " in name and not session_path(name).exists():
-        from . import orch
-        name = orch.session_name(name)
+    if isinstance(name, str) and " " in name:
+        try:
+            os.lstat(session_path(name))
+        except FileNotFoundError:
+            from . import orch
+            name = orch.session_name(name)
+        except (OSError, ValueError):
+            pass
     try:
         # A damaged file cached before a repair must send both kinds of lookup to disk.
         return _followed(name, _strict_session_json)

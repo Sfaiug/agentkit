@@ -131,6 +131,50 @@ class SeatProjectFiled(Sandbox):
         self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
         self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
 
+    def test_another_seats_damaged_record_does_not_abort_a_launch(self):
+        self.file("bramble")
+        config.save_session(self.cfg, "parse-api", "fable", ["opus"])
+        notify.record("parse-api", "needs", "ended: continue?")
+        with notify.name_lock("parse-api"):
+            notify.clear("parse-api", prefix="ended", wait=False)
+        other, = notify.outbox().glob("*.clear")
+        config.session_path("parse-api").write_text("{\n")
+        self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertTrue(other.exists())
+        bad = notify.outbox() / "0000.clear"
+        bad.write_text("{\n")
+        notify.record("fix-api", "needs", "ended: continue?")
+        with notify.name_lock("fix-api"):
+            notify.clear("fix-api", prefix="ended", wait=False)
+        self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertIsNone(notify.last("fix-api"))
+        self.assertEqual(set(notify.outbox().glob("*.clear")), {other, bad})
+        config.save_session(self.cfg, "parse-api", "fable", ["opus"])
+        with notify.session_lock("parse-api"):
+            self.assertIsNone(notify.last("parse-api"))
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [bad])
+
+    def test_another_seats_unreadable_legacy_record_does_not_abort_a_launch(self):
+        self.file("bramble")
+        records = self.root / "records"
+        records.mkdir()
+        record = records / "parse.json"
+        record.write_text('{"orchestrator": "fable", "workers": ["opus"]}\n')
+        config.session_path("parse api").symlink_to(record)
+        notify.record("parse api", "needs", "ended: continue?")
+        with notify.name_lock("parse api"):
+            notify.clear("parse api", prefix="ended", wait=False)
+        other, = notify.outbox().glob("*.clear")
+        records.chmod(0)
+        try:
+            self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+            self.assertTrue(other.exists())
+        finally:
+            records.chmod(0o700)
+        with notify.session_lock("parse api"):
+            self.assertIsNone(notify.last("parse api"))
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [])
+
     def test_a_launch_settles_a_clear_queued_before_the_first_filing_appears(self):
         notify.record("fix-api", "needs", "ended: continue?")
         record = config.session_record
