@@ -1082,6 +1082,22 @@ class HandBack(Sandbox):
                                                   if k != "handback_pending"})
         self.assertNotIn("handback_pending", caller)
 
+    def test_a_job_removed_while_notifying_the_owner_stays_removed(self):
+        job_dir = config.JOBS / "job-5"
+        job_dir.mkdir(parents=True)
+        job = {"job_id": job_dir.name, "seat": SEAT, "tasks": [{"name": "a", "state": "failed"}]}
+        path = jobs.receipt_path(job_dir)
+
+        def send(kind, text, **_kw):
+            self.assertNotIn("handback_pending", jobs.read_job(job_dir))
+            path.unlink()
+            return 0
+
+        with patch.object(notify, "shaped", side_effect=send), patch.object(orch, "stop_scope"):
+            self.assertEqual(jobs.run_job_loop(self.cfg, job_dir, job), 1)
+        self.assertFalse(path.exists())
+        self.assertNotIn("card_sent", job)
+
     def test_a_background_resume_of_a_job_that_ends_leaves_its_line_the_ticks_to_strike(self):
         job_dir = config.JOBS / "job-4"
         job_dir.mkdir(parents=True)
