@@ -2076,7 +2076,8 @@ def notify_recovery(run_dir, state):
     # interruption has no result of its own, and a resumed one would otherwise point at the
     # attempt before it.
     record_result(run_dir, state, log)
-    with delivery_lock(run_dir):
+    # The watcher, unlike reap, has released the lock that excludes acknowledgment.
+    with run_record.recovery_lock(run_dir), delivery_lock(run_dir):
         current = run_record.read_state(run_dir)
         if current is None or not same_attempt(state, current):
             return
@@ -2086,8 +2087,13 @@ def notify_recovery(run_dir, state):
         if not _owes_recovery(state) or jobs._direct(state.get("handback_typed")):
             return
         owner = transitions.launched_session(state)
-        if owner:
-            _deliver_recovery(run_dir, state, owner, log)
+        if not owner:
+            return
+        # A PR decision can hold the seat while saving its receipt under delivery_lock.
+        # Leave recovery owed for the next reap rather than wait for that seat.
+        with notify.session_lock(owner, wait=False) as held:
+            if held:
+                _deliver_recovery(run_dir, state, held, log)
 
 
 def _deliver_recovery(run_dir, state, owner, log):

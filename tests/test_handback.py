@@ -8,6 +8,7 @@ one fake harness per model in the catalogue, answering from a plan the test writ
 network, no repository, no tmux.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
@@ -917,6 +918,54 @@ class HandBack(Sandbox):
                         self.assertEqual(saved, expected)
                         watch.pane_text.assert_not_called()
                         watch.live_state.assert_not_called()
+
+    def test_recovery_serializes_acknowledgment_with_delivery(self):
+        directory = self.ended("run-parked", owner=SEAT, state="interrupted", verdict=None,
+                               finished_at=None, interrupted_at=9990)
+        self.rows = [self.live()]
+
+        def acknowledge():
+            with record.recovery_lock(directory, wait=False):
+                transitions.acknowledge(directory)
+
+        def look(name):
+            with self.assertRaises(BlockingIOError):
+                other.submit(acknowledge).result()
+            return True
+
+        # The watcher calls directly, outside reap's recovery lock.
+        with ThreadPoolExecutor(1) as other, patch.object(orch, "watching", look):
+            handback.notify_recovery(directory, record.read_state(directory))
+        self.assertEqual(len(self.typed), 1)
+
+    def test_recovery_leaves_a_busy_send_lock_to_the_pr_decision(self):
+        decision = "Changes requested"
+        mark = handback.mark_delivery
+
+        def save(run_dir, state, **marks):
+            if marks.get("decision_typed"):
+                # The PR sender holds the seat and needs the delivery lock next.
+                self.rows = []
+                saved = record.read_state(run_dir)
+                other.submit(handback.reap, run_dir, saved).result(timeout=10)
+                self.assertEqual(record.read_state(run_dir), saved)
+                self.assertEqual((self.reopened, self.cards), ([], []))
+            return mark(run_dir, state, **marks)
+
+        for number, closed in enumerate((False, True), 1):
+            with self.subTest(closed=closed), patch.object(watch, "seat_closed", return_value=closed):
+                pr = f"https://github.com/acme/widget/pull/{number}"
+                directory = self.ended(f"run-pr-{number}", owner=SEAT, state="interrupted",
+                                       verdict=None, finished_at=None, interrupted_at=9990,
+                                       tree_stopped=[None, None], pr=pr, merge_note=decision)
+                self.rows, self.cards, self.reopened = [self.live()], [], []
+                seat = self.claude()
+                with ThreadPoolExecutor(1) as other, patch.object(handback, "mark_delivery", save):
+                    self.assertTrue(watch.say(False, self.logs.append, decision, pr, SEAT))
+                self.assertEqual(len(seat.read), 1)
+                state = handback.reap(directory, record.read_state(directory))
+                self.assertEqual(state["recovery_notified"], "needs" if closed else "orchestrator")
+                self.assertEqual((len(self.reopened), len(self.cards)), (0, 1) if closed else (1, 0))
 
     def test_a_gone_seat_is_revived_before_the_owner_is_asked_about_an_interruption(self):
         directory = self.ended("run-20", owner=SEAT, state="interrupted", verdict=None,
