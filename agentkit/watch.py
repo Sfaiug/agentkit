@@ -5513,11 +5513,11 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
     scrolled = at is not None and _scrolled_top(chrome, raws[at])
     if at is None or exact and (stop is None or full and stop < len(rows) - PANE_LINES or scrolled
                                or any(dim_rows(raws, chrome["faint"])[at:stop])
-                               or chrome["composer"] and chrome["composer"].fullmatch(rows[at])
-                               and not (SGR_SEQ.search(raws[at])
-                                        and _draft_text(_inside_box(rows[at]), None))):
+                               or shaded is None and chrome["composer"]
+                               and chrome["composer"].fullmatch(rows[at])):
         return None, at is None
-    parts = _unscrolled(chrome, _composer_parts(chrome, raws, rows, at, stop), exact=exact)
+    parts = _unscrolled(chrome, _composer_parts(chrome, raws, rows, at, stop,
+                                                shaded=shaded is not None), exact=exact)
     return (None if scrolled and not parts else parts), False
 
 
@@ -5640,16 +5640,16 @@ def _joined(name, held, *, owner=True):
     return []
 
 
-def _composer_parts(chrome, raws, rows, at, stop):
+def _composer_parts(chrome, raws, rows, at, stop, *, shaded=False):
     """What is typed in a composer from its prompt row `at` down to `stop`, a part a row, none
     empty: the draft rule and `composer_draft` both read it here.  Bright text only -- what is
     typed over the start of a suggestion is a draft, the rest of it drawn faint after it none --
     and a boxed composer's edges, chrome on every row of it, left out."""
     boxed = rows[at].startswith("│") and rows[at].endswith("│")
     bright = _bright_rows(raws, chrome["faint"])
-    # On a styled (`-e`) prompt row, faint placeholders are already blanked above, so bright
-    # text left after the prompt mark is typed text even when it matches `[screen] composer`.
-    composer = None if SGR_SEQ.search(raws[at]) else chrome["composer"]
+    # A shaded block is a `-e` capture whose placeholder is drawn faint and blanked above, so
+    # bright text left after its prompt mark is typed text even when it starts like one.
+    composer = None if shaded else chrome["composer"]
     parts = [_draft_text(bright[at][:-1].rstrip() if boxed else bright[at], composer)]
     for plain in bright[at + 1:stop]:
         parts.append(_inside_box(plain) if boxed else plain)

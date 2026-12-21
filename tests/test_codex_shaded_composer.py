@@ -1,9 +1,7 @@
 """A Codex composer drawn as a shaded block ends where its background colour ends.
 
 Codex 0.179.0 draws its composer either between two `────` rules or on a background of its own
-(`48;5;235`) with the status and key-hint rows on the default background below it.  The empty
-shaded composer reads `""` under any status and hint pair, a multi-row draft reads whole without
-the rows below the shade, and a ruled composer reads as before.
+(`48;5;235`) with the status and key-hint rows on the default background below it.
 """
 
 from pathlib import Path
@@ -52,18 +50,15 @@ class CodexShadedComposer(unittest.TestCase):
                 self.assertEqual(watch.composer_draft("codex", "\n".join(SHADE_EMPTY + footer)), "")
 
     def test_several_row_shaded_draft_reads_whole_without_status_or_hints(self):
-        pane = "\n".join([
-            "", SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} {DRAFT[0]}{PAD}",
-            f"  {DRAFT[1]}{PAD}", PAD, f"  {DRAFT[2]}{PAD}", PAD, *STATUS_PAIRS[1][1],
-        ])
+        pane = "\n".join(["", SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} {DRAFT[0]}{PAD}",
+                          f"  {DRAFT[1]}{PAD}", PAD, f"  {DRAFT[2]}{PAD}", PAD, *STATUS_PAIRS[1][1]])
         self.assertEqual(watch.composer_draft("codex", pane), DRAFT_TEXT)
         self.assertEqual(watch._composer_rows("codex", pane, exact=True), list(DRAFT))
 
     def test_status_or_hint_words_inside_a_shaded_draft_stay_draft_text(self):
-        pane = "\n".join([
-            SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} Check this footer:",
-            "  ? for shortcuts", "  Context 82% used · Main [default]", PAD, *STATUS_PAIRS[1][1],
-        ])
+        pane = "\n".join([SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} Check this footer:",
+                          "  ? for shortcuts", "  Context 82% used · Main [default]",
+                          PAD, *STATUS_PAIRS[1][1]])
         self.assertEqual(watch.composer_draft("codex", pane),
                          "Checkthisfooter:?forshortcutsContext82%used·Main[default]")
 
@@ -88,9 +83,13 @@ class CodexShadedComposer(unittest.TestCase):
     def test_ruled_empty_composer_and_draft_read_as_before(self):
         empty = "\n".join([RULE, "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m",
                            RULE, *STATUS_PAIRS[0][1]])
+        ruled_ask = "\n".join([RULE, "\x1b[1m›\x1b[0m Ask Codex whether the report is finished",
+                               RULE, *STATUS_PAIRS[0][1]])
         draft = "\n".join([RULE, f"\x1b[1m›\x1b[0m {DRAFT[0]}", f"  {DRAFT[1]}", "",
                            f"  {DRAFT[2]}", RULE, *STATUS_PAIRS[1][1]])
         self.assertEqual(watch.composer_draft("codex", empty), "")
+        self.assertEqual((watch.composer_draft("codex", ruled_ask),
+                          watch._composer_rows("codex", ruled_ask, exact=True)), ("", None))
         self.assertEqual(watch.composer_draft("codex", draft), DRAFT_TEXT)
 
 
