@@ -17,7 +17,14 @@ from agentkit import config, look, menu, parsed, record, transitions, watch
 
 def retained():
     return [Path(path).parent.name for (path, _), entry in parsed._KEPT.items()
-            if isinstance(entry.value, dict) and "detail" in entry.value]
+            if isinstance(entry.value, dict) and "detail" in entry.value] + [
+        d.name for d in getattr(menu._SEAT_RECORDS, "recovered", {})]
+
+
+def unreadable(*directories):
+    blocked, opening = {directory / "run.json" for directory in directories}, Path.open
+    return patch.object(Path, "open", lambda path, *a, **kw:
+                        (_ for _ in ()).throw(PermissionError(path)) if path in blocked else opening(path, *a, **kw))
 
 
 def fresh(root):
@@ -55,7 +62,8 @@ class SeatRecords(Sandbox):
         write(config.RUNS / "auto", launched_session="api", unattended=True, state="running")
         write(config.RUNS / "broken", launched_session="api")
         (config.RUNS / "broken" / "run.json").write_text("{")
-        view = self.same()
+        with unreadable(config.RUNS / "auto"):      # before any full census holds its row
+            view = self.same()
         self.assertEqual([d.name for d, _ in watch.own_runs("api", view)], ["build", "legacy"])
         index = transitions.supersession_index(view)
         self.assertEqual(transitions.superseded_by(dict(view)[self.mine], index=index), "again")
@@ -107,7 +115,7 @@ class SeatRecords(Sandbox):
             tasks, opened, kept = pool.apply(fresh, (self.root,))
         self.assertEqual(tasks, ["build"])
         self.assertLessEqual(set(opened), {"build"})
-        self.assertLessEqual(set(kept), {"build"})
+        self.assertEqual(kept, [])     # a seat reads its own whole, never keeps it
 
     def test_without_sqlite_peers_stay_compact_and_the_full_read_stays_whole(self):
         peer = config.RUNS / "peer"

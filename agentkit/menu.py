@@ -193,6 +193,7 @@ USAGE = ("usage: ak [--client] [--overlay] [--dry-run]   "
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
 _SEAT_RECORDS = None
+_GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run.json no retry reads: none, or a loop
 # The code `found` and `groups` are made and read in: a read crosses a restart only to the same.
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes()
                                for name in ("menu.py", "orch.py"))).hexdigest()
@@ -3035,20 +3036,27 @@ class _RunRecords:
             self.db = sqlite3.connect(config.STATE / RUN_RECORDS, timeout=0,
                                       check_same_thread=False)
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (name TEXT PRIMARY KEY, value TEXT)")
-            for name, value in self.db.execute(f"SELECT name, value FROM {self.table}"):
+            for name, stamp, state in self._rows(self.db):
+                self.saved[name] = stamp
+                parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
+        except sqlite3.Error:
+            self.close()       # the run files remain authoritative, even with no writable cache
+
+    @classmethod
+    def _rows(cls, db, only=None):
+        query, args = (" WHERE name = ?", (only,)) if only is not None else ("", ())
+        with closing(db.execute(f"SELECT name, value FROM {cls.table}{query}", args)) as rows:
+            for name, value in rows:
                 try:
                     stamp, state = json.loads(value)
                     if (not isinstance(name, str) or name in ("", ".", "..") or os.sep in name
                             or not isinstance(stamp, list) or len(stamp) != 5
                             or not all(type(n) is int for n in stamp) or not isinstance(state, dict)
-                            or self.validate is not None and not self.validate(state)):
+                            or cls.validate is not None and not cls.validate(state)):
                         continue
-                    self.saved[name] = stamp = tuple(stamp)
-                    parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
+                    yield name, tuple(stamp), state
                 except (ValueError, TypeError, RecursionError):
                     continue
-        except sqlite3.Error:
-            self.close()       # the run files remain authoritative, even with no writable cache
 
     def close(self):
         if self.db is not None:
@@ -3093,6 +3101,50 @@ class _SeatRecords(_RunRecords):
     table = "seat_records"
     parse = staticmethod(record.seat_summary)
     validate = staticmethod(record.valid_seat_summary)
+    recovered = {}    # directory: (stamp, a seat's own record) as a look proved it, replaced whole by the next
+
+    def recover(self, directory, proof, candidates, error):
+        """A failed read's candidate: `proof`, else `parsed`'s or the census's whole row, at its stamp after each."""
+        def held():
+            yield from filter(None, (proof, parsed.kept(directory / "run.json", record._state)))
+            with suppress(sqlite3.Error, UnicodeError), closing(sqlite3.connect(
+                    (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                yield from ((stamp, state) for _, stamp, state in _RunRecords._rows(db, directory.name))
+
+        for found in held() if error.errno not in _GONE else ():     # gone: no proof of it stands, whatever stat finds
+            if found[1] is not None and (now := _receipt(directory)) in (None, found[0]):
+                candidates[directory] = found       # unshown while a stat fails as a disk may
+                return found[1] if now else None
+
+    def confirm(self, shown, mine, candidates, seat, damaged):
+        """`select`'s (shown, mine), a recovered run `seat`'s once a strict walk after selection then its stamp hold."""
+        names = dict.fromkeys(damaged, False)
+        def owner(state):     # where its walk ends; None: a read that may pass failed, False: for good
+            if (name := transitions.launched_name(state)) not in names:
+                try:
+                    names[name] = config.followed_session(name)[0]
+                except config.Error as error:
+                    names[name] = None if isinstance(error.__cause__, OSError) else False
+            return names[name]
+
+        held, self.recovered, stale, mine = self.recovered, {}, set(), set(mine)
+        for directory, proof in candidates.items():
+            at = owner(proof[1]) if (was := held.get(directory) is proof) or directory in mine else None
+            if at != seat:
+                mine.discard(directory)
+            if (now := _receipt(directory)) != proof[0]:
+                stale.add(directory)
+            if now == proof[0] and directory in mine or was and at is not False and now in (None, proof[0]):
+                self.recovered[directory] = proof
+        return [(d, s) for d, s in shown if d not in stale], mine
+
+
+def _receipt(directory):
+    """Its run.json's stamp, `parsed._ABSENT` where it is `_GONE`, None where a stat failed as a disk may."""
+    try:
+        return parsed._stamp(os.stat(directory / "run.json"))
+    except OSError as error:
+        return parsed._ABSENT if error.errno in _GONE else None
 
 
 def attended(state, resolved=None):
@@ -3131,27 +3183,32 @@ def seat_records(name):
     """Whole runs for one seat and every peer's part in `supersession_index`."""
     if look.passing():
         return run_records()
-    paths, seats = {}, {}
+    paths, seats, damaged = {}, {}, set()
+
+    def owned(state):     # by a walk strict at every hop, else by resolve_session, which keeps historical names
+        if (launched := transitions.launched_name(state)) is not None and launched not in seats:
+            seats[launched] = None
+            for walk in (lambda: config.followed_session(launched)[0], lambda: config.resolve_session(launched)):
+                try:
+                    seats[launched] = walk()
+                    break
+                except config.Error as error:      # a chain any walk found damaged keeps no recovered run
+                    isinstance(error.__cause__, OSError) or damaged.add(launched)
+        return seats.get(launched) == name
 
     def prefetch(state):
-        if not attended(state, paths):
-            return False
-        try:
-            return transitions.launched_session(state, seats) == name
-        except config.Error:
-            seats[transitions.launched_name(state)] = None
-            return False
+        return attended(state, paths) and owned(state)
 
     def select(runs):
         paths.clear()
         seats.clear()
         shown = _SEAT_RECORDS.snapshot(runs)
-        return shown, {d for d, _ in transitions.runs_by_seat(shown).get(name, [])}
+        return shown, {d for d, s in shown if owned(s)}
 
     global _SEAT_RECORDS
     with parsed.CENSUS_LOCK:
         _SEAT_RECORDS = _SeatRecords.current(_SEAT_RECORDS)
-        return record.seat_runs(prefetch, select)
+        return record.seat_runs(prefetch, select, _SEAT_RECORDS, name, damaged)
 
 
 def unread(prov, weekly, readable, now):
