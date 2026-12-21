@@ -1341,12 +1341,14 @@ class _PendingIds(list):
         from . import watch
         unasked = self.record.get("unasked")
         try:
-            skipped = _skipped(session, unasked)
-        except config.Error:
-            return None
+            skipped = sorted(_skipped(config.session_record(session), unasked))
+        except BlockingIOError:
+            return None     # a writer may be changing the receipt
+        except (OSError, ValueError, RecursionError, config.Error):
+            skipped = None  # a damaged receipt must not hold back the first alert
         origins = [[q.get("native_turn", q.get("prompted_at")), q.get("at")]
                    for q in watch.questions_kept(unasked) if q["id"] in self]
-        return {"ids": list(self), "origins": origins, "skipped": sorted(skipped)}
+        return {"ids": list(self), "origins": origins, "skipped": skipped}
 
 
 def _pending_question_ids(session):
@@ -1358,16 +1360,11 @@ def _pending_question_ids(session):
         if isinstance(qid := q.get("id"), str) and qid), record)
 
 
-def _skipped(session, unasked):
+def _skipped(record, unasked):
     from .harness import _plugins, strictly
-    if not (record := config.session_record(session)):
-        return set()
-    try:
-        with strictly():
-            return {qid for plugin in _plugins("skipped")
-                    for qid in plugin.skipped(record, unasked, blocking=False)}
-    except (OSError, ValueError, RecursionError) as exc:
-        raise config.Error(str(exc)) from exc
+    with strictly():
+        return {qid for plugin in _plugins("skipped")
+                for qid in plugin.skipped(record, unasked, blocking=False)}
 
 
 def _queue_asked(session, event, *, retry=True):
@@ -1386,8 +1383,11 @@ def _queue_asked(session, event, *, retry=True):
         return True
     kept = watch.questions_kept(unasked)
     ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
-    if retry and ids:
-        ids.difference_update(_skipped(session, unasked))
+    if retry and ids and (record := config.session_record(session)):
+        try:
+            ids.difference_update(_skipped(record, unasked))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise config.Error(str(exc)) from exc
     return bool(ids)
 
 

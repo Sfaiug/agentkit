@@ -491,18 +491,23 @@ class CodexLiveQuestions(Sandbox):
                 receipt["skipped_questions"] = [a]
             return "\n".join(PANES["counting"])
 
-        start(a, a2, a3)
-        tick(skip), stale(3)
+        keep(a, a2, a3)
         self.assertNotIn("question_ids", self.mismatch_episode(4))
         self.looked("worked-on"), self.looked("counting")
+        tick(skip), stale(4)
+        self.assertNotIn("question_ids", self.mismatch_episode(5))
+        self.assertIsNone(self.mismatch_episode(5))
         with codex._locked_receipt(path) as receipt:
-            tick(PANES["counting"]), stale(4)
+            tick(PANES["counting"]), stale(5)
             receipt["skipped_questions"] = [a, a2]
         tick(PANES["counting"])
         self.assertNotIn("question_ids", self.card_event())
-        self.assertIsNone(self.mismatch_episode(5))
-        for posts in (6, 7):   # two drawn against three is outside the single-question case
+        self.assertIsNone(self.mismatch_episode(6))
+        for posts in (7, 8):   # two drawn against three is outside the single-question case
             self.assertNotIn("question_ids", self.mismatch_episode(posts, "queued"))
+        path.write_text("{")
+        keep(a, a2)
+        self.assertNotIn("question_ids", self.mismatch_episode(9))
 
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]
