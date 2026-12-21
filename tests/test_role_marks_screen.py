@@ -266,6 +266,25 @@ class RoleMarks(Sandbox):
                                   "reviewers": ["opus", "astra"]})
                 check.assert_not_called()
 
+    def test_born_asks_no_login_about_a_model_nobody_marked(self):
+        def week(cap):
+            return {"meters": [{"name": name, "used": used, "exhausted": used == 100,
+                                "window_secs": 604800, "resets_at": 10000 + 86400}
+                               for name, used in (("weekly_all", 35), ("weekly_scoped", cap))]}
+
+        # `n` in a seat running Opus on the usual login, where Fable's cap alone is full
+        logins = {"default": week(100), "spare": week(35)}
+        self.cfg["providers"]["anthropic"]["accounts"] = list(logins)
+        with patch.object(config, "load", return_value=self.cfg), \
+                patch.object(usage, "collect", return_value={
+                    "anthropic": {**logins["default"], "accounts": logins}}), \
+                patch.object(config, "active_session",
+                             return_value={"orchestrator": "opus", "account": "default"}), \
+                patch.object(usage.worker, "auth_ok") as asked, \
+                patch.object(orch, "held_names", set):
+            self.assertEqual(menu.born([])["selected"]["orchestrator"], "opus")
+        asked.assert_not_called()
+
     def test_tab_then_esc_on_the_new_row_keeps_its_picks_spent_ones_too(self):
         picked = {"orchestrator": "opus", "workers": ["opus", "astra"],
                   "reviewers": ["opus", "astra"]}
@@ -274,6 +293,47 @@ class RoleMarks(Sandbox):
                 redirect_stdout(io.StringIO()):
             self.assertFalse(menu.born_models(born, None))
         self.assertEqual(born["selected"], picked)
+        # what its last Enter said and which login it found to open its seat were of the row
+        # before: this screen changes its marks, and signs a login in from a meter
+        born.update(said="Claude Code login did not finish; no session was started",
+                    opens={"opus": "spare"})
+        with patch.object(terminal, "read_key", side_effect=[terminal.Key("esc")]), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(menu.born_models(born, None))
+        self.assertEqual((born["said"], born["opens"]), ("", {}))
+
+    def test_with_two_logins_the_new_row_warns_of_the_one_its_seat_opens_on(self):
+        def week(used):
+            return {"meters": [{"name": "weekly_all", "used": used, "exhausted": used == 100,
+                                "window_secs": 604800, "resets_at": 10000 + 86400}]}
+
+        def warned(default, spare, seats):
+            """Whether the row marking Opus warns once its logins have answered, and which of
+            them two draws asked, where those in `seats` can open a seat."""
+            logins = {"default": week(default), "spare": week(spare)}
+            providers = {"anthropic": {**logins["spare"], "accounts": logins}}
+            born = {"cfg": self.cfg, "providers": providers, "opens": {},
+                    "selected": {"orchestrator": "opus"}}
+            plugin = Mock(seat_auth=Mock(side_effect=lambda login, _provider: (login in seats, "")))
+            with patch.object(staffing, "_cached_providers", return_value=providers), \
+                    patch.object(orch, "harness_plugin", return_value=plugin):
+                rows = menu.usage_rows(self.cfg)
+                _, waits = menu.born_warning(born, rows, 10000)
+                if waits:               # slower than a draw waits for them
+                    waits.join()
+                said, waits = menu.born_warning(born, rows, 10000)
+            self.assertIsNone(waits)
+            self.assertIn(said, ("", f"{config.model_name(self.cfg, 'opus')} is used up; "
+                                     "this session starts on it anyway"))
+            return bool(said), [call.args[0] for call in plugin.seat_auth.call_args_list]
+
+        self.cfg["providers"]["anthropic"]["accounts"] = ["default", "spare"]
+        # the login with room opens the seat wherever it can: asked once, for both draws
+        self.assertEqual(warned(100, 35, {"default", "spare"}), (False, ["spare"]))
+        self.assertEqual(warned(100, 35, {"default"}), (True, ["spare", "default"]))
+        # logins that agree are asked nothing: whichever opens it, the row says the same
+        self.assertEqual(warned(100, 100, {"default"}), (True, []))
+        self.assertEqual(warned(35, 35, {"default"}), (False, []))
 
     def test_the_new_row_s_models_page_neither_asks_the_terminal_its_colour_nor_takes_it(self):
         born = {"cfg": self.cfg, "providers": {}, "selected": {

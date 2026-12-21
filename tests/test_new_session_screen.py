@@ -71,6 +71,24 @@ RIGHT, LEFT = b"\x1b[C", b"\x1b[D"
 UP, DOWN, ENTER, ESC, SPACE, TAB = b"\x1b[A", b"\x1b[B", b"\r", b"\x1b", b" ", b"\t"
 SPENT = {"anthropic": {"meters": [{"name": "weekly_all", "used": 100, "exhausted": True,
                                    "resets_at": time.time() + 3 * 86400}]}}
+# what a child fakes over the row (`Screen`'s `setup`): a worker login ending, a newer model
+TOKEN = ('from agentkit import watch\n'
+         'watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 2 days)"\n')
+NEWER = 'menu.release_notice = lambda cfg: "Opus 5.5  newer: Opus 5.6  c then Models"\n'
+# ... and two Claude logins, of which the usual one alone opens a seat, as its harness says
+# once the child's home holds `answered`, on a menu that draws for a key or an answer alone
+LOGINS = '''import time
+from types import SimpleNamespace
+menu.TICK = menu.terminal.TICK = 3600
+path = config.HOME / config.CONFIG_NAME
+path.write_text(path.read_text().replace(
+    "[providers.anthropic]\\n", '[providers.anthropic]\\naccounts = ["default", "spare"]\\n'))
+def seat_auth(account, provider):
+    while not (config.HOME / "answered").exists():
+        time.sleep(0.01)
+    return account == "default", "fixture"
+orch.harness_plugin = menu.harness_plugin = lambda harness: SimpleNamespace(seat_auth=seat_auth)
+'''
 # every provider at 100%, openai's week with no reset anybody knows
 EVERYTHING_SPENT = {**{name: {"meters": [{"name": "weekly_all", "used": 100,
                                           "resets_at": time.time() + 86400}]}
@@ -81,7 +99,8 @@ EVERYTHING_SPENT = {**{name: {"meters": [{"name": "weekly_all", "used": 100,
 class Screen:
     """One child menu on a pty: what it wrote so far, and keys sent to it."""
 
-    def __init__(self, case, providers=None, dry_run=False, rows=40, cols=100, models="", reviewers=None):
+    def __init__(self, case, providers=None, dry_run=False, rows=40, cols=100, models="", reviewers=None,
+                 setup=""):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="new-session-screen-")
         case.addCleanup(home.cleanup)
@@ -115,7 +134,9 @@ class Screen:
                     "AGENTKIT_ADAPTER_DIR": str(self.home / "adapters"),
                     "SCREEN_REPO": str(REPO), "SCREEN_PROVIDERS": json.dumps(providers or {}),
                     "SCREEN_DRY_RUN": "1" if dry_run else "0"})
-        self.proc = subprocess.Popen([sys.executable, "-c", CHILD], stdin=self.slave,
+        # `setup`: what the child fakes besides, run before its loop
+        child = CHILD.replace("sys.exit(menu.loop(", setup + "sys.exit(menu.loop(")
+        self.proc = subprocess.Popen([sys.executable, "-c", child], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=env,
                                      start_new_session=True)
         self.output, self.lock = b"", threading.Lock()
@@ -213,6 +234,11 @@ def under(lines):
     return [line for line in lines[lines.index(highlighted(lines)) + 1:-1] if line]
 
 
+def used_up(name):
+    """The warning under the row marking a shipped model to orchestrate, where it fits a line."""
+    return f"     {full(name)} is used up; this session starts on it anyway"
+
+
 def models(lines):
     return [line for line in lines if any(mark in line for mark in "●○■□")]
 
@@ -304,9 +330,6 @@ class NewSessionScreen(unittest.TestCase):
         screen.leave()
 
     def test_the_row_warns_under_its_crew_while_its_orchestrator_is_used_up(self):
-        def said(name):
-            return f"     {full(name)} is used up; this session starts on it anyway"
-
         def marked(steps, name):
             """Tab, `name` marked to orchestrate, Esc: what the row has under it then."""
             screen.send(TAB)
@@ -328,22 +351,65 @@ class NewSessionScreen(unittest.TestCase):
         screen.send(b"n")
         crew, *warning = under(screen.born())
         self.assertRegex(crew, "^     build")              # who builds and reviews stays
-        self.assertEqual(warning, [said("opus")])
-        self.assertEqual(marked(DOWN * 2, "astra"), [crew, said("astra")])
+        self.assertEqual(warning, [used_up("opus")])
+        self.assertEqual(marked(DOWN * 2, "astra"), [crew, used_up("astra")])
         self.assertEqual(marked(DOWN * 3, "spark"), [crew])
-        self.assertEqual(marked(DOWN, "opus"), [crew, said("opus")])
+        self.assertEqual(marked(DOWN, "opus"), [crew, used_up("opus")])
         screen.start()
         screen.saw("<created new opus ")
         screen.leave()
 
     def test_a_screen_too_short_for_its_usage_keeps_the_crew_and_the_whole_warning(self):
-        screen = Screen(self, providers=SPENT, cols=40, rows=8)
+        # under a worker login ending, and under two lines of a newer model, as under the usage
+        for rows, notice in ((8, ""), (8, TOKEN), (9, NEWER)):
+            with self.subTest(rows=rows, notice=notice):
+                screen = Screen(self, providers=SPENT, cols=40, rows=rows, setup=notice)
+                screen.menu()
+                screen.send(b"n")
+                crew, *warning = under(screen.born())
+                self.assertRegex(crew, "^     build")
+                self.assertEqual(warning, [f"     {full('opus')} is used up; this session",
+                                           "     starts on it anyway"])
+                screen.start()
+                screen.saw("<created new opus ")
+                screen.leave()
+
+    def test_the_warning_follows_the_usage_the_screen_reads(self):
+        def typed(letter, claude):
+            """What the row has under it once the cache reads `claude` and `letter` is typed."""
+            cache = screen.home / ".agentkit/state/usage.json"
+            read = json.loads(cache.read_text())
+            read["providers"]["anthropic"] = {**claude, "resets": 0}
+            fresh = cache.with_suffix(".new")
+            fresh.write_text(json.dumps(read))
+            fresh.replace(cache)            # whole, whenever the menu reads it
+            mark = len(screen.text())
+            screen.send(letter.encode())
+            return under(screen.drawn(
+                "tab models", lambda lines: f"{letter}▏" in highlighted(lines), mark))
+
+        screen = Screen(self, providers=SPENT, dry_run=True)
         screen.menu()
         screen.send(b"n")
         crew, *warning = under(screen.born())
-        self.assertRegex(crew, "^     build")
-        self.assertEqual(warning, [f"     {full('opus')} is used up; this session",
-                                   "     starts on it anyway"])
+        self.assertEqual(warning, [used_up("opus")])
+        self.assertEqual(typed("a", {"meters": [{"name": "weekly_all", "used": 35}]}), [crew])
+        self.assertEqual(typed("b", SPENT["anthropic"]), [crew, used_up("opus")])
+        screen.start()
+        screen.saw("would start ab: opus")
+        screen.leave()
+
+    def test_with_two_logins_the_warning_is_of_the_one_the_seat_opens_on(self):
+        spent, room = ({"meters": [{"name": "weekly_all", "used": used}]} for used in (100, 35))
+        screen = Screen(self, setup=LOGINS, providers={
+            "anthropic": {**room, "accounts": {"default": spent, "spare": room}}})
+        screen.menu()
+        screen.send(b"n")
+        # which login opens the seat is asked of them, and the row is up before they answer
+        crew, *warning = under(screen.born())
+        self.assertEqual(warning, [])
+        (screen.home / ".agentkit/answered").touch()
+        screen.drawn("tab models", lambda lines: under(lines) == [crew, used_up("opus")])
         screen.start()
         screen.saw("<created new opus ")
         screen.leave()

@@ -2247,7 +2247,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     in, the whole screen is handed to it, to come up out of the background
     (`motion.Clock.rise`).  `fetched` says since when what the screen shows is being fetched --
     the runs a card counts -- or None: the rule under the header glides (`motion.fetching`), from
-    that first frame too.
+    that first frame too.  So it does while the new row's warning waits on its logins
+    (`born_warning`), and `drawn["waits"]` is what `loop` draws the row again on the landing of.
 
     `doing` is a job the menu waits on with no key read: the screen is written at rest, its
     header naming it (`terminal.doing`), and `drawn["titled"]` says whether it has a header of
@@ -2274,19 +2275,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                 for seat in project["seats"]], width)
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
-    # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
-    # orchestrator is used up (`born_warning`): amber, its card, budgeted with the keys as `x`'s
-    # question is, so no row's lines push it off
-    newrow = next((info["born"] for info in infos if "born" in info), None)
-    refused = newrow and (born_refusal(newrow) or newrow.get("said"))
-    used_up = newrow and not refused and born_warning(newrow)
-    warned = refused or used_up
-    refusal = warned if isinstance(warned, orch.RoleRefusal) else None
-    if refusal is not None:
-        warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
-    asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
-                                   terminal.wrap(warned, said_room)]) if warned else (None, ()))
-    asked = list(card) if asking in words else []
     # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
     # the screen is laid out around, its news and every frame of a gliding meter are of those
     # cells, and a click signs in what was drawn amber
@@ -2295,6 +2283,27 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     ending = login_notes(rows, now)
     cells = usage_cells(cfg, now, rows=rows)
     meters_full = usage_lines(cfg, layout, rows=rows, ending=ending, cells=cells)
+    # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
+    # orchestrator is used up by that reading (`born_warning`): amber, its card, budgeted with
+    # the keys as `x`'s question is, so no row's lines push it off
+    newinfo = next((info for info in infos if "born" in info), None)
+    newrow = newinfo and newinfo["born"]
+    refused = newrow and (born_refusal(newrow) or newrow.get("said"))
+    used_up, waits = born_warning(newrow, rows, now) if newrow and not refused else ("", None)
+    if waits:
+        fetched = waits.began       # the rule says the row waits on that line
+    warned = refused or used_up
+    refusal = warned if isinstance(warned, orch.RoleRefusal) else None
+    if refusal is not None:
+        warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
+    asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
+                                   terminal.wrap(warned, said_room)]) if warned else (None, ()))
+    # each line with the name of the seat it draws, or None, as a row's are (`_seat_blocks`)
+    asked = [(line, None) for line in card] if asking in words else []
+    if used_up and asking == BORN:
+        # the warning is under who builds and reviews, what Enter starts all the same: its
+        # card opens with the row's own line, so no reading or heading is kept over it
+        asked = [(indent + line, BORN) for line in detail(newinfo, said_room)] + asked
     # Height is budgeted the way width is: the frame, the usage and the keys always, and the
     # rows in what is left, a page at a time. Sized from the rows on screen, leaving one
     # line for the prompt and one to spare, exactly as the tests check.
@@ -2346,11 +2355,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
     # The highlighted seat's lines go under its row: as many kept on its page as the most any
     # seat on it opens, up to half the screen, so no page overflows or turns as the highlight
-    # moves; a question longer than that is cut to them, ending in `…`.  A card that asks or
-    # refuses is in their place; the new row's warning is under them, who builds and reviews
-    # being what Enter starts all the same.
+    # moves; a question longer than that is cut to them, ending in `…`.
     opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
-             if owned and (used_up or not asked) else 0)
+             if owned and not asked else 0)
     # a worker login that ends soon, or has, stands under the usage on every screen, grid or
     # folded, keyboard or not, while no pointer is there; a compact screen gives it a row
     from . import watch    # here, not at the top: the menu draws without the tick
@@ -2395,15 +2402,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     need = 1 + min(2, longest)
     # the opened lines take only what a page of `least` rows leaves -- on a compact screen what
     # a seat under its heading does -- and a page that fits once they have is one
-    short = max(0, (need if compact or not paged else least) - room)
-    # the new row's warning is under who builds and reviews: where that line would close, the
-    # readings that keep it open give way first
-    drop = short - opens + 1
-    if used_up and compact and opens and 0 < drop <= len(meters):
-        left = len(meters) - drop
-        meters = usage_summary(cfg, layout, max(1, left), rows, cells=cells)[:left]
-        short -= drop
-    opens = max(0, opens - short)
+    opens = max(0, opens - max(0, (need if compact or not paged else least) - room))
     paged = paged and len(flat) > _room(meters, False, compact)
     room = max(1, _room(meters, paged, compact))
     # the grid's meters are rows the keys reach too, over the seats
@@ -2465,9 +2464,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         # never pushing the row off it
         fits = len(asked) + (0 if ask else min(0, _room(meters, paged, compact)))
         if refusal is not None and 0 < fits < len(asked):
-            asked = [indent + terminal.styled(line, "amber")
+            asked = [(indent + terminal.styled(line, "amber"), None)
                      for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
-        body = body[:at] + [(line, None) for line in asked[:max(0, fits)]] + body[at:]
+        if fits < len(asked):       # of a warning the row's own line gives way first
+            asked = [(line, name) for line, name in asked if name is None]
+        body = body[:at] + asked[:max(0, fits)] + body[at:]
     else:
         at = 0
     # the meter the pointer, else the highlight, is on
@@ -2667,7 +2668,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
-                 seats=listed_seats(ordered), headings=headings)
+                 seats=listed_seats(ordered), headings=headings, waits=waits)
     return page, (len(pages) if ordered else 1)
 
 
@@ -2849,23 +2850,44 @@ def born(found):
     selected = {"orchestrator": default, "workers": list(defaults["workers"]),
                 "reviewers": list(role_choices.reviewers(defaults))}
     taken = orch.taken_names(found)
-    # `spent`, the models Tab's screen dims, for the row's warning: read here once and at no
-    # draw, as reading a provider with several logins may ask its adapter (`usage._login`)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
-            "default": default, "reason": reason,
-            "spent": {name for name in config_models(cfg)
-                      if usage.spent_meter(cfg, name, providers)}}
+            "default": default, "reason": reason, "opens": {}}
 
 
-def born_warning(born):
+def born_warning(born, rows, now):
     """What the born row says under who builds and reviews while the orchestrator it marks is
-    used up, else "": a warning, never a refusal, as Enter starts the seat on it all the same."""
+    used up, else "": a warning, never a refusal, as Enter starts the seat on it all the same;
+    and the `Fetch` that line still waits on, or None.
+
+    Used up as Tab's screen dims a model (`usage.spent_meter`), on each login of its provider
+    as the draw reads it at `now` (`rows`, usage_rows; `usage.legible`), so the line and the
+    grid over it are never of two readings; the row's own reading stands in for a login the
+    cache holds none of.  Where its logins differ it is the one Enter opens the seat on
+    (`orch.opening_account`, as `start_born` asks).  Each login's adapter answers that, and may
+    renew the login first, so it is asked off the draw: once a model, kept in `opens` till Tab's
+    screen (`born_models`), never while they agree, and waited on for WAIT alone, the row then
+    drawn without the line until the answer lands."""
     # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
     # it is used up, with a warning".
-    model = born["selected"]["orchestrator"]
-    return (f"{config.model_name(born['cfg'], model)} is used up; this session starts on it anyway"
-            if model in born["spent"] else "")
+    cfg, model, opens = born["cfg"], born["selected"]["orchestrator"], born["opens"]
+    provider = config.model(cfg, model)["provider"]
+    spent, waits = {}, None
+    for name, _, reading, account in rows:
+        if name == provider:
+            reading = reading or usage.account_reading(born["providers"].get(provider), account)
+            spent[account] = bool(usage.spent_meter(cfg, model, {provider: {
+                **reading, "meters": usage.legible(reading, now)}}))
+    if len(set(spent.values())) > 1:
+        if model not in opens:
+            opens[model] = Fetch(lambda: orch.opening_account(cfg, model, born["providers"], True))
+            opens[model].join(motion.WAIT)
+        # looked at before its answer is read: one landing between the two is drawn in too
+        waits = opens[model] if opens[model].is_alive() else None
+        account = opens[model].got.get("answer")    # none yet, or no login opens a seat
+        spent = {account: spent.get(account)}
+    return (f"{config.model_name(cfg, model)} is used up; this session starts on it anyway"
+            if any(spent.values()) else ""), waits
 
 
 def born_groups(groups, born):
@@ -2943,7 +2965,9 @@ def born_key(born, key, drawn):
 def born_models(born, keyboard):
     """Tab on the born row: its models and efforts on `c`'s screen (config_matrix), changed on
     the row alone; true where Enter there starts the seat, false where Esc brings them to the
-    row."""
+    row.  What its last Enter left it saying (`start_born`) was of the marks it had, and goes;
+    so does which login opens its seat (`born_warning`), as a meter there signs one in."""
+    born["said"], born["opens"] = "", {}
     return config_matrix(born["cfg"], keyboard, update.agentkit_version(),
                          selected=born["selected"], providers=born["providers"], born=True)
 
@@ -8879,7 +8903,9 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if ahead is not None:
                 (key, shown), ahead = ahead, None
             else:
-                key, shown = moving(clock, live.wake_fds(),
+                # the born row's warning is drawn in as the logins it waits on answer
+                waits = drawn["waits"] if newborn and drawn else None
+                key, shown = moving(clock, live.wake_fds(), going=waits and waits.is_alive,
                                     timeout=0 if updates and newborn is None else TICK), drawn
             framed = key is None
             if key is None:
