@@ -400,6 +400,8 @@ def serve(lock):
             menu.run_records(cache=False)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass                       # each reads for itself all the same
+        if os.getppid() != server:
+            os._exit(0)                # its server went as it primed: no looker
         parent = os.getpid()           # before the fork, as `server` is
         looker = os.fork()
         if looker == 0:                # the looker, which leaves once this reader has gone
@@ -564,8 +566,12 @@ def _read(out, server=None, stamped=False, nudge=None, with_stamp=False, looker=
         urgent = nudge is not None and _drain_nudge(nudge)
         if full := urgent or time.monotonic() - last_full >= FULL_EVERY:
             last_full = time.monotonic()
-            if looker and os.waitpid(looker, os.WNOHANG)[0]:
-                looker = None
+            if looker:
+                try:
+                    if os.waitpid(looker, os.WNOHANG)[0]:
+                        looker = None
+                except ChildProcessError:
+                    looker = None      # already gone (e.g. SIGCHLD ignored): nothing to reap
         moved = tracker.poll(full=full) is not None   # each time, so a read starts after its poll
         with menu._SWITCHES_LOCK:       # a project's feature switches landing, as `Live.recorded`
             switches = [(key, entry["rows"], entry["error"],
