@@ -169,12 +169,14 @@ def require_project_contract(repo):
     tip, env = rules_tip(repo), gitcall.project_env(repo)
     try:
         text = git(repo, "show", f"{tip or config.RULES_REF}:AGENTS.md", env=env)
+    except Stopped:
+        raise
     except config.Error:
         try:
-            listed = tip and git_out(repo, "ls-tree", "--full-tree", tip, "--", "AGENTS.md", env=env)
+            names = git(repo, "ls-tree", "--full-tree", "--name-only", "-z", tip, env=env) if tip else None
         except (config.Error, OSError):
-            listed = None   # a listing that did not answer confirms nothing either
-        if listed != (0, ""):
+            names = None    # a listing that did not answer confirms nothing either
+        if names is None or "AGENTS.md" in names.split("\0"):
             raise
         text = ""
     missing = [f"{key}: {meaning}" for key, meaning in (
@@ -1695,6 +1697,30 @@ def launch_refusal(meta, cmds, task_path, cfg, checkout):
                                    reserved=False)[1]
 
 
+def settle_checkout(run_dir, opts, state=None, meta=None):
+    """Pin where a task run works on its receipt before policy, contract or check rules can fail:
+    only the launching process stands in an inherited checkout or resolves a relative `repo:`.
+    One settled here owes its contract until preflight confirms it."""
+    state = run_record.read_state(run_dir) or {} if state is None else state
+    task_path = run_dir / "task.md"
+    settled = "scratch" in state
+    if settled and "project" in state and "no_merge" in state:
+        return receipt_repo(state, task_path), state
+    if meta is None:
+        meta = taskfile.parse_task(task_path)[0]
+    repo = (receipt_repo(state, task_path) if settled
+            else task_repo(meta, task_path, state.get("task_file")))
+    checkout = task_project(repo if meta.get("repo") else None, state.get("task_file"))
+    receipt = {**(run_record.read_state(run_dir) or {}),
+               "repo": str(repo) if repo else None, "scratch": repo is None,
+               "no_merge": bool(opts.get("--no-merge")) or repo is None,
+               "project": str(checkout) if checkout else None}
+    if not settled:
+        receipt["contract"] = "owed"
+    run_record.save_state(run_dir, receipt)
+    return repo, receipt
+
+
 def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=None,
             printed=False):
     fresh = run_dir is None
@@ -1705,8 +1731,8 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
             raise config.Error(taken)
         pr = opts.get("--review-pr")
         saved = {**(receipt or {}), **(run_record.read_state(run_dir) or {})}
-        checkout = (receipt_repo(saved, run_dir / "task.md") if "scratch" in saved
-                    else launch_checkout(run_dir / "task.md", task_file, pr))
+        checkout = (launch_checkout(pr=pr) if pr
+                    else settle_checkout(run_dir, opts, saved)[0])
         numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:
             state["policy"] = numbers
@@ -1814,26 +1840,7 @@ def preflight(run_dir, opts, log):
         state = run_record.read_state(run_dir) or {}
         state["title"] = title
         run_record.save_state(run_dir, state)
-        cmds = taskfile.done_when(body, run_dir / "task.md")
-        # A job or a previous preflight already settled where this task runs.
-        settled = "scratch" in state
-        repo = (receipt_repo(state, run_dir / "task.md") if settled
-                else task_repo(meta, run_dir / "task.md", state.get("task_file")))
-        # What this run will deliver, settled before anything can refuse it or a read fail, so
-        # that a resume from anywhere works in it: a scratch task and `--no-merge` both push
-        # nothing, and the receipt is read long before the loop writes the same answer into the
-        # full state.  So is the project its seat is filed under, the same queued and once it
-        # works (`run_project`).  Resolved here because only the process that launched the run
-        # stands in the checkout the task inherits when it names none, or the one a relative
-        # `repo:` means.  One settled here owes its contract until a read confirms it.
-        checkout = task_project(repo if meta.get("repo") else None, state.get("task_file"))
-        receipt = {**(run_record.read_state(run_dir) or {}),
-                   "repo": str(repo) if repo else None, "scratch": repo is None,
-                   "no_merge": bool(opts["--no-merge"]) or repo is None,
-                   "project": str(checkout) if checkout else None}
-        if not settled:
-            receipt["contract"] = "owed"
-        run_record.save_state(run_dir, receipt)
+        repo, receipt = settle_checkout(run_dir, opts, state, meta)
         # The contract first, so that refusal comes before any other.  A read that fails refuses
         # nothing (`judge_queued`), and one that passes is paid only once every check after it
         # passes too: until then it is read again each time the run is judged in line and as it
@@ -1844,10 +1851,11 @@ def preflight(run_dir, opts, log):
                 require_project_contract(repo)
             except Refused:
                 raise
-            except config.Error as exc:
+            except (config.Error, OSError) as exc:
                 log(f"project contract owed: {exc}")
             else:
                 owed = False
+        cmds = taskfile.done_when(body, run_dir / "task.md")
         base = (meta.get("base") or default_base(repo, log)) if repo else "none"
         target, method = meta.get("target") or base, meta.get("merge") or "squash"
         # the checks a round runs, settled as the loop settles them, against the same target

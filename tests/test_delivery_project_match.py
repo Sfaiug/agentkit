@@ -280,7 +280,10 @@ class DeliveryProjectMatch(ProjectMatchFixture):
 
         def flaky(cmd, *args, **kwargs):
             if failures and cmd[3:4] == ["show"]:
-                return 128, "", failures.pop()
+                issue = failures.pop()
+                if isinstance(issue, BaseException):
+                    raise issue
+                return 128, "", issue
             return real_tool(cmd, *args, **kwargs)
 
         def contract(repo):
@@ -330,9 +333,10 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
         task, saved = run_dir / "task.md", (run_dir / "task.md").read_text()
         task.write_text(saved.replace(CHECK, "\n".join((CHECK, OTHER, "test -f a.txt", "test -f b.txt"))))
-        failures.append(unread)
-        self.assertEqual((resume("v1"), failures), ((2, []), []))
-        self.assertRegex(record.read_state(run_dir)["error"], "4 done-when checks")
+        for issue in (unread, OSError("temporary spawn failure")):
+            failures.append(issue)
+            self.assertEqual((resume("v1"), failures), ((2, []), []))
+            self.assertRegex(record.read_state(run_dir)["error"], "4 done-when checks")
         # nor is one that passed paid before the other rules pass: the tip has lost it since
         self.assertEqual(resume("v1"), (2, []))
         task.write_text(saved)
@@ -357,11 +361,49 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         self.assertEqual((st["repo"], st["contract"], failures), (str(self.beta), "owed", []))
         # a valid edit, in a clone that has not cached its default branch yet
         self.clear()
+        tip = self.git(self.beta, "rev-parse", config.RULES_REF)
         self.git(self.beta, "update-ref", "--no-deref", "-d", config.RULES_REF)
         self.write_task("changing.md", self.alpha)
         with patch.object(run, "capture_launch", side_effect=switch_before_capture):
             self.assertEqual(run.main([str(changing), "--bg"]), 0)
         self.assertEqual(record.read_state(record.run_dirs()[0])["repo"], str(self.beta))
+        # an absent AGENTS.md still refuses under git pathspec or trace settings
+        self.git(self.beta, "rm", "-q", "AGENTS.md")
+        self.git(self.beta, *who, "commit", "-qm", "Remove rules")
+        self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
+        for setting in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_TRACE",
+                        "GIT_TRACE2", "GIT_TRACE2_EVENT"):
+            with self.subTest(env=setting), patch.dict(os.environ, {setting: "1"}), \
+                    self.assertRaisesRegex(run.Refused, missing):
+                run.require_project_contract(self.beta)
+        self.git(self.beta, "reset", "-q", "--hard", tip)
+        self.git(self.beta, "update-ref", config.RULES_REF, tip)
+        # an inherited checkout is pinned even when policy or done-when fails in prepare/preflight
+        inherited = saved.split("---\n", 2)[2]
+        for bad_policy in (False, True):
+            self.clear()
+            self.write_task("changing.md", self.alpha)
+            if bad_policy:
+                (self.beta / "AGENTS.md").write_text("---\ntests: none\nhealth: none\nreview_rounds: bad\n---\n")
+                self.git(self.beta, *who, "commit", "-qam", "Bad policy")
+                self.git(self.beta, "update-ref", config.RULES_REF, "HEAD")
+            def edit_inherited(*args, **kwargs):
+                changing.write_text(inherited if bad_policy else inherited.split("## Done when")[0])
+                return real_capture(*args, **kwargs)
+            with self.subTest(bad_policy=bad_policy), chdir(self.beta), \
+                    patch.dict(os.environ, {config.SESSION_ENV: ""}), \
+                    patch.object(run, "capture_launch", side_effect=edit_inherited), \
+                    self.assertRaisesRegex(config.Error, "review_rounds|Done when"):
+                run.main([str(changing), "--bg"])
+            run_dir, = record.run_dirs()
+            self.assertEqual((record.read_state(run_dir)["repo"], record.read_state(run_dir)["contract"]),
+                             (str(self.beta), "owed"))
+            if bad_policy:
+                self.git(self.beta, "reset", "-q", "--hard", tip)
+                self.git(self.beta, "update-ref", config.RULES_REF, tip)
+            (run_dir / "task.md").write_text(inherited)
+            with chdir(self.alpha), patch.dict(os.environ, {config.SESSION_ENV: ""}):
+                self.assertEqual(resume("v1"), ("at work", [self.beta]))
 
     def test_failed_checkout_cannot_grant_scratch(self):
         self.write_plan(*self.plans[:2])
