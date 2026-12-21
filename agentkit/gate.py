@@ -2257,16 +2257,49 @@ def ran_to_end(code):
     return code in range(worker.TIMEOUT) and code != SUITE_BUSY
 
 
-def _landing_repo(cwd):
-    # Separate Git stores can share a parent, so key their landing costs on the store.
-    main, separate = gitcall._repository_paths(cwd)
-    return separate or main
-
-
 def _suite_cost_path(command, repo):
-    repo = Path(repo).resolve()
     key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
     return config.STATE / f"suite-{key}.json"
+
+
+def _take_old_cost(cwd, store, command, old, current):
+    """Older versions used the store's parent. Without a recorded source only a lone
+    store can claim its measurements."""
+    parent = store.parent
+    checkout = (parent / ".git").exists()
+    cost = read_suite_cost(old)
+    if source := cost.get("green_source"):
+        if source != verification_admission.source(
+                cwd, command, cost.get("green_seconds"), cost.get("green_cpus")):
+            return
+    elif (checkout and gitcall.common_dir(parent).resolve() != store or
+          any(p != store and (p / "HEAD").is_file() for p in parent.iterdir())):
+        return
+    os.link(old, current)    # never replace a concurrent measurement
+    if not checkout:         # a checkout still uses its path for round costs
+        old.unlink()
+
+
+def _cost_files(cwd, *, landing):
+    """Rounds use the checkout on the receipt. Landing shares costs across its worktrees."""
+    main, store = gitcall._repository_paths(cwd) if landing else (Path(cwd), None)
+    if not store:
+        return functools.partial(_suite_cost_path, repo=main.resolve())
+    # A separate store can move into another's old path without changing its inode.
+    try:
+        info = store.stat()
+    except OSError:
+        return functools.partial(_suite_cost_path, repo=Path(cwd).resolve())
+
+    def path(command):
+        current = _suite_cost_path(command, f"gitdir\0{info.st_dev}:{info.st_ino}")
+        old = _suite_cost_path(command, main)
+        with suppress(OSError, config.Error):
+            if not current.exists() and old.is_file():
+                _take_old_cost(cwd, store, command, old, current)
+        return current
+
+    return path
 
 
 def _measures(paths):
@@ -2284,10 +2317,11 @@ def suite_cost(command, cwd, run_dir, fallback=None):
     """A command's measured scheduling cost, missing parts taken from the fallback
     suite when given, then the initial estimates."""
     state = run_record.read_state(run_dir) or {} if run_dir else {}
-    repo = state.get("repo") or _landing_repo(cwd)
-    paths = [_suite_cost_path(command, repo)]
+    repo = state.get("repo")
+    path = _cost_files(repo or cwd, landing=not repo)
+    paths = [path(command)]
     if fallback and fallback != command:
-        paths.append(_suite_cost_path(fallback, repo))
+        paths.append(path(fallback))
     cost = _measures(paths)
     return paths[0], max(HEAVY_CPUS, cost.get("cpus", 0)), max(HEAVY_MEM_MB, cost.get("mem_mb", 0))
 
@@ -2330,8 +2364,9 @@ def checked_green(cwd, took):
         except Exception:
             source = None    # an unidentifiable price still replaces the previous one
         try:
+            path = _cost_files(cwd, landing=True)(command)
             with watch.state_lock():
-                write_suite_cost(suite_cost(command, cwd, None)[0], {
+                write_suite_cost(path, {
                     "green_seconds": seconds, "green_cpus": cpus, "green_source": source})
         except OSError:
             pass    # a length not kept leaves the last one
@@ -2383,13 +2418,10 @@ def inherit_suite_cost(command, source, cwd, *, landing=True):
     stays the initial estimate, and `command`'s first measured pass replaces the rest as any
     measure.  The lander gives a rewritten `tests:` line the target's, as there ak first meets a
     suite nobody measured, beside the one it replaces (`land._landing_checks`)."""
-    # Rounds use the checkout on the receipt. Landing shares costs across its worktrees.
-    main = _landing_repo(cwd)
-    repo, fallback = (main, cwd) if landing else (cwd, main)
-    path = _suite_cost_path(command, repo)
-    sources = [_suite_cost_path(source, repo)]
-    if repo != fallback:
-        sources.append(_suite_cost_path(source, fallback))
+    primary = _cost_files(cwd, landing=landing)
+    fallback = _cost_files(cwd, landing=not landing)
+    path = primary(command)
+    sources = dict.fromkeys((primary(source), fallback(source)))
     try:
         with watch.state_lock():
             own = read_suite_cost(path)

@@ -13,7 +13,7 @@ from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import gate, gitcall, land, record, run, suite_maintenance, suite_times, worker
+from agentkit import config, gate, gitcall, land, record, run, suite_maintenance, suite_times, worker
 from agentkit.verification_admission import source
 
 PROJECT = "abcd1234abcd"
@@ -86,11 +86,37 @@ class CostSource(Sandbox):
         self.assertIsNone(source(linked, TARGET, 4, 2))
         self.assertIn(self.during(linked, lambda: point(repo), lambda: point(other)), (key, None))
 
+    def old_cost(self, stores, **extra):
+        # Older landings keyed the record on the parent of the separate Git directory.
+        key = hashlib.sha256(os.fsencode(f"{stores.resolve()}\n{TARGET}")).hexdigest()
+        gate.write_suite_cost(config.STATE / f"suite-{key}.json", {
+            "cpus": 1.8, "mem_mb": 970, "green_seconds": 180, "green_cpus": 1.8, **extra})
+
+    def test_a_separate_store_keeps_its_old_landing_measurements(self):
+        stores = self.root / "stores"
+        stores.mkdir()
+        repo = self.project("acme", stores / "acme.git")
+        self.old_cost(stores)
+        gate.inherit_suite_cost(ONCE, TARGET, repo)
+        self.assertEqual(gate.suite_cost(ONCE, repo, None)[1:], (1.8, 970))
+        self.assertEqual(gate.suite_cost(TARGET, repo, None)[1:], (1.8, 970))
+        self.assertEqual((gate.green_seconds(TARGET, repo), gate.green_cpus(TARGET, repo)), (180, 1.8))
+
+    def test_only_the_recorded_store_can_take_a_shared_parents_measurements(self):
+        alpha, beta = (self.project(name, self.root / f"{name}.git") for name in ("alpha", "beta"))
+        self.old_cost(self.root)
+        default = gate.HEAVY_CPUS, gate.HEAVY_MEM_MB
+        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[1:], default)
+        self.old_cost(self.root, green_source=source(alpha, TARGET, 180, 1.8))
+        self.assertEqual(gate.suite_cost(TARGET, beta, None)[1:], default)
+        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[1:], (1.8, 970))
+
     def test_sibling_stores_have_distinct_costs_and_sources_even_after_a_move(self):
         alpha, beta = (self.project(name, self.root / f"{name}.git") for name in ("alpha", "beta"))
         gate.write_suite_cost(gate.suite_cost(TARGET, alpha, None)[0], {"cpus": 1.8, "mem_mb": 970})
         gate.inherit_suite_cost(ONCE, TARGET, beta)
         self.assertEqual(gate.suite_cost(ONCE, beta, None)[1:], (gate.HEAVY_CPUS, gate.HEAVY_MEM_MB))
+        gate.write_suite_cost(gate.suite_cost(TARGET, beta, None)[0], {"cpus": 0.9, "mem_mb": 510})
         first, second = (self.ended(repo.name, repo=str(repo)) for repo in (alpha, beta))
         self.assertNotEqual(gate.suite_cost(TARGET, alpha, first)[0],
                             gate.suite_cost(TARGET, beta, second)[0])
@@ -99,6 +125,8 @@ class CostSource(Sandbox):
         self.assertNotEqual(source(alpha, TARGET, 4, 2), key)
         git(beta, "init", "-q", "--separate-git-dir", str(self.root / "gamma.git"))
         git(alpha, "init", "-q", "--separate-git-dir", str(self.root / "beta.git"))
+        self.assertEqual(gate.suite_cost(TARGET, alpha, None)[1:], (1.8, 970))
+        self.assertEqual(gate.suite_cost(TARGET, beta, None)[1:], (0.9, 510))
         for repo in (alpha, beta):
             moved = source(repo, TARGET, 4, 2)
             self.assertIsNotNone(moved)
