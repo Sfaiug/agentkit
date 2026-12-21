@@ -82,11 +82,7 @@ def compare(lp, cmds, head):
     # from the stored commits and parents the checkouts open: a replace ref or graft (inherited
     # or in info/grafts) could show base already holding or descending from head's tests, and
     # base would run its own instead.
-    stored = {**dict.fromkeys(k for k in gitcall.tool_env() if k.startswith("GIT_")),
-              "GIT_DIR": str(Path(lp.wt).absolute() / ".git"), "GIT_TERMINAL_PROMPT": "0",
-              "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-              "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
-              "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+    stored = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
     changed = prompts.changed_paths(lp, head, env=stored)
     tests = prompts.changed_test_paths(lp, head, changed=changed)
     if tests != changed:
