@@ -2047,6 +2047,15 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         log("WARN orphan notification was not accepted; retry required")
 
 
+def _owes_recovery(state):
+    # The tick already spoke for a stalled run, the babysitter for a login. A quota
+    # wait lifts by itself when the provider window opens.
+    return (state.get("state") not in (*run_record.ENDED, "stalled", "waiting_login")
+            and not (state.get("state") == "exhausted" and state.get("quota_dry"))
+            and not state.get("handed_back") and not state.get("recovery_notified")
+            and not state.get("recovery_acknowledged_at") and transitions.needs_recovery(state))
+
+
 def notify_recovery(run_dir, state):
     """Hand an unfinished run to its seat once, or use the existing needs-you fallback.
 
@@ -2055,28 +2064,34 @@ def notify_recovery(run_dir, state):
     the same line back twice, and escalate one already delivered to the owner once the seat
     closed.
     """
-    from . import job as jobs, watch  # here, not at the top: they reach run
-    if state.get("state") in run_record.ENDED or state.get("handed_back"):
-        return  # an ending is announce's, and one already said is nobody's to say again
+    from . import job as jobs  # here, not at the top: it reaches run
     if getattr(jobs._JOB_MUTE, "adopt", None):
         return  # the job resumes this run itself; a notice would contradict what happens next
-    if state.get("state") == "stalled":
-        return  # the tick told the seat (or sent the one card) when it parked the run
-    if state.get("state") == "exhausted" and state.get("quota_dry"):
-        return  # it waits for a provider window and resumes itself there; nobody is told
-    if state.get("state") == "waiting_login":
-        return  # ... and a run waiting on a login is the one card the babysitter already sent
-    if (state.get("recovery_notified") or state.get("recovery_acknowledged_at") or
-            os.environ.get("AK_RUN_ROLE") == "worker"):
+    if os.environ.get("AK_RUN_ROLE") == "worker" or not _owes_recovery(state):
         return
-    owner = transitions.launched_session(state)
-    if not owner:
+    if not transitions.launched_name(state):
         return                      # a by-hand run has no originating orchestrator
     log = gitcall.logger(run_dir)
     # What the run says is worth reading when it is handed back, so it is written first: an
     # interruption has no result of its own, and a resumed one would otherwise point at the
     # attempt before it.
     record_result(run_dir, state, log)
+    with delivery_lock(run_dir):
+        current = run_record.read_state(run_dir)
+        if current is None or not same_attempt(state, current):
+            return
+        # Keep reap's copy current, including marks removed while writing the report.
+        state.clear()
+        state.update(current)
+        if not _owes_recovery(state) or jobs._direct(state.get("handback_typed")):
+            return
+        owner = transitions.launched_session(state)
+        if owner:
+            _deliver_recovery(run_dir, state, owner, log)
+
+
+def _deliver_recovery(run_dir, state, owner, log):
+    from . import watch  # here, not at the top: it reaches run
     # A stop nothing will lift is an ending like any other, so the seat that launched it hears
     # the one line every ending uses, at its own prompt, and the owner is never asked instead:
     # a seat mid-turn leaves `handback_pending` for the tick, as a finished run does.
@@ -2094,17 +2109,11 @@ def notify_recovery(run_dir, state):
     # the reopening that delivers them, and never reopens the seat itself.  Already waiting is
     # left alone: no rewrite and no second line every tick.
     if watch.seat_closed_by_owner(owner):
-        with delivery_lock(run_dir):
-            current = run_record.read_state(run_dir) or state
-            if not same_attempt(state, current):
-                log(f"run {run_dir.name} has moved on since this ending; nothing to hand back")
-                return
-            if (current.get("handback_pending")
-                    and current.get("handback_wait_reason") == watch.OWNER_CLOSED_REASON):
-                state.update(current)
-                return
-            mark_delivery(run_dir, state, handback_pending=True,
-                          handback_wait_reason=watch.OWNER_CLOSED_REASON)
+        if (state.get("handback_pending")
+                and state.get("handback_wait_reason") == watch.OWNER_CLOSED_REASON):
+            return
+        mark_delivery(run_dir, state, handback_pending=True,
+                      handback_wait_reason=watch.OWNER_CLOSED_REASON)
         log(f"run {run_dir.name} waits for the {owner} seat "
             f"({watch.OWNER_CLOSED_REASON})")
         return
