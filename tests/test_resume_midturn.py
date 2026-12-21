@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, smoke, stateful
 from agentkit import config, handback, notify, orch, roundloop, run, status, watch
-from agentkit import host, record, turns
+from agentkit import harness, host, record, turns
 
 LOST = "No conversation found with session ID: gone"
 ADAPTER = """import json, os, sys
@@ -47,8 +47,8 @@ with record.open("a") as fh:
 if sid and sid == os.environ.get("RESUME_DIE", ""):
     sys.exit(1)
 says = json.loads(os.environ.get("RESUME_SAYS", "[]"))
-asked = sum(json.loads(line)["sid"] == sid for line in record.read_text().splitlines())
-if sid and asked <= len(says):
+asked = len(record.read_text().splitlines())
+if asked <= len(says):
     say = says[asked - 1]
     for name in ("events.jsonl", "final.md", "stderr.log"):
         (out / name).write_text(say.get(name, ""))
@@ -416,13 +416,14 @@ class ResumeMidturn(unittest.TestCase):
         self.assertTrue(record.read_state(directory)["resume_notice"]["restarted"])
         self.assertIn("original task text", recorded[1]["prompt"])
 
-    def resume_saying(self, name, *says):
-        """The executor's turn on `gone`, the harness saying each of `says` in turn; each call's
-        conversation and the waits between them."""
-        directory = self.receipt(name, exec_session="gone")
+    def resume_saying(self, name, *says, session="gone", **receipt):
+        """The executor's turn on `session`, the harness saying each of `says` in turn; each
+        call's conversation and the waits between them."""
+        directory = self.receipt(name, exec_session=session, **receipt)
         out = directory / "round-1" / "executor"
         out.mkdir(parents=True)
-        (out / "session_id").write_text("gone")
+        if session:
+            (out / "session_id").write_text(session)
         (self.root / "calls.jsonl").unlink(missing_ok=True)
         waits = []
         with patch.dict(os.environ, {"RESUME_SAYS": json.dumps(says)}), patch.object(
@@ -449,6 +450,20 @@ class ResumeMidturn(unittest.TestCase):
         self.assertEqual([call["sid"] for call in calls], ["gone", "gone", ""])
         self.assertEqual(len(waits), 1)
         self.assertIn("original task text", calls[2]["prompt"])
+
+    def test_a_codex_thread_never_written_is_left_for_a_fresh_conversation(self):
+        # `thread.started` comes before the rollout is written: a turn dying in between leaves
+        # an id whose resume can never open it
+        said = ("Error: thread/resume: thread/resume failed: no rollout found for thread id "
+                "01a2988a (code -32600)")
+        self.assertTrue(harness.load("codex").lost(said))
+        calls, waits = self.resume_saying(
+            "20260922-1315-rollout", {"events.jsonl": json.dumps(
+                {"type": "thread.started", "thread_id": "01a2988a"}) + "\n"},
+            {"stderr.log": said}, session=None, executor="astra")
+        self.assertEqual([call["sid"] for call in calls], ["", "01a2988a", ""])
+        self.assertEqual(waits, [60])
+        self.assertEqual(calls[2]["prompt"], calls[0]["prompt"])
 
     def test_a_resumed_answer_with_background_tasks_is_over(self):
         background = {"events.jsonl": json.dumps({"type": "system", "tasks": [{"id": "acme"}],
