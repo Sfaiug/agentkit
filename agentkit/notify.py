@@ -1346,6 +1346,18 @@ def _pending_question_ids(session):
         if isinstance(qid := q.get("id"), str) and qid), record)
 
 
+def _skipped(session, unasked):
+    from .harness import _plugins, strictly
+    if not (record := config.session_record(session)):
+        return set()
+    try:
+        with strictly():
+            return {qid for plugin in _plugins("skipped")
+                    for qid in plugin.skipped(record, unasked, blocking=False)}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise config.Error(str(exc)) from exc
+
+
 def _queue_asked(session, event, *, retry=True):
     """Does the seat or its unresolved Stop notice still ask one of the queue's ids?
     Skipped ids stay kept for Stop, so only retries consult the launch receipt.
@@ -1362,14 +1374,8 @@ def _queue_asked(session, event, *, retry=True):
         return True
     kept = watch.questions_kept(unasked)
     ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
-    if retry and ids and (record := config.session_record(session)):
-        from .harness import _plugins, strictly
-        try:
-            with strictly():
-                for plugin in _plugins("skipped"):
-                    ids.difference_update(plugin.skipped(record, unasked, blocking=False))
-        except (OSError, ValueError, RecursionError) as exc:
-            raise config.Error(str(exc)) from exc
+    if retry and ids:
+        ids.difference_update(_skipped(session, unasked))
     return bool(ids)
 
 
@@ -1415,12 +1421,13 @@ def _queue_notice_open(session, card):
     return not set(ids).isdisjoint(notice_question_ids(notice))
 
 
-# Keep the last SQLite and native form deliveries separately.
-DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form"}
+# Keep each kind of delivery separately.
+DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form",
+             "single_from": "delivered_single_from"}
 
 
 def _covered(current, delivered):
-    """One [id, at] or a list of them. A delivery still covers any forms left open."""
+    """Match exactly, except that a group of forms still covers any left open."""
     if isinstance(delivered, list) and delivered and isinstance(delivered[0], list):
         pairs = current if isinstance(current[0], list) else [current]
         return all(pair in delivered for pair in pairs)
@@ -1431,15 +1438,19 @@ def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
     went = _retire(card)
-    seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
-            for q in ids if isinstance(q, str) and q]
-    if seen:
-        open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
-        if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
-            carried["delivered_question_ids"] = kept
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
+    seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
+            for q in ids if isinstance(q, str) and q]
+    single = carried.get("delivered_single_from")
+    pending = _pending_question_ids(session) if seen or single else []
+    if single and single.get("ids") != pending:
+        del carried["delivered_single_from"]
+    if seen:
+        open_ids = {*pending, *notice_question_ids(last(session))}
+        if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
+            carried["delivered_question_ids"] = kept
     # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
@@ -1490,8 +1501,8 @@ def _visible_queued(captured, evidence):
 
 
 def _confirmed_question_ids(session, answer, *, recheck=False):
-    """Return ids to record and ids whose prior delivery would cover the whole card, or None
-    where `recheck` cannot confirm the queue (`_launch_queue`)."""
+    """Return ids to record, ids whose prior delivery would cover the whole card and the
+    count drawn on screen, or None where `recheck` cannot confirm the queue."""
     source = answer.get("question_source")
     if source == "chat":
         ids = list(answer.get("question_ids") or ())
@@ -1500,13 +1511,12 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
         all_ids = [by_key.get(question_key(q)) for q in questions(notice)] if notice else []
         complete = (all_ids and all(isinstance(q, str) and q for q in all_ids)
                     and set(all_ids) <= set(ids))
-        return ids, ids if complete else []
+        return ids, ids if complete else [], 0
     if source == "clipped" and answer.get("question_rule") == QUEUED_RULE:
         ids = [qid for qid in dict.fromkeys(answer.get("question_ids") or ())
                if isinstance(qid, str) and qid]
-        return ids, ids
-    queue = _launch_queue(session, answer, recheck=recheck)
-    return queue and queue[:2]
+        return ids, ids, 0
+    return _launch_queue(session, answer, recheck=recheck)
 
 
 def _launch_queue(session, answer, *, before_capture=None, recheck=False):
@@ -1552,9 +1562,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], [], 0
-    # A smaller queue could be any subset, so only prior delivery of all ids covers it.
-    before = list(before)
-    return (before if visible == len(before) else []), before, visible
+    # A smaller queue could be any subset. Never bind its delivery to a particular id.
+    return (list(before) if visible == len(before) else []), after, visible
 
 
 def _form_ids(answer):
@@ -1635,10 +1644,18 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         text = previous["text"]
     payload = card_payload(kind, session)
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
+    confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [], 0)
     if confirmed is None:
         return 0
-    question_ids, candidates = confirmed
+    question_ids, candidates, drawn = confirmed
+    if recheck and drawn == 1 and len(candidates) > 1:
+        # A skip changes the possibilities without removing the skipped id from the seat.
+        try:
+            skipped = _skipped(session, candidates.record.get("unasked"))
+        except config.Error:
+            pass     # without a readable receipt, don't assume the same question returned
+        else:
+            answer = dict(answer, single_from={"ids": list(candidates), "skipped": sorted(skipped)})
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)

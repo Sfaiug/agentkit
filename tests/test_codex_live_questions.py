@@ -184,6 +184,53 @@ class CodexLiveQuestions(Sandbox):
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
 
+    def mismatch_episode(self, posts, pane="counting"):
+        self.assertEqual(self.looked("worked-on")[0], "working")
+        self.assertEqual([self.looked(pane)[0] for _ in "ab"], ["needs you"] * 2)
+        self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (posts, posts))
+        return self.card_event()
+
+    def test_unchanged_mismatch(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        first, second = (codex.question_id("call_one", i) for i in range(2))
+        for qid in (first, second):
+            watch.keep(SEAT, "Which shape?", question_id=qid)
+
+        for posts, status in enumerate(("disabled", "pending", "delivered"), 1):
+            self.status = status
+            event = self.mismatch_episode(posts)
+            self.assertEqual(event["status"], status)
+            self.assertNotIn("question_ids", event)
+        self.assertIsNone(self.mismatch_episode(3))
+        self.assertIsNone(self.mismatch_episode(3, "open-last"))
+        self.assertNotIn("delivered_question_ids", notify._card_read(SEAT))
+
+        # A new call replaces one candidate. The same count now deserves another alert.
+        notify.answered(SEAT, self.now, replies=[first])
+        third = codex.question_id("call_two", 0)
+        watch.keep(SEAT, "Which shape?", question_id=third)
+        self.assertNotIn("question_ids", self.mismatch_episode(4))
+        self.assertIsNone(self.mismatch_episode(4))
+        self.looked("counting", wait=0)
+        self.assertEqual(len(self.posts), 5)
+        self.assertEqual(self.mismatch_episode(6, "queued")["question_ids"], [second, third])
+
+    def test_skipped_mismatch(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status = "delivered"
+        token = "b" * 32
+        config.update_session(SEAT, codex_launch=token)
+        path = codex.path_for(config.session_record(SEAT))
+        ids = [codex.question_id("call_one", i) for i in range(3)]
+        for qid in ids:
+            watch.keep(SEAT, "Which shape?", question_id=qid)
+        # Two drawn against three is outside the single-question case.
+        for posts in (1, 2):
+            self.assertNotIn("question_ids", self.mismatch_episode(posts, "queued"))
+        for skipped, posts in (([], 3), (ids[:1], 4), (ids[:1], 4), (ids[:2], 5)):
+            config._write_json(path, {"launch": token, "skipped_questions": skipped})
+            self.assertNotIn("question_ids", self.mismatch_episode(posts) or {})
+
     def test_mismatched_queue(self):
         first, second = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
         watch.keep(SEAT, "Which size?", question_id=first)
