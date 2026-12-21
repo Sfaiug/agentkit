@@ -177,7 +177,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
                               lambda _q, _m, action: asked.append(action))
         self.assertEqual(asked, [])
-        for reply in ((0, "other\nfix-api"), (124, "timed out")):
+        for reply in ((0, "other\nfix-api"), (1, "no server"), (124, "timed out"), (127, "eagain")):
             selected, asked = config.load_session(self.cfg, "fix-api"), []
             tmux = lambda *args, r=reply, **_kw: r if args[0] == "list-sessions" else (0, "0")
             with patch.object(orch, "tmux_out", side_effect=tmux), \
