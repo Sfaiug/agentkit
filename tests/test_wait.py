@@ -328,29 +328,32 @@ class Wait(Sandbox):
         later = wait | {"typed": mark | {"message_id": "message-2"}}
         recovered = wait.copy()
         del recovered["kind"]     # losing the kind cannot turn an offer into a legacy wait
-        watch.seat_write(SEAT, wait=recovered)
-        watch.seat_write(OTHER, wait=later)
         first = call(SEAT, "main", mark["text"], "message-1", deadline=50 + watch.SENT_WAIT,
                      offered_at=mark["at"])
         second = call(OTHER, "main", mark["text"], "message-2", deadline=50 + watch.SENT_WAIT,
                       offered_at=mark["at"])
-        answers = [None, None, OSError(), True, True]
         with patch.object(watch.time, "monotonic", return_value=50), \
-                patch.object(codex, "read_result_seen", side_effect=answers) as seen, \
+                patch.object(codex, "read_result_seen") as seen, \
                 patch.object(watch, "type_at_prompt", return_value=True) as typed, \
                 patch.object(watch, "revive", return_value=None) as revive, \
                 patch.object(harness.Harness, "queue_result") as offer:
-            self.tick()
-            self.assertEqual(seen.call_args_list, [first, second])
-            self.assertEqual(watch.seat_read(SEAT)["wait"], recovered)
-            self.assertEqual(watch.seat_read(OTHER)["wait"], later)
-            self.tick()     # a failed lookup leaves the next seat its turn
-            self.assertEqual(watch.seat_read(SEAT)["wait"], recovered)
-            self.assertTrue(watch.seat_read(OTHER)["wait"]["told"])
-            self.tick()
-            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
-            self.tick()
-            self.assertEqual(seen.call_args_list, [first, second, first, second, first])
+            for pending in (wait, recovered):
+                with self.subTest(kind=pending.get("kind")):
+                    watch.seat_write(SEAT, wait=pending)
+                    watch.seat_write(OTHER, wait=later)
+                    seen.reset_mock()
+                    seen.side_effect = [None, None, OSError(), True, True]
+                    self.tick()
+                    self.assertEqual(seen.call_args_list, [first, second])
+                    self.assertEqual(watch.seat_read(SEAT)["wait"], pending)
+                    self.assertEqual(watch.seat_read(OTHER)["wait"], later)
+                    self.tick()     # a failed lookup leaves the next seat its turn
+                    self.assertEqual(watch.seat_read(SEAT)["wait"], pending)
+                    self.assertTrue(watch.seat_read(OTHER)["wait"]["told"])
+                    self.tick()
+                    self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+                    self.tick()
+                    self.assertEqual(seen.call_args_list, [first, second, first, second, first])
 
             def replace(*_args, **_kw):
                 watch.seat_write(SEAT, wait=newer)
