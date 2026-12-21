@@ -156,16 +156,17 @@ class SeatProjectFiled(Sandbox):
     def check_rename_clear(self, launch):
         self.file("bramble")
         notify.record("fix-api", "needs", "ended: continue?")
-        with notify.name_lock("fix-api"):
-            notify.clear("fix-api", prefix="ended", wait=False)
-        request, = notify.outbox().glob("*.clear")
+        with notify.name_lock("index-api"):
+            notify.clear("index-api", prefix="ended", wait=False)
+        other, = notify.outbox().glob("*.clear")
         # The new record is visible before the old name points to it.
         config.session_path("parse-api").write_bytes(config.session_path("fix-api").read_bytes())
         lock = config._record_lock
 
         def finish_rename_before_lock(path):
             if config.resolve_session("fix-api") == "fix-api":
-                with patch.object(config, "_record_lock", lock):
+                with notify.name_lock("fix-api"), patch.object(config, "_record_lock", lock):
+                    notify.clear("fix-api", prefix="ended", wait=False)
                     config.rename_session("fix-api", "parse-api")
             return lock(path)
 
@@ -173,7 +174,7 @@ class SeatProjectFiled(Sandbox):
             self.assertEqual(run.join_session_project(launch), str(self.bramble))
         self.assertEqual(config.resolve_session("fix-api"), "parse-api")
         self.assertIsNone(notify.last("parse-api"))
-        self.assertFalse(request.exists())
+        self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
 
     def test_filed_seat_stays_whatever_its_runs_vote(self):
         self.file("bramble")
