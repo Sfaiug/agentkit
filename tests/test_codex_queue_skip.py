@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, watch
+from agentkit import config, notify, questions, turn_end, watch
 from agentkit.harness import codex, codex_skip
 
 SEAT = "fix-api"
@@ -154,6 +154,210 @@ class CodexQueueSkip(Sandbox):
             self.seat(unasked=pair, clipped_questions=ids)
             for row in rows:
                 self.assertIsNone(self.observe(clip(row)), (i, row))
+
+    def test_stop_skip(self):
+        shape, color, size = (q["text"] for q in UNASKED["questions"])
+        row = lambda title, opt1, opt2: [*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", FULL[3],
+                                         f"  \x1b[1;7m› 1. {opt1}    \x1b[0m  ", f"    2. {opt2}   ", *FULL[7:]]
+        color_pane, size_pane = row("Which color?", "Red", "Blue"), row("Which size?", "Small", "Large")
+        latch = lambda: config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "blocks": 0})
+        rec = lambda: config.session_record(SEAT)
+        def promote():
+            with notify.session_lock(SEAT):
+                return notify.ask_kept(SEAT)
+
+        # Mixed group: actual skip drops only the dismissed card from reminder and promotion; records stay intact at reminder.
+        latch()
+        pair = {"questions": UNASKED["questions"][:2]}
+        self.seat(unasked=pair, queued_questions=[Q_SHAPE, Q_COLOR])
+        self.assertIsNotNone(self.observe(FULL))
+        reason = turn_end.held(SEAT, {"last_assistant_message": "Done."}, [])
+        self.assertIn(color, reason)
+        self.assertNotIn(shape, reason)
+        self.assertEqual((watch.seat_read(SEAT)["unasked"], codex.read(rec())["skipped_questions"], notify.last(SEAT)),
+                         (pair, [Q_SHAPE], None))
+        self.assertEqual(turn_end.judge(SEAT, json.dumps({"hook_event_name": "Stop", "last_assistant_message": color}), []), "")
+        self.assertTrue(promote())
+        self.assertEqual((notify.questions(notify.last(SEAT)), notify.notice_question_ids(notify.last(SEAT)),
+                          watch.seat_read(SEAT).get("unasked")), ([color], [Q_COLOR], None))
+
+        # Standing notice is preserved even when a kept card with the same words is skipped.
+        self.seat(unasked={"questions": [UNASKED["questions"][1]]}, queued_questions=[Q_COLOR])
+        self.assertIsNotNone(self.observe(color_pane))
+        self.assertEqual(questions.pending(SEAT), [color])
+
+        # Last skip with finished plan: Stop stands with no reminder and no promoted notice.
+        notify.clear(SEAT)
+        latch()
+        self.assertEqual(turn_end.judge(SEAT, json.dumps({"hook_event_name": "Stop", "last_assistant_message": "Done."}), []), "")
+        self.assertFalse(promote())
+        self.assertEqual((notify.last(SEAT), watch.seat_read(SEAT).get("unasked")), (None, None))
+
+        # Unfinished plan with only a dismissed card: blocks on open work, keeping records intact; existing stuck notice stays.
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        only_color = {"questions": [UNASKED["questions"][1]]}
+        self.seat(unasked=only_color)
+        latch()
+        self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), turn_end.REASON)
+        self.assertEqual((watch.seat_read(SEAT)["unasked"], codex.read(rec())["skipped_questions"], notify.last(SEAT)),
+                         (only_color, [Q_COLOR], None))
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        latch()
+        self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), "")
+        self.assertEqual(notify.questions(notify.last(SEAT)), [f"{turn_end.STUCK} stalled"])
+        notify.clear(SEAT)
+
+        # Mid-held races: skip, answer, resolved standing notice (no cached told()), or newly kept question between pending() reads.
+        def after_first(action):
+            real, seen = questions.pending, [0]
+            def step(name):
+                out = real(name)
+                seen[0] += 1
+                if seen[0] == 1:
+                    action()
+                return out
+            return patch.object(questions, "pending", side_effect=step)
+
+        only_size = {"questions": [UNASKED["questions"][2]]}
+        self.seat(unasked=only_size, queued_questions=[Q_OTHER])
+        latch()
+        with after_first(lambda: self.assertIsNotNone(self.observe(size_pane))):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), turn_end.REASON)
+        self.assertEqual(codex_skip.skipped(rec(), only_size), [Q_OTHER])
+
+        self.seat(unasked={"questions": [{"id": Q_SHAPE, "text": shape, "at": 1}]})
+        latch()
+        with after_first(lambda: self.assertTrue(notify.answered(SEAT, 2, replies=[Q_SHAPE]))):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), turn_end.REASON)
+
+        self.seat()
+        notify.record(SEAT, "needs", color)
+        self.assertTrue(turn_end.told(SEAT, 1))
+        latch()
+        with after_first(lambda: notify.clear(SEAT)):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), turn_end.REASON)
+
+        fresh = codex.question_id("call-fresh", 0)
+        for msg, expected in ((color, ""), ("Done.", color)):
+            self.seat()
+            latch()
+            with after_first(lambda: watch.keep(SEAT, color, question_id=fresh)):
+                out = turn_end.held(SEAT, {"last_assistant_message": msg}, [])
+            self.assertIn(expected, out) if expected else self.assertEqual(out, "")
+
+        # Existing stuck notice with mid-held skip stays intact; a new question after a dismissed card still reminds.
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        stuck = notify.last(SEAT)
+        only_shape = {"questions": UNASKED["questions"][:1]}
+        self.seat(unasked=only_shape, queued_questions=[Q_SHAPE])
+        self.assertEqual(codex_skip.skipped(rec(), only_shape), [])
+        latch()
+        with after_first(lambda: self.assertIsNotNone(self.observe(FULL))):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), "")
+        self.assertEqual((notify.last(SEAT), codex_skip.skipped(rec(), only_shape)), (stuck, [Q_SHAPE]))
+        latch()
+        with after_first(lambda: watch.keep(SEAT, color, question_id=fresh)):
+            self.assertIn(color, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
+        self.assertIsNone(notify.last(SEAT))
+
+        # Dismissing the last real question while reading the closing message still honors an existing stuck notice.
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        stuck = notify.last(SEAT)
+        self.seat(unasked=only_color, queued_questions=[Q_COLOR])
+        transcript = self.root / "transcript.jsonl"
+        entry = lambda msg: json.dumps({"type": "assistant", "message": {"content": [{"text": msg}]}}) + "\n"
+        transcript.write_text(entry("Done."))
+        latch()
+        orig_msg, ran = turn_end.last_message, []
+        def dismiss_on_msg(payload):
+            out = orig_msg(payload)
+            if not ran:
+                ran.append(True)
+                self.assertIsNotNone(self.observe(color_pane))
+            return out
+        with patch.object(turn_end, "last_message", side_effect=dismiss_on_msg):
+            self.assertEqual(turn_end.held(SEAT, {"transcript_path": str(transcript)}, []), "")
+        self.assertEqual(notify.last(SEAT), stuck)
+
+        # A kept stuck notice promoted between notify.last() and seat_read() is still seen and honored.
+        notify.clear(SEAT)
+        self.seat()
+        turn_end.asked_owner(SEAT, "paused")
+        watch.turn_ended(SEAT)
+        orig_last, promoted = notify.last, []
+        def promote_on_first(name, **kw):
+            notice = orig_last(name, **kw)
+            if not promoted:
+                promoted.append(True)
+                self.assertTrue(promote())
+            return notice
+        latch()
+        with patch.object(notify, "last", side_effect=promote_on_first):
+            self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), "")
+        self.assertEqual(notify.questions(notify.last(SEAT)), [f"{turn_end.STUCK} paused"])
+
+        # Skipping during stuck-notice cleanup is reflected in the final reminder and unfinished-work gate.
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
+        self.seat(unasked=pair, queued_questions=[Q_SHAPE, Q_COLOR])
+        orig_clear = notify.clear
+        def skip_during_clear(name, **kw):
+            if kw.get("prefix") == turn_end.STUCK:
+                self.assertIsNotNone(self.observe(FULL))
+            return orig_clear(name, **kw)
+        latch()
+        with patch.object(notify, "clear", side_effect=skip_during_clear):
+            out = turn_end.held(SEAT, {"last_assistant_message": "Done."}, [])
+        self.assertEqual((shape in out, color in out), (False, False))   # Q_COLOR already skipped on receipt, Q_SHAPE skipped in clear
+        self.assertEqual(out, turn_end.REASON)
+
+        # Mutations while reading the transcript and late closing transcript entries are both observed.
+        config.plan_path(SEAT).unlink()
+        for case, setup, mutate in (
+                ("keep", lambda: None, lambda: watch.keep(SEAT, color, question_id=fresh)),
+                ("answer", lambda: self.seat(unasked={"questions": [{"id": fresh, "text": color, "at": 1}]}),
+                 lambda: self.assertTrue(notify.answered(SEAT, 2, replies=[fresh]))),
+                ("resolve", lambda: notify.record(SEAT, "needs", color), lambda: notify.clear(SEAT))):
+            self.seat()
+            notify.clear(SEAT)
+            setup()
+            latch()
+            orig, ran = turn_end.last_message, []
+            def read_msg(payload, _orig=orig, _ran=ran, _mutate=mutate):
+                out = _orig(payload)
+                if not _ran:
+                    _ran.append(True)
+                    _mutate()
+                return out
+            with patch.object(turn_end, "last_message", side_effect=read_msg):
+                res = turn_end.held(SEAT, {"transcript_path": str(transcript)}, [])
+            self.assertEqual(color in res, case == "keep", case)
+
+        self.seat()
+        notify.clear(SEAT)
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        transcript.write_text("")
+        latch()
+        real_pending, reads = questions.pending, [0]
+        def append_on_second(name):
+            out = real_pending(name)
+            reads[0] += 1
+            if reads[0] == 2:
+                transcript.write_text(entry("Done."))
+            return out
+        with patch.object(questions, "pending", side_effect=append_on_second):
+            self.assertEqual(turn_end.held(SEAT, {"transcript_path": str(transcript)}, []), turn_end.REASON)
+
+        # Fresh question with a different id and identical words is not hidden by the dismissed card.
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        self.seat(unasked=only_color, queued_questions=[Q_COLOR])
+        self.assertIsNotNone(self.observe(color_pane))
+        watch.keep(SEAT, color, question_id=fresh)
+        self.assertEqual(codex_skip.skipped(rec(), watch.seat_read(SEAT)["unasked"]), [Q_COLOR])
+        latch()
+        self.assertIn(color, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
+        self.assertEqual(turn_end.judge(SEAT, json.dumps({"hook_event_name": "Stop", "last_assistant_message": color}), []), "")
+        self.assertTrue(promote())
+        self.assertEqual((notify.questions(notify.last(SEAT)), notify.notice_question_ids(notify.last(SEAT))), ([color], [fresh]))
 
 
 if __name__ == "__main__":

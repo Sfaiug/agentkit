@@ -12,13 +12,15 @@ def pending(name):
     from . import notify, watch
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
-    kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
+    kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
     return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
 
 
 def unskipped(name, kept):
     """Those of `kept` (`watch.questions_kept`) whose native ids the seat's launch has not
     recorded skipped: the owner dismissed those."""
+    if not kept:
+        return []
     from . import config, look, watch
     from .harness import _plugins
     with look.aside():      # the launch on the disk now, never a pass's earlier read of the record
@@ -50,9 +52,12 @@ def listed(text):
     return "\n".join(lines + [", ".join(items) + "."] * bool(items))
 
 
-def reminder(name, message):
+def reminder(name, message, owed=None):
+    items = pending(name) if owed is None else owed
+    if not items:
+        return ""
     said = words(message), words(listed(message))
-    missing = [question for question in pending(name)
+    missing = [question for question in items
                if not any(words(question) in shown for shown in said)]
     if not missing:
         return ""
