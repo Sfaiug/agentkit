@@ -1,5 +1,6 @@
 """A measured slow whole suite earns one split run, with ak's concurrent branch check; a
-maintenance launch interrupted before its first record leaves only staging proven unused.
+maintenance launch interrupted before its first record leaves only staging proven unused, and its child
+is complete only once its record and history row agree it was not needed or merged.
 
 Offline: temporary HOME, fake clock, admission and launches; short local proof commands.
 """
@@ -10,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -380,6 +382,100 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
             self.assertIsNone(self.read(wrong, child), repr(child))
         self.assertEqual(self.read(key, good.name), "unused")
         self.assertEqual(len(os.listdir("/proc/self/fd")), len(descriptors))
+
+    def test_a_maintenance_child_is_complete_once_record_and_history_agree_it_delivered(self):
+        key, now = "a" * 64, time.time()
+        directory = self.stage(f"20261216-1054-maintain-{key}")
+        path, moved = directory / "run.json", directory / "moved"
+        history.start_run(directory.name, repo=str(self.repo))
+        ending = {"run_id": directory.name, "started_at": now - 21, "finished_at": now - 2,
+                  "state": "not_needed", "followup": {"care": key}}
+        def classify(row={}, spoil=lambda: None, **saved):
+            config.RUNS.chmod(0o700)
+            for leftover in (path, moved):
+                leftover.unlink(missing_ok=True)
+            state = {**ending, **saved}
+            path.write_text(json.dumps(state))
+            spoil()
+            with closing(history._connect()) as db:
+                db.execute("UPDATE runs SET final_state=:final_state, started_at=:started_at, "
+                           "finished_at=:finished_at WHERE run_id=:run_id",
+                           {"final_state": state["state"], "started_at": now - 22,   # its queuing
+                            "finished_at": state["finished_at"], **row, "run_id": directory.name})
+                db.commit()
+                return care_release.classify(db, key, directory.name, now)
+        for expected, row, saved in (
+                ("complete", {}, {}),
+                ("complete", {}, {"state": "pass", "merged": True}),
+                ("complete", {}, {"recovery_pending": True}),     # a resume that ended so keeps it
+                (None, {}, {"state": "pass"}),
+                (None, {}, {"state": "pass", "merged": "yes"}),
+                (None, {"final_state": "running", "finished_at": None}, {}),
+                (None, {"final_state": "pass"}, {"merged": True}),
+                (None, {}, {"followup": {"care": "b" * 64}}),
+                (None, {}, {"followup": key}),
+                (None, {}, {"run_id": "fixture"}),
+                (None, {"finished_at": now - 3}, {}),
+                (None, {"started_at": now - 20}, {}),
+                (None, {"started_at": 0}, {}),
+                (None, {}, {"started_at": None}),
+                (None, {}, {"started_at": now - 1}),
+                (None, {}, {"finished_at": now + 1}),
+                *((None, {}, {"state": state}) for state in (
+                    "fail", "error", "blocked", "stopped", "interrupted", *record.GOING))):
+            self.assertEqual(classify(row, **saved), expected, (row, saved))
+        with patch.object(care_release, "_RECORD_BYTES", 10):
+            self.assertIsNone(classify())
+        for spoil in (lambda: os.link(path, moved),
+                      lambda: path.replace(moved) or path.symlink_to("moved"),
+                      lambda: path.write_text('{"state": "running", ' + path.read_text()[1:]),
+                      lambda: path.write_text("[" * 100_000),
+                      lambda: path.write_text("[]"),
+                      lambda: path.unlink(),
+                      lambda: config.RUNS.chmod(0o750)):
+            self.assertIsNone(classify(spoil=spoil))
+        with patch.object(os, "read", side_effect=os.read) as read:
+            self.assertIsNone(classify(spoil=lambda: path.unlink() or os.mkfifo(path)))
+        read.assert_not_called()
+        with record._write_lock(directory):
+            self.assertIsNone(classify())
+        self.assertEqual(classify(), "complete")
+        for columns, run_id in (("repo TEXT UNIQUE, run_id TEXT", directory.name),
+                                ("run_id TEXT COLLATE NOCASE PRIMARY KEY", directory.name)):
+            with closing(sqlite3.connect(":memory:")) as db:    # no exact key of run_id alone
+                db.execute(f"CREATE TABLE runs (final_state, started_at, finished_at, {columns})")
+                db.execute("INSERT INTO runs (run_id, final_state, started_at, finished_at) "
+                           "VALUES (?, 'not_needed', ?, ?)", (run_id, now - 22, now - 2))
+                db.commit()
+                self.assertIsNone(care_release.classify(db, key, directory.name, now), columns)
+        for call in ("read", "lstat"):      # as the record is read, then as it is looked at again
+            for target, link in ((path, False), (directory, False), (directory, True),
+                                 (config.RUNS, True), (config.RUNS.parent, True)
+                                 )[call == "lstat":]:       # the record itself has had its last look
+                saved, real = target.with_name("saved"), getattr(os, call)
+                def swap(what, *args, **kwargs):    # it or a folder above moves, and a copy
+                    answer = real(what, *args, **kwargs)        # or a link back takes its name
+                    if not os.path.lexists(saved) and (call == "read" or Path(what) == path):
+                        target.rename(saved)
+                        if link:
+                            target.symlink_to(saved)
+                        else:
+                            (shutil.copytree if saved.is_dir() else shutil.copy2)(saved, target)
+                    return answer
+                with patch.object(os, call, swap):
+                    answer = classify()
+                shutil.rmtree(target) if saved.is_dir() and not link else target.unlink()
+                saved.rename(target)
+                self.assertIsNone(answer, (call, target, link))
+        saved, read = config.RUNS.with_name("saved"), os.read
+        def exchange(fd, size):     # another runs folder, which the same child moves to
+            config.RUNS.rename(saved)
+            config.RUNS.mkdir(0o700)
+            (saved / directory.name).rename(directory)
+            return read(fd, size)
+        with patch.object(os, "read", exchange):
+            self.assertIsNone(classify())
+        self.assertEqual(classify(), "complete")
 
 
 if __name__ == "__main__":
