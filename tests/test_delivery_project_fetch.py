@@ -1,12 +1,13 @@
 """Project fetches overlap across Git stores and publish the defaults seen in each pass."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
-import errno, json, os, subprocess, threading, time, unittest
+import errno, hashlib, json, os, subprocess, tempfile, threading, time, unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, host, orch, record, verification, verification_history
+from agentkit import config, gitcall, host, orch, record, verification, verification_history, verification_service
 
 
 class ProjectFetch(Sandbox):
@@ -269,6 +270,8 @@ class ProjectFetch(Sandbox):
             return revision
 
         def visit(path, row, prior, slot):
+            reserved = json.loads(ledger.read_bytes())["attempts"][str(path)]
+            self.assertEqual((reserved["completed"], reserved["history"]), (False, verification._history(row)))
             visits.append((row["pending"], prior))
             if len(visits) == 2:  # The window grows while its reservation runs.
                 later.append(detour("c"))
@@ -281,6 +284,10 @@ class ProjectFetch(Sandbox):
         consume()
         b = detour("b")
         consume(None)
+        with patch.object(orch, "replace_file", side_effect=OSError(errno.ENOSPC, "full")) as write:
+            consume()
+            write.assert_called_once()
+        self.assertEqual(len(visits), 1)
         consume()
         consume()
         state = json.loads(ledger.read_bytes())
@@ -291,6 +298,135 @@ class ProjectFetch(Sandbox):
         consume()
         done = [dict(target="origin/main", tip=base, completed=True, report={"visit": n}) for n in (1, 2, 3)]
         self.assertEqual(visits, [([], None), ([b], done[0]), ([b, *later], done[1]), ([b, *later], done[2])])
+
+    def test_an_already_accounted_rewind_keeps_completion_while_an_unreadable_one_clears_it(self):
+        up, repo = self.make_repo("acme", update="---\ntests: check it\n---\n")
+        ledger, calls = config.STATE / "verification-ledger.json", []
+        digest = hashlib.sha256(b'["check it"]').hexdigest()
+
+        def put(name):
+            (up / "file").write_text(name)
+            self.git(up, "add", "file"); self.git(up, "commit", "-qm", name)
+            return self.revision(up)
+
+        def publish(tip):
+            self.git(up, "reset", "-q", "--hard", tip[0])
+            self.run_fetch(1)
+            return json.loads(self.shadow.read_bytes())[str(repo)]
+
+        def check(path, commit, target, slot, outcome="pass"):
+            calls.append(commit)
+            return dict(kind="whole", commit=commit, tree=self.git(path, "rev-parse", f"{commit}^{{tree}}"),
+                        rules=self.git(path, "rev-parse", f"{commit}:AGENTS.md"),
+                        command_sha256=digest, outcome=outcome, seconds=3, peak_mb=91)
+
+        def consume(checker=check, turn=lambda *_: nullcontext("turn")):
+            verification.consume({repo}, {repo}, turn, partial(verification_service.visit, check=checker))
+            return json.loads(ledger.read_bytes())["attempts"][str(repo)]
+
+        a = self.revision(up)
+        publish(a); consume()
+        b = put("b")
+        publish(b); consume(partial(check, outcome="fail"))
+        publish(a)
+        last = consume()
+        self.assertEqual((last["completed"], last["report"]["coverage"]["unanswered"]), (True, [b]))
+        publish(b)
+        self.assertEqual(publish(a)["pending"], [b, b])
+
+        # A failed read must need no rollback, even on a volume that just became read-only.
+        real_run, real_replace = subprocess.run, os.replace
+        before = len(calls)
+        for exc in (subprocess.TimeoutExpired(["git"], 1), OSError(errno.EAGAIN, "busy"),
+                    OSError(errno.EDQUOT, "quota"), OSError(errno.EMFILE, "fds")):
+            tripped = []
+            def unavailable(argv, *args, **kw):
+                if "--show-object-format" in argv:
+                    tripped.append(exc)
+                    raise exc
+                return real_run(argv, *args, **kw)
+            def blocked_write(src, dest):
+                if tripped and Path(dest) == ledger:
+                    raise OSError(errno.EROFS, "read-only")
+                return real_replace(src, dest)
+            with patch.object(subprocess, "run", unavailable), patch.object(os, "replace", blocked_write):
+                deferred = consume()
+            self.assertEqual((tripped, deferred, calls[before:]), ([exc], last, []))
+
+        b_tree = repo / ".git" / "objects" / b[1][:2] / b[1][2:]
+        hidden_b = self.root / "hidden-b"
+        b_tree.rename(hidden_b)
+        fake_home = self.root / "bad-home"
+        fake_home.mkdir()
+        (fake_home / "shared.gitconfig").write_text("[invalid\n")
+        cfg = repo / ".git" / "config"
+        orig_cfg = cfg.read_text()
+        cfg.write_text(orig_cfg + "[include]\n\tpath = ~/shared.gitconfig\n")
+        def fail_extra_git(argv, *args, **kw):
+            if "check-ref-format" in argv:
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
+            return real_run(argv, *args, **kw)
+        try:
+            with patch.dict(os.environ, {"HOME": str(fake_home)}), \
+                 patch.object(subprocess, "run", fail_extra_git), \
+                 patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")), \
+                 patch.object(verification_history, "subject", side_effect=gitcall.Stopped("timeout")):
+                noop = consume()
+        finally:
+            cfg.write_text(orig_cfg)
+            hidden_b.rename(b_tree)
+        self.assertEqual((noop["completed"], noop["report"]), (True, last["report"]))
+        consume(turn=Mock(side_effect=AssertionError))
+        c = put("c")
+        publish(c)
+        self.assertEqual(publish(a)["pending"], [b, b, c])
+        final = consume()
+        self.assertEqual((calls[before:], final["completed"], final["report"]["coverage"]["unanswered"]),
+                         ([], True, [b, c]))
+
+        # An unreadable same-tip rewind still leaves the attempt incomplete so a later window retries A.
+        d = put("d")
+        publish(d)
+        publish(a)
+        tree = repo / ".git" / "objects" / a[1][:2] / a[1][2:]
+        hidden = self.root / "hidden-tree"
+        tree.rename(hidden)
+        try:
+            unavailable_a = consume()
+        finally:
+            hidden.rename(tree)
+        self.assertEqual((unavailable_a["completed"], unavailable_a["report"]), (False, final["report"]))
+        e = put("e")
+        publish(e)
+        publish(a)
+        for check_err in (gitcall.Stopped("stop"), verification.Deferred("from worker")):
+            with self.assertRaises(type(check_err)):
+                consume(Mock(side_effect=check_err))
+            self.assertFalse(json.loads(ledger.read_bytes())["attempts"][str(repo)]["completed"])
+            publish(e); publish(a)
+        before = len(calls)
+        retried = consume(partial(check, outcome="fail"))
+        self.assertEqual((calls[before:], retried["completed"], retried["report"]["outcome"]),
+                         ([a[0]], True, "fail"))
+
+        # Check the refusal on normal return too. A stop alone could hide a successful
+        # format probe against the wrong repository by preventing the completion write.
+        publish(b)
+        dup = publish(a)
+        saved = ledger.read_bytes()
+        repo.rename(self.root / "old-acme")
+        self.git(self.root, "init", "-q", "--object-format=sha256", str(repo))
+        expected = dict(retried, completed=False, history=verification._history(dup))
+        self.assertEqual(consume(), expected)
+        ledger.write_bytes(saved)
+
+        @contextmanager
+        def stop_on_release(*_args):
+            yield 1
+            raise record.StopRequested("stop")
+        with self.assertRaises(record.StopRequested):
+            consume(turn=stop_on_release)
+        self.assertEqual(json.loads(ledger.read_bytes())["attempts"][str(repo)], expected)
 
     def test_a_full_ledger_admits_in_stored_order_and_defers_only_new_arrivals(self):
         a, b, busy = self.root / "acme", self.root / "demo", {self.root / f"busy-{i}" for i in range(16)}
