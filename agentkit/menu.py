@@ -21,12 +21,12 @@ Enter leaves naming to the orchestrator once it knows the work. The name is the 
 status bar and the title of every message it sends until a rename of its conversation or
 `ak orch rename` changes it.
 
-A session is **working**, **needs you**, **done**, **idle** or **out of usage**, and nothing else
-exists: it works until it is done or it is blocked on him, or it rests with nothing running,
-asked or owed, or its usage is spent until it comes back.  `watch.session_state` decides which, once, from the
-facts -- an expired login, its own runs, a turn in flight, a seat
-nobody is in any more, what it last said with `ak notify` -- and every screen here reads that
-one answer: the row, the top line, `ak orch list`, `ak orch why`, the
+A session is **working**, **needs you**, **done**, **idle**, **out of usage** or **paused**, and
+nothing else exists: it works until it is done or it is blocked on him, or it rests with nothing
+running, asked or owed, or its usage is spent until it comes back, or he paused it.
+`watch.session_state` decides which, once, from the facts -- an expired login, its own runs, a
+turn in flight, a seat nobody is in any more, what it last said with `ak notify` -- and every
+screen here reads that one answer: the row, the top line, `ak orch list`, `ak orch why`, the
 seat's own status bar and its window title.  `ak orch why <seat>` says what decided it.
 
 A row is one line: number, name, orchestrator, state, and one last column, its progress line
@@ -156,9 +156,9 @@ UNFILED = "not assigned yet"   # the heading of the seats no project has yet, th
 LEAST = 3                # rows a page keeps; the usage block folds before it holds fewer
 OPENS = 4                # lines a page keeps for what a row opens before the usage folds
 # The whole vocabulary, worst first: a rollup of seats says the one that wants him, and an idle
-# seat sorts last in its project.  `watch.session_state` is what decides which of the five a
+# seat sorts last in its project.  `watch.session_state` is what decides which of the six a
 # seat is.
-STATE_ORDER = ("needs you", "out of usage", "working", "done", "idle")
+STATE_ORDER = ("needs you", "out of usage", "working", "done", "idle", "paused")
 TICK = terminal.TICK     # the longest the main screen waits for a key before drawing itself again
 WALK_EVERY = 60          # seconds one walk of a quiet run answers for: silence is told in hours, so
                          # a minute never shows, however many files a run's sandbox leaves behind

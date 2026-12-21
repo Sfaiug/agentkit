@@ -3646,11 +3646,11 @@ def unsent(name, harness, found, session, cfg=None):
 def session_state(name, now=None, session=None, cfg=None, records=None, number=None,
                   run_numbers=None, index=None, silent=None, live=None, harness=None,
                   previous=None, auth_out=None, gh_out=None, token_out=None, card=False,
-                  stalls=None, mine=None):
-    """`working`, `needs you`, `done`, `idle` or `out of usage` -- why, and since when.  The one
+                  stalls=None, mine=None, paused=None):
+    """`working`, `needs you`, `done`, `idle`, `out of usage` or `paused`, and why.  The one
     decision.
 
-    Every screen reads this and says one of those five words: the menu row, the project
+    Every screen reads this and says one of those six words: the menu row, the project
     heading, the top line, `ak orch list`, `ak orch why`, the seat's own status bar and its
     window title.  It works until it is done or it is blocked on him, or he closed it and
     it sits idle, or its usage ran out; nothing else exists.  It decides from recorded notices, runs and the
@@ -3668,6 +3668,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       notify needs` that nothing has answered, from the end of the turn it asked in
       (`keeps_back`) whenever no later turn runs; so is a move to another account that
       failed, whatever its runs do;
+    * the owner paused it (`paused`), whatever of it still runs out;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -3732,6 +3733,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
         gh_out = (saved.get("gh_out") or {}) if gh_out is None else gh_out
         token_out = saved.get("worker_tokens") if token_out is None else token_out
         stalls = (saved.get("stalls") or {}) if stalls is None else stalls
+    paused = config.paused(name) if paused is None else paused
     if harness is None and not any(session.get(key) for key in orch.CLOSED):
         try:
             harness = seat_model(cfg if cfg is not None else config.load(), name)[0]
@@ -3739,7 +3741,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
             harness = None
     answer = _session_state(name, at, session, cfg, records, number, run_numbers, index,
                             silent, live, harness, auth_out, gh_out, token_out,
-                            menu_mod, run_mod, terminal_mod, stalls, mine, card=card)
+                            menu_mod, run_mod, terminal_mod, stalls, mine, card, paused)
     # `since` is the beginning of this run of this word, the way the classifier carries
     # `began`: unchanged, it keeps counting from where it started; changed, it starts now,
     # because a fact older than the change is not when the word began.  Only the first
@@ -4294,7 +4296,7 @@ def owed_login(run_dir, state):
 
 def _session_state(name, at, session, cfg, records, number, run_numbers, index, silent_map,
                    found, harness, auth_out, gh_out, token_out, menu_mod, run_mod,
-                   terminal_mod, stalls, mine, card=False):
+                   terminal_mod, stalls, mine, card=False, paused=False):
     """The ladder itself, top rung first, from the facts its caller gathered.
 
     The seat's own runs are gathered before the first rung, because a login the top rung
@@ -4409,7 +4411,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
     # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
-    if (not gone and harness and not waiting and _composer_open(harness, found)
+    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
             and questions.unseen(name, harness, found)):
         return {"word": "working", "reason": "repeating its question in the chat",
                 "since": found.get("began")}
@@ -4435,6 +4437,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             and not notify.resolved(last) and not seat_closed_by_owner(name)):
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
                 "since": last.get("time")}
+    # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
+    if paused and not gone:
+        return {"word": "paused", "reason": "nothing new starts until play", "since": None}
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""

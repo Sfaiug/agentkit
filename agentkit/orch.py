@@ -4315,8 +4315,8 @@ def maintenance(log=print):
 
 
 def state_word(session, cfg=None, records=None):
-    """What the listing calls a seat: working, needs you, done, idle or out of usage, and
-    nothing else.
+    """What the listing calls a seat: working, needs you, done, idle, out of usage or paused,
+    and nothing else.
 
     One function decides it -- `watch.session_state` -- so the list, the menu, the overlay,
     the status bar and the window title can never say different words about the same seat.
@@ -4331,7 +4331,7 @@ def state_word(session, cfg=None, records=None):
 def explain(session, cfg, records=None):
     """The `--why` block for one seat: its word, why it has it, on what, and since when.
 
-    The word is one of the five every screen says; the evidence lines under it are the facts
+    The word is one of the six every screen says; the evidence lines under it are the facts
     behind it.  A seat whose process is gone was never classified, and saying so is the honest
     answer rather than inventing a rule that matched.
     """

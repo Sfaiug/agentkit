@@ -28,7 +28,7 @@ from .themes import (BLACK, HOLDER, KEPT, ROLES, WHITE, client_said, depth, fits
 # table, its colour the role's in the theme in force (`theme`), and that colour alone: a faint
 # cell is drawn darker than its colour, one of neither theme.  Eight colours hold no grey of the
 # theme's, so there what is dim is faint, in its tone.
-# The five words a session reads, and the presentation-only kinds the screens ask for by name:
+# The six words a session reads, and the presentation-only kinds the screens ask for by name:
 # `dim` for a note beside a row, `FAIL` for a verdict, which is no session state, and the
 # roles of text no state's colour is, `muted`, `border` and `info` (docs/cli-design.md, Colour).
 STATE_STYLES = {
@@ -40,6 +40,7 @@ STATE_STYLES = {
     # its subscriptions are spent: an error, as nothing moves until usage comes back or the owner
     # moves it, and idle's open circle says it comes back by itself
     "out of usage": ("○", "o", "error", "31", ""),
+    "paused": ("▌▌", "||", "dim", "2;37", ""),
     "FAIL": ("×", "x", "error", "31", ""),
     "dim": ("·", ".", "dim", "2", ""),
     # No session word: a run parked on something that lifts by itself says what it waits for
@@ -512,15 +513,16 @@ def state_tone(word):
 
 
 # One state table for the whole CLI, and the whole vocabulary: a session is working, needs
-# you, done, idle or out of usage, and nothing else exists; a run and a project read one of
+# you, done, idle, out of usage or paused, and nothing else exists; a run and a project read one of
 # the first three.  `menu.py`, `ak run status` and `ak orch list` read this; no screen invents
-# its own.  `watch.session_state` is what decides which of the five a session is.
+# its own.  `watch.session_state` is what decides which of the six a session is.
 STATES = {
     "working": ("●", "accent"),
     "needs you": ("!", "attention"),
     "done": ("✓", "good"),
     "idle": ("○", "dim"),
     "out of usage": ("○", "spent"),
+    "paused": ("▌▌", "dim"),
 }
 
 
@@ -530,7 +532,7 @@ def state_glyph(word):
         return glyph(word)
     mark, _ = STATES[word]
     if not utf8():
-        return {"●": "*", "✓": "v", "!": "!", "○": "o"}.get(mark, mark)
+        return STATE_STYLES[word][1]
     return mark
 
 

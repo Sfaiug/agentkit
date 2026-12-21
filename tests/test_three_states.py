@@ -406,7 +406,7 @@ class ThreeStates(Sandbox):
 
     def test_k_one_function_decides_and_the_table_holds_five_words(self):
         self.assertEqual(list(terminal.STATES),
-                         ["working", "needs you", "done", "idle", "out of usage"])
+                         ["working", "needs you", "done", "idle", "out of usage", "paused"])
         for word, (mark, colour) in terminal.STATES.items():
             self.assertEqual(terminal.state_text(word), f"{mark} {word}")
             self.assertEqual(terminal.state_colour(word), colour)
