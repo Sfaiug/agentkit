@@ -1,4 +1,4 @@
-"""One admitted whole or selected check of a pinned revision, in a private checkout of it.
+"""One admitted whole, selected or single-share check of a pinned revision, in a private checkout.
 
 A mutable checkout would judge whatever it holds by then, so the command runs once, offline, in
 a box over a private checkout of exactly `commit` (`verification_checkout`), as the rule and
@@ -20,17 +20,18 @@ import subprocess
 import time
 
 from . import (config, delivery_latency, gate, gitcall, landing_history, record, verification_checkout,
-               verification_history, verification_inputs, verification_patterns, verification_result, worker)
+               verification_delta, verification_history, verification_inputs, verification_patterns,
+               verification_result, worker)
 
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
 DROPPED = ("ENV", "BASH_ENV", "CDPATH", "AK_ONLY", "AK_TIMES", "AK_FAILED", "AK_RAN", "AK_FLAKY",
            "AK_NOT_THERE")
-# The whole suite as one share, Git reading no account or host setting, and local file transport
-# for a suite whose tests make Git remotes of their own: the box has no network anyway.
-OWN = dict(AK_SHARD="1/1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-           GIT_ATTR_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1",
-           GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+# Git reading no account or host setting, and local file transport for a suite whose tests make
+# Git remotes of their own: the box has no network anyway.
+OWN = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+           GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
+           GIT_OPTIONAL_LOCKS="0")
 # In the suite's own box, Git reports its events to the file named (`GIT_TRACE2_EVENT`), then
 # reads the revision's root and rule whole (`cat-file -e` sees only that a loose object is
 # there): the box hides a store the checkout borrows from (one under /tmp) and a source can move
@@ -42,7 +43,7 @@ SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file tree "HEAD^{tree}" >/dev/nu
 # That file, one the checkout's .git gains and loses with it. Named only in the box, so the Git
 # building the box never reports there in the box's place; more than TRACE_BYTES is no answer.
 TRACE, TRACE_BYTES = ".git/ak-trace2", 1 << 26
-# Selected-run report files under `.git`, read raw so `verification_result.selected` sees every
+# A selected or single-share run's report files under `.git`, read raw so its `judge` sees every
 # reported line unchanged instead of `worker.names`'s `splitlines` splitting CR or U+2028.
 RAN = "ak-ran"
 REPORTS = (("AK_RAN", RAN), ("AK_FAILED", "ak-failed"),
@@ -75,36 +76,64 @@ def selected(repo, commit, target, env, only):
     None where the request, rule or box is declined.  An uncertain run stays "unknown" or None."""
     if verification_result.selected(only, [], [], [], [], 0, True) is None:
         return None
-    return _run(repo, commit, target, env, only=list(only))
+    only = list(only)
+    return _run(repo, commit, target, env, partial(verification_result.selected, only), only=only)
 
 
-def _run(repo, commit, target, env, only=None):
+def piece(repo, commit, target, env, index, total, times, limit):
+    """{kind: "piece", share, times_sha256, outcome, ran, labels, flaky, absent}, the last four
+    sorted SHA-256 lists of the names reported, with `check`'s revision, command and resource
+    fields, for one run of share `index`/`total` of `commit`'s split-capable `tests:` command
+    (`gate.names_shard`), or None where the request, rule, box or reports are declined.
+
+    The suite reads exactly the text `times` at a read-only `AK_TIMES` and gets `limit` seconds.
+    "pass" is a clean exit 0 naming tests run and none failed, "fail" a clean other exit naming
+    failed tests, each among those run; anything else is "unknown".  It speaks for its share
+    alone: only `check`'s kind, "whole", is ever credited as the suite."""
+    if not (type(index) is type(total) is int and 1 <= index <= total
+            and 2 <= total <= verification_result.PIECES and type(times) is str
+            and record.finite_number(limit) and 0 < limit <= 3600 * record.CEILING_HOURS):
+        return None
+    try:
+        raw = times.encode()
+    except UnicodeEncodeError:
+        return None
+    if len(raw) > verification_delta.LIMIT:
+        return None
+    share = f"{index}/{total}"
+    return _run(repo, commit, target, env, partial(_piece, share, hashlib.sha256(raw).hexdigest()),
+                share, limit, frozen_times=times)
+
+
+def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given):
+    """One run of `share`, for `limit` seconds or a background sample's own ceiling, `given`
+    `worker.boxed`'s inputs.  `judge` turns its raw reports, exit code and whether that is no
+    clean ending into its result, or None to decline; without one the run is a whole check."""
     pinned = verification_history.subject(repo, commit)
-    if pinned is None or only is not None and not gate.names_shard(pinned[2]):
+    if pinned is None or judge and not gate.names_shard(pinned[2]):
         return None
     tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
-           if not key.startswith("GIT_") and key not in DROPPED} | OWN
+           if not key.startswith("GIT_") and key not in DROPPED} | OWN | {"AK_SHARD": share}
     failed, flaky, absent, used = [], [], [], {}
     with verification_checkout.opened(repo, commit, target) as wd:
         guard = wd and verification_inputs.freeze(wd)
         if not guard:
             return None
-        if only is not None:
+        if judge:
             env = {**env, **{key: str(wd / ".git" / name) for key, name in REPORTS}}
         with record.scratch(config.TMP) as folder, open(log := Path(folder, "log"), "wb") as output:
             boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
                             activity=log, output=output, stdin=subprocess.DEVNULL,
                             stderr=subprocess.STDOUT, offline=True)
-            ceiling = min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
+            ceiling = limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(
-                    ["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)], ceiling, only=only,
-                    used=used, **({} if only is not None
-                                  else dict(failed=failed, flaky=flaky, absent=absent)))
+                    ["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)], ceiling, used=used,
+                    **(given if judge else dict(failed=failed, flaky=flaky, absent=absent)))
                 seconds = time.monotonic() - began
-                if only is not None:
+                if judge:
                     git_fd = os.open(wd / ".git", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                     try:
                         loaded = []
@@ -122,7 +151,7 @@ def _run(repo, commit, target, env, only=None):
                 ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
                          and guard() and (cut := _cut(wd / TRACE)) is not None
                          and (not cut or code and failed))
-                if only is None and ended and code and not failed:
+                if not judge and ended and code and not failed:
                     left = began + ceiling - time.monotonic()
                     ended = left > 0 and not boxed(HISTORY, left)[0]
             except gitcall.Stopped:
@@ -135,20 +164,40 @@ def _run(repo, commit, target, env, only=None):
             "command_sha256": hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode())
             .hexdigest(), "seconds": seconds, "box_cpu_seconds": used.get("box_cpu_seconds"),
             "peak_mb": used.get("peak_mb")}
-    if only is None:
+    if not judge:
         return {"kind": "whole", **meta,
                 "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
-    result = verification_result.selected(only, ran, failed, flaky, absent, code,
-                                          bool(killed or not ended))
+    result = judge(ran, failed, flaky, absent, code, bool(killed or not ended))
     return None if result is None else {**meta, **result}
+
+
+def _piece(share, times_sha256, ran, failed, flaky, absent, code, killed):
+    """`piece`'s own fields, or None where a report repeats a name or holds one that is not one
+    line of text.  `_names` bounds each report."""
+    hashes = []
+    for names in (ran, failed, flaky, absent):
+        try:
+            values = landing_history._digests(names)
+        except ValueError:
+            return None
+        if len(values) != len(names) or any(name.splitlines() != [name] for name in names):
+            return None
+        hashes.append(values)
+    outcome = "unknown"
+    if not killed and not code and ran and not failed:
+        outcome = "pass"
+    elif not killed and code and failed and set(failed) <= set(ran):
+        outcome = "fail"
+    return {"kind": "piece", "share": share, "times_sha256": times_sha256, "outcome": outcome,
+            **dict(zip(("ran", "labels", "flaky", "absent"), hashes))}
 
 
 def _names(git_fd, name):
     """Raw LF/CRLF-delimited UTF-8 names from one regular file under `.git`, as often as written.
 
     Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare CR
-    or Unicode line separators, and keeping duplicates) so `verification_result.selected` stays
-    the sole judge of every reported name.  Symlinks, non-regular, bad UTF-8 or huge files: None."""
+    or Unicode line separators, and keeping duplicates) so `_run`'s `judge` alone decides on
+    every reported name.  Symlinks, non-regular, bad UTF-8 or huge files: None."""
     def opener(path, flags):
         return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
 
