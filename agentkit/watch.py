@@ -1810,6 +1810,39 @@ def dim_rows(raws, colours=()):
     return dims
 
 
+def _sgr_back(back, found):
+    """The background colour carried past `found`, one `SGR_ALL` match, or `back` unchanged."""
+    sgr = SGR_SEQ.fullmatch(found.group())
+    for code in _sgr_codes(sgr.group(1)) if sgr else ():
+        if isinstance(code, str):
+            back = code if code.startswith("48;") else back
+        elif code in (0, 49):
+            back = None
+        elif 40 <= code <= 47 or 100 <= code <= 107:
+            back = code
+    return back
+
+
+def _shaded_end(raws, at):
+    """First row after `at` where the background colour `raws[at]` is drawn on ends, or None
+    where `raws[at]` is on the default background or its shade never ends below it."""
+    back, shade = None, None
+    for index, raw in enumerate(raws):
+        first, pos, drawn = None, 0, False
+        for found in [*SGR_ALL.finditer(raw), None]:
+            if not drawn and raw[pos:found.start() if found else len(raw)]:
+                first, drawn = back, True
+            if found is None:
+                break
+            back, pos = _sgr_back(back, found), found.end()
+        if index == at:
+            if (shade := first or back) is None:
+                return None
+        elif index > at and first != shade:
+            return index
+    return None
+
+
 def _boxed(pane):
     """That `-e` capture with each row cut where a box drawn on it ends: where, after cells on
     another background, the background of its first cell comes back.  A composer drawn as a
@@ -1829,14 +1862,7 @@ def _boxed(pane):
             if found is None:
                 break
             at = found.end()
-            sgr = SGR_SEQ.fullmatch(found.group())
-            for code in _sgr_codes(sgr.group(1)) if sgr else ():
-                if isinstance(code, str):
-                    back = code if code.startswith("48;") else back
-                elif code in (0, 49):
-                    back = None
-                elif 40 <= code <= 47 or 100 <= code <= 107:
-                    back = code
+            back = _sgr_back(back, found)
         rows.append(raw[:cut])
     return "\n".join(rows)
 
@@ -5463,8 +5489,13 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
         marked = [row for row in marked
                   if re.match(rf"(?:\s*│\s?)?[{PROMPT}]", strip_sgr(raws[row]))]
     at = next(iter(marked), None)
-    stop = None if at is None else end(at)
-    if exact and at is not None:
+    # A composer drawn as a shaded block on a background of its own ends where that background
+    # ends, as a ruled one ends at its closing rule; a past transcript prompt's dim mark is none.
+    shaded = (None if at is None or chrome["ruled"]
+              or not re.match(rf"(?:│\s*)?[{PROMPT}]", _bright_rows(raws, chrome["faint"])[at])
+              else _shaded_end(raws, at))
+    stop = None if at is None else shaded if shaded is not None else end(at)
+    if exact and at is not None and shaded is None:
         # Key hints can also be owner text. Read through them to the last composer chrome
         # (its status or box edge), or an unindented closing rule before that chrome.
         stop = next((row for row in range(len(rows) - 1, at, -1)
