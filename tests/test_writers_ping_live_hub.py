@@ -59,6 +59,8 @@ class WritersPingLiveHub(Sandbox):
             self.erase()
         if args[0] == "rename-session":
             self.seat["name"] = args[-1]
+        if args[0] == "set-environment" and args[-2] == config.SESSION_ENV:
+            self.assertIn(args[-1], config.session_records())
         if args[0] == "show-options":
             return 0, "%3"
         if args[0] == "display-message":

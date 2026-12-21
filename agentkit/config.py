@@ -2189,6 +2189,10 @@ def followed_session(name):
     return _lookup_session(name, _strict_session_json)
 
 
+class _RenameChainError(Error):
+    """Even fresh pointers can form a loop or exceed the hop limit across a rename."""
+
+
 def _lookup_session(name, retry, *, slug=True):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
@@ -2207,7 +2211,7 @@ def _lookup_session(name, retry, *, slug=True):
     except Error as exc:
         # Damage read from the disk just now stands; in a pass it may be an earlier read's.
         known = exc if retry is _strict_session_json and not isinstance(exc.__cause__, OSError) else None
-        if known and not look.passing():
+        if known and not look.passing() and not isinstance(known, _RenameChainError):
             raise
     try:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
@@ -2237,9 +2241,9 @@ def _followed(name, read):
             return name, data
         name = normalize_session(data["renamed"])
         if name in seen:
-            raise Error(f"{session_path(seen[0])}: the rename chain loops through {' -> '.join(seen)}")
+            raise _RenameChainError(f"{session_path(seen[0])}: the rename chain loops through {' -> '.join(seen)}")
         seen.append(name)
-    raise Error(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
+    raise _RenameChainError(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
 
 
 def _follow_readable_renames(name):
@@ -2372,18 +2376,50 @@ def record_lock_path(path):
     return path.with_name(f".{path.stem}.lock")
 
 
+class RecordBusy(Exception):
+    """A nonblocking lock missed. Wait for the writer after dropping other locks."""
+
+    def wait(self):
+        with _record_lock(self.args[0]):
+            pass
+
+
 @contextmanager
-def _record_lock(path):
+def _record_lock(path, *, wait=True):
     """One writer at a time for a record, a seat's or the logins kept: each reads, merges and
     replaces the whole file, and they share the one temporary file beside it.  Always taken
-    last, inside any other lock, and held only for that write (the logins' across their asks,
+    last, inside any other lock, and held only for that access (the logins' across their asks,
     which take none), so it orders with nothing."""
-    with record_lock_path(path).open("a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+    # Admission holds the host lock during open too. Never wait for a FIFO reader
+    # or take another lock through a link.
+    lock = record_lock_path(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(lock, flags, 0o600), "ab") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError(f"{lock} must be a regular file with one link")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise RecordBusy(path) from None
         try:
             yield
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextmanager
+def locked_session_name(name, *, wait=True):
+    """Keep the seat's name fixed while matching it to other names. A rename holds both
+    records' locks from publishing the new record until the old name points to it."""
+    _self.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    while True:
+        with _record_lock(session_path(name), wait=wait), look.aside():
+            current = resolve_session(name)
+            if current == name:
+                yield name
+                return
+        name = current
 
 
 def _write_json(path, data, prepare=True):
@@ -2719,12 +2755,39 @@ def session_selections(cfg, records):
     return selections
 
 
-def rename_session(old, new):
-    """Move the selection to its new name and leave a pointer at the old one."""
+def _redirect_aliases(old, new, *, min_hops=1):
+    """Point every alias leading to old straight at new, even across a chain too deep
+    for a normal lookup."""
+    with look.aside():
+        pointers = {name: normalize_session(data["renamed"])
+                    for name, data in _session_files(record=False) if _rename_pointer(data)}
+    for name, leads in pointers.items():
+        if leads == new:
+            continue
+        seen, step = {name}, leads
+        while step != old and step in pointers and step not in seen:
+            seen.add(step)
+            step = pointers[step]
+        if step != old or len(seen) < min_hops:
+            continue
+        with _record_lock(session_path(name)):
+            try:
+                pointer = _read_json(session_path(name))
+            except Error:
+                continue
+            if _rename_pointer(pointer) and normalize_session(pointer["renamed"]) == leads:
+                _write_json(session_path(name), {"renamed": new}, prepare=False)
+
+
+def rename_session(old, new, *, publish=None):
+    """Move the selection and publish the new name once both names resolve to it."""
     target, _ = followed_session(new)
     if target not in (old, new):
         raise Error(f"{new!r} points at another session; pick a name that is not a rename")
     ensure_dirs()
+    # Only chains at the limit need shortening before adding a hop. Move every
+    # shorter alias just once, straight to the new name after publication.
+    _redirect_aliases(old, old, min_hops=RENAME_HOPS)
     # under both records' locks: a field written to the old one meanwhile moves with it
     with _record_lock(session_path(old)), _record_lock(session_path(new)), look.aside():
         selection = _strict_session_json(session_path(old))
@@ -2737,25 +2800,9 @@ def rename_session(old, new):
             # A legacy seat has no selection to overwrite its former pointer with.
             session_path(new).unlink(missing_ok=True)
         _write_json(session_path(old), {"renamed": new}, prepare=False)
-    # Every older name of this seat leads to `old`, straight or through its other old names: it
-    # points at `new` now, so no chain passes one rename however often a seat is renamed (its
-    # title follows the conversation), and a chain left deeper than a walk follows recovers.
-    pointers = {name: normalize_session(data["renamed"])
-                for name, data in _session_files(record=False) if _rename_pointer(data)}
-    for name, leads in pointers.items():
-        seen, step = {name}, leads
-        while step != old and step in pointers and step not in seen:
-            seen.add(step)
-            step = pointers[step]
-        if step != old:
-            continue
-        with _record_lock(session_path(name)):
-            try:
-                pointer = _read_json(session_path(name))
-            except Error:
-                continue
-            if _rename_pointer(pointer) and normalize_session(pointer["renamed"]) == leads:
-                _write_json(session_path(name), {"renamed": new}, prepare=False)
+    if publish:
+        publish()
+    _redirect_aliases(old, new)
     # The running orchestrator keeps reading the rulebook it was started on, its hooks keep the
     # turn's latch and its ssh shim the turn's live reach under the name it was started with,
     # and a pane still starting reads the launch file it was given.  Back to a name it had, what the

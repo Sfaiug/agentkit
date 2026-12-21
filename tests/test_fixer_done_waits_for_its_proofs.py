@@ -68,11 +68,11 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
     def test_a_dispute_must_pass_and_then_skips_every_proof_at_its_site(self):
         self.findings.append(self.finding("touch replayed; exit 1"))
         self.start()
-        result = self.cli("dispute", "api.py:1", "The proof uses an obsolete API.", "--run", "false")
+        result = self.cli("dispute", "api.py:1@1", "The proof uses an obsolete API.", "--run", "false")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(self.cli("done").returncode, 2)
         (self.workspace / "replayed").unlink()
-        result = self.cli("dispute", "api.py:1", "The proof uses an obsolete API.", "--run", "true")
+        result = self.cli("dispute", "api.py:1@1", "The proof uses an obsolete API.", "--run", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         # A resumed fixer keeps the dispute that its previous turn handed in.
         self.start(previous=self.file)

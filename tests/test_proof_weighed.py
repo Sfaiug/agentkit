@@ -336,6 +336,21 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual([role for role, _ in calls], ["executor"])
         self.assertEqual(self.lp.state["verdict"], "PASS")
 
+    def test_submission_excerpt_is_recorded_only_in_findings_history(self):
+        run.history.start_run("proof-fixture")
+        diff_cmd = "if test -f reviewer-only; then echo 'reviewer only'; else echo 'candidate only'; fi; exit 7"
+        self.assertEqual(self.review(
+            finding("api.py:1", "different output", diff_cmd),
+            finding("api.py:3", "matching output", self.fails),
+            edits={"reviewer-only": "edit\n"}), "FAIL")
+        self.assertEqual(
+            [(row["proof"], row["same_submission_excerpt"])
+             for row in run.history.run_findings("proof-fixture")],
+            [(diff_cmd, 0), (self.fails, 1)])
+        exported = Path(self.lp.state["findings_file"]).with_name("findings.json")
+        for row in json.loads(exported.read_text()) + self.lp.state["review_records"]:
+            self.assertNotIn("same_submission_excerpt", row)
+
 
 if __name__ == "__main__":
     unittest.main()

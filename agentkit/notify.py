@@ -424,14 +424,8 @@ def _pending_clears(session):
 def has_pending_clear(session):
     if not any(_clear_paths()):
         return False
-    # A rename holds both record locks from publishing the new record until
-    # the old name points to it. Scan again for clears queued during the wait.
-    while True:
-        with config._record_lock(config.session_path(session)):
-            name = _name_now(session)
-            if name == session:
-                return any(_pending_clears(session))
-        session = name
+    with config.locked_session_name(session) as name:
+        return any(_pending_clears(name))
 
 
 @contextmanager
@@ -1336,6 +1330,20 @@ class _PendingIds(list):
         super().__init__(ids)
         self.record = record
 
+    def single_from(self, session):
+        """Which calls could supply a single draw. Skips leave the ids kept for Stop."""
+        from . import watch
+        unasked = self.record.get("unasked")
+        try:
+            skipped = sorted(_skipped(config.session_record(session), unasked))
+        except BlockingIOError:
+            return None     # a writer may be changing the receipt
+        except (OSError, ValueError, RecursionError, config.Error):
+            skipped = None  # a damaged receipt must not hold back the first alert
+        origins = [[q.get("native_turn", q.get("prompted_at")), q.get("at")]
+                   for q in watch.questions_kept(unasked) if q["id"] in self]
+        return {"ids": list(self), "origins": origins, "skipped": skipped}
+
 
 def _pending_question_ids(session):
     """Native ids of the questions the seat's record keeps, in the order asked."""
@@ -1344,6 +1352,13 @@ def _pending_question_ids(session):
     return _PendingIds(dict.fromkeys(
         qid for q in watch.questions_kept(record.get("unasked"))
         if isinstance(qid := q.get("id"), str) and qid), record)
+
+
+def _skipped(record, unasked):
+    from .harness import _plugins, strictly
+    with strictly():
+        return {qid for plugin in _plugins("skipped")
+                for qid in plugin.skipped(record, unasked, blocking=False)}
 
 
 def _queue_asked(session, event, *, retry=True):
@@ -1363,11 +1378,8 @@ def _queue_asked(session, event, *, retry=True):
     kept = watch.questions_kept(unasked)
     ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
     if retry and ids and (record := config.session_record(session)):
-        from .harness import _plugins, strictly
         try:
-            with strictly():
-                for plugin in _plugins("skipped"):
-                    ids.difference_update(plugin.skipped(record, unasked, blocking=False))
+            ids.difference_update(_skipped(record, unasked))
         except (OSError, ValueError, RecursionError) as exc:
             raise config.Error(str(exc)) from exc
     return bool(ids)
@@ -1415,12 +1427,13 @@ def _queue_notice_open(session, card):
     return not set(ids).isdisjoint(notice_question_ids(notice))
 
 
-# Keep the last SQLite and native form deliveries separately.
-DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form"}
+# Keep each kind of delivery separately.
+DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form",
+             "single_from": "delivered_single_from"}
 
 
 def _covered(current, delivered):
-    """One [id, at] or a list of them. A delivery still covers any forms left open."""
+    """Match exactly, except that a group of forms still covers any left open."""
     if isinstance(delivered, list) and delivered and isinstance(delivered[0], list):
         pairs = current if isinstance(current[0], list) else [current]
         return all(pair in delivered for pair in pairs)
@@ -1440,6 +1453,10 @@ def _carry_card(session, card):
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
+    # A forwarded skip can go unrecorded while the receipt is unreadable.
+    if (single := carried.get("delivered_single_from")) and (
+            single.get("skipped") is None or single.get("ids") != _pending_question_ids(session)):
+        del carried["delivered_single_from"]
     # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
@@ -1533,6 +1550,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
+    single = before.single_from(session) if recheck and len(before) > 1 else None
     captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
         return unconfirmed
@@ -1552,7 +1570,12 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], [], 0
-    # A smaller queue could be any subset, so only prior delivery of all ids covers it.
+    if recheck and visible == 1 and len(before) > 1:
+        # A skip during capture could put the next question's receipt on the old draw.
+        if not single or single != after.single_from(session):
+            return None
+        answer["single_from"] = single
+    # A smaller queue could be any subset. Never bind its delivery to a particular id.
     before = list(before)
     return (before if visible == len(before) else []), before, visible
 
@@ -1635,6 +1658,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         text = previous["text"]
     payload = card_payload(kind, session)
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
+    answer = dict(answer)    # a recheck can add its single_from observation
     confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
     if confirmed is None:
         return 0

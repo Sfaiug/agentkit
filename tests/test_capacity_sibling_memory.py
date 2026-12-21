@@ -108,7 +108,7 @@ class SiblingMemory(unittest.TestCase):
                         pool.submit(finish)
                         self.assertTrue(wait(seconds))
 
-                    with patch.object(gate, "_place_costs", side_effect=AssertionError("admission lock")), \
+                    with patch.object(hold, "more", side_effect=AssertionError("admission")), \
                             patch.object(host, "host_readings", look), \
                             patch.object(hold.lock, "wait", waiting):
                         taken = hold.take(lambda: stopped, claim=claim)

@@ -870,12 +870,32 @@ def check_seat_queue(tasks):
     (`gate.seat_full`), asked last before it creates anything, so a launch refused for good hears
     that first.  Only a fresh launch asks: a new job, or a run `main` resumes nothing for, whatever
     run directory it carries; a run that exists is never asked again, nor a PR review.  A seat is
-    a recorded session (`config.session_records`); nothing below a run is told one
+    a recorded session (`config.resolved_record`); nothing below a run is told one
     (`config.seatless_env`)."""
     seat = config.current_session()
-    refusal = seat in config.session_records() and gate.seat_full(seat, tasks)
-    if refusal:
+    if not seat or config.resolved_record(seat) is None:
+        return
+    if refusal := gate.seat_full(seat, tasks):
         raise config.Error(refusal)
+
+
+@contextmanager
+def launch_admission(tasks):
+    """Keep the queue check and publication together. Wait for a rename outside the
+    host lock, then count again in case another launch took the waiting place."""
+    while True:
+        with gate.admission():
+            try:
+                if tasks:
+                    check_seat_queue(tasks)
+            except config.RecordBusy as busy:
+                wait = busy.wait
+            except OSError as exc:
+                raise config.Error(f"cannot check the seat queue: {exc}") from exc
+            else:
+                yield
+                return
+        wait()
 
 
 def depth_refused():
@@ -1460,11 +1480,8 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         cmds = taskfile.done_when(body, path)
         repo = (receipt_repo(receipt, path) if "scratch" in receipt
                 else task_repo(meta, path, task_file))
-    with gate.admission():
-        if run_dir is None and not job_id and not url:
-            # One decision with the first receipt so simultaneous fresh launches from one seat
-            # cannot both take its one waiting place.
-            check_seat_queue(1)
+    fresh = run_dir is None and not job_id and not url
+    with launch_admission(1 if fresh else 0):
         if match:
             plan_line, plan_check = claim_plan_match(
                 session_at_launch, Path(task_file), cmds,

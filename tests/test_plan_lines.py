@@ -789,8 +789,8 @@ class PlanLines(Sandbox):
             with notify.session_lock("fix-api"):
                 got.set()
 
-        def moved(old, new):
-            real(old, new)
+        def moved(old, new, **kwargs):
+            real(old, new, **kwargs)
             # the record is back at fix-api: a writer reaching that name waits out the rename
             threading.Thread(target=writer, daemon=True).start()
             renaming.set()

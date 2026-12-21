@@ -211,11 +211,14 @@ REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT
 # `base_exit_0`, `both_failed_same_exit` (which says nothing about cause), or
 # `both_failed_different_exit` (NULL when incomplete, killed, or unusable), `citation_status`
 # independently keeps whether the existing checked citation (`prompts.cite`, matching wording
-# alone) was `present`, `unverified`, or `absent`, and when `base_comparison` says both failed,
+# alone) was `present`, `unverified`, or `absent`, when `base_comparison` says both failed,
 # `same_failure_excerpt` is `1` for identical nonblank captured output strings, `0` for
 # different nonblank strings (even in line endings alone), and NULL when either is blank,
-# missing, or not text (comparing captured excerpts only, potentially truncated); replays,
-# unrelated kinds, other comparisons and legacy rows keep NULL.
+# missing, or not text (comparing captured excerpts only, potentially truncated), and
+# `same_submission_excerpt` independently applies the same excerpt comparison between the
+# reviewer's handed output and ak's fresh candidate proof during weighing when both are usable
+# failures with the same exit; replays, unrelated kinds, other comparisons and legacy rows keep
+# NULL.
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS findings (
     run_id TEXT,
@@ -235,7 +238,8 @@ CREATE TABLE IF NOT EXISTS findings (
 )
 """
 FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
-                      ("citation_status", "TEXT"), ("same_failure_excerpt", "INTEGER"))
+                      ("citation_status", "TEXT"), ("same_failure_excerpt", "INTEGER"),
+                      ("same_submission_excerpt", "INTEGER"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1338,19 +1342,24 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
                 "commit_exit, base_exit, replayed, reason, outcome, inside_fix, "
-                "base_comparison, citation_status, same_failure_excerpt, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "base_comparison, citation_status, same_failure_excerpt, "
+                "same_submission_excerpt, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
+
+
+def _usable_command_failure(evidence):
+    """Whether `evidence` is a nonblank command proof with a usable failing exit."""
+    return (isinstance(evidence, dict) and isinstance(evidence.get("run"), str)
+            and bool(evidence["run"].strip()) and type(evidence.get("returncode")) is int
+            and hand_in.proof_failed(evidence))
 
 
 def _base_comparison(evidence):
     """Compare a demonstrably failing candidate command against its base proof (`None` when
     incomplete, killed, or unusable).  Equal exits say nothing about the underlying cause."""
-    if (not isinstance(evidence, dict) or not isinstance(evidence.get("run"), str)
-            or not evidence["run"].strip()):
-        return None
-    if type(evidence.get("returncode")) is not int or not hand_in.proof_failed(evidence):
+    if not _usable_command_failure(evidence):
         return None
     base = evidence.get("base")
     if not isinstance(base, dict) or type(base.get("returncode")) is not int or base.get("killed"):
@@ -1363,18 +1372,38 @@ def _base_comparison(evidence):
             else "both_failed_different_exit")
 
 
+def _same_excerpt(first, second):
+    """Whether two captured output excerpts are identical nonblank strings (`1` or `0`),
+    preserving whitespace, or `None` when either is blank, missing, or not text.
+    Compares captured excerpts only, which may be truncated (`hand_in.OUTPUT_CAP`)."""
+    if (not isinstance(first, str) or not isinstance(second, str)
+            or not first.strip() or not second.strip()):
+        return None
+    return int(first == second)
+
+
 def _same_failure_excerpt(evidence, comparison):
     """Whether two failing proofs kept identical nonblank captured output excerpts (`1` or `0`),
-    or `None` when either is blank, missing, not text, or not a both-failed comparison.
-    Compares captured excerpts only, which may be truncated (`hand_in.OUTPUT_CAP`)."""
+    or `None` when either is blank, missing, not text, or not a both-failed comparison."""
     if comparison not in ("both_failed_same_exit", "both_failed_different_exit"):
         return None
-    candidate = evidence.get("output")
-    base = evidence["base"].get("output")
-    if (not isinstance(candidate, str) or not isinstance(base, str)
-            or not candidate.strip() or not base.strip()):
+    return _same_excerpt(evidence.get("output"), evidence["base"].get("output"))
+
+
+def same_submission_excerpt(submitted, candidate):
+    """Whether a handed command failure and ak's fresh candidate proof failed with the same
+    usable exit and identical nonblank captured output excerpts (`1` or `0`), or `None`
+    otherwise.  Measures captured excerpts only, never whether a defect is genuine."""
+    if (not _usable_command_failure(submitted) or not _usable_command_failure(candidate)
+            or submitted["returncode"] != candidate["returncode"]):
         return None
-    return int(candidate == base)
+    return _same_excerpt(submitted.get("output"), candidate.get("output"))
+
+
+def _kept_submission_excerpt(row, evidence):
+    value = row.get("same_submission_excerpt")
+    return (value if type(value) is int and value in (0, 1) and _usable_command_failure(evidence)
+            else None)
 
 
 def _citation_status(row):
@@ -1386,13 +1415,14 @@ def _citation_status(row):
 
 
 def _finding(row):
-    """A record's `findings` columns from `path` to `same_failure_excerpt`.  Its exit on base is
-    its proof's `base` part, or the proof itself where ak ran it on base alone: a follow-up handed
-    in from before the task (`before`) and proven with no base part (`prompts.weigh_review`), never
-    one on a reviewed commit that is base's own.  A record whose kind weighing left alone was
+    """A record's `findings` columns from `path` to `same_submission_excerpt`.  Its exit on base
+    is its proof's `base` part, or the proof itself where ak ran it on base alone: a follow-up
+    handed in from before the task (`before`) and proven with no base part (`prompts.weigh_review`),
+    never one on a reviewed commit that is base's own.  A record whose kind weighing left alone was
     handed in as that kind.  Newly submitted findings (handed as `finding` and not replayed) also
-    keep `base_comparison`, `citation_status`, and `same_failure_excerpt` (reusing the single
-    `base_comparison` check)."""
+    keep `base_comparison`, `citation_status`, `same_failure_excerpt` (reusing the single
+    `base_comparison` check), and `same_submission_excerpt` (computed during weighing before the
+    fresh candidate proof replaces the handed one)."""
     evidence = row["evidence"]
     handed = row.get("handed", row["kind"])
     on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
@@ -1405,7 +1435,8 @@ def _finding(row):
             row.get("outcome"), row.get("inside_fix"),
             comparison,
             _citation_status(row) if new_finding else None,
-            _same_failure_excerpt(evidence, comparison))
+            _same_failure_excerpt(evidence, comparison),
+            _kept_submission_excerpt(row, evidence) if new_finding else None)
 
 
 def reviewed_runs(harness, model):

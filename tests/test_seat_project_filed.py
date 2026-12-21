@@ -207,12 +207,12 @@ class SeatProjectFiled(Sandbox):
         config.session_path("parse-api").write_bytes(config.session_path("fix-api").read_bytes())
         lock = config._record_lock
 
-        def finish_rename_before_lock(path):
+        def finish_rename_before_lock(path, **kwargs):
             if config.resolve_session("fix-api") == "fix-api":
                 with notify.name_lock("fix-api"), patch.object(config, "_record_lock", lock):
                     notify.clear("fix-api", prefix="ended", wait=False)
                     config.rename_session("fix-api", "parse-api")
-            return lock(path)
+            return lock(path, **kwargs)
 
         with patch.object(config, "_record_lock", finish_rename_before_lock):
             self.assertEqual(run.join_session_project(launch), str(self.bramble))

@@ -1917,7 +1917,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
                           approved_at=approved_at, reviewed_head_sha=at,
                           records=[{**row, "inside_fix": prompts.inside_fix(
                               lp, row, fixed_from, identity.get("head_sha"))}
-                              for row in submitted.records + disputes.disputes], log=lp.log)
+                              for row in submitted.history_records + disputes.disputes], log=lp.log)
     return verdict
 
 

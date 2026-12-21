@@ -3107,8 +3107,14 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             # is the one kept.
             def aside():
                 nonlocal last
+                backup = facts.with_suffix(".last")
+                # An interrupted restore can leave both links. Renaming one over the other
+                # would do nothing, so drop the link the hooks never write.
                 with suppress(FileNotFoundError):
-                    last = facts.replace(facts.with_suffix(".last"))
+                    if backup.samefile(facts):
+                        backup.unlink()
+                with suppress(FileNotFoundError):
+                    last = facts.replace(backup)
                 return True
 
             if not still:
@@ -4185,9 +4191,10 @@ def rename(old, new, log=print, *, auto=False):
         # marked once its records moved too, before any bar is told, or as a failure unwinds
         moved = locks.enter_context(ExitStack())
         moved.callback(live_sync.touch_seats_moved)
-        # New windows get the new name; the running orchestrator follows the alias.
-        tmux_out("set-environment", "-t", new, config.SESSION_ENV, new, socket=server)
-        config.rename_session(old, new)
+        # A window inheriting the new name before its record exists launches as seatless.
+        def publish():
+            tmux_out("set-environment", "-t", new, config.SESSION_ENV, new, socket=server)
+        config.rename_session(old, new, publish=publish)
         record = watch.title_record(new)
         pending = record.get("title_sync") or {}
         echoes = set(record.get("title_superseded", [])) - {new}
