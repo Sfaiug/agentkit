@@ -1,5 +1,7 @@
 """The warm reader's first read keeps equal text once across its records, and no container."""
 
+from contextlib import suppress
+import gc
 import json
 import os
 from pathlib import Path
@@ -76,31 +78,40 @@ def shared():
 
 class Pool(unittest.TestCase):
     def test_the_pool_lasts_only_its_read_and_only_on_its_thread(self):
+        gc.disable()        # a pool kept in a cycle would let go of its text only at a collection
+        self.addCleanup(gc.enable)
+        plain = record._parsed('{"note": "built the api"}')["note"]
         self.assertFalse(shared())
-        with record.share_strings():
-            self.assertTrue(shared())
-            elsewhere = []
-            thread = threading.Thread(target=lambda: elsewhere.append(shared()))
-            thread.start()
-            thread.join()
-            self.assertEqual(elsewhere, [False])
-        self.assertFalse(shared())
-        with self.assertRaises(KeyError), record.share_strings():
-            raise KeyError
-        self.assertFalse(shared())
+        for fail in (False, True):
+            with suppress(KeyError), record.share_strings():
+                self.assertTrue(shared())
+                note = record._parsed('{"note": "built the api"}')["note"]
+                elsewhere = []
+                thread = threading.Thread(target=lambda: elsewhere.append(shared()))
+                thread.start()
+                thread.join()
+                self.assertEqual(elsewhere, [False])
+                if fail:
+                    raise KeyError
+            self.assertFalse(shared())
+            self.assertEqual(sys.getrefcount(note), sys.getrefcount(plain))
 
     def test_a_record_as_deep_as_a_plain_parse_reads_while_sharing(self):
         def nested(depth):
             return '{"steps": ' + "[" * depth + "]" * depth + "}"
 
+        def plain(text):    # in a frame of its own, as `record._parsed` parses
+            return json.loads(text)
+
         low, high = 1, 100_000     # a depth a plain parse reaches, and one it may not
         while high - low > 1:
             middle = (low + high) // 2
             try:
-                record._parsed(nested(middle))
+                plain(nested(middle))
                 low = middle
             except RecursionError:
                 high = middle
+        self.assertIsInstance(record._parsed(nested(low)), dict)
         with record.share_strings():
             self.assertIsInstance(record._parsed(nested(low)), dict)
 
