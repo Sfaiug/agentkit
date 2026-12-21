@@ -40,6 +40,7 @@ COMMANDS = {
                 "Unproven follow-ups, and every one in a scratch review, which has no base, are dropped into Notes.\n"
                 "A follow-up's --run is one line without backticks or this checkout's path.\n"
                 "Only a fixer may dispute a blocking finding handed to its turn; its command must exit 0.\n"
+                "When findings share PATH:LINE, choose one with PATH:LINE@N.\n"
                 "ak gives the next reviewer the dispute and its own proof output beside the finding.\n"
                 "Answer every dispute: hand the finding in again to uphold it, or concede its site with why.\n"
                 "A review's done waits until every handed dispute has an answer.\n"
@@ -59,7 +60,8 @@ COMMANDS = {
                           "Its command becomes the done-when of a fix run of its own.",
                           'ak hand-in follow-up api.py:12 "Wrong result" "Breaks callers" --run "python3 reproduce.py" --before "return None"'),
     "hand-in dispute": (f"usage: {HAND_IN_DISPUTE}",
-                        "Dispute a blocking finding handed to this fixer, with a passing command or quoted evidence.",
+                        "Dispute a blocking finding handed to this fixer, with a passing command or quoted evidence.\n"
+                        "When findings share PATH:LINE, name PATH:LINE@N (counting handed findings there from 1).",
                         'ak hand-in dispute api.py:12 "The result is correct" --run "python3 check_result.py"'),
     "hand-in concede": (f"usage: {HAND_IN_CONCEDE}",
                         "Accept a dispute handed to this reviewer and record why it is right.",

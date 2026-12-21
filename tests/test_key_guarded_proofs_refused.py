@@ -23,8 +23,8 @@ REVIEWER = {"final": "Found one.", "hand_in": [
     *(["finding", "retry.txt:1", "fixture defect", "the fixture says so", "--run", run]
       for run in [*GUARDED, *TAKEN]), ["done"]]}
 FIXER = {"final": "Disputed.", "hand_in": [
-    ["dispute", "retry.txt:1", "it is right", "--run", "false; exit 0"],
-    ["dispute", "retry.txt:1", "it is right", "--run", "true"], ["done"]]}
+    ["dispute", "retry.txt:1@1", "it is right", "--run", "false; exit 0"],
+    ["dispute", "retry.txt:1@1", "it is right", "--run", "true"], ["done"]]}
 
 
 class GuardedProofsRefused(unittest.TestCase):
