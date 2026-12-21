@@ -1435,6 +1435,9 @@ def _carry_card(session, card):
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
+    # A delivered partial list supersedes the last form receipt without proving a new one.
+    if went.get("form_ids") and not went.get("current_form"):
+        carried.pop("delivered_form", None)
     return carried
 
 

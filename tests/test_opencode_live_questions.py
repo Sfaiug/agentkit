@@ -539,9 +539,12 @@ class OpencodeLiveQuestions(Sandbox):
         color = {"id": "frm_color", "text": "Which color?", "at": self.now + 0.5}
         size = dict(color, id="frm_size")
 
-        def check(posts, *listed):
+        def check(posts, *listed, opened=None):
             forms.write_text(json.dumps({SESSION: listed}))
-            self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), (listed[0]["text"], [CARD] * posts))
+            self.assertEqual(self.look(CLIPPED)["reason"], listed[0]["text"])
+            if opened:
+                forms.write_text(json.dumps({SESSION: [*listed, opened]}))
+            self.assertEqual(self.card_pass(), [CARD] * posts)
             self.assertEqual(self.form_gap(), ("working", [CARD] * posts))
 
         self.status = "pending"
@@ -554,7 +557,14 @@ class OpencodeLiveQuestions(Sandbox):
         check(3, shape, color, size)
         check(3, size, shape)
         check(4, shape, dict(size, at=self.now))
-        check(5, color)    # only the last delivery counts
+        check(5, shape, color)    # only the last delivery counts
+        # A form opening between look and send leaves a partial card. Only delivery supersedes the group.
+        self.status = "pending"
+        check(6, shape, color, opened=size)
+        check(6, shape, color)
+        self.status = "delivered"
+        check(7, shape, color, opened=size)
+        check(8, shape, color)
 
     def test_form_read_error(self):
         """A sole form Discord took, seen again after a read of its unchanged list failed, is no
