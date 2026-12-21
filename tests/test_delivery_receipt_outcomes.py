@@ -173,9 +173,66 @@ class DeliveryReceipts(Sandbox):
             result.outcome, result.evidence = outcome, evidence
             result.marks = [codes[-1] for codes in evidence[2]] if evidence else [0, 0]
 
+    def measure_pieces(self, db):
+        with db:
+            db.execute("UPDATE landing_decisions SET finished_at=10020")
+            db.execute("UPDATE checks SET place='acme', cpu_seconds=1, box_cpu_seconds=2*rowid, "
+                       "peak_mb=10*rowid, started_at=10000+rowid, finished_at=10006 WHERE rowid IN (2,3)")
+
+    def test_split_cost_reads_the_sealed_pieces_and_their_measurements_in_one_snapshot(self):
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        self.record_pieces(("1/3",))  # another unmeasured share after the sealed range
+        with closing(sqlite3.connect(history.path())) as writer:
+            self.measure_pieces(writer)
+            expected = dict(split=verification_result.clean_split(1), head="c" * 40, commands=digest(SUITE),
+                            place="acme", box_cpu_seconds=10, max_box_cpu_seconds=6, max_seconds=4, peak_mb=30)
+
+            def change_before_pieces(sql):
+                if "FROM checks" in sql:
+                    with writer:
+                        writer.execute("UPDATE checks SET box_cpu_seconds=7 WHERE rowid=2")
+
+            reader = history._connect(readonly=True)
+            reader.set_trace_callback(change_before_pieces)
+            with patch.object(history, "_connect", return_value=reader) as connect:
+                self.assertEqual(verification_result.split_cost(1), expected)
+            connect.assert_called_once_with(readonly=True)
+            self.assertEqual(verification_result.split_cost(1),
+                             dict(expected, box_cpu_seconds=13, max_box_cpu_seconds=7))
+            with writer:
+                writer.execute("UPDATE checks SET rerun=1 WHERE rowid=3")
+            self.assertIsNone(verification_result.split_cost(1))
+
+    def test_split_cost_needs_all_measurements_on_one_machine(self):
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        with closing(sqlite3.connect(history.path())) as db:
+            prior = verification_result.reference(1)
+            for change in ("place='other'", "started_at=finished_at", "box_cpu_seconds=NULL",
+                           "box_cpu_seconds=0", "box_cpu_seconds=1e999", "box_cpu_seconds='bad'",
+                           "peak_mb=NULL", "peak_mb=-1", "peak_mb=1e999", "peak_mb=x'01'"):
+                with self.subTest(change):
+                    self.measure_pieces(db)
+                    with db:
+                        db.execute(f"UPDATE checks SET {change} WHERE rowid=2")
+                    self.assertIsNone(verification_result.split_cost(1))
+            self.measure_pieces(db)
+            for place in (None, " \t", "acme\0", b"acme", "x" * (verification_result.TEXT + 1)):
+                with self.subTest(str(place)[:20]):
+                    with db:
+                        db.execute("UPDATE checks SET place=?", (place,))
+                    self.assertIsNone(verification_result.split_cost(1))
+            with db:
+                db.execute("UPDATE checks SET place='acme', box_cpu_seconds=1e308")
+            self.assertIsNone(verification_result.split_cost(1))
+            with db:
+                db.execute("ALTER TABLE checks DROP COLUMN box_cpu_seconds")
+            self.assertIsNone(verification_result.split_cost(1))
+            self.assertEqual(verification_result.reference(1), prior)
+
     def test_a_recovered_failure_inside_a_passing_piece_is_still_visible(self):
         self.sealed_split(evidence=([], ["test_api"], [[0], [1, 0]]))
         with closing(sqlite3.connect(history.path())) as db:
+            self.measure_pieces(db)
             seal, = db.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
             label = hashlib.sha256(b"test_api").hexdigest()
             self.assertEqual(verification_result.clean_split(1), ("a" * 12, "b" * 24, 2))
@@ -187,6 +244,7 @@ class DeliveryReceipts(Sandbox):
                     raw = json.dumps(dict(v=1, attempts=attempts, labels=[], flaky=flaky))
                     db.execute("UPDATE landing_decisions SET verification_alert=?", (raw,))
                 self.assertIs(verification_result.reference(1)["clean"], False)
+                self.assertIsNone(verification_result.split_cost(1))
 
     def test_a_red_alert_survives_incomplete_command_rows_but_requires_a_sealed_decision(self):
         self.sealed_split(evidence=([{"tests": ["test_api"]}], ["test_api"], [[0], [1, 1]]),
