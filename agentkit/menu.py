@@ -3843,18 +3843,21 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Discord` and `Done check`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Done check", "Machines", "Limits", "Money",
-               "Your runs")
+CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Done check", "Machines", "Limits",
+               "Continue after safety pause", "Money", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 DONE_CHECK = ("row", "Done check")   # on or off, and the model that makes it (done_check.setting)
 MACHINES = ("row", "Machines")
 LIMITS = ("row", "Limits")       # config.POLICY's numbers (config_limits)
+SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
+SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
+                     "it waits for you.")     # its line under it
 MONEY = ("row", "Money")         # the currency prices are in (config_money)
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
 # The config.POLICY numbers on `Limits`: each one's name there, how `Limits`' value on `c` says
 # it, before the number and its unit after, None where `c` leaves it out, and the steps ← and →
 # move it through (limit_step), None where they count by one from 0 with no top, as config.toml
-# has none.  `c`'s line holds the first four, a fifth passing 100 cells.
+# has none.  `c`'s line holds the first four at the widest layout, a fifth passing it.
 # Owner, 3 Nov 2026: the keys' own names were unclear to users; 5 Nov 2026: "The executor cap
 # moves in steps of 100, the orchestrator's in steps of 25."; 22 Nov 2026: "Let the page count on."
 LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6)),
@@ -4492,8 +4495,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
     key, word and how its cells move once a step changed it (_effort_moves), for the clock.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Discord`, `Done check`, `Machines`, `Limits`, `Money` and
-    `Your runs`, with their values, unless `rows` is empty (a new session's screen).  A row is `("model", name)`
+    `Subscriptions`, `Discord`, `Done check`, `Machines`, `Limits`, `Continue after safety
+    pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
+    (page_body), unless `rows` is empty (a new session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Discord` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
@@ -4647,21 +4651,23 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              if at == row else part.rstrip())
     if not rows:
         return lines, places
-    lines.append("")
+    try:
+        pause = on_value(config.continue_safety_pause(cfg))
+    except config.Error as exc:
+        pause = str(exc)
     values = ("", "", discord_value(), done_check_value(cfg), machines_value(), limits_value(cfg),
-              money_value(cfg), "")
-    # the values line up past the widest row that has one
-    wide = max(terminal.cells(row) for row, value in zip(CONFIG_ROWS, values) if value)
-    for row, value in zip(CONFIG_ROWS, values):
-        # the value wraps at a word under itself, never cut
-        for number, part in enumerate(terminal.wrap(value, room - 2 - wide - 2) or [""]):
-            line = terminal.table_row([row if number == 0 else "", part],
-                                      [wide, room - 2 - wide - 2], indent="  ",
-                                      kinds=(None, "muted")) if value else (
-                "  " + terminal.cut(row, room - 2))
-            places[len(lines)] = (("row", row), [])
-            lines.append(terminal.highlight(line, number == 0) if at == ("row", row) else line)
-    return lines, places
+              pause, money_value(cfg), "")
+    drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
+             for row, value in zip(CONFIG_ROWS, values)]
+    # what it does, a line of the row's own under it
+    drawn.insert(CONFIG_ROWS.index(SAFETY_PAUSE[1]) + 1,
+                 (SAFETY_PAUSE, None, [(SAFETY_PAUSE_NOTE, "dim")]))
+    start, marked = len(lines) + 1, []
+    body, spots = page_body(drawn, at, marked, room)
+    places.update((start + line, place) for line, place in spots.items())
+    if moves is not None:
+        moves.extend((start + line, *move) for line, *move in marked)
+    return [*lines, "", *body], places
 
 
 def effort_levels(entry, cfg):
@@ -5314,15 +5320,16 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         as_drawn = held_over(cfg, selected, held)
         on_model = here[0] == "model"
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column)
-        opens = lambda row: row[0] != "model" and (row != YOUR_RUNS or marks)   # else changed in place
+        opens = lambda row: (row[0] != "model" and row != SAFETY_PAUSE     # else changed in place
+                             and (row != YOUR_RUNS or marks))
         continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w")
 
         def make_keys(shown):
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if fresh else []), "esc back",
-                space=None if not (acts and shown) else "step" if column >= 3 else
-                "main" if continues else "mark",
+                space="mark" if here == SAFETY_PAUSE else None if not (acts and shown) else
+                "step" if column >= 3 else "main" if continues else "mark",
                 enter="open" if opens(here) else "start" if born else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
@@ -5407,6 +5414,14 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             elif here == ("row", CONFIG_ROWS[1]):
                 if act == "enter":
                     note = config_subscriptions(cfg, keyboard)
+            elif here == SAFETY_PAUSE:
+                if act in ("space", "enter"):     # Enter too, as a click on the row is
+                    before = copy.deepcopy(cfg)
+                    cfg["continue_safety_pause"] = not config.continue_safety_pause(cfg)
+                    if not (note := _saved(cfg, cfg, before)):
+                        blink(held_cells(places, here))
+                    # its label back on a page turned to the lines under it: the state it holds
+                    top = min(top, min(line for line, (row, _) in places.items() if row == here))
             elif here[0] == "row":
                 if act == "enter":
                     if here == AUDIT:
@@ -6362,11 +6377,12 @@ def opened_line(told, choices, on, room):
 MARKS = {*motion.HALF, "#", "-", "*", "."}
 
 
-def page_body(rows, at=None, moves=None):
+def page_body(rows, at=None, moves=None, room=None):
     """The lines of a page `c` opens and the row each is, {line: (row, cells)}: of `rows`,
     (row, label, value) each, its label and then its value, lined up past the widest label
     beside a value as `c`'s own rows are, or with no label indented under the row above it, as
-    a choice of a list opened there is and `add a subscription`'s are.  A value is
+    a choice of a list opened there is and `add a subscription`'s are, or as a line of that
+    row's own, lit with it but never marked; `room` wide.  A value is
     text, or parts: (text, kind) each -- or (text, kind, cell), its columns one of the line's
     cells, as matrix_key reads them -- a space apart, or a list of (text, kind) kept whole as one
     unit with a two-space gutter after it, wrapped at a word under itself as `c`'s
@@ -6375,7 +6391,7 @@ def page_body(rows, at=None, moves=None):
     the row lit, on the selection unless its cell is what is lit, and `moves` is handed each
     mark leading a value (`■`, `□`, `●`, `○`) as config_body hands its own; the words after a
     mark leading a value (MARKS) wrap beside it, never leaving it alone on its line."""
-    room = terminal.layout_width()
+    room = terminal.layout_width() if room is None else room
     # a label may be a name read from a file, a provider's or a plan kept, holding a line break;
     # its spacing kept, as two names may differ only in it
     rows = [(row, label if label is None else terminal.plain(label, spaced=True), value)
@@ -6384,6 +6400,7 @@ def page_body(rows, at=None, moves=None):
                default=0)
     lines, places = [], {}
     for row, label, value in rows:
+        begins = row not in (placed for placed, _ in places.values())   # its first line: `›`
         # a label beside a value is never wider than `wide`, so padding it keeps its colour
         lead = "    " if label is None else f"  {label}{' ' * (wide - terminal.cells(label))}  "
         # the room beside the padded label, none or less where the widest label fills the line
@@ -6440,8 +6457,8 @@ def page_body(rows, at=None, moves=None):
             line = ((lead if number == 0 else " " * indent)
                     + "".join(piece for piece, _ in parts)).rstrip()
             places[len(lines)] = (row, [*(spot for _, cells in parts for spot in cells), *around])
-            lines.append(terminal.highlight(line, number == 0 and not folded, band=not celled)
-                         if row == at else line)
+            lines.append(terminal.highlight(line, number == 0 and not folded and begins,
+                                            band=not celled) if row == at else line)
     return lines, places
 
 
@@ -6963,11 +6980,15 @@ def setting(cfg, page, table, read):
         return read({**cfg, table: kept}), str(exc), write
 
 
+def on_value(on):
+    """A switch's value: its mark, then `on` or `off`."""
+    mark = (("●", "○") if terminal.utf8() else ("*", "."))[not on]
+    return [(mark, "accent"), ("on", None)] if on else [(mark, "dim"), ("off", None)]
+
+
 def on_row(held, write):
     """A page's `On` row, its setting's `on`, Space turning it the other way at once (write)."""
-    on, off = ("●", "○") if terminal.utf8() else ("*", ".")
-    return ("On", [(on, "accent"), ("on", None)] if held["on"] else [(off, "dim"), ("off", None)],
-            ("mark", lambda: write("on", not held["on"])))
+    return "On", on_value(held["on"]), ("mark", lambda: write("on", not held["on"]))
 
 
 def config_audit(cfg):
