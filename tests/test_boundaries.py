@@ -147,7 +147,7 @@ RULES = [
      "flags": ("-i",),
      "pattern": "rate[ _-]?limit|quota|capacity|overload|usage[ _-]?limit",
      "names": r"quota[_-]?dry|run-quota|(cpu|unit)[ _]?quota|usage[ -]limit (reset|credit)"
-              r"|(\"api\", \"|github_)rate_limit|spare_capacity",
+              r"|(\"api\", \"|github_)rate_limit|\bspare_capacity\b",
      "home": ("adapters/", "agentkit/harness/"),
      "max": 56},
     # The run loop, admission and a stop write run.json through its one writer.

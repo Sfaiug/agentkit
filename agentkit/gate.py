@@ -1613,34 +1613,46 @@ def spare_capacity(cost):
     Each price is charged against the CPU room of every group, this check's CPU limit and the
     memory above the reserve and under each ceiling; what is left must hold the check, `_more`
     must count one more, and a pin, which only caps it, must leave a turn.  An unknown price,
-    room or ceiling, a setting it cannot read, turns switched off, a ceiling or the affinity
-    changed since before the sample, or a sample older than a gate's poll answers no.
+    room, pressure or ceiling, a setting it cannot read, turns switched off, a sample whose
+    limits are not those read before it and at the end (`host.ceiling_files`), or one older than
+    a gate's poll from its start answers no.
     """
     ceilings = functools.partial(host.ceiling_files, orch.slice_cgroup, orch.run_slice_cgroup)
-    before = ceilings()    # before the sample: a change from here on shows at the end
-    sampled, at = _run_readings(check=True, all_limits=True), time.monotonic()
-    finite = run_record.finite_number
+    at, before = time.monotonic(), ceilings()    # a change from here on shows at the end
+    sampled, finite = _run_readings(check=True, all_limits=True), run_record.finite_number
+
+    def bounds(readings):    # what bounds a CPU reading, its use left out
+        return [*map(readings.get, ("cpus", "check_cpu_limit", "slice_cpu_quota")),
+                *(ceiling for ceiling, _ in readings.get("cpu_groups") or ())]
 
     def fits(others):
-        if None in others or os.environ.get("AK_MAX_RUNS") == "0" or before is None:
+        if (None in others or os.environ.get("AK_MAX_RUNS") == "0" or before is None
+                or before and bounds(before["cpu"]) != bounds(sampled)):
             return False
         now = {**sampled, **_run_readings(check=True, all_limits=True, memory_only=True)}
-        try:
-            pinned, reserve = config.max_gates(), config.min_free_mb(_total_mb(now), fallback=None)
-        except config.Error:
+        pressure = now.get("slice_memory_pressure")
+        try:    # one read of the settings, without waiting on what is no regular file
+            cfg = config._read_toml(config.HOME / config.CONFIG_NAME, config.read_regular) or {}
+            pinned, reserve = config.max_gates(cfg), config.min_free_mb(
+                _total_mb(now), fallback=None, cfg=cfg)
+            memory = _shared_memory(now, True, others, reserve)
+            groups = now.get("cpu_groups", [(_effective_cpu(now),
+                                             host._reading(now, "slice_cpu_used"))])
+            rooms = [(ceiling - used if finite(ceiling) and finite(used) and used >= 0 else None, 0)
+                     for ceiling, used in groups]
+            if "check_cpu_limit" in now:
+                rooms.append((now["check_cpu_limit"], 0))
+            rooms += [(free, 1) for free in (memory[0], *(free for _, free, _ in memory[3]))]
+            more = _more(now, len(others), *cost, False, others, memory=memory)
+            caps = Counter((group, cap) for group, _, cap in now.get("memory_groups") or ())
+        except (config.Error, TypeError, ValueError):    # an unreadable or partial snapshot
             return False
-        memory = _shared_memory(now, True, others, reserve)
-        groups = now.get("cpu_groups") or [(_effective_cpu(now),
-                                            host._reading(now, "slice_cpu_used"))]
-        rooms = [(ceiling - used if finite(ceiling) and finite(used) else None, 0)
-                 for ceiling, used in groups]
-        if (limit := now.get("check_cpu_limit")) is not None:
-            rooms.append((limit, 0))
-        rooms += [(free, 1) for free in (memory[0], *(free for _, free, _ in memory[3]))]
-        return ((pinned is None or len(others) < pinned)
+        return (bool(groups) and (pinned is None or len(others) < pinned)
+                and (finite(pressure) or pressure is None and not before.get("pressure"))
+                and Counter(before.get("memory", ())) <= caps    # each cap the refresh read
                 and all(finite(room) and _fits(room - sum(price[part] for price in others),
                                                cost[part]) > 0 for room, part in rooms)
-                and (_more(now, len(others), *cost, False, others, memory=memory) or 0) > 0
+                and (more or 0) > 0
                 and ceilings() == before and time.monotonic() - at <= GATE_POLL)
 
     return fits

@@ -861,30 +861,54 @@ def _caller_cpu_limit(cgroup_file=None, cgroup_root=None):
     return min(limits, default=None)
 
 
-# What each ceiling's control file says where it sets one; `max` sets none.
-_CEILINGS = {"cpu.max": _parse_cpu_max, "cpuset.cpus.effective": _parse_cpuset_effective,
-             "memory.high": str.isdigit, "memory.max": str.isdigit}
+# Whether a ceiling's control file says what one does; `max` sets none.
+_MEMORY_CEILING = re.compile(r"(max|[0-9]+)\n?").fullmatch
+_CEILINGS = {"cpu.max": lambda text: re.fullmatch(r"max [0-9]+\n?", text) or _parse_cpu_max(text),
+             "cpuset.cpus.effective": _parse_cpuset_effective,
+             "memory.high": _MEMORY_CEILING, "memory.max": _MEMORY_CEILING}
 
 
 def ceiling_files(slice_dir, cpu_dir):
-    """This process's affinity and each CPU and memory ceiling's file around it and the runs'
-    `cpu_dir()` in `slice_dir()`, as read; {} under an injected snapshot.  None where its own
-    group cannot be walked or such a file is there but unread or unlike any ceiling, which the
-    readers here take for none: only a missing controller sets none."""
+    """What bounds a check here and the runs' `cpu_dir()` in `slice_dir()`, as read now: this
+    process's cgroup and affinity, the CPU limits as a sample reads them (`_cpu_limits`), each
+    ceiling's file around both, the memory caps above this process in MiB, and whether the slice
+    has a memory pressure file; {} under an injected snapshot.  None where any of it cannot be
+    read, such a file there but unreadable or unlike a ceiling included, which the readers here
+    take for none: only a missing controller sets none."""
     if _injected() is not None:
         return {}
-    said, own = {None: _affinity_cpus()}, process_cgroup()
-    for walk in (_check_cpu_groups(None, None), _runs_cpu_groups(slice_dir(), cpu_dir(), None)):
-        for group, fd, _ in walk:
-            said[group] = _cpu_identity(group, fd)
-            for name, sets in _CEILINGS.items():
-                if (text := _read_cgroup_file(fd, name)) is None:
-                    if os.path.lexists(group / name):
+
+    def there(name, dir_fd=None):    # OSError where the lookup itself fails
+        try:
+            os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return True
+
+    sl, cd, own, affinity = slice_dir(), cpu_dir(), process_cgroup(), _affinity_cpus()
+    if own is None or affinity is None and hasattr(os, "sched_getaffinity"):
+        return None
+    said = {"own": own, "affinity": affinity, "memory": []}
+    try:
+        for walk in (_check_cpu_groups(None, None), _runs_cpu_groups(sl, cd, None)):
+            for group, fd, _ in walk:
+                if group in said:
+                    continue
+                said[group] = _cpu_identity(group, fd)
+                for name, sets in _CEILINGS.items():
+                    if not there(name, fd):
+                        continue
+                    if not sets(text := _read_cgroup_file(fd, name) or ""):
                         return None
-                elif text.split()[:1] != ["max"] and not sets(text.strip()):
-                    return None
-                said[group, name] = text
-    return said if own is None or cgroup_path(own) in said else None
+                    said[group, name] = text
+                    if (name.startswith("memory.") and text.strip() != "max"
+                            and cgroup_path(own).is_relative_to(group)):
+                        said["memory"].append((str(group), int(text) / (1024 * 1024)))
+        said["pressure"] = there(sl / "memory.pressure")
+    except OSError:
+        return None
+    said["cpu"] = _cpu_limits(sl, cd, rates={}, identities={})
+    return said if cgroup_path(own) in said else None
 
 
 def _cpu_usec(path, stalled="full"):
