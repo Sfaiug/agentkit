@@ -43,7 +43,10 @@ def serve():
         note(f"parsed {state['title']}")
         return state
 
+    sibling = None
+
     def census(*, cache=True, rest_may_lag=False, original=menu.run_records):
+        nonlocal sibling
         records = original(cache=cache, rest_may_lag=rest_may_lag)
         who = "reader" if cache else "looker"
         if not rest_may_lag:
@@ -51,14 +54,15 @@ def serve():
             if cache:
                 note("primed with SQLite")
         if who == "prime" and "SIBLING" in os.environ:
-            child = os.fork()
-            if not child:
-                note("sibling")
-                os._exit(7)
-            os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)  # its status belongs to another wait
+            sibling = subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"])
+            os.waitid(os.P_PID, sibling.pid, os.WEXITED | os.WNOWAIT)  # leave its status pending
         if who == "looker" and os.environ.get("PAUSE") == "looker second":
             menu.STIR = 3600  # only the queued request wakes the next census
         for _, state in records:
+            if sibling and who == "reader" and state["title"] == "second":
+                later = subprocess.run([sys.executable, "-c", "raise SystemExit(9)"])
+                note(f"statuses {sibling.wait()} {later.returncode}")
+                sibling = None
             note(f"{who} {state['title']}")
         return records
 
@@ -152,11 +156,16 @@ class SharedArchive(unittest.TestCase):
         self.write("second")
         self.assertEqual(self.heard("reader second"), self.reader)
         self.assertEqual(self.heard("looker second"), self.looker)
+        self.check_popup()
+
+    def check_popup(self):
         client, master = self.home.popup()
         # A cold popup would already have become bin/ak.
-        self.assertIn(os.fsencode(WARM), Path(f"/proc/{client.pid}/cmdline").read_bytes().split(b"\0"))
+        argv = Path(f"/proc/{client.pid}/cmdline").read_bytes().split(b"\0")
         os.write(master, b"\x1b")
         self.assertEqual(client.wait(timeout=20), 0)
+        self.assertIn(os.fsencode(WARM), argv)
+        self.assertIsNone(self.server.poll())
 
     def check_reaping(self, event, **env):
         self.listening(**env)
@@ -169,11 +178,11 @@ class SharedArchive(unittest.TestCase):
 
     def test_reader_reaps_only_its_looker(self):
         self.check_reaping("reaped", SIBLING="1")
-        sibling = host.proc_stat(self.heard("sibling"))
-        self.assertEqual((sibling.ppid, sibling.state), (self.reader, "Z"))
+        self.assertEqual(self.pids("statuses 7 9"), [self.reader])
 
     def test_reader_keeps_reading_when_sigchld_is_ignored_and_looker_ends(self):
         self.check_reaping("missing", IGNORE="1")
+        self.check_popup()
 
     def test_orphaned_reader_starts_no_looker_after_slow_prime(self):
         self.start(PAUSE="prime first")
@@ -197,10 +206,13 @@ class SharedArchive(unittest.TestCase):
         self.shared(PAUSE="looker first")
         self.stopped(self.looker)
         self.lose_server()
-        self.look.write_text("replacement")
-        os.kill(self.looker, signal.SIGCONT)
-        self.exited(self.looker)
-        self.assertEqual(self.look.read_text(), "replacement")
+        with chdir(self.home.state), socket.socket(socket.AF_UNIX) as replacement:
+            replacement.bind(self.look.name)
+            replacement.listen()
+            inode = self.look.stat().st_ino
+            os.kill(self.looker, signal.SIGCONT)
+            self.exited(self.looker)
+            self.assertEqual(self.look.stat().st_ino, inode)
 
     def test_looker_retires_even_with_reader_and_new_menu_paused(self):
         self.listening()
