@@ -1048,6 +1048,40 @@ class HandBack(Sandbox):
         self.assertFalse(jobs.mark_job_delivery(job_dir, stale, handback_pending=None))
         self.assertEqual(jobs.read_job(job_dir)["handback_pending"], line)
 
+    def test_missing_job_at_delivery(self):
+        # a receipt the mark cannot read is no attempt to mark: the caller's copy in its place
+        # would recreate a removed job, or put its attempt back over a newer one
+        job_dir = config.JOBS / "job-5"
+        job_dir.mkdir(parents=True)
+        line = "job job-5: 1 task(s) need you. Result: x. Decide the next step."
+        jobs.save_job(job_dir, {"job_id": "job-5", "seat": SEAT, "tasks": [], "pid": 11,
+                               "finished_at": 9990, "handback_pending": line})
+        caller = jobs.read_job(job_dir)
+        held = dict(caller)
+        jobs.receipt_path(job_dir).unlink()
+        self.assertFalse(jobs.mark_job_delivery(job_dir, caller, handback_pending=None))
+        self.assertFalse(jobs.receipt_path(job_dir).exists())
+        self.assertEqual(caller, held)
+        # its parent recreates the receipt as a newer attempt, and a failed read hides it
+        newer = {**held, "pid": 22, "finished_at": 9995}
+        jobs.save_job(job_dir, newer)
+        with patch.object(jobs, "read_job", return_value=None):
+            self.assertFalse(jobs.mark_job_delivery(job_dir, caller, handback_pending=None))
+        self.assertEqual((jobs.read_job(job_dir), caller), (newer, held))
+        # a save that fails leaves the caller as it was
+        caller = jobs.read_job(job_dir)
+        with patch.object(jobs, "save_job", side_effect=OSError("disk full")), \
+                self.assertRaises(OSError):
+            jobs.mark_job_delivery(job_dir, caller, handback_pending=None)
+        self.assertEqual(caller, newer)
+        # and one that lands keeps what the loop wrote since the caller's copy
+        merged = {**newer, "tasks": [{"name": "a", "state": "merged"}]}
+        jobs.save_job(job_dir, merged)
+        self.assertTrue(jobs.mark_job_delivery(job_dir, caller, handback_pending=None))
+        self.assertEqual(jobs.read_job(job_dir), {k: v for k, v in merged.items()
+                                                  if k != "handback_pending"})
+        self.assertNotIn("handback_pending", caller)
+
     def test_a_background_resume_of_a_job_that_ends_leaves_its_line_the_ticks_to_strike(self):
         job_dir = config.JOBS / "job-4"
         job_dir.mkdir(parents=True)
