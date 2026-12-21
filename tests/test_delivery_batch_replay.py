@@ -1,13 +1,15 @@
 """A new hold keeps only what the line could tell it when it began."""
 
 from contextlib import closing
+import hashlib
 import json
 import sqlite3
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import batch_replay, history, landing_history
+from agentkit import (batch_replay, gitcall, history, landing_history, record,
+                      verification_repair)
 
 ONE = (["fix-api"], 1)
 TWO = (["fix-api", "fix-web"], 2)
@@ -186,6 +188,109 @@ class BatchReplay(Sandbox):
         expected = [("check", None, None, n, None, None)
                     for n in range(501 - batch_replay.LIMIT, 500)]
         estimate.assert_called_once_with([*expected, ("hold", None, None, 2, None, None)], 2, 600)
+
+
+class RepairSignals(Sandbox):
+    CMD, BASE, TREE, HEAD = "run project tests", "a" * 40, "b" * 40, "c" * 40
+    X, Y, Z = sorted(hashlib.sha256(c.encode()).hexdigest() for c in "xyz")
+    SEAL = landing_history._shadow_payload("main", TREE, HEAD, (BASE, TREE, (CMD,)))
+    ALERT = json.dumps({"v": 1, "labels": [X, Y, Z], "flaky": [Y], "attempts": [2, 2]})
+
+    def sql(self, stmt, args=(), *, script=False, many=False):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            return (db.executescript(stmt) if script else
+                    db.executemany(stmt, args) if many else db.execute(stmt, args).lastrowid)
+
+    def seed(self, encoding=None, extras=True, after=""):
+        history.path().unlink(missing_ok=True)
+        pre = f"PRAGMA encoding='{encoding}';" if encoding else ""
+        cols = ("ALTER TABLE landing_decisions ADD COLUMN verification_shadow TEXT;"
+                "ALTER TABLE landing_decisions ADD COLUMN verification_alert TEXT;" if extras else "")
+        self.sql(f"{pre}{landing_history.SCHEMA};{landing_history._REPLAY_INDEX};{cols}{after}", script=True)
+
+    def add(self, members=("prefix", "fix-api", "fix-two"), size=2, at=20, finish=42, *, line="main",
+            decision="check", outcome="fail", seal=SEAL, alert=ALERT, tree=TREE, raw=False):
+        q = ("INSERT INTO landing_decisions(line,run_id,tree_sha,head_sha,members,batch_size,decision,"
+             "started_at,finished_at,outcome,verification_shadow,verification_alert) VALUES(?,'fix-two'," + ",".join("?" * 10) + ")")
+        return self.sql(q, (line, tree, self.HEAD, members if raw else json.dumps(list(members)),
+                            size, decision, at, finish, outcome, seal, alert))
+
+    def ask(self, run="fix-api", cmd=CMD, now=55, line="main"):
+        return verification_repair.labels(line, run, cmd, now)
+
+    def test_recall_boundaries_holds_lines_limit_and_no_fallback(self):
+        self.seed()
+        for row in ({}, dict(members=("unrelated",), size=1, at=43, finish=44),
+                    dict(members="{bad", size=None, at=45, finish=45, decision="hold", outcome=None, raw=True),
+                    *(dict(members=("fix-api",), size=1, at=46, finish=47, line=l, outcome="pass") for l in ("other", "MAIN"))):
+            self.add(**row)
+        self.sql("UPDATE landing_decisions SET verification_alert=CAST(x'ff' AS TEXT) WHERE started_at=43")
+        self.assertEqual([self.ask(now=n) for n in (55, 42, 20 + batch_replay.WINDOW)], [(self.X, self.Z)] * 3)
+        self.assertEqual({self.ask("prefix"), self.ask(cmd="other"), self.ask(now=41),
+                          self.ask(now=21 + batch_replay.WINDOW), self.ask(line="other"), self.ask(line="MAIN")}, {()})
+        multi = landing_history._shadow_payload("main", self.TREE, self.HEAD, (self.BASE, self.TREE, (self.CMD, "x")))
+        for spec in (dict(finish=None, outcome=None), dict(outcome="pass"), dict(outcome="short"), dict(tree="d" * 40),
+                     dict(at=45, finish=44), dict(at=0, finish=44), dict(at=43, finish=60), dict(seal=None),
+                     dict(seal=multi), dict(seal="{}"), dict(alert=None), dict(alert="{}"),
+                     dict(alert=json.dumps(dict(v=1, labels=[self.Z, self.X], flaky=[], attempts=[1]))),
+                     dict(alert=json.dumps(dict(v=1, labels=[self.X], flaky=[self.X], attempts=[1]))),
+                     dict(members=None, raw=True), dict(members="{bad", raw=True), dict(members=b'["o"]', raw=True),
+                     dict(members=("a", "a"), size=2), dict(members=("o",), size=0), dict(members=("o",), size=2), None):
+            rowid = self.add(**{"at": 43, "finish": 44, **(spec or {})})
+            if spec is None:
+                self.sql("UPDATE landing_decisions SET members=CAST(x'ff' AS TEXT) WHERE rowid=?", (rowid,))
+            self.assertEqual(self.ask(), (), spec)
+            self.sql("DELETE FROM landing_decisions WHERE rowid=?", (rowid,))
+        self.sql("INSERT INTO landing_decisions(line,decision,started_at) VALUES(?,?,?)",
+                 [("main", "probe", 48), ("main", "narrow", 48)] * 80
+                 + [("main", "hold", 49)] * (batch_replay.LIMIT - 3), many=True)
+        self.assertEqual(self.ask(), (self.X, self.Z))
+        self.add(("other",), 1, 50, 50, decision="hold", outcome=None)
+        self.assertEqual(self.ask(), ())
+
+    def test_refusals_schemas_indexes_snapshot_nonwaiting_encoding_and_stops(self):
+        S, I, base = type("S", (str,), {}), type("I", (int,), {}), ["main", "fix-api", self.CMD, 55]
+        with patch.object(history, "_connect") as connect:
+            for i, vals in enumerate((("", " ", "m\0n", S("main"), None), ("", ".", "..", "a/b", "a\0b", "a\ud800", S("a")),
+                                      (" ", "x\0y", "x\ud800", S(self.CMD)),
+                                      (0, -1, True, False, float("nan"), float("inf"), 10**400, I(55), "55"))):
+                self.assertEqual({verification_repair.labels(*base[:i], b, *base[i + 1:]) for b in vals}, {()})
+            connect.assert_not_called()
+        self.assertEqual(self.ask(), ())
+        self.seed(extras=False, after="INSERT INTO landing_decisions(line,members,batch_size,decision,started_at,"
+                  "finished_at,outcome) VALUES('main','[\"fix-api\"]',1,'check',20,42,'fail');")
+        self.assertEqual(self.ask(), ())
+        self.seed()
+        rowid = self.add()
+        for idx, want in ((None, ()), ("(started_at)", ()), ("(line)", ()),
+                          (f"(line,started_at) WHERE {landing_history.REPLAY}", ()),
+                          (f"(line COLLATE NOCASE) WHERE {landing_history.REPLAY}", ()),
+                          ("(line) WHERE /* ok */ decision IN ('hold','check')", (self.X, self.Z))):
+            make = f"CREATE INDEX ak_landing_batch_replay ON landing_decisions{idx}" if idx else ""
+            self.sql(f"DROP INDEX IF EXISTS ak_landing_batch_replay;{make}", script=True)
+            self.assertEqual(self.ask(), want, idx)
+        with closing(sqlite3.connect(history.path())) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            self.assertEqual(self.ask(), ())
+            writer.rollback()
+            writer.execute("PRAGMA journal_mode=WAL")
+            reader = history._connect(readonly=True)
+            reader.set_trace_callback(lambda s: "ORDER BY rowid DESC" in s and writer.execute(
+                "UPDATE landing_decisions SET outcome='pass' WHERE rowid=?", (rowid,)) and writer.commit())
+            with patch.object(history, "_connect", return_value=reader):
+                self.assertEqual(self.ask(), (self.X, self.Z))
+            self.assertEqual(self.ask(), ())
+        self.seed("UTF-16le")
+        self.add()
+        self.assertEqual(self.ask(), (self.X, self.Z))
+        bad_hex = "a\ud800".encode("utf-16-le", "surrogatepass").hex()
+        self.sql(f"UPDATE landing_decisions SET members=CAST(x'{bad_hex}' AS TEXT) WHERE rowid=?",
+                 (self.add(at=43, finish=44, members="x", raw=True),))
+        self.assertEqual(self.ask(), ())
+        for exc, stop in ((OSError("disk"), 0), (sqlite3.OperationalError("locked"), 0), (RuntimeError("boom"), 0),
+                          (record.StopRequested("stop"), 1), (gitcall.Stopped("stop"), 1), (KeyboardInterrupt(), 1)):
+            with patch.object(history, "_connect", side_effect=exc):
+                self.assertRaises(type(exc), self.ask) if stop else self.assertEqual(self.ask(), ())
 
 
 if __name__ == "__main__":
