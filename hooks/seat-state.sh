@@ -228,12 +228,11 @@ main() {
   if [[ $event = SessionStart ]]; then
     news "$payload"
   elif [[ $event = Stop ]]; then
-    # A launch can outlive its configured model. Its capture variable still names the
-    # adapter. Bound the whole child, including interpreter and adapter startup.
+    # A launch can outlive its configured model. Its capture variable still names the adapter.
+    # Leave room in the old 600-second budget for the whole child and SECONDS rounding.
     for capture in "${!AGENTKIT_@}"; do
       [[ $capture =~ ^AGENTKIT_([A-Z0-9_]+)_CAPTURE$ && -n ${!capture} ]] || continue
-      # The old registration fixed 600 seconds. Leave room for startup and SECONDS rounding.
-      (( SECONDS + 2 < 600 )) || return 0
+      (( ${SECONDS:-0} - hook_started + 2 < 600 )) || return 0
       /usr/bin/timeout --foreground -s KILL 1 python3 -c '
 import sys
 from pathlib import Path
@@ -268,6 +267,7 @@ if payload.get("source") == "compact":
 ' "${BASH_SOURCE[0]}" "$AGENTKIT_SESSION" "$pid"
 }
 
+hook_started=${SECONDS:-0}
 payload=$(/bin/cat 2>/dev/null) || payload=''
 main "$payload" 2>/dev/null || true
 exit 0

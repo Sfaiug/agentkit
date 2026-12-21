@@ -76,6 +76,7 @@ class PlainStopConnection(unittest.TestCase):
 
         # A long-lived seat can outlive its model's entry in the config.
         config.update_session("acme-seat", orchestrator="acme-gone")
+        self.env["SECONDS"] = str(codex.HOOK_TIMEOUT)
         self.stop()
         self.assertEqual(self.receipt.read_bytes(), self.before)
         self.assertEqual(self.connection.read_text(), self.bare)
