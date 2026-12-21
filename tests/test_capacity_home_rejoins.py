@@ -218,8 +218,8 @@ class HomeRejoins(unittest.TestCase):
                 ("free, under pressure", squeezed, None, 0, 0, 1, 2, []),
                 ("busy, under pressure", squeezed, 1, 0, 0, 0, 2 * VMS, [])):
             @contextmanager
-            def changing():
-                with place_costs():
+            def changing(wait=True):
+                with place_costs(wait):
                     os.environ["AK_MIN_FREE_MB"] = str(after)
                     yield
 
