@@ -52,9 +52,8 @@ def _target(name):
     return all(part and not part.startswith(".") and not part.endswith(".lock") for part in branch.split("/"))
 
 
-def _format_matches(repo, width):
-    """True when `repo`'s Git object format matches `width`, False when invalid or contradictory.
-    Raises `verification.Deferred` on a temporary subprocess timeout or OS resource failure."""
+def _format_matches(repo, width, timeout_error):
+    """Distinguish a contradictory format from a probe that could not answer."""
     algorithm = "sha1" if width == 40 else "sha256"
     try:
         # Check format directly without allocating scratch directories that can fail on full disks
@@ -72,13 +71,15 @@ def _format_matches(repo, width):
         out = subprocess.run(["git", "--git-dir", str(own), "rev-parse", "--show-object-format"],
                              cwd=own, env=env, capture_output=True, timeout=gitcall.local_cap())
     except subprocess.TimeoutExpired as exc:
-        raise verification.Deferred(f"checking Git object format timed out in {repo}") from exc
+        raise timeout_error(f"checking Git object format timed out in {repo}") from exc
     except OSError as exc:
         if exc.errno in _TRANSIENT_ERRNOS:
             raise verification.Deferred(f"checking Git object format unavailable in {repo}") from exc
         return False
     except ValueError:
         return False
+    if out.returncode < 0:
+        raise verification.Deferred(f"checking Git object format interrupted in {repo}")
     return not out.returncode and not out.stderr and out.stdout == f"{algorithm}\n".encode()
 
 
@@ -112,15 +113,15 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     """(observation, coverage) of tip's whole check over the revisions after checkpoint, carried
     from `previous` as `verification_coverage.carry` keeps it, or None.
 
-    Back at report's commit, keep its observation without a probe. New debt makes coverage
-    incomplete. With no new debt only the checkout format needs confirmation, which can
-    raise `verification.Deferred`. Invalid or unreadable evidence returns None.
-    `probe(repo, tip)` runs only once `verification_history.subject` reads tip, and pays only
-    as a whole run of that rule blob, command and tree. Unknown leaves any earlier pass intact.
-    Without checkpoint's whole first-parent line to tip (checkpoint None at a cold start), tip
-    is observed alone and coverage turns incomplete, keeping earlier debt and failure.
-    Published pairs in `owed` precede the walk. All claims must agree, including retired and
-    still credited pairs.
+    Back at report's commit, keep its observation without a probe. A duplicate needs only
+    the checkout format and raises `verification.Deferred` if temporarily unavailable.
+    New debt makes coverage incomplete, owing the pairs in `owed`
+    it neither owes nor credits. `probe(repo, tip)` runs only once
+    `verification_history.subject` reads tip, and pays only as a whole run of that rule blob,
+    command and tree. Unknown leaves any earlier pass intact. Without checkpoint's whole
+    first-parent line to tip (checkpoint None at a cold start), tip is observed alone and
+    coverage turns incomplete, keeping earlier debt and failure. Published pairs in `owed`
+    precede the walk. All claims must agree, including retired and still credited pairs.
     """
     limit = verification.MAX_PENDING
     gap = verification_coverage.carry(previous, None, limit)
@@ -143,10 +144,12 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
         observation = dict({key: report[key] for key in _OBSERVED}, unanswered=[])
         pairs = [list(pair) for pair in _unpaid(observation, owed, paid).items()]
         later = [pair for pair in pairs if pair not in gap["unanswered"]]
+        # Object readers treat resource errors as unreadable objects. Confirm the format first.
+        timeout_error = gitcall.Stopped if later else verification.Deferred
+        if not all(map(_target, targets)) or not _format_matches(repo, len(tip), timeout_error):
+            return None
         if not later:
             # Already accounted objects may have disappeared since the observation.
-            if not all(_target(name) for name in targets) or not _format_matches(repo, len(tip)):
-                return None
             if previous:
                 gap["incomplete"] = previous["incomplete"]
             return dict(observation, unanswered=pairs), gap

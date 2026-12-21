@@ -320,9 +320,12 @@ class ProjectFetch(Sandbox):
                         rules=self.git(path, "rev-parse", f"{commit}:AGENTS.md"),
                         command_sha256=digest, outcome=outcome, seconds=3, peak_mb=91)
 
+        def attempt():
+            return json.loads(ledger.read_bytes())["attempts"][str(repo)]
+
         def consume(checker=check, turn=lambda *_: nullcontext("turn")):
             verification.consume({repo}, {repo}, turn, partial(verification_service.visit, check=checker))
-            return json.loads(ledger.read_bytes())["attempts"][str(repo)]
+            return attempt()
 
         a = self.revision(up)
         publish(a); consume()
@@ -337,21 +340,22 @@ class ProjectFetch(Sandbox):
         # A failed read must need no rollback, even on a volume that just became read-only.
         real_run, real_replace = subprocess.run, os.replace
         before = len(calls)
-        for exc in (subprocess.TimeoutExpired(["git"], 1), OSError(errno.EAGAIN, "busy"),
-                    OSError(errno.EDQUOT, "quota"), OSError(errno.EMFILE, "fds")):
-            tripped = []
-            def unavailable(argv, *args, **kw):
-                if "--show-object-format" in argv:
-                    tripped.append(exc)
-                    raise exc
-                return real_run(argv, *args, **kw)
-            def blocked_write(src, dest):
-                if tripped and Path(dest) == ledger:
-                    raise OSError(errno.EROFS, "read-only")
-                return real_replace(src, dest)
-            with patch.object(subprocess, "run", unavailable), patch.object(os, "replace", blocked_write):
-                deferred = consume()
-            self.assertEqual((tripped, deferred, calls[before:]), ([exc], last, []))
+        def blocked_write(src, dest):
+            if probe.called and Path(dest) == ledger:
+                raise OSError(errno.EROFS, "read-only")
+            return real_replace(src, dest)
+
+        for failure in (subprocess.TimeoutExpired(["git"], 1), OSError(errno.EAGAIN, "busy"),
+                        OSError(errno.EDQUOT, "quota"), OSError(errno.EMFILE, "fds"),
+                        subprocess.CompletedProcess(["git"], -9, b"", b"")):
+            with patch.object(subprocess, "run", side_effect=[failure]) as probe, \
+                 patch.object(os, "replace", blocked_write):
+                self.assertEqual((consume(), calls[before:]), (last, []))
+                self.assertIn("--show-object-format", probe.call_args.args[0])
+        with patch.object(subprocess, "run", side_effect=record.StopRequested), \
+             self.assertRaises(record.StopRequested):
+            consume()
+        self.assertEqual(attempt(), last)
 
         b_tree = repo / ".git" / "objects" / b[1][:2] / b[1][2:]
         hidden_b = self.root / "hidden-b"
@@ -380,6 +384,12 @@ class ProjectFetch(Sandbox):
         c = put("c")
         publish(c)
         self.assertEqual(publish(a)["pending"], [b, b, c])
+        with patch.object(subprocess, "run", side_effect=OSError(errno.EMFILE, "fds")):
+            self.assertEqual(consume(), noop)
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), \
+             self.assertRaises(gitcall.Stopped):
+            consume()
+        self.assertEqual(attempt(), noop)
         final = consume()
         self.assertEqual((calls[before:], final["completed"], final["report"]["coverage"]["unanswered"]),
                          ([], True, [b, c]))
@@ -402,7 +412,7 @@ class ProjectFetch(Sandbox):
         for check_err in (gitcall.Stopped("stop"), verification.Deferred("from worker")):
             with self.assertRaises(type(check_err)):
                 consume(Mock(side_effect=check_err))
-            self.assertFalse(json.loads(ledger.read_bytes())["attempts"][str(repo)]["completed"])
+            self.assertFalse(attempt()["completed"])
             publish(e); publish(a)
         before = len(calls)
         retried = consume(partial(check, outcome="fail"))
@@ -426,7 +436,7 @@ class ProjectFetch(Sandbox):
             raise record.StopRequested("stop")
         with self.assertRaises(record.StopRequested):
             consume(turn=stop_on_release)
-        self.assertEqual(json.loads(ledger.read_bytes())["attempts"][str(repo)], expected)
+        self.assertEqual(attempt(), expected)
 
     def test_a_full_ledger_admits_in_stored_order_and_defers_only_new_arrivals(self):
         a, b, busy = self.root / "acme", self.root / "demo", {self.root / f"busy-{i}" for i in range(16)}

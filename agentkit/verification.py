@@ -293,19 +293,16 @@ def consume(registered, eligible, turn, visit):
                     return
                 prior = state["attempts"].get(key)
                 prior = prior and {k: v for k, v in prior.items() if k != "history"}
-                state["waiting"].pop(key, None)  # A new wait may not have fit.
-                entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"],
-                             history=_history(row))
-                state["attempts"][key] = entry
-                # Only a read can defer without a reservation. Persist rejection before releasing the turn.
+                # An interrupted read leaves the same window eligible for the next poll.
                 try:
                     result = verification_service.reconcile(repo, row, prior)
                 except Deferred:
                     return
-                except BaseException:
-                    _save(path, state)
-                    raise
-                if result is None:
+                state["waiting"].pop(key, None)  # A new wait may not have fit.
+                entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"],
+                             history=_history(row))
+                state["attempts"][key] = entry
+                if result is None:  # Persist rejection before releasing the turn.
                     _save(path, state)
                     return
                 if result is NotImplemented:
