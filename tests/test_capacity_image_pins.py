@@ -1,6 +1,7 @@
 """Image collection retries after a pin or engine failure on either kind of helper."""
 
 import os
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -108,8 +109,27 @@ chmod u+x "$FAKE/outer/protected"''')
         self.addCleanup(protected.chmod, 0o700)
         self.changed_after(f"! -e {protected.parent}", protected.parent, 0o700)
 
-    def test_suites_listed_once_their_directory_became_unreadable(self):
-        self.changed_after(f"-x {self.root}", self.root, 0o300)
+    def test_unreadable_suites_directory(self):
+        mode = self.root.stat().st_mode
+        self.root.chmod(0o300)
+        try:
+            self.deferred()
+        finally:
+            self.root.chmod(mode)
+        self.recovered()
+
+    def test_failed_directory_listing(self):
+        real = shutil.which("find")
+        for emit in ("", 'printf "%s\\0" "$ROOT/./first"'):
+            with self.subTest(partial=bool(emit)):
+                self.tool("find", f'''if [ "$1" = "$ROOT/." ]; then
+  {emit}
+  exit 1
+fi
+exec {real} "$@"''')
+                self.deferred()
+        (self.fake / "find").unlink()
+        self.recovered()
 
     def test_dangling_link_repointed_to_its_pin_while_read(self):
         busy = self.root / "busy"

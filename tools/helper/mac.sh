@@ -289,24 +289,25 @@ absent() {
   printf '%s\n' "$path"
   [ "$path" != "$1" ] && { [ ! -d "$path" ] || [ -x "$path" ]; }
 }
-# image_pins: the images the suites here prepared, failing unless it read each or found it absent
-# twice along the same paths (a glob silently misses names it cannot reach). Of two looks one saw
-# no change, so any single change fails them or came after the read last looked at what it
-# changed. A ROOT unreadable while listed lists no suite: readable before and after, it was between.
-image_pins() {
-  local suite path seen again names=()
-  [ -r "$ROOT" ] && [ -x "$ROOT" ] || return 1
-  for suite in "$ROOT"/*; do
-    path=$suite/image/name
-    if [ -f "$path" ]; then
-      names+=("$path")
-    else
-      seen=$(absent "$path") && again=$(absent "$path") && [ "$again" = "$seen" ] || return 1
-    fi
-  done
-  [ -r "$ROOT" ] && [ -x "$ROOT" ] || return 1
-  [ "${#names[@]}" = 0 ] || cat "${names[@]}"
-}
+# image_pins: the images the suites here prepared, failing unless it listed ROOT and read each or
+# found it absent twice along the same paths (a glob silently falls back when listing fails). Of
+# two looks one saw no change, so any single change fails them or came after the read last looked
+# at what it changed.
+image_pins() (
+  set -o pipefail
+  find "$ROOT/." -mindepth 1 -maxdepth 1 -print0 | {
+    names=()
+    while IFS= read -r -d '' suite; do
+      path=$ROOT/${suite#"$ROOT/./"}/image/name
+      if [ -f "$path" ]; then
+        names+=("$path")
+      else
+        seen=$(absent "$path") && again=$(absent "$path") && [ "$again" = "$seen" ] || exit 1
+      fi
+    done
+    [ "${#names[@]}" = 0 ] || cat "${names[@]}"
+  }
+)
 # expire_copy COPY, under its lock: its images go first, as its name is how they are found, and
 # it stays unless they could. Never remove files through a mount, even one that came meanwhile.
 expire_copy() {
