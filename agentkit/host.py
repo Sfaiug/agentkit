@@ -953,10 +953,10 @@ def _group_text(file, verify=False, *, identities=None, within=None, root=None):
     return _read_counter(file, "utf-8"), None
 
 
-def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None):
+def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None, sample=False):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
-    once, its count below 2**64.  Other finite values still read as before, with no exact count;
+    once, its count below 2**64.  Samples retain legacy decimals without making them kernel counts;
     non-finite values are unread.  `hold` names in `identities` a group it does not name yet."""
     pressure = path.name == "cpu.pressure"
     avg = r"[0-9]+\.[0-9]{2}"
@@ -984,6 +984,12 @@ def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None
         whole = None
     if whole is not None and 0 <= whole < 2 ** 64:
         value = whole
+    elif sample:
+        from decimal import Decimal
+        from fractions import Fraction
+
+        # Rounding either endpoint can turn equal gains into excess wait across scopes.
+        value = Fraction(Decimal(raw)) if value else Fraction(0)
     exact = (same and len(rows) == 1 and re.fullmatch(f"(?:{key}{form}\n)*", text)
              and re.fullmatch(name + form, rows[0]))
     return value, value if exact and isinstance(value, int) else None
@@ -1003,12 +1009,14 @@ class _Rates(dict):
 
 
 def _rate_from_delta(delta, elapsed_ns):
-    """Cores over `elapsed_ns` nanoseconds from `delta` microseconds, dividing exact integers once."""
+    """Cores over `elapsed_ns` nanoseconds from `delta` microseconds, rounding after division."""
     if delta == 0:
         return 0.0
     try:
-        if isinstance(delta, int) and isinstance(elapsed_ns, int):
-            return (delta * 1000) / elapsed_ns
+        if not isinstance(delta, int) and not math.isfinite(delta):
+            return math.inf
+        if isinstance(elapsed_ns, int):
+            return float((delta * 1000) / elapsed_ns)
         return delta / (elapsed_ns / 1000)
     except (OverflowError, ZeroDivisionError):
         return math.inf
@@ -1038,7 +1046,8 @@ def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None, paths
     A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
     def read_group(group, hold=False):
-        return _usec_read(group, identities=identities, hold=hold, within=paths.get(group) if paths else None)
+        return _usec_read(group, identities=identities, hold=hold, sample=True,
+                          within=paths.get(group) if paths else None)
 
     # A group none named is held to the directory its first read finds.
     first_rates = {cgroup: read for cgroup in cgroups
