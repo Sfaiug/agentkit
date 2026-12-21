@@ -2059,7 +2059,7 @@ def _last_text(info, room, narrow=False):
 def detail(info, room):
     """The lines under a seat's row, in `room` cells: first `¶` and the whole text the owner left
     unsent, in the needs-you colour; then, whatever its word, who builds and who reviews (`crew`)
-    alone, and under the row `n` makes its warning (`born_warning`).  The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
+    alone.  The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
     have the 'x task' indicator, and then when we open the seat it shows the actual task
     status": the row counts its tasks (`last_column`), and the seat's bar draws their squares
     (`statusbar.whys`).  Never a sentence the seat, or ak about it, says: its row says its word
@@ -2071,24 +2071,7 @@ def detail(info, room):
     unsent = [terminal.styled(line, "needs you") for line in
               terminal.wrap(unsent_mark(info["unsent"]), room)] if info.get("unsent") else []
     who = crew(info, room=room)
-    return unsent + ([who] if who else []) + born_warning(info.get("born"), room)
-
-
-def born_warning(born, room):
-    """Under the row `n` makes, in the needs-you colour: that its orchestrator is used up, where
-    `orch.choose` warned of it as the row opened and the row still starts on that model.  The
-    row holds that one verdict with the readings it was made from, and Enter hands both to
-    `orch.create` (`start_born`): no draw reads a meter for it, and the line never says other
-    than what Enter starts.  A model picked on Tab's screen reads used up there."""
-    # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
-    # it is used up, with a warning".
-    if not born or not born["reason"].startswith("WARN"):   # as every warning opens (`notices`)
-        return []
-    model = born["selected"]["orchestrator"]
-    if model != born["default"]:
-        return []
-    text = f"{config.model_name(born['cfg'], model)} is used up; this session starts on it anyway"
-    return [terminal.styled(line, "needs you") for line in terminal.wrap(text, room)]
+    return unsent + ([who] if who else [])
 
 
 def v5o_column_widths(infos, term_width):
@@ -2291,10 +2274,13 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                 for seat in project["seats"]], width)
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
-    # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
-    # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
+    # why Enter on the new row makes nothing, or made nothing last (`start_born`), else that its
+    # orchestrator is used up (`born_warning`): amber, its card, budgeted with the keys as `x`'s
+    # question is, so no row's lines push it off
     newrow = next((info["born"] for info in infos if "born" in info), None)
-    warned = newrow and (born_refusal(newrow) or newrow.get("said"))
+    refused = newrow and (born_refusal(newrow) or newrow.get("said"))
+    used_up = newrow and not refused and born_warning(newrow)
+    warned = refused or used_up
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
         warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
@@ -2360,9 +2346,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
     # The highlighted seat's lines go under its row: as many kept on its page as the most any
     # seat on it opens, up to half the screen, so no page overflows or turns as the highlight
-    # moves; a question longer than that is cut to them, ending in `…`.
+    # moves; a question longer than that is cut to them, ending in `…`.  A card that asks or
+    # refuses is in their place; the new row's warning is under them, who builds and reviews
+    # being what Enter starts all the same.
     opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
-             if owned and not asked else 0)
+             if owned and (used_up or not asked) else 0)
     # a worker login that ends soon, or has, stands under the usage on every screen, grid or
     # folded, keyboard or not, while no pointer is there; a compact screen gives it a row
     from . import watch    # here, not at the top: the menu draws without the tick
@@ -2407,7 +2395,15 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     need = 1 + min(2, longest)
     # the opened lines take only what a page of `least` rows leaves -- on a compact screen what
     # a seat under its heading does -- and a page that fits once they have is one
-    opens = max(0, opens - max(0, (need if compact or not paged else least) - room))
+    short = max(0, (need if compact or not paged else least) - room)
+    # the new row's warning is under who builds and reviews: where that line would close, the
+    # readings that keep it open give way first
+    drop = short - opens + 1
+    if used_up and compact and opens and 0 < drop <= len(meters):
+        left = len(meters) - drop
+        meters = usage_summary(cfg, layout, max(1, left), rows, cells=cells)[:left]
+        short -= drop
+    opens = max(0, opens - short)
     paged = paged and len(flat) > _room(meters, False, compact)
     room = max(1, _room(meters, paged, compact))
     # the grid's meters are rows the keys reach too, over the seats
@@ -2853,9 +2849,23 @@ def born(found):
     selected = {"orchestrator": default, "workers": list(defaults["workers"]),
                 "reviewers": list(role_choices.reviewers(defaults))}
     taken = orch.taken_names(found)
+    # `spent`, the models Tab's screen dims, for the row's warning: read here once and at no
+    # draw, as reading a provider with several logins may ask its adapter (`usage._login`)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
-            "default": default, "reason": reason}
+            "default": default, "reason": reason,
+            "spent": {name for name in config_models(cfg)
+                      if usage.spent_meter(cfg, name, providers)}}
+
+
+def born_warning(born):
+    """What the born row says under who builds and reviews while the orchestrator it marks is
+    used up, else "": a warning, never a refusal, as Enter starts the seat on it all the same."""
+    # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
+    # it is used up, with a warning".
+    model = born["selected"]["orchestrator"]
+    return (f"{config.model_name(born['cfg'], model)} is used up; this session starts on it anyway"
+            if model in born["spent"] else "")
 
 
 def born_groups(groups, born):

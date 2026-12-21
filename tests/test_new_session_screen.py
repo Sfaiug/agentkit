@@ -207,6 +207,12 @@ def highlighted(lines):
     return next(line for line in lines if line.startswith("›"))
 
 
+def under(lines):
+    """What the highlighted row has under it, down to the keys."""
+    lines = [line.rstrip() for line in lines]
+    return [line for line in lines[lines.index(highlighted(lines)) + 1:-1] if line]
+
+
 def models(lines):
     return [line for line in lines if any(mark in line for mark in "●○■□")]
 
@@ -298,30 +304,46 @@ class NewSessionScreen(unittest.TestCase):
         screen.leave()
 
     def test_the_row_warns_under_its_crew_while_its_orchestrator_is_used_up(self):
-        warning = "     Opus 5.5 is used up; this session starts on it anyway"
-        screen = Screen(self, providers=SPENT)
+        def said(name):
+            return f"     {full(name)} is used up; this session starts on it anyway"
+
+        def marked(steps, name):
+            """Tab, `name` marked to orchestrate, Esc: what the row has under it then."""
+            screen.send(TAB)
+            screen.picker()
+            screen.send(steps + SPACE)
+            screen.picker(lambda lines: full(name) in highlighted(lines)
+                          and marks(highlighted(lines)).startswith("●"))
+            mark = len(screen.text())
+            screen.send(ESC)
+            return under(screen.born(after=mark))
+
+        # Opus's week is full with no reset anybody knows and Astra's with one; Spark has usage
+        # left, on a meter whose name reads as a warning does
+        screen = Screen(self, providers={
+            "anthropic": {"meters": [{"name": "weekly_all", "used": 100}]},
+            "openai": SPENT["anthropic"],
+            "meta": {"meters": [{"name": "WARNING weekly quota", "used": 35}]}})
         screen.menu()
         screen.send(b"n")
-        lines = [line.rstrip() for line in screen.born()]
-        at = lines.index(warning)
-        self.assertRegex(lines[at - 2], r"^› \d+ .*Opus 5.5")
-        self.assertRegex(lines[at - 1], r"^     build")       # who builds and reviews stays
-        screen.send(TAB)
-        screen.picker()
-        screen.send(DOWN * 2 + SPACE)              # Astra, with usage left, orchestrates
-        screen.picker(lambda lines: full("astra") in highlighted(lines)
-                      and marks(highlighted(lines)).startswith("●"))
-        mark = len(screen.text())
-        screen.send(ESC)
-        self.assertNotIn("used up", "\n".join(screen.born(after=mark)))
-        screen.send(TAB)
-        screen.picker()
-        screen.send(DOWN + SPACE)                  # and Opus again
-        screen.picker(lambda lines: full("opus") in highlighted(lines)
-                      and marks(highlighted(lines)).startswith("●"))
-        mark = len(screen.text())
-        screen.send(ESC)
-        self.assertIn(warning, [line.rstrip() for line in screen.born(after=mark)])
+        crew, *warning = under(screen.born())
+        self.assertRegex(crew, "^     build")              # who builds and reviews stays
+        self.assertEqual(warning, [said("opus")])
+        self.assertEqual(marked(DOWN * 2, "astra"), [crew, said("astra")])
+        self.assertEqual(marked(DOWN * 3, "spark"), [crew])
+        self.assertEqual(marked(DOWN, "opus"), [crew, said("opus")])
+        screen.start()
+        screen.saw("<created new opus ")
+        screen.leave()
+
+    def test_a_screen_too_short_for_its_usage_keeps_the_crew_and_the_whole_warning(self):
+        screen = Screen(self, providers=SPENT, cols=40, rows=8)
+        screen.menu()
+        screen.send(b"n")
+        crew, *warning = under(screen.born())
+        self.assertRegex(crew, "^     build")
+        self.assertEqual(warning, [f"     {full('opus')} is used up; this session",
+                                   "     starts on it anyway"])
         screen.start()
         screen.saw("<created new opus ")
         screen.leave()
