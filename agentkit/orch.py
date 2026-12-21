@@ -60,7 +60,7 @@ from pathlib import Path
 
 from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
-from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
+from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, unread
 from .popup_swap import tmux_literal, tmux_word
 from .warm import POPUP_REATTACH_ENV, POPUP_SWAP_ENV
 
@@ -3092,8 +3092,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             if line and takes_line(plugin.name):
                 sent = plugin.receipt(config.session_records().get(current) or {}, conversation,
                                       line)
-                with config.seat_file("input", current).open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(sent, ensure_ascii=False) + "\n")
+                with input_receipt(current, sent):
+                    pass
             try:
                 handed = config.rulebook_digest(config.rulebook_path(name).read_bytes())
             except OSError:
