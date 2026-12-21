@@ -193,8 +193,7 @@ class CodexLiveQuestions(Sandbox):
     def test_unchanged_mismatch(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         first, second = (codex.question_id("call_one", i) for i in range(2))
-        for qid in (first, second):
-            watch.keep(SEAT, "Which shape?", question_id=qid)
+        watch.keep_questions(SEAT, [("Which shape?", first), ("Which shape?", second)])
 
         for posts, status in enumerate(("disabled", "pending", "delivered"), 1):
             self.status = status
@@ -215,21 +214,17 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(len(self.posts), 5)
         self.assertEqual(self.mismatch_episode(6, "queued")["question_ids"], [second, third])
 
-    def test_skipped_mismatch(self):
+    def test_reused_mismatch(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.status = "delivered"
-        token = "b" * 32
-        config.update_session(SEAT, codex_launch=token)
-        path = codex.path_for(config.session_record(SEAT))
-        ids = [codex.question_id("call_one", i) for i in range(3)]
-        for qid in ids:
-            watch.keep(SEAT, "Which shape?", question_id=qid)
-        # Two drawn against three is outside the single-question case.
-        for posts in (1, 2):
-            self.assertNotIn("question_ids", self.mismatch_episode(posts, "queued"))
-        for skipped, posts in (([], 3), (ids[:1], 4), (ids[:1], 4), (ids[:2], 5)):
-            config._write_json(path, {"launch": token, "skipped_questions": skipped})
-            self.assertNotIn("question_ids", self.mismatch_episode(posts) or {})
+        ids = [codex.question_id("call_one", i) for i in range(2)]
+        for n in (1, 2):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now,
+                                                        "native_turn": ["acme", str(n)]})
+            watch.keep_questions(SEAT, [("Which shape?", qid) for qid in ids])
+            self.assertNotIn("question_ids", self.mismatch_episode(n))
+            self.looked("worked-on")
+            notify.answered(SEAT, self.now, replies=ids)
 
     def test_mismatched_queue(self):
         first, second = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
@@ -488,6 +483,26 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(self.looked("counting", advance=1)[0], "needs you")
         delivered([b], 2)
         start(p1, p2), keep(p2), tick(PANES["counting"]), delivered([p2], 3)
+
+        # A skip during capture or a busy receipt leaves the single draw for the next poll.
+        path = codex.prepare(SEAT, self.root, None)
+        def skip(_seat):
+            with codex._locked_receipt(path) as receipt:
+                receipt["skipped_questions"] = [a]
+            return "\n".join(PANES["counting"])
+
+        start(a, a2, a3)
+        tick(skip), stale(3)
+        self.assertNotIn("question_ids", self.mismatch_episode(4))
+        self.looked("worked-on"), self.looked("counting")
+        with codex._locked_receipt(path) as receipt:
+            tick(PANES["counting"]), stale(4)
+            receipt["skipped_questions"] = [a, a2]
+        tick(PANES["counting"])
+        self.assertNotIn("question_ids", self.card_event())
+        self.assertIsNone(self.mismatch_episode(5))
+        for posts in (6, 7):   # two drawn against three is outside the single-question case
+            self.assertNotIn("question_ids", self.mismatch_episode(posts, "queued"))
 
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]

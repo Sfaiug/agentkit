@@ -1336,6 +1336,18 @@ class _PendingIds(list):
         super().__init__(ids)
         self.record = record
 
+    def single_from(self, session):
+        """Which calls could supply a single draw. Skips leave the ids kept for Stop."""
+        from . import watch
+        unasked = self.record.get("unasked")
+        try:
+            skipped = _skipped(session, unasked)
+        except config.Error:
+            return None
+        origins = [[q.get("native_turn", q.get("prompted_at")), q.get("at")]
+                   for q in watch.questions_kept(unasked) if q["id"] in self]
+        return {"ids": list(self), "origins": origins, "skipped": sorted(skipped)}
+
 
 def _pending_question_ids(session):
     """Native ids of the questions the seat's record keeps, in the order asked."""
@@ -1501,8 +1513,8 @@ def _visible_queued(captured, evidence):
 
 
 def _confirmed_question_ids(session, answer, *, recheck=False):
-    """Return ids to record, ids whose prior delivery would cover the whole card and the
-    count drawn on screen, or None where `recheck` cannot confirm the queue."""
+    """Return ids to record and ids whose prior delivery would cover the whole card, or None
+    where `recheck` cannot confirm the queue (`_launch_queue`)."""
     source = answer.get("question_source")
     if source == "chat":
         ids = list(answer.get("question_ids") or ())
@@ -1511,12 +1523,13 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
         all_ids = [by_key.get(question_key(q)) for q in questions(notice)] if notice else []
         complete = (all_ids and all(isinstance(q, str) and q for q in all_ids)
                     and set(all_ids) <= set(ids))
-        return ids, ids if complete else [], 0
+        return ids, ids if complete else []
     if source == "clipped" and answer.get("question_rule") == QUEUED_RULE:
         ids = [qid for qid in dict.fromkeys(answer.get("question_ids") or ())
                if isinstance(qid, str) and qid]
-        return ids, ids, 0
-    return _launch_queue(session, answer, recheck=recheck)
+        return ids, ids
+    queue = _launch_queue(session, answer, recheck=recheck)
+    return queue and queue[:2]
 
 
 def _launch_queue(session, answer, *, before_capture=None, recheck=False):
@@ -1543,6 +1556,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
+    single = before.single_from(session) if recheck and len(before) > 1 else None
     captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
         return unconfirmed
@@ -1562,8 +1576,14 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], [], 0
+    if recheck and visible == 1 and len(before) > 1:
+        # A skip during capture could put the next question's receipt on the old draw.
+        if not single or single != after.single_from(session):
+            return None
+        answer["single_from"] = single
     # A smaller queue could be any subset. Never bind its delivery to a particular id.
-    return (list(before) if visible == len(before) else []), after, visible
+    before = list(before)
+    return (before if visible == len(before) else []), before, visible
 
 
 def _form_ids(answer):
@@ -1644,18 +1664,11 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         text = previous["text"]
     payload = card_payload(kind, session)
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [], 0)
+    answer = dict(answer)    # a recheck can add its single_from observation
+    confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
     if confirmed is None:
         return 0
-    question_ids, candidates, drawn = confirmed
-    if recheck and drawn == 1 and len(candidates) > 1:
-        # A skip changes the possibilities without removing the skipped id from the seat.
-        try:
-            skipped = _skipped(session, candidates.record.get("unasked"))
-        except config.Error:
-            pass     # without a readable receipt, don't assume the same question returned
-        else:
-            answer = dict(answer, single_from={"ids": list(candidates), "skipped": sorted(skipped)})
+    question_ids, candidates = confirmed
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
