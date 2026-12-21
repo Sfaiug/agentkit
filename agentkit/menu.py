@@ -7832,7 +7832,7 @@ def _check_mark(cfg, drawn, model, column, *, after_wait=False):
             entry = config.model(now, model)
         except config.Error as exc:
             return now, str(exc)
-        if any(entry[key] != cfg["models"][model][key] for key in ("harness", "model")):
+        if any(entry[key] != cfg["models"][model].get(key) for key in ("harness", "model")):
             return now, CHANGED
         cfg = now
     # Selecting a member of the orchestrator pool also leaves a standing mark in place.

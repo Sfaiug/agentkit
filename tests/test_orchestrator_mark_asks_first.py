@@ -275,6 +275,24 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 else:
                     self.assertEqual(path.read_bytes(), before)
 
+    def test_a_model_id_filled_in_during_restart_leaves_the_build_mark_open(self):
+        cfg = config.load()
+        del cfg["models"]["fable"]["model"]
+        config.save(cfg)
+        selected = config.load_session(cfg, "fix-api")
+        held = {("opus", "effort"): ("xhigh", "max")}
+
+        def confirm(question, meaning, action):
+            config.save(self.cfg)
+            return True
+
+        with patch.object(orch, "tmux_out", return_value=(0, "other")), \
+                patch.object(menu, "_held", (cfg, menu.config_mark())):
+            note = menu.flip_mark(cfg, "fix-api", selected, held, "fable", 1, {}, confirm)
+        saved = config.load_session(config.load(), "fix-api")
+        self.assertEqual((note, saved["workers"]), (menu.CHANGED, ["opus", "astra"]))
+        self.assertEqual(saved["efforts"]["opus"]["effort"], "max")
+
     def test_card_failure_answers_false_so_the_switch_thread_ends(self):
         answers = []
 
