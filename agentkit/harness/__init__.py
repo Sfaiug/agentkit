@@ -40,12 +40,13 @@ from .. import config
 
 LAUNCHER = "launcher"      # `id_source`: the id in the record is one the launcher handed out
 # What a launch writes about the conversation it owns: the launcher's own id, each
-# harness's receipt, and the title that launch takes. A restart that fails puts these
-# back from the record as it was, so the seat keeps its own conversation; a typing receipt
-# keeps them where its conversation is not named yet (`Harness.receipt`).
+# harness's receipt and the way its results go in (`Harness.queues_on`), and the title that
+# launch takes. A restart that fails puts these back from the record as it was, so the seat
+# keeps its own conversation; a typing receipt keeps them where its conversation is not
+# named yet (`Harness.receipt`).
 LAUNCH_KEYS = ("conversation", "transcript", "resumable", "id_source", "before", "codex_launch",
-               "codex_history", "opencode_launch", "muse_launch", "antigravity_launch",
-               "antigravity_open", "session_title", "title_sync")
+               "codex_queues", "codex_history", "opencode_launch", "muse_launch",
+               "antigravity_launch", "antigravity_open", "session_title", "title_sync")
 FRESH_WORDS = "no conversation recorded; it starts fresh"   # `[conversation] fresh_words`
 
 # `[update]`: how `ak update` moves this harness, and what it cannot do.  A harness that names
@@ -1119,6 +1120,13 @@ class Harness:
         """'idle' or 'active' for the seat's expected main conversation, None if unknown."""
         hook = self._hook("read_thread_status")
         return hook(name, expected, deadline=deadline) if hook else None
+
+    def queues_on(self, record):
+        """The main conversation that seat's launch takes a result on (`queue_result`'s
+        `expected`), None while its launch cannot say yet, or False where it takes none that
+        way. Only the route: `queue_result` proves the conversation before anything goes."""
+        hook = self._hook("result_thread")
+        return hook(record) if hook else False
 
     def queue_result(self, name, expected, line, message_id, allow, deadline=None):
         """Offer one result to the idle main conversation. 'accepted' confirms queueing only.

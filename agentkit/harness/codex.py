@@ -928,9 +928,12 @@ def prepare(name, cwd, owned):
     with path.open("x", encoding="utf-8") as fh:
         os.chmod(path, 0o600)
         json.dump(receipt, fh)
-    config.update_session(name, codex_launch=token, codex_history=history or None,
-                          conversation=owned, id_source=SOURCE if owned else None,
-                          transcript=saved, resumable=bool(owned))
+    # Marked, never inferred from a receipt being there: one that goes missing must not turn a
+    # launch that takes its results queued (`result_thread`) into one they are typed into.
+    config.update_session(name, codex_launch=token, codex_queues=True,
+                          codex_history=history or None, conversation=owned,
+                          id_source=SOURCE if owned else None, transcript=saved,
+                          resumable=bool(owned))
     return path
 
 
@@ -1542,6 +1545,16 @@ def _with_main(name, expected, deadline, on_idle=None, on_known=None):
 
 def read_thread_status(name, expected, deadline=None):
     return _with_main(name, expected, deadline)
+
+
+def result_thread(record):
+    """The thread a result queues on (`Harness.queues_on`): this launch's first start as its
+    receipt names it, None while the receipt is missing, held or doubtful, or False for a
+    launch from before `prepare` marked it.  Never its rollout, which a FIFO would hold up."""
+    if not record.get("codex_queues"):
+        return False
+    found = _first_start(record, read(record, blocking=False))
+    return found[0] if found else None
 
 
 def _result_content(line):

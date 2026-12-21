@@ -82,12 +82,21 @@ class RefusedRespawn(Sandbox):
     def receipts(self):
         return sorted(config.STATE.glob("*-launch-*"))
 
-    def check_refused(self, model, why="refused"):
+    def route(self):
+        record = config.session_records()[SEAT]
+        return orch.seat_plugin(record).queues_on(record)
+
+    def check_refused(self, model, why="refused", *, legacy=False):
         receipt, own = self.opened_on(model)
+        if legacy:      # launched before Codex took its results queued
+            config.update_session(SEAT, codex_queues=None)
+        route = self.route()
+        self.assertEqual(route, own if model == "astra" and not legacy else False)
         self.assertEqual(self.conversation(), own)
         self.assertIn(why, self.move())
         self.assertEqual(self.receipts(), [receipt])
         self.assertEqual(self.conversation(), own)
+        self.assertEqual(self.route(), route)
         self.assertEqual(config.session_records()[SEAT]["orchestrator"], model)
 
     def check_started(self, model, setup=(0, "")):
@@ -104,6 +113,9 @@ class RefusedRespawn(Sandbox):
 
     def test_a_refused_codex_respawn_keeps_its_receipt(self):
         self.check_refused("astra")
+
+    def test_a_refused_codex_respawn_keeps_a_legacy_launch_legacy(self):
+        self.check_refused("astra", legacy=True)
 
     def test_an_opencode_respawn_that_starts_drops_the_receipt_it_replaced(self):
         self.check_started("mimo")
