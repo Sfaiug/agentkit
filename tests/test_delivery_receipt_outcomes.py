@@ -248,6 +248,9 @@ class DeliveryReceipts(Sandbox):
                                 ("main", tree.upper()), ("main", None)):
                 with self.subTest(line=line, tree=asked):
                     self.assertIsNone(verification_result.same_tree_cost(line, asked))
+            for read in (verification_result.clean_split, verification_result.reference,
+                         verification_result.split_cost, verification_result.comparison):
+                self.assertIsNone(read(("main", tree)))
             for rowid, found in ((0, None), (1, expected)):
                 with db:
                     db.execute("UPDATE landing_decisions SET rowid=?", (rowid,))
@@ -270,9 +273,12 @@ class DeliveryReceipts(Sandbox):
             self.assertIsNone(newest())  # the open check is the newest: no older one stands in
             with db:
                 db.execute("DELETE FROM landing_decisions WHERE rowid>1")
-            # Holds count toward the bound; other lines and decisions do not.
+            # Holds count toward the bound; other lines and decisions do not. Neither can a tree too
+            # long to load hide the match.
+            big = "d" * (4 * verification_result.TEXT + 1)
             add(("other", tree, "check"), ("main", tree, "probe"), ("main", "c" * 40, "check"),
-                *[("main", tree, "hold")] * (batch_replay.LIMIT - 2))
+                ("main", big, "check"), ("main", big, "hold"),
+                *[("main", tree, "hold")] * (batch_replay.LIMIT - 4))
             self.assertEqual(newest(), expected)
             add(("main", tree, "hold"))
             self.assertIsNone(newest())

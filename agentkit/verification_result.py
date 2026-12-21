@@ -8,7 +8,7 @@ matching landing checks. `reference` also sees retries within a piece in the sam
 These observations neither confirm defects nor authorize release.
 """
 
-from contextlib import closing
+from contextlib import closing, suppress
 import hashlib
 import json
 import math
@@ -118,7 +118,9 @@ def split_cost(decision_id):
 def same_tree_cost(line, tree):
     """split_cost of the newest check of exactly `tree` within the last batch_replay.LIMIT holds
     and checks of `line`, and its id as `decision`. An older check never stands in for it."""
-    return _read((line, tree), "cost") if type(line) is str and line and landing_history._oid(tree) else None
+    if type(line) is str and line and landing_history._oid(tree):
+        return _read(None, "cost", newest=(line, tree))
+    return None
 
 
 def comparison(decision_id):
@@ -241,19 +243,23 @@ def _cost(split, head, digest, rows):
                 max_box_cpu_seconds=max(cpus), max_seconds=seconds, peak_mb=peak)
 
 
-# Holds count toward the bound; a decision outside REPLAY, as the index holds none, does not.
-_NEWEST = ("(SELECT max(id) FROM (SELECT rowid AS id, decision, tree_sha FROM landing_decisions "
-           f"INDEXED BY ak_landing_batch_replay WHERE line=? AND {landing_history.REPLAY} "
-           "ORDER BY rowid DESC LIMIT ?) WHERE decision='check' AND tree_sha=?)")
+def _newest(db, line, tree):
+    # Holds count toward the bound. A positive id is newer than any other, so it keeps the bound.
+    recent = db.execute("SELECT rowid FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+                        f"WHERE line=? AND {landing_history.REPLAY} AND rowid>0 ORDER BY rowid DESC LIMIT ?",
+                        (line, batch_replay.LIMIT)).fetchall()
+    for rowid, in recent:
+        # One row at a time: a value too long to load is no tree id, so it cannot hide an older match.
+        with suppress(sqlite3.DataError):
+            if db.execute("SELECT 1 FROM landing_decisions WHERE rowid=? AND decision='check' AND tree_sha=?",
+                          (rowid, tree)).fetchone():
+                return rowid
+    return None
 
 
-def _read(which, view):
-    """`view` of the check `which` names: its id, or (line, tree) for the one same_tree_cost prices."""
-    if type(which) is tuple:
-        pick, args = _NEWEST, (which[0], batch_replay.LIMIT, which[1])
-    elif type(which) is int and which > 0:
-        pick, args = "?", (which,)
-    else:
+def _read(decision_id, view, newest=None):
+    """`view` of the check `decision_id`, or of the one `newest`, a (line, tree), picks in the same read."""
+    if not newest and (type(decision_id) is not int or decision_id <= 0):
         return None
     # Once validated, the alert survives even if the split proof exhausts its read budget.
     observation = compared = None
@@ -266,7 +272,7 @@ def _read(which, view):
         observation["clean"] = split is not None and len(observation["attempts"]) == split[2]
         if view == "cost":
             cost = _cost(split, head, digest, rows) if observation["clean"] else None
-            return dict(cost, decision=found) if cost and pick is _NEWEST else cost
+            return dict(cost, decision=decision_id) if cost and newest else cost
         if view == "comparison":
             return _compare(observation, *compared) if compared is not None else None
         return observation
@@ -278,17 +284,18 @@ def _read(which, view):
             db.set_progress_handler(True.__bool__, 50_000)
             db.execute("PRAGMA busy_timeout=0")
             db.execute("BEGIN")
+            if newest:
+                decision_id = _newest(db, *newest)
             # The lander adds these columns only when it first records each observation.
             extra = ("verification_alert, verification_forecast, verification_trial" if view == "comparison"
                      else "NULL, NULL, NULL" if view == "split" else "verification_alert, NULL, NULL")
             decision = db.execute(
-                "SELECT rowid, line, run_id, tree_sha, head_sha, started_at, finished_at, "
-                f"after_check, through_check, verification_shadow, outcome, {extra} FROM landing_decisions "
-                f"WHERE rowid={pick} AND rowid>0 AND decision='check'", args).fetchone()
+                "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
+                f"after_check, through_check, verification_shadow, outcome, {extra} "
+                "FROM landing_decisions WHERE rowid=? AND decision='check'", (decision_id,)).fetchone()
             if not decision:
                 return None
-            (found, line, run, tree, head, began, ended, after, through, seal, outcome,
-             raw, forecast, trial) = decision
+            line, run, tree, head, began, ended, after, through, seal, outcome, raw, forecast, trial = decision
             digest = landing_history.shadow_digest(seal, line, tree, head)
             if not (digest and outcome in ("pass", "fail")
                     and type(run) is str and run.strip() and "\0" not in run
