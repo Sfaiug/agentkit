@@ -52,6 +52,17 @@ def _plain(path):
         return fh.read()
 
 
+def _forms_bytes(path):
+    """That forms.json's bytes, read once more where a read fails other than as missing: the
+    plugin replaces the file whole, so one failure may be a moment's, and `_plain` never waits."""
+    try:
+        return _plain(path)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        return _plain(path)
+
+
 def conversation(record, cwd=None):
     """The session the seat followed to (`follow`), else the one its launch's receipt names
     while no other seat's record names it, or None where neither names one yet.  A receipt the
@@ -833,7 +844,7 @@ def forms(record, cwd, conversation):
     -- no receipt, an OpenCode or plugin from before forms, or one in no shape it writes -- and
     OSError where the list there cannot be read."""
     try:
-        listed = json.loads(_plain(path_for(record) / "forms.json")).get(conversation) or []
+        listed = json.loads(_forms_bytes(path_for(record) / "forms.json")).get(conversation) or []
     except (FileNotFoundError, AttributeError, TypeError, ValueError):
         return None
     return listed if isinstance(listed, list) else None
@@ -852,7 +863,7 @@ def card(record, cwd, conversation):
     no_forms = forms_path is None
     if forms_path is not None:
         try:
-            raw = _plain(forms_path)
+            raw = _forms_bytes(forms_path)
         except FileNotFoundError:
             no_forms = not os.path.lexists(forms_path)
         else:
