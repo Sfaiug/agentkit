@@ -4201,25 +4201,28 @@ def runs_owe(mine, index, at):
                        for _, state in mine))
 
 
-def work_live(name, records=None):
+def work_live(name, records=None, mine=None, index=None):
     """The line saying that seat's work is done, else None: its plan is finished
     (`plan.finished`), and no run of its own owes work (`runs_owe`) or awaits its live check
     (`awaiting_live`).  Nothing a wait names can bring it more: its wait is over
     (`wait_over`), a new one is refused (`wait_main`), and a gone seat is not reopened to hear
     so (17 Oct).  A merge whose health window ran out, or whose project has no `health:`, holds
-    nothing, so the line calls live only what each merge's `live_at` confirms.  Run records,
-    the caller's where it read them, are read only once the plan is finished."""
+    nothing, so the line calls live only what each merge's `live_at` confirms.  Its own runs
+    (`mine`) and their supersession `index` are the caller's where it has them, else come from
+    run records, the caller's where it read them, read only once the plan is finished."""
     from . import menu as menu_mod    # the menu imports this module
     from . import plan as plan_mod
     if not plan_mod.finished(name):
         return None
-    try:
-        records = menu_mod.run_records() if records is None else records
-    except (config.Error, OSError, ValueError):
-        return None
-    mine, at = own_runs(name, records), time.time()
-    if runs_owe(mine, transitions.supersession_index(records), at) or any(
-            awaiting_live(state, now=at) for _, state in mine):
+    if mine is None or index is None:
+        try:
+            records = menu_mod.run_records() if records is None else records
+        except (config.Error, OSError, ValueError):
+            return None
+        mine = own_runs(name, records) if mine is None else mine
+        index = transitions.supersession_index(records) if index is None else index
+    at = time.time()
+    if runs_owe(mine, index, at) or any(awaiting_live(state, now=at) for _, state in mine):
         return None
     merged = [state for _, state in mine if state.get("merged")]
     if not merged:
@@ -4230,7 +4233,7 @@ def work_live(name, records=None):
     return "your plan is done and its merged changes are live"
 
 
-def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found=None):
+def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found=None, index=None):
     from . import plan as plan_mod
     done_at = plan_mod.path(name).stat().st_mtime if plan_mod.finished(name) else None
     if (done_at is None or config.name_owed(name) or waiting_on(name)
@@ -4260,8 +4263,9 @@ def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found
                 or looked.get("hooked") == "asking"):
             return False
     census = run_record.runs() if records is None and mine is None else records
-    return not runs_owe(own_runs(name, census) if mine is None else mine,
-                        transitions.supersession_index(census) if census is not None else None, time.time())
+    if index is None and census is not None:
+        index = transitions.supersession_index(census)
+    return not runs_owe(own_runs(name, census) if mine is None else mine, index, time.time())
 
 
 def refusing_login(run_dir, state):
@@ -4295,11 +4299,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     from . import status as status_mod    # status imports run, which imports this module
     from . import plan as plan_mod
     census = records      # None while unread: what reads it then reads for itself, and fails
-    if records is None:
+    if records is None and (mine is None or index is None):
         try:
             records = census = menu_mod.run_records()
         except (config.Error, OSError, ValueError):
             records = []
+    unread = mine is None and census is None      # a failed read is no evidence of an empty seat
     if mine is None:
         mine = own_runs(name, records)
     # 1. a login expired: the seat cannot move and only he can move it.  What decides it for
@@ -4351,7 +4356,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # usage would continue, so it keeps its own word.  The owner, 2 Nov 2026: "Out of usage should
     # be when there is no more usage from the provider to continue."
     if (waiting and waiting.get("until") and not waiting.get("continue")
-            and work_live(name, census)
+            and work_live(name, census, None if unread else mine, index)
             and not _news_owed(name, mine, bool(found.get("authority")), record)[1]):
         waiting = None
     if harness and not gone and found.get("state") == "asking":
@@ -4444,7 +4449,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
 
     def usage():
         """3b. its subscription ran out and ak resumes it, or moves it to another account"""
-        if waiting and not done_unprompted(name, records, mine, cfg, harness, found):
+        if waiting and not done_unprompted(name, records, mine, cfg, harness, found, index):
             until = waiting.get("until")
             return {"word": "out of usage" if until else "working", "reason": waiting["reason"],
                     "since": waiting["since"], "resumes_at": until}
@@ -4458,7 +4463,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         if (error and not gone and not session.get("legacy")
                 and not seat_closed_by_owner(name) and not stall.get("told")
                 and not (seat_read(name).get("usage_refusal") or {}).get("told")
-                and not done_unprompted(name, records, mine, cfg, harness, found)):
+                and not done_unprompted(name, records, mine, cfg, harness, found, index)):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
 
