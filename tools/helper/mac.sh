@@ -356,9 +356,9 @@ copy_images() {
   local images
   images=$(tags "ak-helper-${1##*/}") && drop <<<"$images"
 }
-# expire_copy COPY AGE, under its lock, so no prepare can make the copy again between its images
-# going and its removal.
-expire_copy() { expired "$@" && remove_tree "$1" locked "$ROOT/build.lock" copy_images "$1"; }
+# expire_copy COPY AGE, under its lock, so no prepare can make the copy again before it went. The
+# build lock is only tried: an older mac.sh, still sent, holds it while it waits for this one.
+expire_copy() { expired "$@" && remove_tree "$1" try_locked "$ROOT/build.lock" copy_images "$1"; }
 # expire_mirrors, from `prepare`: a repository's history unused for a week goes, its images first.
 expire_mirrors() {
   local age=+7

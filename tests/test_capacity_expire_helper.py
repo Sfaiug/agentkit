@@ -89,9 +89,17 @@ exec /bin/rm "$@"
         self.other.mkdir(parents=True)
         age(self.other)
         self.tool("lockf", """
-if [ "$2" = "$ROOT/build.lock" ] && [ -d "$MIRRORS/other" ] &&
-  ! flock -n "$MIRRORS/other.lock" true; then touch "$FAKE/collecting"; fi
+if [ "$4" = "$ROOT/build.lock" ] && [ -d "$MIRRORS/other" ] &&
+  ! flock -n "$MIRRORS/other.lock" true; then
+  touch "$FAKE/collecting"
+  [ ! -e "$FAKE/older" ] || { exec 9>>"$4"; flock 9; }    # an older mac.sh holds it
+fi
 """ + fixture.MAC_TOOLS["lockf"])
+        (self.fake / "older").touch()
+        self.assertEqual(self.prepare("busy")[0], 0)
+        self.assertEqual((self.fake / "deleted").read_text(), "ak-helper:old\n")
+        self.assertTrue(self.other.is_dir())
+        (self.fake / "older").unlink()
         self.assertEqual(self.prepare("now")[0], 0)
         self.assertTrue((self.fake / "collecting").exists())
         self.assertEqual((self.fake / "deleted").read_text(),
