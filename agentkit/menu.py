@@ -2916,7 +2916,8 @@ def born_key(born, key, drawn):
 def born_models(born, keyboard):
     """Tab on the born row: its models and efforts on `c`'s screen (config_matrix), changed on
     the row alone; true where Enter there starts the seat, false where Esc brings them to the
-    row."""
+    row.  What its last Enter left it saying (`start_born`) was of the marks it had, and goes."""
+    born["said"] = ""
     return config_matrix(born["cfg"], keyboard, update.agentkit_version(),
                          selected=born["selected"], providers=born["providers"], born=True)
 
@@ -2932,7 +2933,10 @@ def start_born(born, dry_run, keyboard):
     the orchestrator's harness says it has no login for the account the seat opens on
     (`seat_auth` False), that harness's `login` runs on this terminal, as `config · add a
     subscription` runs one (_adapter_verbs): one that does not finish makes nothing, and says
-    so under the row (`said`).  `keyboard` gives the terminal back once the seat is made, for
+    so under the row (`said`).  Before any login, where that account's reading, as the row took
+    it (`born["providers"]`), has the model used up as Tab's screen dims one (`usage.spent_meter`),
+    the first Enter on that model and account makes nothing and says so there; the next starts
+    the seat.  `keyboard` gives the terminal back once the seat is made, for
     it to open on, or where its harness takes this terminal itself (`orch.create`)."""
     born["said"] = ""
     taken = orch.taken_names()
@@ -2949,6 +2953,15 @@ def start_born(born, dry_run, keyboard):
     else:
         entry = config.model(cfg, model)
         harness, provider = entry["harness"], entry["provider"]
+        # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even
+        # when it is used up, with a warning … and you switch if you want to."  Said here, where
+        # Enter knows the account the seat opens on, so the line is never of another login.
+        reading = usage.account_reading((born.get("providers") or {}).get(provider), account)
+        if (born.get("warned") != (model, account)
+                and usage.spent_meter(cfg, model, {provider: reading})):
+            born["warned"] = model, account
+            born["said"] = f"{config.model_name(cfg, model)} is used up: Enter starts on it anyway"
+            return None
         if (harness_plugin(harness).seat_auth(account, provider)[0] is False
                 and (failed := _adapter_verbs(keyboard, harness, ("login",), model, account, provider))):
             if failed is _CANCELLED:

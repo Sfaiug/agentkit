@@ -293,9 +293,21 @@ class NewSessionScreen(unittest.TestCase):
         self.assertRegex(screen.text()[mark:], r"\x1b\[[0-9;]*m" + re.escape(full("opus")))
         self.assertEqual(marks(next(line for line in lines if full("astra") in line)), "○■■")
         # Opus stays marked alongside Astra so the new session and [defaults] keep both.
+        mark = len(screen.text())
         screen.start()
+        # used up on the login the seat opens on: the first Enter makes nothing and says so
+        said = screen.drawn("Opus 5.5 is used up: Enter starts on it anyway", after=mark)
+        self.assertRegex(said[said.index(highlighted(said)) + 1], r"^     Opus 5.5 is used up")
+        self.assertNotIn("<created", screen.text())
+        screen.send(TAB)
+        screen.picker()
+        mark = len(screen.text())
+        screen.send(ESC)                           # back from Tab's screen the line is gone
+        self.assertNotIn("used up", "\n".join(screen.born(after=mark)))
+        screen.start()                             # and the next Enter starts it all the same
         screen.saw("<created new opus opus,astra opus,astra>")
         screen.leave()
+        self.assertEqual(screen.text().count("<created"), 1)
 
     def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):
         screen = Screen(self, providers=EVERYTHING_SPENT)
@@ -312,6 +324,8 @@ class NewSessionScreen(unittest.TestCase):
         screen.send(RIGHT + UP + SPACE)            # Opus no longer reviews
         screen.picker(lambda lines: full("opus") in highlighted(lines)
                       and marks(highlighted(lines)) == "○□□")
+        screen.start()
+        screen.saw("Fable 5.1 is used up: Enter starts on it anyway")
         screen.start()
         screen.saw("<created new fable  astra>")
         self.assertEqual(json.loads((screen.home / ".agentkit/state/session-new.json")
