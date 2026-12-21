@@ -103,6 +103,8 @@ class IndexVersions(unittest.TestCase):
         self.assertTrue(any(line.startswith(f"WARN left worktree {wt}:") for line in logs), logs)
         if not merged:
             self.assertTrue(record.read_state(directory)["checkout_kept"])
+        for key in ("diff.orderFile", "core.autocrlf", "splitIndex.maxPercentChange", "splitIndex.sharedIndexExpire"):
+            self.git(self.repo, "config", "--unset-all", key, check=False)
 
     def test_controls_still_settle(self):
         expected = {"staged-same": ("tracked.txt", "staged"), "move": ("moved.txt", "base"),
