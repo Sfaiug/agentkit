@@ -127,7 +127,7 @@ def _state(path):
 def share_strings():
     """Records parsed meanwhile on this thread keep each equal key and string once between them.
     A pool kept past this read would hold every old history's text."""
-    pool = {}
+    pool = {name: name for name in config.POLICY_RENAMES.values()}   # what a migration puts in
     token = _SHARED.set(lambda pairs: {pool.setdefault(key, key): _shared(value, pool)
                                        for key, value in pairs})
     try:

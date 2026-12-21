@@ -53,14 +53,14 @@ class SharedText(archive.WarmProcesses):
 
     def setUp(self):
         super().setUp()
-        self.write("other", self.archive.with_name("20261221-0200-fix-web"))
+        self.write("other", self.archive.with_name("20261221-0200-fix-web"), "review_rounds")
 
-    def write(self, title, run=None):
+    def write(self, title, run=None, limit="rounds"):   # the first under the name a read migrates
         run = run or self.archive
         run.mkdir(exist_ok=True)
         new = run / "next.json"
         new.write_text(json.dumps({"state": "pass", "title": title, "repo": str(self.archive),
-                                   "detail": DETAIL}))
+                                   "detail": DETAIL, "policy": {limit: 1}}))
         new.replace(run / "run.json")
 
     def test_first_read_keeps_equal_text_once_and_a_change_reads_anew(self):
