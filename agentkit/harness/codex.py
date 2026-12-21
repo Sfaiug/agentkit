@@ -673,37 +673,47 @@ def error(record, cwd, conversation):
     return error_at(record, cwd, conversation)[0]
 
 
-def _error_rollout(saved, thread):
+def _newer_rollouts(path, thread):
     """Since Codex 0.178 a reopened thread can keep writing in a new dated rollout."""
-    from glob import escape
+    from glob import escape, iglob
 
-    path = Path(saved)
     pair = "[0-9][0-9]"
     date = f"{pair}{pair}/{pair}/{pair}"
     if not path.parent.match(date) or not isinstance(thread, str) or "/" in thread:
-        return saved
+        return
     stamp = date.replace("/", "-") + f"T{pair}-{pair}-{pair}"
     pattern = f"{date}/rollout-{stamp}-{escape(thread)}_?*.jsonl"
-    latest = None
+    saved = None
     with contextlib.suppress(OSError):
         info = path.stat()
         if stat.S_ISREG(info.st_mode):
-            latest = info.st_mtime_ns
-    for candidate in path.parents[3].glob(pattern):
-        try:
+            saved = info.st_mtime_ns
+    # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
+    root = path.parents[3]
+    for name in iglob(pattern, root_dir=root):
+        candidate = root / name
+        with contextlib.suppress(OSError):
             info = candidate.lstat()
-            if not stat.S_ISREG(info.st_mode) or (latest is not None and info.st_mtime_ns <= latest):
-                continue
+            if stat.S_ISREG(info.st_mode) and (saved is None or info.st_mtime_ns > saved):
+                yield info.st_mtime_ns, candidate
+
+
+def _error_entry(saved, thread, turn):
+    from . import last_entry
+
+    for _, candidate in sorted(_newer_rollouts(Path(saved), thread), reverse=True):
+        try:
             with config.open_regular(candidate) as fh:
                 entry = json.loads(fh.readline(), **STRICT_JSON)
-            header = entry["payload"] if entry.get("type") == "session_meta" else {}
-            source = header.get("source")
-            if (header.get("id") == thread and header.get("thread_source") != "subagent"
-                    and not (isinstance(source, dict) and "subagent" in source)):
-                saved, latest = candidate, info.st_mtime_ns
+                header = entry["payload"] if entry.get("type") == "session_meta" else {}
+                source = header.get("source")
+                if (header.get("id") == thread and header.get("thread_source") != "subagent"
+                        and not (isinstance(source, dict) and "subagent" in source)):
+                    # Keep reading the validated file even if archived. last_entry closes its fd.
+                    return last_entry(os.dup(fh.fileno()), turn)
         except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
             continue
-    return saved
+    return last_entry(saved, turn)
 
 
 def error_at(record, cwd, conversation):
@@ -717,7 +727,7 @@ def error_at(record, cwd, conversation):
     # the second login or moved to the third in 240 s.  Owner, 19 Nov 2026: "Obvisouly the
     # account should switch if another has usage remaining. This should happen as fast as
     # possible."; 26 Nov 2026: "All should work the same way with ak."
-    from . import last_entry, moment
+    from . import moment
 
     def turn(entry):
         payload = entry.get("payload")
@@ -727,7 +737,7 @@ def error_at(record, cwd, conversation):
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
-    entry = last_entry(_error_rollout(path, conversation), turn)
+    entry = _error_entry(path, conversation, turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get("message") if isinstance(failed, dict) else None

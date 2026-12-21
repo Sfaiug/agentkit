@@ -1,11 +1,15 @@
 """Reopening a Codex thread can move its last turn to another rollout."""
 
+from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_seat_error_record import completed
+from agentkit import config
 from agentkit.harness import codex
 
 
@@ -60,6 +64,35 @@ class ContinuedRollout(Sandbox):
         self.rollout(17, "_one", 20, "Request declined")
         self.assertEqual(codex.error(*self.seat), "Request declined")
         self.assertEqual(codex.read_by(*self.seat), str(self.saved))
+
+    def test_an_empty_day_removed_during_the_scan(self):
+        self.rollout(13, "", 10, "Original error")
+        empty = self.saved.parent.with_name("17")
+        empty.mkdir()
+        scan = os.scandir
+
+        def cleanup(path):
+            if Path(path) == empty:
+                empty.rmdir()
+            return scan(path)
+
+        with patch.object(os, "scandir", cleanup):
+            self.assertEqual(codex.error(*self.seat), "Original error")
+
+    def test_header_and_turn_survive_archiving_together(self):
+        newer = self.rollout(17, "_one", 20, "Request declined")
+        original = config.open_regular
+
+        @contextmanager
+        def archive(path):
+            with original(path) as file:
+                yield file
+                if path == newer:
+                    newer.rename(self.root / newer.name)
+
+        with patch.object(config, "open_regular", archive):
+            self.assertEqual(codex.error(*self.seat), "Request declined")
+        self.assertEqual(codex.error(*self.seat), "")
 
 
 if __name__ == "__main__":
