@@ -147,9 +147,11 @@ class ForeignSessions(unittest.TestCase):
                 self.assertTrue(found[name]["exited"])
         self.assertNotIn("watcher", found)
 
-    def test_c2_a_seat_whose_path_holds_a_tab_or_a_newline_is_listed_with_it(self):
+    def test_c2_a_seat_is_listed_with_its_path_byte_for_byte(self):
         paths = {}
-        for name, mid in (("fix-api", "-"), ("fix-api-tab", "\t"), ("fix-api-newline", "\n")):
+        for name, mid in (("fix-api", "-"), ("fix-api-tab", "\t"), ("fix-api-newline", "\n"),
+                          ("fix-api-row", "\t100\t0\t1\t$9\nfix-api\t"), ("fix-api-cr", "\r\n"),
+                          ("fix-api-backslash", "\\r\n"), ("fix-api-latin1", "\udce9\t")):
             paths[name] = self.root / f"acme{mid}checkout"
             paths[name].mkdir()
             self.tmux("new-session", "-d", "-s", name, "-c", str(paths[name]), LOOP)

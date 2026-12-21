@@ -1700,24 +1700,31 @@ def seated(socket, sessions, finding=None):
     return seats
 
 
+# tmux prints a value with its own escapes (`\r`, `\351`) but a backslash, a tab and a newline
+# as they are: escaped before that too, a session's path comes back byte for byte, in its row.
+SESSION_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/:session_path}"
+
+
 def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
     rc, out = tmux_out("list-sessions", "-F",
-                       f"#{{session_name}}\t#{{session_path}}\t#{{session_created}}\t"
+                       f"#{{session_name}}\t{SESSION_PATH}\t#{{session_created}}\t"
                        f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}", socket=socket)
     if rc != 0:
         return []
     found, listed = [], {}
-    # tmux prints a path as it is, tabs and newlines too, and a name with neither: a row's path
-    # ends at the first tab after which four fields with neither end the line.
-    for name, path, created, attached, mark, sid in re.findall(
-            r"^([^\t\n]*)\t(.*?)" + r"\t([^\t\n]*)" * 4 + "$", out, re.M | re.S):
+    for line in out.split("\n"):
+        parts = line.split("\t")
+        if len(parts) != 6:
+            continue
+        name, path, created, attached, mark, sid = parts
         if marked_only and mark != "1":
             continue
         try:
             created = int(created)
         except ValueError:
             created = int(time.time())
+        path = os.fsdecode(path.encode().decode("unicode_escape").encode("latin-1"))
         found.append({"name": name, "path": path, "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
                       "legacy": legacy, "resumable": False, "id": sid})
