@@ -1808,14 +1808,22 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers):
         relative = _usable_cgroup(relative) or ""
         return (relative[len(prefix):] if relative.startswith(prefix) else "").partition("/")[::2]
 
+    def running(pid):
+        """Whether `pid`'s leader or another of its threads runs: a zombie keeps its membership
+        until reaped, and a leader gone by pthread_exit is one while the rest run."""
+        task, live = PROC / str(pid) / "task", lambda info: info is not None and not info.exited
+        try:
+            return live(proc_stat(pid, PROC)) or any(live(proc_stat(tid, task))
+                                                     for tid in os.listdir(task))
+        except OSError:
+            return False
+
     def holders():
-        """This process's unit, then (unit, index) for each peer running in another, its stat
-        read after the membership a zombie keeps, or None."""
+        """This process's unit, then (unit, index) for each running peer in another, or None."""
         own, below = unit(process_cgroup(cgroup_file=cgroup_file))
         return None if below or own not in run_units else (own, [
             (name, index) for index, pid, units in peers
-            if (name := unit(process_cgroup(pid))[0]) in units and name != own
-            and (stat := proc_stat(pid, PROC)) is not None and not stat.exited])
+            if (name := unit(process_cgroup(pid))[0]) in units and name != own and running(pid)])
 
     def walk(names, confirm=None):
         """(the fewest tasks a pids.max from the root to `runs` leaves, each group's identity there

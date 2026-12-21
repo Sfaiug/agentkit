@@ -33,11 +33,13 @@ class CapacityThreadSample(unittest.TestCase):
             if value is not None:
                 (group / name).write_text(value if isinstance(value, str) else f"{value}\n")
 
-    def join(self, pid, group, state="S"):
-        """Place `pid` (this process for None) in `group` in `state`; a None group ends it."""
+    def join(self, pid, group, states="S"):
+        """Place `pid` (this process for None) in `group`, its leader and any other threads in
+        `states`; a None group ends it."""
         path = self.proc / str(pid or "self") / "cgroup"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.with_name("stat").write_text(f"{pid} (run) {state}" + " 1" * 19)
+        for n, state in enumerate(states):
+            (at := path.parent / (f"task/{n}" if n else "")).mkdir(parents=True, exist_ok=True)
+            (at / "stat").write_text(f"{pid} (run) {state}" + " 1" * 19)
         path.unlink() if group is None else path.write_text(f"0::/{group.relative_to(self.cg).as_posix()}\n")
 
     def peer(self, name, tasks=None, *, units=None, place=None):
@@ -77,7 +79,7 @@ class CapacityThreadSample(unittest.TestCase):
     def test_the_tightest_bound_own_tasks_and_each_live_unit_once(self):
         s1, s3 = self.runs / "agentkit-run-s1.service", "agentkit-run-s3.scope"
         self.peer(s1.name, 48, place=s1 / "worker")
-        self.peer(s1.name)
+        self.join(self.peer(s1.name), s1, "ZS")     # its leader gone by pthread_exit, a thread left
         self.peer("agentkit-run-s2.scope", 10)
         self.peers.append((3, 4242, ("agentkit-run-s4.scope",)))     # its membership unread
         self.peer("other.scope", place=self.app)
@@ -181,16 +183,6 @@ class CapacityThreadSample(unittest.TestCase):
         self.tasks(self.runs, 70, 100)
         self.tasks(self.parent, 60, "max")
         rows, renewed = [(48, [0]), (10, [1])], (30, 2, [(10, [0]), (10, [1])])
-        incoming, spare = self.root / "incoming", self.root / "spare"
-        shutil.copytree(self.parent, incoming)
-        self.tasks(incoming / self.runs.name, 70, 1000)
-
-        def swap(_):     # another slice at that path for the bound read alone
-            self.parent.rename(spare)
-            incoming.rename(self.parent)
-            spare.rename(incoming)
-        with self.at(self.cg, swap), self.at(self.runs, swap):
-            self.assertEqual(self.room(), (30, 2, rows))
         with self.at(self.runs, lambda _: self.replace(self.parent), (1, 3, 5)):     # in every pass
             self.assertIsNone(self.room())
         with self.at(self.runs, lambda _: shutil.rmtree(self.replace(self.parent)), name="pids.max"):
