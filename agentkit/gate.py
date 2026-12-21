@@ -1385,8 +1385,8 @@ class _GateHold:
     """
 
     def __init__(self, files, slots, context=None, pieces=None, more=None, queued=None,
-                 cost=None, landing_since=None, stamp=False):
-        self.landing_since, self.stamp = landing_since, stamp
+                 cost=None, landing_since=None, stamp=False, give_back=None):
+        self.landing_since, self.stamp, self.give_back = landing_since, stamp, give_back
         self.files, self.slots, self.context = files, slots, context
         self.pieces, self.more, self.queued, self.cost = pieces or len(slots), more, queued, cost
         self.idle, self.waiting, self.uneven, self.shown = list(slots), 0, False, False
@@ -1524,12 +1524,16 @@ class _GateHold:
     def shed(self, wanted=0):
         """Unlock each turn no piece runs on, but one for each of `wanted` pieces waiting for one,
         so the first waiter in rank takes it, and the one the suite keeps until it ends, for its
-        reruns."""
+        reruns.  The handles it owns close (`give_back`): left open, a suite that grew and shed
+        filled the table a stop check reads its run in."""
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
                 self.slots.remove(slot)
-                fcntl.flock(slot, fcntl.LOCK_UN)
+                if self.give_back:
+                    self.give_back([slot])
+                else:
+                    fcntl.flock(slot, fcntl.LOCK_UN)
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -2021,7 +2025,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
         files.callback(close_owned)
 
         def give_back(turns):
-            """Close turns lost on rank so the next look can read the reserve."""
+            """Close turns lost on rank or shed so the next look can read the reserve."""
             for fh in turns:
                 fcntl.flock(fh, fcntl.LOCK_UN)
                 with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
@@ -2207,7 +2211,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 if run_dir or is_landing:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
     hold = _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
-                     landing_since=landing_since if line else None, stamp=True)
+                     landing_since=landing_since if line else None, stamp=True,
+                     give_back=give_back)
     slot_lock = hold.lock
     return hold
 

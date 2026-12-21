@@ -3,6 +3,7 @@
 from contextlib import contextmanager, nullcontext, suppress
 import errno
 import fcntl
+from itertools import product
 import os
 from pathlib import Path
 import sys
@@ -28,8 +29,9 @@ class ClaimStamp(unittest.TestCase):
         for slot in getattr(slots, "slots", slots):
             os.utime(slot.fileno(), (gate.time.time() - 3600,) * 2)
 
-    def starting(self, *slots):
-        return [os.fstat(slot.fileno()).st_mtime > gate.time.time() - 1800 for slot in slots]
+    def starting(self, *slots):    # a shed turn is closed: its file says when it last started
+        return [(os.stat(slot.name) if slot.closed else os.fstat(slot.fileno())).st_mtime
+                > gate.time.time() - 1800 for slot in slots]
 
     def free(self):    # the costs lock, asked on a descriptor of its own
         with open(config.RUNS / ".heavy-costs", "a") as fh, suppress(BlockingIOError):
@@ -195,6 +197,25 @@ class ClaimStamp(unittest.TestCase):
                 with self.stamps() as stamps:
                     self.assertEqual(pieces.next(lambda: False, None), (1, slot, False))
                 self.assertEqual((stamps, self.starting(slot)), ([True], [True]))
+
+    def test_returned_turns_leave_room_for_the_stop_check(self):
+        (run := self.root / "acme").mkdir()
+        (run / "run.json").write_text('{"state":"stopped"}')
+        fds, read = lambda: len(os.listdir("/proc/self/fd")), gate._room_readings
+        self.enterContext(patch.object(host, "cpu_room", return_value=32))
+        self.enterContext(patch.dict(os.environ, {"AK_MIN_FREE_MB": "1000"}))
+        for kept, grown in product((1, 2, 7), (1, 2, 3, 10)):
+            self.sample(total=20000, free=1050 + 500 * kept)
+            with self.subTest(kept=kept, grown=grown), self.request() as hold:
+                active = [hold.take(lambda: False) for _ in range(kept)]
+                self.sample(total=20000, free=1050 + 500 * grown)
+                opened = fds()
+                # one piece ends while the next grows the hold, then takes the turn it gave back
+                with patch.object(gate, "_room_readings", lambda: hold.give(active[0]) or read()):
+                    self.assertIs(hold.take(lambda: False), active[0])
+                self.assertEqual((set(hold.slots), hold.idle), (set(active), []))
+                with descriptors(opened + 2 - fds()):    # a stop check's two above the turns kept
+                    self.assertRaises(record.StopRequested, record.stop_check, run)
 
     def test_low_descriptors_preserve_stop_check_and_admission(self):
         for name, command, slots, env in (
