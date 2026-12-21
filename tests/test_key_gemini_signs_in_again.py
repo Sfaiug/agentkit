@@ -15,8 +15,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
 from fixtures.loginend import midday
+from fixtures.measured import measured_menu
 
 PAGE = "agentkit · config · subscriptions"
 
@@ -44,10 +44,8 @@ class GeminiSignsInAgain(unittest.TestCase):
                       "checked_at": now} for account in ("default", "two")}})
         soon = "    login {}@acme.test ends " + datetime.fromtimestamp(ends, zone).strftime(
             "%a %d %b %H:%M (in 2 days)")
-        term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait(lambda screen: "c config" in screen and "Gemini II" in screen)
+        term = measured_menu(self, home, size=(100, 40), env={"NO_COLOR": "1"},
+                             ready=lambda screen: "c config" in screen and "Gemini II" in screen)
         term.keys("c")
         term.wait("› 4 Hydrogen")
         term.keys("Down", "Down")          # past `Models`

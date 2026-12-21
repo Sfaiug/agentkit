@@ -19,7 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
@@ -55,11 +55,9 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
         self.home.write(".agentkit/state/logins.json", {
             "google": login("gem@acme.test"), "openai": login("owner@acme.test", "plus", ends)})
         # wide enough for ChatGPT's line, its login's end and its three acts, on one line
-        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
-                       and "Gemini" in screen and "ChatGPT" in screen)
+        self.term = measured_menu(self, self.home, size=(120, 40), env={"NO_COLOR": "1"},
+                                  ready=lambda screen: MAIN_KEYS in lines(screen)
+                                  and "Gemini" in screen and "ChatGPT" in screen)
 
     def chatgpt(self, *acts):
         """ChatGPT's line on Subscriptions, its login ending in two days, with `acts`."""

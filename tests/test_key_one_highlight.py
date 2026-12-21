@@ -33,8 +33,9 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import SGR, looks, plain
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER
 from fixtures.draws import draws
+from fixtures.measured import measured_menu
 from test_key_models_own_tables import MODELS
 
 SELECTION, BLACK = "48;2;8;48;93", "48;2;0;0;0"     # the black theme's selection, background
@@ -94,9 +95,7 @@ class OneHighlight(unittest.TestCase):
     def main(self, **env):
         """The ak screen in a terminal of `env`, and its looks once it rests, the keys on acme;
         the terminals' tmux sets no background for its panes (`window-style`) unless told to."""
-        self.term = Terminal(self.home, size=(WIDTH, 40), env=env)
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, size=(WIDTH, 40), env=env, ready=None)
         return self.rest(lambda shown: any(MAIN_KEYS in plain(line) for line in shown)
                          and any(plain(line).split()[:3] == ["›", "1", "acme"]
                                  for line in shown))
@@ -330,9 +329,8 @@ class OneHighlight(unittest.TestCase):
     def test_a_mark_a_resize_moves_under_the_still_pointer_is_not_what_space_sets(self):
         akconfig.write(self.home, {**MODELS, "echo": {**MODELS["echo"], "label": "Echo Model"}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        self.term = Terminal(self.home, size=(77, 40), env={"COLORTERM": "truecolor"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, size=(77, 40),
+                                  env={"COLORTERM": "truecolor"}, ready=None)
         self.rest(lambda shown: any(MAIN_KEYS in plain(line) for line in shown))
         self.term.keys("c")
         _, row = self.row(self.rest(lambda shown: starts(shown, "› Acme Nova")), "Echo Model")
@@ -375,10 +373,7 @@ class OneHighlight(unittest.TestCase):
                          ((col, row), (col, row + 1)))
 
     def test_a_bracketed_act_wraps_within_a_narrow_line_with_no_colour(self):
-        term = Terminal(self.home, size=(WIDTH, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane,
-                        "sleep 86400", server=SERVER)
-        term.wait("esc leave")
+        term = measured_menu(self, self.home, size=(WIDTH, 40), env={"NO_COLOR": "1"})
         term.keys("c")
         term.wait("› Fable 5.1")
         term.keys("Down", "Down", "Down")
@@ -400,10 +395,9 @@ class OneHighlight(unittest.TestCase):
 
     def test_a_lists_answer_is_lit_over_its_text_and_a_cell_each_side(self):
         # the stop card, asked in acme's popup: each answer a cell, its row no band
-        self.term = Terminal(self.home, "attach", "--overlay", size=(WIDTH, 40),
-                             env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, "attach", "--overlay", size=(WIDTH, 40),
+                                  env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"},
+                                  ready=None)
         self.rest(lambda shown: any("x stop" in plain(line) for line in shown))
         self.term.keys("x")
         for answer, key in (("✓ Keep", None), ("× Stop", "Down")):
@@ -485,11 +479,9 @@ class OneHighlight(unittest.TestCase):
             "created": int(time.time()) - 90000})
         self.home.write(".agentkit/state/seat-crew.json", {
             "stopped_at": time.time() - 9000, "closed_by_owner": True})
-        self.term = Terminal(self.home, "attach", "--overlay", size=(WIDTH, 40),
-                             env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor",
-                                  "AK_MOTION_CLOCK": self.tick("1000")})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, "attach", "--overlay", size=(WIDTH, 40),
+                                  env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor",
+                                       "AK_MOTION_CLOCK": self.tick("1000")}, ready=None)
         self.rest(lambda shown: any("x stop" in plain(line) for line in shown))
         self.tick("1010")                           # the popup up, its coming over
         stop = self.asked_under("acme", "× Stop", 1010)
@@ -504,11 +496,8 @@ class OneHighlight(unittest.TestCase):
         # Space on 6 Astra's orchestrator mark on acme's own `c` asks before acme restarts on
         # it: the pointer on ChatGPT's meter is off its card's answers, as on a row there, so
         # Enter only lights Restart again
-        self.term = Terminal(self.home, "attach", "--overlay", size=(WIDTH, 40),
-                             env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
+        self.term = measured_menu(self, self.home, "attach", "--overlay", size=(WIDTH, 40),
+                                  env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"})
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
         self.term.keys("Down", "Space")

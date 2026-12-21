@@ -16,7 +16,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_subscriptions_page import MAIN_KEYS, PAGE, PAGE_KEYS, UNLIT, body, lines, title
 
 
@@ -41,11 +41,9 @@ class ResetsInHandOnTheLitRow(unittest.TestCase):
                                       "checked_at": now}},
             "openai": {"default": {"email": "owner@acme.test", "plan": "plus",
                                    "checked_at": now}}})
-        self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait(lambda screen: MAIN_KEYS in lines(screen) and "Claude" in screen
-                       and "ChatGPT" in screen)
+        self.term = measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1"},
+                                  ready=lambda screen: MAIN_KEYS in lines(screen)
+                                  and "Claude" in screen and "ChatGPT" in screen)
         self.term.keys("c")
         self.term.wait(lambda screen: "› Fable 5.1" in screen)
         self.term.keys("Down", "Down", "Down")        # past 6 Astra and `Models`

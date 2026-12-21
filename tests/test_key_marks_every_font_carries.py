@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 GONE = "◌✗↻⇄✎"     # the marks most terminal fonts do not carry
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
@@ -61,10 +61,8 @@ class MarksEveryFontCarries(unittest.TestCase):
             "since": NOW - 60, "continue": True}})
 
     def terminal(self, *args, **env):
-        term = Terminal(self.home, *args, size=(100, 40), env={"NO_COLOR": "1", **env})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        return term
+        return measured_menu(self, self.home, *args, size=(100, 40),
+                             env={"NO_COLOR": "1", **env}, ready=None)
 
     def none_gone(self, screen):
         self.assertEqual([mark for mark in GONE if mark in screen], [], screen)

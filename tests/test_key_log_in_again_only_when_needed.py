@@ -22,7 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 DAY = 86400
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
@@ -68,9 +68,8 @@ class LogInAgainOnlyWhenNeeded(unittest.TestCase):
         login = {"default": {"email": "owner@acme.test", "ends": self.ends, "plan": None,
                              "checked_at": now}}
         self.home.write(".agentkit/state/logins.json", {"anthropic": login, "openai": login})
-        self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1"},
+                                  ready=None)
         self.main = lines(self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                                          and "ChatGPT" in screen))
 

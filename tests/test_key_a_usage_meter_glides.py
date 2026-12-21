@@ -14,98 +14,30 @@ clock held through `AK_MOTION_CLOCK` (tests/fixtures/clock.py), its harness fake
 against `/bin/false`.
 """
 
-import fcntl
-import json
-import os
 from pathlib import Path
 import re
-import shlex
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, clock, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akbin import REAL_TMUX
+from fixtures.measured import COLOURS, GLIDE, MovingMeters, measured_menu
 
-GLIDE = 0.7                     # motion.GLIDE
-COLOURS = {"COLORTERM": "truecolor"}
 METER = re.compile(r"([━╸─]+)  (\d+)% left")
 OWN = re.compile(r"Claude I +([━╸─]+)  (\d+)% left")        # the login whose reading moves
-UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)  # a draw or a frame, whole
-ROW = re.compile(r"\x1b\[\d+;\d+H|\x1b\[[JK]|\n")             # where a row of one is written
-CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class MeterGlides(unittest.TestCase):
-    def home(self, one, two=70):
-        """A Home whose two Claude logins have `one` and `two` percent left, 0 spent."""
-        home = Home()
-        self.addCleanup(home.close)
-        fakeadapter.install(home, claude="pass")
-        akconfig.write(home, {"fable": "claude"}, providers={
-            "anthropic": {"mode": "subscription", "accounts": ["default", "two"]}})
-        clock.standing(home, "AK_MOTION_CLOCK", 999.0)
-        self.read(home, one, two)
-        return home
-
-    def read(self, home, one, two=70):
-        """`one` and `two` left, written whole under the cache's lock, as a probe that just
-        landed writes them, so the menu's own probe holds off."""
-        def login(left):
-            week = {"name": "weekly", "used": 100 - left, "window_secs": 604800}
-            if not left:
-                week["resets_at"] = time.time() + 2 * 86400
-            return {"meters": [week], "error": None, "probed_at": time.time()}
-        cache = home.path / ".agentkit/state/usage.json"
-        with open(cache.with_suffix(".lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            home.write(".agentkit/state/usage.new", {"fetched_at": time.time(), "providers": {
-                "anthropic": {"accounts": {"default": login(one), "two": login(two)}}}})
-            os.replace(cache.with_name("usage.new"), cache)
-
-    def at(self, home, seconds):
-        moment = Path(home.env["AK_MOTION_CLOCK"])
-        moment.with_suffix(".new").write_text(repr(seconds))
-        moment.with_suffix(".new").replace(moment)
+class MeterGlides(MovingMeters, unittest.TestCase):
+    START_CLOCK = 999.0
 
     def opened(self, home, size=(100, 40), env=COLOURS):
         """The ak screen up in a terminal, the menu's first probe landed, and its pane piped."""
-        term = Terminal(home, size=size, env=env)
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        cache = home.path / ".agentkit/state/usage.json"
-        term.wait(lambda _: all("probe_error" in login for login in json.loads(
-            cache.read_text())["providers"]["anthropic"]["accounts"].values()))
+        term = measured_menu(self, home, size=size, env=env)
         # past the opening grow-in (`motion.GROW`), so the screen starts at rest at 1000.0
         self.at(home, 1000.0)
         term.wait(lambda screen: not re.search(r"(?<!\d)0% left", screen), bound=10)
-        term.raw = home.root / f"raw{term.pane.strip('%')}"
-        named = shlex.quote(str(term.raw)).replace("%", "%%").replace("#", "##")
-        piped = home.tmux("pipe-pane", "-O", "-t", term.pane, f"cat >>{named}", server=SERVER)
-        self.assertEqual(piped.code, 0, piped.err)
-        return term
-
-    def rows(self, term):
-        """Every row written to the pane since it was piped, of the updates it holds whole."""
-        out = term.raw.read_bytes().decode("utf-8", "replace") if term.raw.exists() else ""
-        return [CSI.sub("", row) for update in UPDATE.findall(out) for row in ROW.split(update)]
-
-    def drawn(self, term, said):
-        """Once a draw has written `said`: the screen's news begins at the clock's moment."""
-        deadline = time.monotonic() + 30
-        while not any(said in row for row in self.rows(term)):
-            self.assertLess(time.monotonic(), deadline, term.screen())
-            time.sleep(0.03)
-
-    def line(self, term, colours=False):
-        shown = term.screen(colours=True)
-        line, = [line for line in shown.splitlines()      # the grid's, not the line under it
-                 if all(label in CSI.sub("", line) for label in ("Claude I ", "Claude II"))]
-        return line if colours else CSI.sub("", line)
+        return self.pipe(home, term)
 
     def between(self, term, old, new):
         """Claude I's `(bar, N)` once `N` is strictly between `old` and `new`."""

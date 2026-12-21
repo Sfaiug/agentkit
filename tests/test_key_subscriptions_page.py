@@ -21,7 +21,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 PAGE_KEYS = "  ↑↓←→ move   ⏎ {}   esc back"     # Enter's word: the lit act's, or `open`
@@ -74,9 +74,8 @@ class SubscriptionsPage(unittest.TestCase):
             "anthropic": {"default": login("owner@acme.test", "max 20x"),
                           "two": login("two@acme.test", ends=ends)},
             "openai": {"default": login("owner@acme.test", "plus")}})
-        self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1"},
+                                  ready=None)
         self.main = self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                                    and len(meters(screen)) == 3)
         self.term.keys("c")

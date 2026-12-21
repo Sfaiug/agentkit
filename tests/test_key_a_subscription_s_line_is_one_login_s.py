@@ -21,7 +21,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER
+from fixtures.measured import measured_menu
 
 # each a whole state/logins.json, written beside it and renamed over it, so a read is one of them
 SWAP = """
@@ -62,10 +63,7 @@ class OneLoginsLine(unittest.TestCase):
         self.ending = logins("first@acme.test", "pro", now + 2 * 86400)
         self.lasting = logins("second@acme.test", "max 5x")
         self.path = self.home.write(".agentkit/state/logins.json", self.ending)
-        self.term = Terminal(self.home, size=(120, 30), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
+        self.term = measured_menu(self, self.home, size=(120, 30), env={"NO_COLOR": "1"})
         self.term.keys("c", "Down", "Down")
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")

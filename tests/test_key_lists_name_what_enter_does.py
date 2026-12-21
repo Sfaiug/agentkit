@@ -19,7 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_lists_space_marks_enter_picks import MAIN_KEYS, key_line, lines
 
 KEYS = "  ↑↓←→ move   ⏎ {}   esc back"
@@ -61,10 +61,8 @@ def open_opencode(case):
     week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "error": None}
     home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
         "anthropic": week, "openai": week}})
-    term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
-    case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane,
-                    "sleep 86400", server=SERVER)
-    term.wait(lambda screen: MAIN_KEYS in lines(screen) and "ChatGPT" in screen)
+    term = measured_menu(case, home, size=(100, 40), env={"NO_COLOR": "1"},
+                         ready=lambda screen: MAIN_KEYS in lines(screen) and "ChatGPT" in screen)
     term.keys("c")
     term.wait("› Fable 5.1")
     for _ in range(3):                                # past 6 Astra and `Models`

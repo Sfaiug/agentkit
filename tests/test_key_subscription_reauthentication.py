@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import AK, REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_esc_leaves_a_login import WAITS, login
 from test_key_log_in_again_only_when_needed import LIT, UNLIT, acts, lines
 
@@ -43,11 +43,9 @@ class SubscriptionReauthentication(unittest.TestCase):
         self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             "openai": {"accounts": {"default": week, "two": week}} if named else week}})
         env = {"NO_COLOR": "1"}
-        self.term = (Terminal(self.home, "-c", 'stty intr "$1" && exec "$0"', AK, interrupt,
-                              program="/bin/sh", env=env) if interrupt else Terminal(self.home, env=env))
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
+        self.term = (measured_menu(self, self.home, "-c", 'stty intr "$1" && exec "$0"', AK,
+                                   interrupt, program="/bin/sh", env=env) if interrupt
+                     else measured_menu(self, self.home, env=env))
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
         self.term.keys("Down", "Down", "Down")

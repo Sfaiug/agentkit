@@ -16,7 +16,6 @@ harnesses fakes, the pointer typed as a terminal sends it, each cell judged once
 (aklooks.py); the pointer away on a blank cell puts out the keys' highlight as a subscription does.
 """
 
-import json
 import sys
 from pathlib import Path
 import time
@@ -27,7 +26,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import colours, plain, settled
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.measured import measured_menu
 
 # the black theme's thirteen roles (agentkit/themes.py)
 BLACK = {"background": "000000", "selection": "08305d", "border": "3a3f46",
@@ -88,8 +87,8 @@ class Screens(unittest.TestCase):
     def setUpClass(cls):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
-        fakes = fakeadapter.install(home, **{harness: "pass"
-                                             for _, harness, _ in SUBSCRIPTIONS.values()})
+        fakeadapter.install(home, **{harness: "pass"
+                                     for _, harness, _ in SUBSCRIPTIONS.values()})
         cls.config = akconfig.write(home, MODELS, providers={"google": {"mode": "subscription",
                                                                         "colour": "#123456"}})
         assert list(akconfig.read(home)["providers"]) == list(SUBSCRIPTIONS)
@@ -98,15 +97,13 @@ class Screens(unittest.TestCase):
         def week(used):
             return {"meters": [{"name": "weekly", "used": used, "resets_at": reset,
                                 "window_secs": 604800}]}
-        # read now, and read the same again by every probe
-        for _, harness, used in SUBSCRIPTIONS.values():
-            fakes[harness].answer("usage", json.dumps({**week(used), "error": None}))
         home.write(".agentkit/state/usage.json", {"fetched_at": time.time(), "providers": {
             provider: week(used) for provider, (_, _, used) in SUBSCRIPTIONS.items()}})
         # idle, so nothing breathes: one on the Gemini subscription
         Seat(home, SEATS[0], model="gemini", screen="antigravity-prompt-pane.txt")
         Seat(home, SEATS[1], model="opus")
-        cls.term = term = Terminal(home, size=(120, 40), env={"COLORTERM": "truecolor"})
+        cls.term = term = measured_menu(cls, home, size=(120, 40), env={"COLORTERM": "truecolor"},
+                                        ready=None)
         # each screen's looks once it rests, the pointer away and on the Gemini subscription
         cls.screens = screens = {}
         term.wait(lambda text: "esc leave" in text and all(seat in text for seat in SEATS)
