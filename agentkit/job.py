@@ -562,6 +562,14 @@ def mark_job_delivery(job_dir, job, **marks):
         return True
 
 
+def _marked(job_dir, job, **marks):
+    """`mark_job_delivery` for what must not go on without its mark -- the Enter of the line it
+    marks, a retry going on as if the line it answers were answered: a job moved on since
+    raises, as a failed write does."""
+    if not mark_job_delivery(job_dir, job, **marks):
+        raise config.Error(f"job {job_dir.name} has moved on: its delivery mark was refused")
+
+
 def pending_handbacks():
     """The first job result waiting for each seat, in the tick's delivery order."""
     pending = {}
@@ -606,7 +614,7 @@ def deliver_job_handbacks(log):
                 continue
             answer = job_hand_back(
                 seat, line, log, job.get("handback_typed"),
-                lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark), busy=busy)
+                lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy)
             if answer == "busy":
                 continue
             # the card says what the job's own card says, never the typed line: that one
@@ -646,11 +654,10 @@ def answer_job_line(state):
             return
         answered = sorted({*(job.get("handback_answered") or ()), task["name"]})
         if told - {*answered}:
-            mark_job_delivery(job_dir, job, handback_answered=answered)
+            _marked(job_dir, job, handback_answered=answered)
         else:
-            mark_job_delivery(job_dir, job, card_sent={"kind": "resumed",
-                                                       "at": job.get("finished_at")},
-                              **LINE_STRUCK)
+            _marked(job_dir, job, card_sent={"kind": "resumed", "at": job.get("finished_at")},
+                    **LINE_STRUCK)
 
 
 def job_ender(job):
@@ -1836,7 +1843,7 @@ def run_job_loop(cfg, job_dir, job):
         save()
         answer = ("live" if waits_live(job) else job_hand_back(
             seat, line, log, job.get("handback_typed"),
-            lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark))) if seat else "gone"
+            lambda mark: _marked(job_dir, job, handback_typed=mark))) if seat else "gone"
         if answer == "gone":
             mark_job_delivery(job_dir, job, **LINE_STRUCK)
         if not seat:
