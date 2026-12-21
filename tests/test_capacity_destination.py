@@ -138,6 +138,7 @@ class CapacityDestination(unittest.TestCase):
             group.rename(group.with_name(f"old-{high}.slice"))
             self.set(group, high=high, used=1900, tasks=16, tasks_max=20)
             (group / "memory.stat").write_text(f"active_file {cached * MB}\n")
+            (group / "memory.swap.current").write_text(f"{2500 * MB}\n")
         ak, room = [[(self.parent, 8000)], [1000, 9000, 40.0]], (8, 0, [])     # ak's slice, still read
         lowered, alone = partial(self.set, high=2000, used=1900), [None] * 3     # a slice it is not in
         for units, group, at, values, change, want in (     # while its use is read: made again or changed
@@ -150,9 +151,10 @@ class CapacityDestination(unittest.TestCase):
                     self.set, max=2000), ([(self.runs, 100), *ak[0]], room, ak[1])),     # and its high
                 # made again at the same ceiling, more of it cache: none of the old use less the new cache
                 (host.PLANNED_HERE, local, "current", {}, partial(remake, high=8000, cached=7000),
-                 ([], None, alone))):
+                 ([], None, alone)),
+                (host.PLANNED_HERE, self.parent, "current", {}, remake, ([], None, alone))):
             self.set(group, **{"high": 8000, "used": 7900, "tasks": 1, "tasks_max": 9, **values})
-            self.join(None, self.seat if units is host.PLANNED_RUN else local)
+            self.join(None, self.seat if units is host.PLANNED_RUN else group)
             changed = []
 
             def between(path, **kw):
@@ -162,6 +164,8 @@ class CapacityDestination(unittest.TestCase):
                 return found
             with patch.object(host, "_read_number", between):
                 found = self.readings(units)     # its use unread; a slice it is not in, not read
+            if group == self.runs and change is remake:
+                self.assertIsNone(found["runs_memory_swap_mb"])
             rows = [(Path(g), free) for g, free, *_ in found["memory_groups"]]
             self.assertEqual((rows, found.get("task_room"),
                               [found[f"slice_memory_{k}"] for k in ("used_mb", "high_mb", "pressure")]), want)

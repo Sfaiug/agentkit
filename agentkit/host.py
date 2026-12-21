@@ -489,9 +489,7 @@ def _chain(root, group):
 
 
 def _start(relative, cgroup_root, runs, run_units):
-    """Where a planned run's memory and tasks are both read, from this process at the root-relative
-    `relative`, and the `_chain` there: for PLANNED_RUN the runs slice `runs` where `_chain`
-    reaches it, else, as for PLANNED_HERE, this process's cgroup; none otherwise."""
+    """The common start for a planned run's memory and tasks and its initial `_chain`."""
     if not relative or run_units not in (PLANNED_RUN, PLANNED_HERE):
         return None, None
     root = cgroup_path("", cgroup_root)
@@ -500,51 +498,57 @@ def _start(relative, cgroup_root, runs, run_units):
     return (own := cgroup_path(relative, root)), _chain(root, own)
 
 
-def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(), planned=None):
+def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(), planned=None,
+                   slice_dir=None):
     """Each memory.high and memory.max around this process, or around the runs slice `runs` for one
     in its own scope there, one of `run_units`, or around where a run is `planned` to start
     (`_start`), as (group, free, ceiling) in MB; those whose use is read as (holds no `runs`, is a
-    memory.max, group, `unit_limits` entry), sorted; and the start.
+    memory.max, group, `unit_limits` entry), sorted; the start, slice pressure and runs' swap.
 
-    Free is None where the group's use is unread, never the whole ceiling, which still bounds
-    what checks reserve under it; for a planned run, also where the group was gone or made again
-    by the read's end, and under one ceiling that changed during it, which the use may predate or
-    follow; file cache counts as used where memory.stat cannot say how much of it reclaim frees,
-    as under a cap (`_unit_memory_limits`).
+    Free is None where use is unread, including under a ceiling that changed during a planned
+    read. A group gone or made again loses its whole sample. File cache counts as used where
+    memory.stat cannot say how much reclaim frees, as under a cap (`_unit_memory_limits`).
     """
     relative = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
     if not relative:
-        return None, [], None
+        return None, [], None, None, None
     root, own = cgroup_path(cgroup_root=cgroup_root), cgroup_path(relative, cgroup_root)
     start = planned or (runs if own.parent == runs and own.name in run_units else own)
     groups, units = [], []
+    pressure = runs_swap = None
 
     def limits(group):
         return [_read_number(group / f"memory.{n}", bytes_to_mb=True) for n in ("high", "max")]
 
-    def pinned(group):
-        """(an alias, the descriptor) a planned run's `group` is read through, so its use, cache,
-        swap and ceilings come from one group, never mixed with one made again in its place."""
-        for fd in _direct_group(group, root):
-            yield Path("/proc/self/fd", str(fd)), fd
     for group in (start, *start.parents):
         if not group.is_relative_to(root):
             break
-        for here, fd in pinned(group) if planned else [(group, None)]:
+        for fd in _direct_group(group, root) if planned else (None,):
+            here = Path("/proc/self/fd", str(fd)) if planned else group
             high, cap = limits(here)
-            if not any(_usable_mb(ceiling) for ceiling in (high, cap)):
-                continue    # its use bounds nothing, so it is not read
-            raw, cache = charged_mb(here), _reclaimable_mb(here / "memory.stat") or 0.0
-            swap, again = _swap_mb(here), limits(here) if planned else [high, cap]
-            unread = raw is None or planned and _cpu_identity(group) != _cpu_identity(None, fd)
-            read = [(ceiling, None if unread or ceiling != now else max(0.0, raw - cache))
+            limited = _usable_mb(high) or _usable_mb(cap)
+            if not limited and not (planned and group in (runs, slice_dir)):
+                continue    # even uncapped, the runs' swap and slice pressure can hold a launch
+            raw = charged_mb(here) if limited else None
+            cache = _reclaimable_mb(here / "memory.stat") if limited else None
+            stalls = _slice_pressure(here, "memory") if planned and group == slice_dir else None
+            swap = _swap_mb(here) if limited or group == runs else None
+            again = limits(here) if planned and limited else (high, cap)
+            if planned and _cpu_identity(group) != _cpu_identity(None, fd):
+                raw = swap = stalls = None
+            if group == runs:
+                runs_swap = swap
+            if group == slice_dir:
+                pressure = stalls
+            used = None if raw is None else max(0.0, raw - (cache or 0.0))
+            read = [(ceiling, used if ceiling == now else None)
                     for ceiling, now in zip((high, cap), again) if _usable_mb(ceiling)]
             groups += [(str(group), None if used is None else ceiling - used, ceiling)
                        for ceiling, used in read]
             held = (runs or start).is_relative_to(group)
             units += [(not held, ceiling != high, group, (used, ceiling, raw, group.name, swap))
                       for ceiling, used in read if used is not None]
-    return groups, sorted(units, key=lambda unit: unit[:2]), start
+    return groups, sorted(units, key=lambda unit: unit[:2]), start, pressure, runs_swap
 
 
 def _pressure_avg(text):
@@ -1810,7 +1814,7 @@ def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, c
                 "unit_memory_max_headroom_mb": min((cap - used for used, cap, *_ in caps),
                                                    default=None),
                 "unit_memory_max_mb": min((cap for _, cap, *_ in caps), default=None),
-                "slice_memory_pressure": _slice_pressure(slice_dir, "memory")}
+                "slice_memory_pressure": None if planned else _slice_pressure(slice_dir, "memory")}
     if limits:
         used, high, raw, name, swap = limits[0]
         readings["unit_memory_swap_mb"] = swap
@@ -1818,11 +1822,12 @@ def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, c
         readings["unit_memory_high_mb"] = high
         readings["unit_memory_raw_mb"] = raw
         readings["unit_memory_name"] = name
-    start = None
+    start = groups = runs_swap = None
     try:
-        groups, units, start = (None, [], None) if not check else _memory_groups(
-            cgroup_file, cgroup_root, runs=cpu_dir and Path(cpu_dir), run_units=run_units,
-            planned=planned)
+        if check:
+            groups, units, start, pressure, runs_swap = _memory_groups(
+                cgroup_file, cgroup_root, runs=cpu_dir and Path(cpu_dir), run_units=run_units,
+                planned=planned, slice_dir=slice_dir)
         mem = None if groups is not None else _slice_memory(slice_dir)
     except Exception:
         groups = mem = None
@@ -1832,10 +1837,16 @@ def _memory_readings(cgroup_file, cgroup_root, slice_dir, cpu_dir, all_limits, c
                   for *_, group, (used, ceiling, *rest) in units]
         mem = next(((used, ceiling, swap) for *_, group, (used, ceiling, _, _, swap) in units
                     if group == slice_dir), None)
-        if not (slice_dir and start.is_relative_to(slice_dir)):    # pressure it does not share
+        if planned:
+            readings["slice_memory_pressure"] = pressure
+        elif not (slice_dir and start.is_relative_to(slice_dir)):    # pressure it does not share
             readings["slice_memory_pressure"] = None
         cpu_dir = cpu_dir if mem or units and not units[0][0] else None
-    readings["runs_memory_swap_mb"] = _swap_mb(cpu_dir) if cpu_dir not in (None, slice_dir) else None
+    if cpu_dir in (None, slice_dir):
+        runs_swap = None
+    elif not planned or not planned.is_relative_to(cpu_dir):
+        runs_swap = _swap_mb(cpu_dir)
+    readings["runs_memory_swap_mb"] = runs_swap
     if mem is not None:
         (readings["slice_memory_used_mb"], readings["slice_memory_high_mb"],
          readings["slice_memory_swap_mb"]) = mem
