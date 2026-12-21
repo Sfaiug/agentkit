@@ -34,8 +34,10 @@ class HookSocket(WarmProcesses):
                 self.assertEqual(conn.recv(1), b"R")
 
     def test_retiring_looker_wakes_after_its_replacement_answers(self):
+        self.look.touch()
         self.shared(PAUSE="before listen")
         self.stopped(self.looker)
+        first = self.server.pid
         with socket.socket(socket.AF_UNIX) as probe:
             self.assertEqual(probe.connect_ex(self.look.name), errno.ECONNREFUSED)
         self.lose_server()
@@ -46,6 +48,7 @@ class HookSocket(WarmProcesses):
         self.exited(self.looker)
         self.assertNotIn(self.looker, self.pids("fork"))
         self.ask(5)
+        self.assertEqual(self.pids("unlink"), [first, self.server.pid])
 
     def test_installed_looker_wakes_just_before_unlinking(self):
         legacy = self.home.socket.with_suffix(".look")

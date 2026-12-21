@@ -38,6 +38,10 @@ def serve():
         if event == os.environ.get("PAUSE"):
             os.kill(os.getpid(), signal.SIGSTOP)
 
+    def unlink(event, args):
+        if event == "os.remove" and os.fsdecode(args[0]).endswith(".look"):
+            note("unlink")
+
     def listen(sock, *args, original=socket.socket.listen):
         hook = sock.getsockname().endswith(".look")
         if hook:
@@ -46,6 +50,7 @@ def serve():
         if hook:
             note("listening")
 
+    sys.addaudithook(unlink)
     socket.socket.listen = listen
 
     def parse(text, original=record._parsed):

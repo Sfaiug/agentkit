@@ -143,6 +143,7 @@ class LookerLifecycle(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         config.ensure_dirs()
+        self.enterContext(chdir(config.STATE))
         self.name = warm.hook_name(warm.place(str(config.REPO))[1])
 
     def pipes(self):
@@ -152,12 +153,10 @@ class LookerLifecycle(unittest.TestCase):
         return r, w
 
     def start(self, read, parent=None):
-        with chdir(config.STATE):
-            listener, ino = warm._bind(self.name)
+        listener, ino = warm._bind(self.name)
         pid = os.fork()
         if pid == 0:
             try:
-                os.chdir(config.STATE)
                 with patch.object(menu, "run_records", side_effect=read):
                     if parent is not None:
                         with patch.object(os, "getppid", side_effect=parent):
@@ -181,20 +180,14 @@ class LookerLifecycle(unittest.TestCase):
         return pid
 
     def connect(self):
-        before = os.open(".", os.O_RDONLY)
-        os.chdir(config.STATE)
-        try:
-            while True:
-                conn = socket.socket(socket.AF_UNIX)
-                try:
-                    conn.connect(self.name)
-                    return conn
-                except (FileNotFoundError, ConnectionRefusedError):
-                    conn.close()
-                    time.sleep(0.01)
-        finally:
-            os.fchdir(before)
-            os.close(before)
+        while True:
+            conn = socket.socket(socket.AF_UNIX)
+            try:
+                conn.connect(self.name)
+                return conn
+            except (FileNotFoundError, ConnectionRefusedError):
+                conn.close()
+                time.sleep(0.01)
 
     def test_an_install_during_the_census_is_refused_before_ready(self):
         reached_r, reached_w = self.pipes()
