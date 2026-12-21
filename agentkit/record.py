@@ -376,17 +376,8 @@ def _read_named_hints(path, root):
         payload = file.read(size - header + 1)
     if len(payload) + header != size or digest != hashlib.sha256(payload).hexdigest().encode() + b"\n":
         return {}
-    # Every controller holds the archive's names. Share the common strings as they arrive,
-    # before the decoder has allocated a separate copy for every run.
-    shared = {}
-
-    def compact(value):
-        for key in ("repo", "state"):
-            if isinstance(word := value.get(key), str):
-                value[key] = shared.setdefault(word, word)
-        return value
-
-    data = json.loads(payload, object_hook=compact)
+    with share_strings():
+        data = json.loads(payload, object_pairs_hook=_SHARED.get())
     if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
             or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
             or not isinstance(entries := data.get("entries"), dict)):
@@ -400,8 +391,6 @@ def _read_named_hints(path, root):
                 or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
                 or not value.keys() <= fields or _bad_retry_stamp(value)):
             return {}
-        if value.get("run_id") == name:
-            value["run_id"] = name
         if stamp[2] == stamp[3]:
             stamp[3] = stamp[2]
     return entries

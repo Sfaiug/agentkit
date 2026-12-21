@@ -47,13 +47,13 @@ class NamedTransfer(unittest.TestCase):
         self.put("broken").write_text("{")
         del self.names["broken"]
 
-    def put(self, name, branch=None, state="pass"):
+    def put(self, name, branch=None, state="pass", **fields):
         path = config.RUNS / name / "run.json"
         path.parent.mkdir(exist_ok=True)
         self.names[name] = branch or "ak/" + name
         owner = record.process_owner() if state == "running" else {}
         path.write_text(json.dumps(dict(run_id=name, repo="acme", branch=self.names[name],
-                                        state=state, notes="private", **owner)))
+                                        state=state, notes="private", **owner, **fields)))
         return path
 
     def seed(self, count):
@@ -72,9 +72,18 @@ class NamedTransfer(unittest.TestCase):
             self.assertEqual(got, [sorted(opened), [], sorted(self.names.values())])
 
     def test_fresh_controllers_share_repeated_names(self):
+        url = "https://github.com/acme/widget/pull/42"
+        self.put("original")
+        for name in ("first", "second"):
+            self.put(name, "release/maintenance", change="original", pr=url, review_pr=url)
         self.seed(len(record.ENDED) * 2 + 1)
         entries = record._read_named_hints(self.hint, os.path.realpath(config.RUNS))
         self.assertEqual(set(entries), self.names.keys() - {"active"})
+        first, second = entries["first"][1], entries["second"][1]
+        for key in ("branch", "change", "pr", "review_pr"):
+            self.assertIs(first[key], second[key])
+        self.assertIs(first["change"], entries["original"][1]["run_id"])
+        self.assertIs(first["pr"], first["review_pr"])
         self.assertIs(entries["0"][1]["state"], entries[str(len(record.ENDED))][1]["state"])
         for name, (stamp, value) in entries.items():
             self.assertIs(name, value["run_id"])
