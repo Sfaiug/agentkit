@@ -5271,8 +5271,8 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
 
     `typed` is told the moment the text is in, before the Enter that can still fail.
     `source="owner"` marks an owner's reply relayed unchanged, including from Discord.
-    None means unread input, or a cursor off the composer (`off_composer`), deferred this line
-    before any receipt or key was written.
+    None means unread input, a cursor off the composer (`off_composer`) or, for ak's own line,
+    the owner's pause deferred this line before any receipt or key was written.
     `put`, where given, puts the text in in place of its keys, and says whether it did.
     `receipt_fields`, where given, adds caller metadata to the input receipt before typing, so
     it survives a failed `typed` callback.
@@ -5281,6 +5281,10 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
         return None
     name = session["name"]
     record = config.session_records().get(name, {})
+    # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
+    # continue".  Every line ak went on typing into them began another turn.
+    if source == "ak" and config.paused(name):
+        return None
     plugin = orch.seat_plugin(record)
     sent = plugin.receipt(record, plugin.conversation(record, record.get("cwd")), text, source)
     if receipt_fields:
@@ -6352,6 +6356,8 @@ def untyped(session, cfg=None):
     its composer -- and whether it read at its prompt.  One read at its prompt that took no line
     contradicts itself, so its screen is kept (`refused-<seat>.txt`) for the cause to be read off
     it."""
+    if config.paused(session["name"]):
+        return "the owner paused it", False
     try:
         harness = seat_model(config.load() if cfg is None else cfg, session["name"])[0]
         pane = pane_text(session) if harness else ""
@@ -8599,6 +8605,8 @@ def tell_parked(run_id, step, seat, log):
     """
     line = f"run {run_id} stalled three times at {step}; parked: ak run resume {run_id}"
     if seat:
+        if config.paused(seat):
+            return False    # the seat's to hear once it plays, and nobody's meanwhile
         try:
             alive = handback.launcher_watched(seat)
         except (config.Error, OSError):
