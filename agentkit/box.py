@@ -419,9 +419,40 @@ def inside(argv):
     return argv
 
 
+def _frozen_bytes(frozen_times, offline):
+    """Validate and UTF-8 encode an offline-only frozen timing snapshot, or return None."""
+    if frozen_times is None:
+        return None
+    if not isinstance(frozen_times, str):
+        raise TypeError("frozen_times must be str")
+    if offline is not True:
+        raise ValueError("frozen_times requires offline=True")
+    return frozen_times.encode("utf-8")
+
+
+@contextmanager
+def _frozen_times(data, scratch, run_source):
+    """Stage exact timing bytes in an unlinked temp fd mounted read-only at a box-controlled path."""
+    if data is None:
+        yield [], (), None, None
+        return
+    frozen_dir = Path("/run").resolve() / Path(tempfile.mkdtemp(prefix=".ak-times-", dir=run_source)).name
+    frozen_path = frozen_dir / "AK_TIMES"
+    with tempfile.TemporaryFile(dir=scratch) as fh:
+        fh.write(data)
+        fh.flush()
+        fh.seek(0)
+        fd = fh.fileno()
+        # A read-only tmpfs mount point prevents renaming or replacing either the file or its
+        # parent directory; --ro-bind-data uses a private fd closed right after spawn or on error.
+        yield (["--tmpfs", str(frozen_dir), "--perms", "0444", "--ro-bind-data", str(fd),
+                str(frozen_path), "--remount-ro", str(frozen_dir)],
+               (fd,), str(frozen_path), fh.close)
+
+
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
-            home_overlay=False, drain=False, offline=False):
+            home_overlay=False, drain=False, offline=False, frozen_times=None):
     """Yield spawn arguments; wait for teardown, and with drain, a check's, for its output EOF.
 
     `state` names a manifest's paths, expanded from the environment; `places` are literal
@@ -430,9 +461,13 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     temporary and runtime directories are the box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
     HOME without child mounts, beneath the writable places and credential masks. `offline` gives
-    the box a network of its own, holding only loopback. A sync to disk returns at once (`syncs`),
-    so spawn with the `pass_fds` yielded.
+    the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
+    an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
+    sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
     """
+    frozen = _frozen_bytes(frozen_times, offline)
+    if frozen is not None and out_dir is None:
+        raise ValueError("frozen_times requires out_dir")
     clean = {key: value for key, value in env.items() if key not in TOKENS}
     # The network stays the host's, as a harness reaches its model's API from here: /run copied
     # without its sockets keeps host services out of reach, but a socket elsewhere (under HOME)
@@ -544,7 +579,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             syncs.ignored() as (filtered, fds):
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
-            mounts, overlaid = _bind(_own(scratch, clean, cwd, writable, targets), writable, homes)
+            own = _own(scratch, clean, cwd, writable, targets)
+            mounts, overlaid = _bind(own, writable, homes)
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:
                 # Go caches builds under HOME, read-only here: a turn's build failed (5 Nov 2026).
@@ -558,10 +594,17 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                 cache = _go_cache(clean)
                 if cache and overlaid(cache) and folders.isdisjoint((cache, *cache.parents)):
                     clean["GOCACHE"] = str(cache)
-            cmd[at:at] = mounts
-            yield [*cmd, *filtered, "--info-fd", str(write), "--", *argv], clean, {
-                "pass_fds": (write, *fds), "stop": stop, "began": report.exists,
-                "declared": declared}
+            with _frozen_times(frozen, scratch, own[Path("/run").resolve()]) as (
+                    frozen_args, frozen_fds, frozen_path, close_frozen):
+                if frozen_path is not None:
+                    clean["AK_TIMES"] = frozen_path
+                cmd[at:at] = mounts
+                spawn = {"pass_fds": (write, *fds, *frozen_fds), "stop": stop,
+                         "began": report.exists, "declared": declared}
+                if close_frozen is not None:
+                    spawn["on_spawn"] = close_frozen
+                yield ([*cmd, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
+                       clean, spawn)
         finally:
             target = namespace()
             if target is not None:
