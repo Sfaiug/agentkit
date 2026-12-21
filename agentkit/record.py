@@ -320,9 +320,8 @@ def seat_runs(prefetch, select, census, seat, damaged):
         for directory in run_dirs():
             whole, path, proof = None, directory / "run.json", candidates.pop(directory, None)
             try:
-                if proof is not None:       # held: its own open looks first, no `parsed` stat it never sees
-                    with path.open("rb") as source:     # the proof stands for the very file it proved
-                        proof = proof if parsed._stamp(os.fstat(source.fileno())) == proof[0] else None
+                if proof is not None and parsed._stamp(os.stat(path)) != proof[0]:
+                    proof = None    # held: its own stat looks, opening nothing a lease or lock may hold
                 if proof is not None:
                     candidates[directory], state = proof, proof[1]
                 elif (state := parsed.read(path, seat_summary, from_text=summarize)) is not None and (

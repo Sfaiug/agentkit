@@ -21,8 +21,8 @@ def retained():
         d.name for d in getattr(menu._SEAT_RECORDS, "recovered", {})]
 
 
-def unreadable(*directories, opening=Path.open):     # none: readable even under another
-    blocked = {directory / "run.json" for directory in directories}
+def unreadable(*directories):
+    blocked, opening = {directory / "run.json" for directory in directories}, Path.open
     return patch.object(Path, "open", lambda path, *a, **kw:
                         (_ for _ in ()).throw(PermissionError(path)) if path in blocked else opening(path, *a, **kw))
 

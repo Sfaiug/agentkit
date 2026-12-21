@@ -106,8 +106,8 @@ class RecoveredSeat(Sandbox):
         with self.first_recovery():
             self.assertEqual(([t.run for t in menu.seat_tasks("api")], held()), (["build"], [("build", "executor")]))
             with db_lock("EXCLUSIVE"):
-                with unreadable():     # a readable look keeps it for an unreadable one after
-                    self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
+                with patch.object(Path, "open", lambda path, *a, **kw: self.fail(path)):     # a stat alone looks: no
+                    self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])        # open waits on a lease
                 self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
                 write(worker, launched_session="api", state="pass", step="executor")
                 self.assertEqual((menu.seat_tasks("api"), held(), parsed.kept(worker / "run.json", record._state)), ([], [], None))
@@ -128,15 +128,14 @@ class RecoveredSeat(Sandbox):
             self.assertEqual(([(t.run, *t) for t in menu.seat_tasks("web")], held()), ([("build", 1, "moving")], [("build", "reviewer")]))
         shutil.rmtree(worker)
         self.assertEqual((menu.seat_tasks("web"), held()), ([], []))
-        for change, at in product((errno.ENOENT, errno.ELOOP, "another file"), (1, 2, 3)):
-            with self.subTest(change=change, at=at), self.first_recovery():     # its open's, recovery's or confirmation's
+        for change, before in product((errno.ENOENT, errno.ELOOP, "another file"), ((), (errno.EIO,), (None,))):
+            with self.subTest(change=change, before=before), self.first_recovery():     # its stat's, recovery's or confirmation's
                 self.assertEqual([t.run for t in menu.seat_tasks("api")], ["build"])
-                touch = lambda real, n=iter(range(1, 9)): lambda p, *a, **kw: real(p, *a, **kw) if (     # one count for both
-                    p != worker / "run.json" or next(n) != at) else real(Path(__file__), *a, **kw) if change == "another file" else (
-                    _ for _ in ()).throw(OSError(change, "changed"))
                 with db_lock("EXCLUSIVE"):
-                    with patch.object(Path, "open", touch(Path.open)), patch.object(os, "stat", touch(os.stat)):
-                        self.assertEqual((menu.seat_tasks("api"), held()), ([], []))   # one touch alone sees it so,
+                    with patch.object(os, "stat", lambda p, *a, stats=iter((*before, change)), stat=os.stat, **kw: stat(p, *a, **kw)
+                                      if p != worker / "run.json" or (e := next(stats, None)) is None else stat(__file__)
+                                      if e == "another file" else (_ for _ in ()).throw(OSError(e, "changed"))):
+                        self.assertEqual((menu.seat_tasks("api"), held()), ([], []))   # one stat alone sees it so,
                     self.assertEqual((menu.seat_tasks("api"), held()), ([], []))     # then as it was
 
     def first_recovery(self):
