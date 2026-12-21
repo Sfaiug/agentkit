@@ -92,6 +92,7 @@ def piece(repo, commit, target, env, index, total, times, limit):
     alone: only `check`'s kind, "whole", is ever credited as the suite."""
     if not (type(index) is type(total) is int and 1 <= index <= total
             and 2 <= total <= verification_result.PIECES and type(times) is str
+            and len(times) <= verification_delta.LIMIT    # before a copy: never more than its bytes
             and record.finite_number(limit) and 0 < limit <= 3600 * record.CEILING_HOURS):
         return None
     try:

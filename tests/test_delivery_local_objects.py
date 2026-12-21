@@ -3,7 +3,7 @@
 import hashlib, itertools, json
 import os
 from pathlib import Path
-import shlex, shutil, subprocess, tempfile, unittest
+import shlex, shutil, subprocess, tempfile, tracemalloc, unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -586,6 +586,11 @@ class LocalObjects(Sandbox):
         with patch.object(vc, "opened", wraps=vc.opened) as opened, patch.object(worker, "boxed", wraps=worker.boxed) as runs:
             declined = [piece(split, **request) for request in bad] + [piece(whole), piece(wrong_var)]
         self.assertEqual((declined, opened.call_count, runs.call_count), ([None] * (len(bad) + 2), 0, 0))
+        # Oversized text is declined without a copy of it, which could exhaust a capped worker.
+        huge = "x" * (4 * verification_delta.LIMIT)
+        tracemalloc.start(); self.addCleanup(tracemalloc.stop)
+        self.assertIsNone(piece(split, text=huge))
+        self.assertLess(tracemalloc.get_traced_memory()[1], verification_delta.LIMIT)
         self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
 
 
