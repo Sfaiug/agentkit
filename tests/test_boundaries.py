@@ -371,6 +371,13 @@ def references(rules):
             for name, lines in found.items()}
 
 
+def counter(rules):
+    """Each of `rules`' lines outside its home, given the rule: the rules with `receivers` share
+    one scan, made by the first of them counted, so a file it cannot parse fails those alone."""
+    shared = functools.cache(lambda: references([rule for rule in rules if "receivers" in rule]))
+    return lambda rule: shared()[rule["name"]] if "receivers" in rule else outside(rule)
+
+
 def outside(rule):
     """Each `path:line: text` matching the rule outside its home; a `path:line` for a rule with
     `receivers`."""
@@ -427,12 +434,10 @@ class Boundaries(unittest.TestCase):
                         "left origin/main; a max only goes down")
 
     def test_no_count_rises_above_its_max(self):
-        # The rules with `receivers` share one scan, made by the first of them: a file it cannot
-        # parse fails those rules alone.
-        shared = functools.cache(lambda: references([rule for rule in RULES if "receivers" in rule]))
+        count = counter(RULES)
         for rule in RULES:
             with self.subTest(rule["name"]):
-                found = shared()[rule["name"]] if "receivers" in rule else outside(rule)
+                found = count(rule)
                 self.assertLessEqual(
                     len(found), rule["max"],
                     f"{rule['name']}: {len(found)} lines outside {', '.join(rule['home'])}, "

@@ -90,7 +90,8 @@ def write(root, tree):
 
 
 def counts():
-    return {rule["name"]: boundaries.outside(rule) for rule in boundaries.RULES}
+    count = boundaries.counter(boundaries.RULES)
+    return {rule["name"]: count(rule) for rule in boundaries.RULES}
 
 
 def track(root, skipped):
