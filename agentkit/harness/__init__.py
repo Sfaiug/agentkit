@@ -1134,13 +1134,14 @@ class Harness:
         hook = self._hook("queue_submission")
         return hook(name, expected, line, message_id, allow, deadline=deadline) if hook else "unsent"
 
-    def result_seen(self, name, expected, line, message_id, deadline=None, offered_at=None):
+    def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
         """True when the result reached a turn on the verified main conversation, else None.
-        `offered_at`, the `time.time()` it was offered at, only bounds how far back that reads.
-        Absence never means safe to repeat, and True says nothing about turn completion."""
+        A `hint` such as `offered_at`, the `time.time()` it was offered at, only bounds how far
+        back that reads. Absence never means safe to repeat, and True says nothing about turn
+        completion."""
         hook = self._hook("read_result_seen")
         return True if hook and hook(name, expected, line, message_id, deadline=deadline,
-                                     offered_at=offered_at) is True else None
+                                     **hint) is True else None
 
     def holds(self, record):
         """The type of each piece of background work that seat's harness says it runs now, in

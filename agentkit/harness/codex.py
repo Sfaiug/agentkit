@@ -1607,12 +1607,14 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return None
     accepted = _result_content(line)
     params = {"threadId": expected, "limit": 2, "deferImages": True}
-    # startedAt is in whole seconds: a turn started in the offer's own second may be the result
-    since = (math.floor(offered_at) if all(type(value) in (int, float) and math.isfinite(value)
-                                           for value in (offered_at, deadline)) else None)
+    # startedAt is in whole seconds: a turn started in the offer's own second may be the result.
+    # Compared, as math.isfinite raises on a saved int too large for a float.
+    since = (math.floor(offered_at)
+             if all(type(value) in (int, float) and -math.inf < value < math.inf
+                    for value in (offered_at, deadline)) else None)
 
     def read(client, target):
-        page, cursors = client.call("thread/turns/list", params), set()
+        page, cursors, seen = client.call("thread/turns/list", params), set(), set()
         while True:
             turns, cursor = page.get("data"), page.get("nextCursor")
             if not isinstance(turns, list):
@@ -1625,12 +1627,17 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                            for entry in turn["items"])
                    for turn in turns):
                 return True
-            started = [turn.get("startedAt") if isinstance(turn, dict) else None for turn in turns]
-            # a turn started before the offer puts the result, had it arrived, on a page read
+            found = [(turn.get("id"), turn.get("startedAt")) if isinstance(turn, dict)
+                     else (None, None) for turn in turns]
+            # a turn started before the offer puts the result, had it arrived, on a page read, and
+            # a turn read before means the pages stopped going back
             if (since is None or not isinstance(cursor, str) or not cursor or cursor in cursors
-                    or not started or any(type(at) is not int or at < since for at in started)):
+                    or not found or any(type(turn_id) is not str or turn_id in seen
+                                        or type(at) is not int or at < since
+                                        for turn_id, at in found)):
                 return None
             cursors.add(cursor)
+            seen.update(turn_id for turn_id, _ in found)
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
     return _with_main(name, expected, deadline, on_known=read)

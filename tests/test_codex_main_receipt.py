@@ -92,7 +92,8 @@ class MainReceipt(LocalPeer, FreshStart):
         # a turn from before the offer's second ends the reading: the result would be newer
         self.check(None, turns(started(107, 99), nextCursor="older"), at=100.5)
         for at, deadline in ((None, 112), (100.5, None), (100.5, float("inf")), (True, 112),
-                             ("100", 112), (float("nan"), 112), (float("-inf"), 112)):
+                             ("100", 112), (float("nan"), 112), (float("-inf"), 112),
+                             (10 ** 309, 112)):
             with self.subTest(at=at, deadline=deadline):
                 self.check(None, newer, at=at, deadline=deadline)
         for page in (turns(started(107, 106)), turns(started(107, 106), nextCursor=None),
@@ -100,8 +101,8 @@ class MainReceipt(LocalPeer, FreshStart):
                      turns(started(107, 106), nextCursor=1), turns([], nextCursor="older")):
             with self.subTest(page=page):
                 self.check(None, page, at=100.5)
-        for turn in [None, NEWER, *(NEWER | {"startedAt": value}
-                                    for value in (None, 106.0, "106", True))]:
+        for turn in [None, NEWER, {"items": [OTHER], "startedAt": 106},
+                     *(NEWER | {"startedAt": value} for value in (None, 106.0, "106", True))]:
             with self.subTest(turn=turn):
                 self.check(None, turns(started(107) + [turn], nextCursor="older"), at=100.5)
         miss = [USER | {"clientId": "other"}, USER | {"content": [ITEM | {"text": "done"}]}]
@@ -109,8 +110,13 @@ class MainReceipt(LocalPeer, FreshStart):
             with self.subTest(item=item):
                 self.check(None, newer, turns(started(105, items=[item]), 4), at=100.5,
                            packets=[READ, LIST, older(4, "older")])
-        self.check(None, newer, turns(started(105, 104), 4, nextCursor="older"), at=100.5,
-                   packets=[READ, LIST, older(4, "older")])     # never the same cursor twice
+        # never the same cursor or turn twice
+        for again in (turns(started(105, 104), 4, nextCursor="older"),
+                      turns(started(107, 106), 4, nextCursor="oldest")):
+            self.check(None, newer, again, at=100.5, packets=[READ, LIST, older(4, "older")])
+        # a caller without a hint reaches a hook that knows none
+        with patch.object(codex, "read_result_seen", lambda *args, deadline=None: True):
+            self.assertIs(self.seen("acme", "main", LINE, MESSAGE, deadline=112), True)
         # the second page shares the read's one deadline
         for deadline, expected in ((114, True), (113, None)):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
