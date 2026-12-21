@@ -371,15 +371,11 @@ class NewSessionScreen(unittest.TestCase):
         self.assertIn("would start new: opus, workers opus astra", screen.text())
         self.assertNotIn("Traceback", screen.text())
 
-    def test_the_new_row_reads_out_of_usage_as_the_meters_over_it_do(self):
+    def test_the_new_row_reads_out_of_usage_on_a_spent_orchestrator(self):
         screen = Screen(self, providers=SPENT, dry_run=True, cols=40)
         screen.menu()
         screen.send(b"n")
         self.assertRegex(highlighted(screen.born()), full("opus") + ".*  ○ out of usage *$")
-        cache = screen.home / ".agentkit/state/usage.json"
-        cache.write_text(cache.read_text().replace('"used": 100', '"used": 40'))
-        screen.send(b"a")
-        self.assertRegex(highlighted(screen.drawn("a▏")), "  new *$")
 
     def test_a_login_with_usage_left_or_unread_is_not_out_of_usage(self):
         spent, left, past = ({"meters": [{"name": "weekly_all", "used": used, "resets_at": at}]}
@@ -393,7 +389,7 @@ class NewSessionScreen(unittest.TestCase):
             self.assertIs(menu.none_left(cfg, "opus", {"anthropic": {"accounts": held}},
                                          time.time()), none, logins)
 
-    def test_a_refusal_on_a_free_provider_shows_on_a_row_with_one_line(self):
+    def test_a_free_providers_refusal_shows_on_a_one_line_row_while_it_is_held(self):
         now = time.time()
         cfg = {**SHIPPED, "providers": {**SHIPPED["providers"], "acme": {"mode": "free"}},
                "models": {**SHIPPED["models"], "acme-flash-free": {
@@ -406,20 +402,22 @@ class NewSessionScreen(unittest.TestCase):
         born = {"cfg": cfg, "typed": "feature-x", "name": "demo", "taken": set(),
                 "providers": providers, "selected": {
                     "orchestrator": "acme-flash-free", "workers": ["opus"], "reviewers": ["astra"]}}
-        groups = menu.born_groups(([{"name": menu.UNFILED, "seats": seats, "checkout": None}],
-                                   seats, 0, False), born)
         with tempfile.TemporaryDirectory() as state, \
                 patch.object(config, "STATE", Path(state)), \
-                patch.object(menu.staffing, "_cached_providers", return_value=providers), \
                 patch.object(menu, "release_notice",
                              return_value="Opus 5.5  newer: Opus 5.6  c then Models"), \
                 patch.object(terminal, "width", return_value=40), \
-                patch.object(terminal, "height", return_value=8), \
-                patch.object(terminal, "written") as written:
-            menu.draw(cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={}, look=False,
-                      groups=groups)
-        row = next(line for line in map(terminal.plain, written.call_args.args[0]) if "100" in line)
-        self.assertRegex(row, "▏.* ○ out of usage$")
+                patch.object(terminal, "height", return_value=8):
+            for cached, word in ((providers, "○ out of usage"), ({}, "new")):
+                groups = menu.born_groups(([{"name": menu.UNFILED, "seats": seats,
+                                             "checkout": None}], seats, 0, False), born)
+                with patch.object(menu.staffing, "_cached_providers", return_value=cached), \
+                        patch.object(terminal, "written") as written:
+                    menu.draw(cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={}, look=False,
+                              groups=groups)
+                row = next(line for line in map(terminal.plain, written.call_args.args[0])
+                           if "100" in line)
+                self.assertRegex(row, f"▏.* {word}$")
 
 
 if __name__ == "__main__":
