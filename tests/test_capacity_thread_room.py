@@ -36,7 +36,7 @@ class CapacityThreadRoom(Sandbox):
         for target, name, value in (
                 (host, "host_readings", READ), (host, "PROC", self.proc),
                 (host, "cpu_count", lambda: 4), (gate.time, "sleep", lambda _: None),
-                (gate.time, "time", lambda: NOW), (gate, "STARTING", 180),
+                (gate.time, "time", lambda: NOW), (gate, "STARTING", 180), (gate, "SLOT_POLL", 30),
                 (history, "recent_peak_rss_mb", lambda *_: 500.0),
                 (record, "process_owner", lambda: dict(OWNER)),
                 (record, "process_active", lambda run: run.get("state") == "running")):
@@ -139,7 +139,7 @@ class CapacityThreadRoom(Sandbox):
         self.tasks((self.parent, 100, 145))
         history.start_run("waiter", repo="acme")
         (run := self.queued("waiter", **mine)[0]).joinpath("log.txt").write_text("")
-        with patch.object(gate.time, "sleep", lambda s: s >= 1 and (
+        with patch.object(gate.time, "sleep", lambda s: s >= 1 and (  # SLOT_POLL's, no sample's
                 polls.append(s), self.tasks((self.parent, 100, 146)))), \
                 patch.object(record, "process_owner", return_value=mine):
             final = gate.wait_for_slot(run)
