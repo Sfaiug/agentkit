@@ -1521,6 +1521,73 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual([r[0] for r in history.owner(0, self.now + 1) if r[1] == "paged"],
                              [at for _, at in seen])
 
+    def test_release_answered_ids(self):
+        self.status, ids, other = "delivered", [codex.question_id("call_one", i) for i in range(2)], codex.question_id("other", 0)
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        for mod in (watch, notify):
+            self.stack.enter_context(patch.object(mod.time, "time", side_effect=lambda: self.now))
+        def ask(turn, text, qids=ids):
+            self.now += 1
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            self.assertTrue(watch.keep_questions(SEAT, [(text, qid) for qid in qids], (native, False)))
+        def deliver(posts):
+            self.assertEqual(([self.looked("queued")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count,
+                              self.card_event()["question_ids"], self.looked("worked-on")[0], notify._card_read(SEAT)["delivered_question_ids"]),
+                             (["needs you"] * 2, posts, posts, ids, "working", ids))
+        # Partial answer prunes only the removed id; raw/unmatched replies, standing notice, unrelated ids and other fields stay.
+        ask("first", "Which shape?"), deliver(1)
+        card = {**notify._card_read(SEAT), "delivered_question_ids": [*ids, other], "delivered_form": ["f1"]}
+        notify._card_write(SEAT, card)
+        self.assertEqual((notify.answered(SEAT, self.now + 1), notify.answered(SEAT, self.now + 1, replies=[other]), notify._card_read(SEAT)), (False, False, card))
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other]}))
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Standing?", at=self.now + 10, question_ids={"Standing?": ids[1]})
+        self.assertEqual((notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[ids[1]]), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1], other]))
+        notify.clear(SEAT), notify.forget_card(SEAT)
+        # Full answer releases carried ids before wait logging (even if next turn reuses them) and from conversation; old replays stay quiet.
+        ask("second", "Which shape?"), deliver(2)
+        reply_at, owner_time, injected = self.now + 1, notify.history.owner_time, []
+        def keep_during_log(kind, *a, **kw):
+            if kind == "answered" and not injected:
+                self.assertEqual((notify._pending_question_ids(SEAT), "delivered_question_ids" in notify._card_read(SEAT)), ([], False))
+                self.now = reply_at
+                ask("third", "Which size?"), injected.append(True)
+            return owner_time(kind, *a, **kw)
+        with patch.object(notify.history, "owner_time", side_effect=keep_during_log):
+            self.assertEqual((notify.answered(SEAT, reply_at, replies=ids), bool(injected), "delivered_question_ids" in notify._card_read(SEAT)), (True, True, False))
+        deliver(3)
+        replied_at, seat = self.now + 1, (orch.harness_plugin("codex"), {}, str(self.root), "thread-1")
+        with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": replied_at, "replies": ids}]):
+            self.assertEqual((notify.answer_written(SEAT, at=replied_at), "delivered_question_ids" in notify._card_read(SEAT)), (True, False))
+            self.now = replied_at
+            ask("fourth", "Which port?"), deliver(4)
+            self.assertEqual((notify.answer_written(SEAT, at=self.now + 1), notify._card_read(SEAT)["delivered_question_ids"], [self.looked("queued")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count), (False, ids, ["needs you"] * 2, 4, 4))
+        # Delayed reply whose Stop promotion collapses duplicate next-turn questions still releases the unasked id; card errors stay safe.
+        self.looked("worked-on")
+        delayed = self.now + 1
+        self.now = delayed
+        ask("fifth", "Which size?")
+        self.now += 1
+        watch.turn_ended(SEAT)
+        with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": delayed, "replies": ids}]):
+            self.assertEqual((notify.answer_written(SEAT, at=self.now), notify._pending_question_ids(SEAT), notify.notice_question_ids(notify.last(SEAT)), notify._card_read(SEAT)["delivered_question_ids"]), (True, [], ids[1:], ids[1:]))
+        ask("sixth", "Which host?", [ids[0]])
+        self.assertEqual(([self.looked("counting")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count), (["needs you"] * 2, 5, 5))
+        notify.clear(SEAT, notice="Which size?")
+        self.assertEqual((self.looked("worked-on")[0], notify._card_read(SEAT)["delivered_question_ids"]), ("working", [ids[0]]))
+        with patch.object(notify, "_card_write", side_effect=OSError("disk")):
+            self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._pending_question_ids(SEAT), notify._card_read(SEAT)["delivered_question_ids"]), (True, [], [ids[0]]))
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Other?", at=self.now)
+        watch.keep(SEAT, "Nested?", question_id=other)
+        depth = notify.sys.getrecursionlimit() * 100
+        config.card_path(SEAT).write_text('{"word":"working","detail":' + "[" * depth + "0" + "]" * depth + "}")
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[other]), notify._pending_question_ids(SEAT), notify.last(SEAT)["text"]), (True, [], "Other?"))
+        watch.keep(SEAT, "Corrupt?", question_id=other)
+        config.card_path(SEAT).write_text("{")
+        self.assertEqual((notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[other]), notify._pending_question_ids(SEAT)), (True, []))
+
 
 if __name__ == "__main__":
     unittest.main()
