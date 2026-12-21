@@ -125,7 +125,8 @@ def _slot_sessions(waiting):
         if step and updated == current:
             break
         current = updated
-    return current, {name for name, record in records.items() if config.seat_first(record)}
+    return (current, {name for name, record in records.items() if config.seat_first(record)},
+            {name for name, record in records.items() if config.seat_paused(record)})
 
 
 # Memory is what admission guards, and the CPU only once the runs building stand still for it
@@ -245,7 +246,12 @@ def _slot_census(state, *, remember, green=False):
             holders.append(other)
         elif place == "waiting":
             waiting.append(other)
-    sessions, first = _slot_sessions(waiting)
+    sessions, first, paused = _slot_sessions(waiting)
+    # The owner, 17 Dec 2026, on what a pause leaves going: "let them finish their work, btu then
+    # not continue".  A run yet to hold its first slot is in no line until play, ahead of nobody.
+    waiting = [other for other in waiting
+               if sessions.get(transitions.launched_name(other)) not in paused
+               or transitions.slot_started(other) or not slot_order(other)[0]]
     # A pending run carries its batch's turns through a rename, within its priority only.
     previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
                 for run_id in pending if isinstance(run_id, str)}
@@ -277,10 +283,11 @@ def _slot_census(state, *, remember, green=False):
             orders.append((*group, rank, *arrival))
     orders.sort()
     queue = [order[-1] for order in orders]
-    ahead = queue.index(state.get("run_id") or "")
+    own = state.get("run_id") or ""
+    ahead = queue.index(own) if own in queue else None
     if remember:
         _save_queue(len(holders), queue, turns=turns)
-    others = queue[:ahead] + queue[ahead + 1:]
+    others = [other for other in queue if other != own]
     # Green deliveries can pass every waiter in their own class.
     if green and orders[ahead][0] == orders[0][0]:
         ahead = 0
@@ -435,8 +442,10 @@ def slot_line(running, ahead, limit, first=False):
     """The count wait's sentence: "ahead" is only the runs queued before this one.
 
     Running runs are no queue, so a full limit says so by itself; a `first` run
-    skips the count cap and waits only on the queue.
+    skips the count cap and waits only on the queue.  A paused seat's is in none.
     """
+    if ahead is None:
+        return "waiting · its session is paused"
     if limit and running >= limit and not first:
         return f"waiting for a slot · limit full ({running} running) · {ahead} ahead"
     return f"waiting for a slot · {ahead} ahead"
@@ -681,6 +690,9 @@ def claim_slot(state, limit, readings=None, launch=False):
         return True
     running = len(holders)
     is_first = not slot_order(state)[0]
+    if ahead is None:
+        state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on
+        return _held(state, slot_line(running, ahead, limit), "paused")
     # A green delivery only merges a tree its line already checked: it spends no headroom a
     # gate guards, every member behind it in the line waits on it, and the queue's one admission
     # a poll has nothing to pace for it: 47 taking turns there held every other run back for half
@@ -844,7 +856,10 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                     time.sleep(remaining)
             else:
                 retry_deadline = _sleep_poll(wake_cpus)
-            counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
+            if wait_kind == "paused" and not behind:
+                counted = time.time(), time.monotonic()
+            else:
+                counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
             waiting_behind = behind_first(run_dir.name)
             if between is not None:
                 # A pickup at the front execs this launch again: what it waited so far and when the
