@@ -673,6 +673,39 @@ def error(record, cwd, conversation):
     return error_at(record, cwd, conversation)[0]
 
 
+def _error_rollout(saved, thread):
+    """Since Codex 0.178 a reopened thread can keep writing in a new dated rollout."""
+    from glob import escape
+
+    path = Path(saved)
+    pair = "[0-9][0-9]"
+    date = f"{pair}{pair}/{pair}/{pair}"
+    if not path.parent.match(date) or not isinstance(thread, str) or "/" in thread:
+        return saved
+    stamp = date.replace("/", "-") + f"T{pair}-{pair}-{pair}"
+    pattern = f"{date}/rollout-{stamp}-{escape(thread)}_?*.jsonl"
+    latest = None
+    with contextlib.suppress(OSError):
+        info = path.stat()
+        if stat.S_ISREG(info.st_mode):
+            latest = info.st_mtime_ns
+    for candidate in path.parents[3].glob(pattern):
+        try:
+            info = candidate.lstat()
+            if not stat.S_ISREG(info.st_mode) or (latest is not None and info.st_mtime_ns <= latest):
+                continue
+            with config.open_regular(candidate) as fh:
+                entry = json.loads(fh.readline(), **STRICT_JSON)
+            header = entry["payload"] if entry.get("type") == "session_meta" else {}
+            source = header.get("source")
+            if (header.get("id") == thread and header.get("thread_source") != "subagent"
+                    and not (isinstance(source, dict) and "subagent" in source)):
+                saved, latest = candidate, info.st_mtime_ns
+        except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+            continue
+    return saved
+
+
 def error_at(record, cwd, conversation):
     """(error, moment) from the same `task_complete` entry `error` reads; the moment is the
     entry's own `timestamp`, or None where no error ends the record or that entry names none."""
@@ -694,7 +727,7 @@ def error_at(record, cwd, conversation):
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
-    entry = last_entry(path, turn)
+    entry = last_entry(_error_rollout(path, conversation), turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get("message") if isinstance(failed, dict) else None
