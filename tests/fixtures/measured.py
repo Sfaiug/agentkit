@@ -1,9 +1,4 @@
-"""Opt-in menu helpers whose fake adapters measure each account in initial state/usage.json.
-
-`measured_menu` scripts each installed fake adapter from initial `usage.json` per configured
-provider and account, opens ak's terminal, and waits for `probed_meters` without `probe_error`.
-`MovingMeters` shares the two-login fixture and pane pipe across the meter motion tests.
-"""
+"""Opt-in menu helpers whose fake adapters measure each account in initial state/usage.json."""
 
 import fcntl
 import json
@@ -33,7 +28,8 @@ def answer_usage(home):
         return []
     adapter_dir = Path(adapters)
     cfg = akconfig.read(home) if (home.path / ".agentkit/config.toml").exists() else akconfig._SHIPPED
-    providers = json.loads(cache.read_text()).get("providers") or {}
+    blob = json.loads(cache.read_text())
+    fetched, providers = blob.get("fetched_at") or time.time(), blob.get("providers") or {}
     targets = []
     for provider, prov in providers.items():
         if provider not in cfg["providers"] or not isinstance(prov, dict):
@@ -44,8 +40,7 @@ def answer_usage(home):
             continue
         fake = fakeadapter.Adapter(adapter_dir, harness)
         configured = cfg["providers"][provider].get("accounts")
-        entries = (prov["accounts"].items() if isinstance(prov.get("accounts"), dict)
-                   else [("default", prov)])
+        entries = prov["accounts"].items() if isinstance(prov.get("accounts"), dict) else [("default", prov)]
         for account, record in entries:
             if (configured and account not in configured) or (not configured and account != "default"):
                 continue
@@ -53,12 +48,12 @@ def answer_usage(home):
                 continue
             meters = [m for m in (record.get("meters") or ())
                       if isinstance(m, dict) and isinstance(m.get("name"), str)
-                      and isinstance(m.get("used"), (int, float))
-                      and not isinstance(m.get("used"), bool)]
+                      and type(m.get("used")) in (int, float)]
             if not meters:
                 continue
+            measured = record.get("measured_at") or record.get("fetched_at") or record.get("probed_at") or fetched
             payload = {"meters": meters, "error": None, "resets": record.get("resets", 0),
-                       **{k: record[k] for k in _COPY if k in record}}
+                       "measured_at": measured, **{k: record[k] for k in _COPY if k in record}}
             fake.answer("usage", json.dumps(payload), account=account, provider=provider)
             targets.append((provider, account, frozenset(m["name"] for m in meters)))
     return targets
@@ -86,8 +81,8 @@ def measured_menu(case, home, *args, size=(100, 40), env=None, ready="esc leave"
     targets = answer_usage(home)
     term = Terminal(home, *args, size=size, env=env, **kw)
     if case is not None:
-        case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
+        (case.addClassCleanup if isinstance(case, type) else case.addCleanup)(
+            home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
     if targets:
         term.wait(lambda _: _measured(home, targets))
     if ready is not None:
@@ -121,10 +116,8 @@ def after(case, term, said, since=0):
 class MovingMeters:
     """Shared two-login Claude fixture and piped terminal helpers for meter motion tests."""
 
-    START_CLOCK = 1000.0
-    DEFAULT_TWO = 70
-    pipe = pipe
-    after = after
+    START_CLOCK, DEFAULT_TWO = 1000.0, 70
+    pipe, after, rows = pipe, after, staticmethod(_rows)
 
     def home(self, one=80, two=None):
         """A Home whose two Claude logins have `one` and `two` percent left, 0 spent."""
@@ -142,9 +135,8 @@ class MovingMeters:
         two, held = getattr(self, "DEFAULT_TWO", 70) if two is None else two, dict(resets)
 
         def login(name, left):
-            week = {"name": "weekly", "used": 100 - left, "window_secs": 604800}
-            if not left:
-                week["resets_at"] = time.time() + 2 * 86400
+            week = {"name": "weekly", "used": 100 - left, "window_secs": 604800,
+                    **({"resets_at": time.time() + 2 * 86400} if not left else {})}
             return {"meters": [week], "error": None, "probed_at": time.time(),
                     **({"resets": held[name]} if name in held else {})}
         cache = home.path / ".agentkit/state/usage.json"
@@ -163,14 +155,10 @@ class MovingMeters:
     def opened(self, home, size=(100, 40), env=COLOURS):
         return pipe(self, home, measured_menu(self, home, size=size, env=env))
 
-    def rows(self, term, since=0, raw=False):
-        return _rows(term, since, raw)
-
     def drawn(self, term, said):
         return after(self, term, said, 0)
 
     def line(self, term, colours=False):
-        shown = term.screen(colours=True)
-        line, = [line for line in shown.splitlines()
+        line, = [line for line in term.screen(colours=True).splitlines()
                  if all(label in CSI.sub("", line) for label in ("Claude I ", "Claude II"))]
         return line if colours else CSI.sub("", line)

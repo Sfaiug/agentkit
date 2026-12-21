@@ -25,7 +25,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import AK, REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 ADAPTERS = Path(os.environ.get("AK_ROOT") or Path(AK).resolve().parents[1]) / "adapters"
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
@@ -81,11 +81,8 @@ class LineUnderTheGrid(unittest.TestCase):
                                                              meters)], "error": None}
         made.write(".agentkit/state/usage.json", {"fetched_at": now,
                                                   "providers": {"anthropic": reading}})
-        # a probe the screen makes on its own reads the same
-        fakeadapter.install(made, claude="pass")["claude"].answer("usage", json.dumps(reading))
-        self.term = Terminal(made, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(made.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        fakeadapter.install(made, claude="pass")
+        self.term = measured_menu(self, made, size=(100, 40), env={"NO_COLOR": "1"}, ready=None)
         main = lines(self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                                     and "  Claude  " in screen))
         return main, time.strftime("%a %H:%M", time.gmtime(resets))

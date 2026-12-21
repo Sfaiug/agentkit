@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import ink, looks, plain
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 TESTS = Path(__file__).resolve().parent
 DAY = 86400
@@ -81,8 +81,7 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
         now = time.time()
         answer = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800,
                               "resets_at": now + 2 * DAY}], "resets": 1, "error": None}
-        # what a probe of any of them reads, the reading already kept
-        fakeadapter.install(self.home, claude="pass")["claude"].answer("usage", json.dumps(answer))
+        fakeadapter.install(self.home, claude="pass")
         reading = {**answer, "fetched_at": now}
         self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             "anthropic": {**reading, "accounts": {name: reading for name in LOGINS}}}})
@@ -90,10 +89,9 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
             "default": login(EMAIL, ends), "second": login(5, others),
             "third": login(" \t ", others), "fifth": login("ops\ud800@acme.test", others),
             "sixth": login("zoë@acme.test".encode().decode("ascii", "surrogateescape"), others)}})
-        self.term = Terminal(self.home, size=size, env={"TZ": "UTC", "COLORTERM": "truecolor"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait(lambda screen: "Claude VI" in screen and METER.search(screen))
+        self.term = measured_menu(self, self.home, size=size,
+                                  env={"TZ": "UTC", "COLORTERM": "truecolor"},
+                                  ready=lambda screen: "Claude VI" in screen and METER.search(screen))
 
     def at(self, label):
         """Where `label`'s meter is: a column inside its label, then its row, each from 1."""
