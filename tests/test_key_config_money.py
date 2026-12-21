@@ -94,7 +94,7 @@ class ConfigMoney(unittest.TestCase):
     def test_c_shows_money_after_limits_in_dollars_with_no_money_table(self):
         shown = lines(self.money("$ US dollars"))
         at = next(number for number, line in enumerate(shown) if line.startswith("› Money"))
-        self.assertTrue(shown[at - 1].startswith("  Limits "), shown)
+        self.assertTrue(any(line.startswith("  Limits ") for line in shown[:at]), shown)
         self.assertEqual(shown[at + 1], "  Your runs", shown)
         self.assertEqual(shown[at + 2], "", shown)          # the build under the last row
         self.assertTrue(shown[at + 3].startswith("  Version "), shown)

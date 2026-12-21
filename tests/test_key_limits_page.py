@@ -106,9 +106,10 @@ class LimitsPage(unittest.TestCase):
         term.wait(lambda screen: want in flat(screen))
 
     def test_c_shows_one_limits_row_with_the_four_values(self):
-        want = ("  Limits      review 3 rounds · executor 300 lines · orchestrator 50 "
-                "lines · extra 2 rounds")
+        want = ("  Limits                       review 3 rounds · executor 300 lines · "
+                "orchestrator 50 lines · extra")
         shown = lines(self.c().wait(lambda screen: want in lines(screen)))
+        self.assertEqual(shown[shown.index(want) + 1].strip(), "2 rounds")
         for gone in ("review_rounds", "executor_lines", "orchestrator_lines", "extra_rounds"):
             self.assertFalse([line for line in shown if line.split()[:1] == [gone]], shown)
 

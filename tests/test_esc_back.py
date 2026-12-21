@@ -322,7 +322,7 @@ class EscBack(unittest.TestCase):
         menu_.press(DOWN + ENTER, title("config · limits"))
         menu_.back("config_limits", title("config · limits"))
         self.assertEqual(list(menu_.home.rglob("config.toml")), [])   # nor a number
-        menu_.press(DOWN + ENTER, title("config · money"))
+        menu_.press(DOWN * 2 + ENTER, title("config · money"))    # past the switch: no page
         menu_.back("config_money", title("config · money"))
         self.assertEqual(list(menu_.home.rglob("config.toml")), [])   # nor a currency
         menu_.back("config_matrix", config_)

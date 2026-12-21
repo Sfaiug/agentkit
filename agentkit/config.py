@@ -3527,10 +3527,23 @@ def remote_control(cfg):
     launch tells its adapter `off` in $AGENTKIT_REMOTE_CONTROL (orch.command), and `ak orch
     pair` refuses.  One switch every harness follows, never one a harness: the owner, 20 Nov
     2026, asked which, "One switch for all"."""
-    value = cfg.get("remote_control", True)
+    return _switch(cfg, "remote_control", True)
+
+
+def continue_safety_pause(cfg):
+    """`continue_safety_pause`, false unless written true (_switch): whether ak answers a seat a
+    provider's safety check paused by declining its offer to switch models and telling the seat
+    to continue, or leaves it waiting for its owner.  `c` flips it.  The owner, 21 Dec 2026: "I
+    actually wanted to be off for now"."""
+    return _switch(cfg, "continue_safety_pause", False)
+
+
+def _switch(cfg, key, default):
+    """`key` at the top of config.toml, `default` unless true or false: else an Error naming it."""
+    value = cfg.get(key, default)
     if not isinstance(value, bool):
-        raise Error(f"~/.agentkit/{CONFIG_NAME}: remote_control must be true or false "
-                    f"(got {value!r})")
+        # the key alone: a number too long to write in decimal cannot be shown
+        raise Error(f"~/.agentkit/{CONFIG_NAME}: {key} must be true or false")
     return value
 
 

@@ -134,8 +134,8 @@ class NoteScreen(unittest.TestCase):
         screen.send(b"c")
         screen.screen("config")
         mark = len(screen.text())
-        # Discord, above Done check, Machines, Limits, Money, Your runs; then opened
-        screen.send(DOWN * 30 + b"\x1b[A" * 5 + ENTER)
+        # Discord, above Done check, Machines, Limits, the switch, Money, Your runs; then opened
+        screen.send(DOWN * 30 + b"\x1b[A" * 6 + ENTER)
         screen.screen("config · discord", after=mark)
         # The screen as Enter left it, which ends what moves first (motion.Clock.rest): the way
         # down drew Discord lit too, its row above still fading.

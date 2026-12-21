@@ -106,7 +106,7 @@ class ConfigScope(unittest.TestCase):
         screen = term.wait("esc back")
         self.assertIn("atoll-fix's roles are not shown", screen)
         self.assertIn("session-atoll-fix.json:", screen)
-        self.assertNotRegex(screen, "[●○■□]")
+        self.assertNotRegex(screen.split("\n  Models\n")[0], "[●○■□]")     # role marks
 
     def test_in_a_window_of_its_own_c_edits_new_seats_and_no_seat(self):
         term = self.menu()
