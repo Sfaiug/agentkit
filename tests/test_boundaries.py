@@ -16,6 +16,7 @@ Offline: `git grep` over the tracked files of this checkout, and Python's parse 
 """
 
 import ast
+import functools
 import importlib.util
 import re
 import subprocess
@@ -370,13 +371,6 @@ def references(rules):
             for name, lines in found.items()}
 
 
-def counts(rules):
-    """Each rule's lines outside its home, by name: the rules with `receivers` share one scan."""
-    shared = references([rule for rule in rules if "receivers" in rule])
-    return {rule["name"]: shared[rule["name"]] if rule["name"] in shared else outside(rule)
-            for rule in rules}
-
-
 def outside(rule):
     """Each `path:line: text` matching the rule outside its home; a `path:line` for a rule with
     `receivers`."""
@@ -433,10 +427,12 @@ class Boundaries(unittest.TestCase):
                         "left origin/main; a max only goes down")
 
     def test_no_count_rises_above_its_max(self):
-        counted = counts(RULES)
+        # The rules with `receivers` share one scan, made by the first of them: a file it cannot
+        # parse fails those rules alone.
+        shared = functools.cache(lambda: references([rule for rule in RULES if "receivers" in rule]))
         for rule in RULES:
             with self.subTest(rule["name"]):
-                found = counted[rule["name"]]
+                found = shared()[rule["name"]] if "receivers" in rule else outside(rule)
                 self.assertLessEqual(
                     len(found), rule["max"],
                     f"{rule['name']}: {len(found)} lines outside {', '.join(rule['home'])}, "

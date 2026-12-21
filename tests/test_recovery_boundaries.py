@@ -89,6 +89,10 @@ def write(root, tree):
         (root / name).write_text(text)
 
 
+def counts():
+    return {rule["name"]: boundaries.outside(rule) for rule in boundaries.RULES}
+
+
 def track(root, skipped):
     """Everything under `root` added to a new repository, whose Git reads `skipped` from its
     index, whatever the disk holds."""
@@ -117,11 +121,11 @@ class Recovery(unittest.TestCase):
             track(root, "tools/acme_sweep.py")
             self.assertEqual(import_errors(root), [])
             with patch.object(boundaries, "REPO", root):
-                found = [boundaries.counts(boundaries.RULES)]
+                found = [counts()]
                 # The rules read the disk's line 3, where Git still greps the index's line 2.
                 write(root, {"tools/acme_sweep.py": "from agentkit import worktrees\npass\n"
                                                     "worktrees.run_repo_cleanup(repo, run_dir)\n"})
-                found.append(boundaries.counts(boundaries.RULES))
+                found.append(counts())
         edited = dict.fromkeys(found[1], []) | REFERENCES
         sweep = "worktree recovery helpers"
         self.assertEqual(found, [edited | {sweep: edited[sweep][:-1] + ["tools/acme_sweep.py:2"]},
