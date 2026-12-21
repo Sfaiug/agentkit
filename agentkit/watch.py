@@ -2643,13 +2643,17 @@ def _confirmed_ids(fact, seen):
 
 
 def _open_form(fact, seen, when):
-    """(text, since, identity) of the first form `fact` still lists among `seen`, naming each one still listed, else None."""
+    """(text, since, identity) of the first form `fact` still lists among `seen`, naming each one
+    still listed, else None.  The one form a list holds is also its native id and when it was
+    asked: the plugin keeps both while it stays open, so one Discord took is no news again
+    (`_send_card`)."""
     ids = _confirmed_ids(fact, seen)
     form = next((form for form in fact.get("forms") or () if isinstance(form, dict) and form.get("id") in ids), None)
     if form is None:
         return None
-    at = _stamp(form.get("at"))
-    return " ".join(str(form.get("text") or "").split()), when if at is None else at, {"question_ids": ids}
+    since = when if (at := _stamp(form.get("at"))) is None else at
+    sole = {"current_form": [ids[0], since]} if len(ids) == 1 and ids == _question_ids(fact) else {}
+    return " ".join(str(form.get("text") or "").split()), since, {"question_ids": ids, **sole}
 
 
 def _single_question(fact, when):

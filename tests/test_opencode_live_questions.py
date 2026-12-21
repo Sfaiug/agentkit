@@ -518,6 +518,58 @@ class OpencodeLiveQuestions(Sandbox):
         forms.mkdir()
         self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
 
+    def test_form_read_error(self):
+        """A sole form Discord took, seen again after a read of its unchanged list failed, is no
+        news; another id with the same text, the same id asked afresh, or a form read beside
+        another, is.  A form's delivery leaves the SQLite question's on record."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        plain = opencode._plain
+        self.write_hook("UserPromptSubmit")
+
+        def put(*listed):
+            forms.write_text(json.dumps({SESSION: [{"id": fid, "text": "Which size?", "at": when} for fid, when in listed]}))
+
+        def ask(fid, at):
+            put((fid, at))
+            return self.look(CLIPPED)["word"], self.card_pass()
+
+        def unreadable(path):
+            if path.name == "forms.json":
+                raise OSError(f"{path}: busy")
+            return plain(path)
+
+        def gap():
+            with patch.object(opencode, "_plain", unreadable):
+                return self.look(CLIPPED)["word"], self.card_pass()
+
+        self.status = "pending"
+        at = self.now
+        self.assertEqual((ask("frm_a", at), gap()), (("needs you", [CARD]), ("working", [CARD])))
+        # Readable again, the card Discord did not take goes out once more; one it took, never.
+        self.status = "delivered"
+        for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 4)):
+            self.assertEqual((ask(fid, when), gap(), ask(fid, when), gap()),
+                             (("needs you", [CARD] * sent), ("working", [CARD] * sent)) * 2)
+        put(("frm_b", at + 1), ("frm_c", at))
+        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        put(("frm_b", at + 1), ("frm_d", at))
+        self.assertEqual(self.card_pass(), [CARD] * 5)
+        # Read alone when its card went out, frm_e is a sole form, though the look saw frm_f too.
+        self.assertEqual(gap(), ("working", [CARD] * 5))
+        put(("frm_e", at), ("frm_f", at))
+        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        put(("frm_e", at))
+        self.assertEqual((self.card_pass(), gap(), ask("frm_e", at)),
+                         ([CARD] * 6, ("working", [CARD] * 6), ("needs you", [CARD] * 6)))
+        # A list in no shape the plugin writes falls back to SQLite's call, delivered before frm_g.
+        self.write_db(OPEN)
+        for listed, word, sent in (([], "working", 6), (1, "needs you", 7), ([], "working", 7),
+                                   ([{"id": "frm_g", "text": "Which edge?", "at": at}], "needs you", 8),
+                                   ([], "working", 8), (1, "needs you", 8)):
+            forms.write_text(json.dumps({SESSION: listed}))
+            self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
+
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
         while the card decision names that same question: not for another drawn in its place, nor while
