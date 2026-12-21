@@ -19,13 +19,15 @@ READ = [{"question": QUESTION, "answer": ANSWER,
 
 
 def codex_card(call, options=CHOICES):
+    """`options` None asks with no options key, as Codex 0.179's free-text card does."""
     reply = "<send_user_message_question_reply>\n" + json.dumps([{
         "answer": ANSWER, "question": QUESTION,
         "questionItemId": json.dumps(["request_user_input_async", call, 0])}]) + (
         "\n</send_user_message_question_reply>")
     return [{"timestamp": "2026-11-05T10:00:00Z", "type": "response_item", "payload": {
                 "type": "function_call", "name": "request_user_input_async", "call_id": call,
-                "arguments": json.dumps({"questions": [{"title": QUESTION, "options": options}]})}},
+                "arguments": json.dumps({"questions": [{"title": QUESTION, **(
+                    {} if options is None else {"options": options})}]})}},
             {"timestamp": "2026-11-05T10:01:00Z", "type": "event_msg", "payload": {
                 "type": "item_completed", "item": {"type": "UserMessage", "content": [
                     {"type": "text", "text": reply}]}}}]
@@ -74,6 +76,10 @@ class CardAnswerShapes(Sandbox):
             with self.subTest(options=options):
                 self.assertEqual(self.read("codex", codex, "transcript",
                                            codex_card("call-acme", options)), [])
+
+    def test_free_text(self):
+        self.assertEqual(self.read("codex", codex, "transcript", codex_card("call-acme", None)),
+                         [{"question": QUESTION, "answer": ANSWER, "choices": []}])
 
     def test_muse_reads_a_request_user_input_card_in_words(self):
         self.assertEqual(self.read("muse", muse, "session_log", muse_card(REQUEST)), READ)
