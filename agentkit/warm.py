@@ -71,6 +71,11 @@ def place(repo):
             "menu-%08x" % zlib.crc32(os.fsencode(repo)))
 
 
+def hook_name(base):
+    # A looker from an earlier install can still wake and unlink base + ".look".
+    return base + "-hook.look"
+
+
 def _forward(pid):
     import _signal
     def forward(number, _frame):
@@ -356,6 +361,20 @@ def handed(code):
     return read if made == code else None
 
 
+def _bind(name):
+    """Replace a dead server's socket under the server lock, before any fork."""
+    import socket
+    if os.path.lexists(name):
+        os.unlink(name)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(name)
+        return listener, os.stat(name).st_ino
+    except OSError:
+        listener.close()
+        raise
+
+
 def serve(lock):
     """The warm server, holding `lock`, its checkout's, until it leaves (see above)."""
     import selectors
@@ -378,12 +397,12 @@ def serve(lock):
     for fd in (1, 2):
         os.dup2(out, fd)
     os.close(out)
-    if os.path.lexists(sock):
-        os.unlink(sock)                # a dead server's: the lock says none is up
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(sock)                # in STATE, its owner's alone
+    listener, ino = _bind(sock)
     listener.listen(16)
-    ino = os.stat(sock).st_ino
+    try:
+        hook, hook_ino = _bind(hook_name(base))
+    except OSError:
+        hook = None                    # hooks go cold, the menu still serves
     reads, written = os.pipe()
     nudge_r, nudge_w = os.pipe()       # a popup's nudge (`_prime_fresh`), never one waited on
     os.set_blocking(nudge_r, False)
@@ -401,14 +420,19 @@ def serve(lock):
             pass                       # each reads for itself all the same
         if os.getppid() != server:
             os._exit(0)                # its server went as it primed: no looker
-        reader = os.getpid()           # before the fork, as `server` is
-        looker_pid = os.fork()
-        if looker_pid == 0:
-            os.close(written)
-            os.close(nudge_r)
-            from . import looker
-            looker.serve(reader, server)
+        looker_pid = None
+        if hook is not None:
+            reader = os.getpid()       # before the fork, as `server` is
+            looker_pid = os.fork()
+            if looker_pid == 0:
+                os.close(written)
+                os.close(nudge_r)
+                from . import looker
+                looker.serve(hook, hook_ino, reader, server)
+            hook.close()
         _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True, looker=looker_pid)
+    if hook is not None:
+        hook.close()
     os.close(written)
     os.close(nudge_r)
     # Made after the reader's fork so only the server and its menus hold them. A menu hands

@@ -6,6 +6,7 @@ while it read, or handed an event heard under other adapters, refuses it; and on
 starts leaves the current socket be.
 """
 
+from contextlib import chdir
 import inspect
 import json
 import os
@@ -142,7 +143,8 @@ class LookerLifecycle(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         config.ensure_dirs()
-        self.name = warm.place(str(config.REPO))[1] + ".look"
+        self.enterContext(chdir(config.STATE))
+        self.name = warm.hook_name(warm.place(str(config.REPO))[1])
 
     def pipes(self):
         r, w = os.pipe()
@@ -151,17 +153,19 @@ class LookerLifecycle(unittest.TestCase):
         return r, w
 
     def start(self, read, parent=None):
+        listener, ino = warm._bind(self.name)
         pid = os.fork()
         if pid == 0:
             try:
                 with patch.object(menu, "run_records", side_effect=read):
                     if parent is not None:
                         with patch.object(os, "getppid", side_effect=parent):
-                            self.looker.serve()
+                            self.looker.serve(listener, ino)
                     else:
-                        self.looker.serve()
+                        self.looker.serve(listener, ino)
             finally:
                 os._exit(1)
+        listener.close()
 
         def finish():
             try:
@@ -176,20 +180,14 @@ class LookerLifecycle(unittest.TestCase):
         return pid
 
     def connect(self):
-        before = os.open(".", os.O_RDONLY)
-        os.chdir(config.STATE)
-        try:
-            while True:
-                conn = socket.socket(socket.AF_UNIX)
-                try:
-                    conn.connect(self.name)
-                    return conn
-                except (FileNotFoundError, ConnectionRefusedError):
-                    conn.close()
-                    time.sleep(0.01)
-        finally:
-            os.fchdir(before)
-            os.close(before)
+        while True:
+            conn = socket.socket(socket.AF_UNIX)
+            try:
+                conn.connect(self.name)
+                return conn
+            except (FileNotFoundError, ConnectionRefusedError):
+                conn.close()
+                time.sleep(0.01)
 
     def test_an_install_during_the_census_is_refused_before_ready(self):
         reached_r, reached_w = self.pipes()

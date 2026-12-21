@@ -15,7 +15,6 @@ audit hook, and the hook's waits on no clock for the server (`warm.WAIT`).
 import os
 from pathlib import Path
 import shlex
-import socket
 import sys
 import time
 import unittest
@@ -24,15 +23,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.hookdrive import ROOT, Hooks
-from test_key_a_turn_s_end_is_looked_at_warm import AUDIT
+from fixtures.hookdrive import Hooks
+from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class Warm(unittest.TestCase):
+class Warm(WarmAudit, unittest.TestCase):
     def setUp(self):
         self.home = home = Home(tmux_log=False)
         self.addCleanup(home.close)
@@ -56,23 +55,6 @@ class Warm(unittest.TestCase):
         while time.time_ns() - max(run.stat().st_ctime_ns for run in written) <= 1e9:
             time.sleep(0.05)
 
-    def warm(self):
-        """The warm server up in this Home, its looker listening: the looker's pid."""
-        done = self.home.run("sh", "-c", 'python3 "$0" serve </dev/null >/dev/null 2>&1 &',
-                             str(ROOT / "agentkit" / "warm.py"), env={"LOOK_READS": str(self.reads)})
-        self.assertEqual(done.code, 0, done.err)
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.state)                # a socket by its name: a Home's path may be past 108 bytes
-        deadline = time.monotonic() + BOUND
-        while True:
-            bound = [(pid, what) for pid, _, event, what in self.read()
-                     if event == "socket.bind" and what.endswith(".look")]
-            with socket.socket(socket.AF_UNIX) as probe:    # refused until it listens
-                if bound and probe.connect_ex(bound[0][1]) == 0:
-                    return bound[0][0]
-            self.assertLess(time.monotonic(), deadline, "no looker came up")
-            time.sleep(0.05)
-
     def prompt(self):
         """The owner's prompt, as the seat's harness tells its hook, once the hook and all it
         started have ended and the seat's title says `working`."""
@@ -85,12 +67,6 @@ class Warm(unittest.TestCase):
                                               "set-titles-string").out:
             self.assertLess(time.monotonic(), deadline, "the word never came")
             time.sleep(0.05)
-
-    def read(self):
-        """(pid, its parent, event, what) for each written down."""
-        lines = self.reads.read_text().splitlines() if self.reads.exists() else []
-        return [(int(pid), int(parent), event, what) for pid, parent, event, what in (
-            line.split("\t") for line in lines)]
 
     def cold(self):
         """What the hook's clients, and any Python they started, opened."""

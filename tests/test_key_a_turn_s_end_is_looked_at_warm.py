@@ -32,13 +32,13 @@ from fixtures.hookdrive import ROOT, Hooks
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
 # `python3 script args`, with `pid<TAB>ppid<TAB>event<TAB>what` to $LOOK_READS for each open or
-# listing under HOME and each socket bound, and for the hook's client as it starts
+# listing under HOME, agentkit import, listening socket and hook client as it starts
 AUDIT = r"""
-import os, runpy, sys
+import os, runpy, socket, sys
 def _read(event, args, home=os.environ["HOME"] + "/",
           log=os.open(os.environ["LOOK_READS"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)):
-    what = (event in ("open", "os.scandir") and args[0] or event == "socket.bind" and args[1]
-            or event == "client" and "-")
+    what = (event in ("open", "os.scandir", "socket.listen") and args[0]
+            or event == "client" and "-" or event == "import" and str(args[0]))
     if event == "os.scandir" and isinstance(args[0], int):
         what = home + ".agentkit/runs"
         try:
@@ -47,9 +47,14 @@ def _read(event, args, home=os.environ["HOME"] + "/",
         except OSError:
             return
     if isinstance(what, (str, os.PathLike)) and (
-            event in ("socket.bind", "client") or os.fspath(what).startswith(home)):
+            event in ("socket.listen", "client") or os.fspath(what).startswith(home)
+            or event == "import" and what.partition(".")[0] == "agentkit"):
         os.write(log, f"{os.getpid()}\t{os.getppid()}\t{event}\t{os.fspath(what)}\n".encode())
 sys.addaudithook(_read)
+def listen(sock, *args, original=socket.socket.listen):
+    original(sock, *args)
+    sys.audit("socket.listen", sock.getsockname())
+socket.socket.listen = listen
 del sys.argv[0]
 sys.path.insert(0, os.path.dirname(sys.argv[0]))
 if sys.argv[0].endswith("looker.py"):
@@ -60,8 +65,33 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
+class WarmAudit:
+    def warm(self):
+        """The warm server up in this Home, its looker listening: the looker's pid."""
+        done = self.home.run("sh", "-c", 'python3 "$0" serve </dev/null >/dev/null 2>&1 &',
+                             str(ROOT / "agentkit" / "warm.py"), env={"LOOK_READS": str(self.reads)})
+        self.assertEqual(done.code, 0, done.err)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.state)                # a socket by its name: a Home's path may be past 108 bytes
+        deadline = time.monotonic() + BOUND
+        while True:
+            listening = [(pid, what) for pid, _, event, what in self.read()
+                         if event == "socket.listen" and what.endswith(".look")]
+            with socket.socket(socket.AF_UNIX) as probe:
+                if listening and probe.connect_ex(listening[0][1]) == 0:
+                    return listening[0][0]
+            self.assertLess(time.monotonic(), deadline, "no looker came up")
+            time.sleep(0.05)
+
+    def read(self):
+        """(pid, its parent, event, what) for each written down."""
+        lines = self.reads.read_text().splitlines() if self.reads.exists() else []
+        return [(int(pid), int(parent), event, what) for pid, parent, event, what in (
+            line.split("\t") for line in lines)]
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class Warm(unittest.TestCase):
+class Warm(WarmAudit, unittest.TestCase):
     def setUp(self):
         self.home = home = Home(tmux_log=False)
         self.addCleanup(home.close)
@@ -89,23 +119,6 @@ class Warm(unittest.TestCase):
         while time.time_ns() - max(run.stat().st_ctime_ns for run in written) <= 1e9:
             time.sleep(0.05)
 
-    def warm(self):
-        """The warm server up in this Home, its looker listening: the looker's pid."""
-        done = self.home.run("sh", "-c", 'python3 "$0" serve </dev/null >/dev/null 2>&1 &',
-                             str(ROOT / "agentkit" / "warm.py"), env={"LOOK_READS": str(self.reads)})
-        self.assertEqual(done.code, 0, done.err)
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.state)                # a socket by its name: a Home's path may be past 108 bytes
-        deadline = time.monotonic() + BOUND
-        while True:
-            bound = [(pid, what) for pid, _, event, what in self.read()
-                     if event == "socket.bind" and what.endswith(".look")]
-            with socket.socket(socket.AF_UNIX) as probe:    # refused until it listens
-                if bound and probe.connect_ex(bound[0][1]) == 0:
-                    return bound[0][0]
-            self.assertLess(time.monotonic(), deadline, "no looker came up")
-            time.sleep(0.05)
-
     def stop(self, keep_wait=False):
         """The turn's Stop, handed to both hooks as Claude fires it, once the hooks have ended and
         the seat's title says `idle`."""
@@ -118,12 +131,6 @@ class Warm(unittest.TestCase):
                                            "set-titles-string").out:
             self.assertLess(time.monotonic(), deadline, "the word never came")
             time.sleep(0.05)
-
-    def read(self):
-        """(pid, its parent, event, what) for each written down."""
-        lines = self.reads.read_text().splitlines() if self.reads.exists() else []
-        return [(int(pid), int(parent), event, what) for pid, parent, event, what in (
-            line.split("\t") for line in lines)]
 
     def cold(self):
         """What the hook's clients, and any Python they started, opened, once each has ended."""
