@@ -12,28 +12,17 @@ clock held through `AK_MOTION_CLOCK` (tests/fixtures/clock.py), its harness fake
 (tests/fixtures/fakeadapter.py).  Fails against `/bin/false`.
 """
 
-import fcntl
-import json
-import os
 from pathlib import Path
 import re
-import shlex
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, clock, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akbin import REAL_TMUX
+from fixtures.measured import GLIDE, MovingMeters
 
 GROW = 0.45                     # motion.GROW
-GLIDE = 0.7                     # motion.GLIDE
-COLOURS = {"COLORTERM": "truecolor"}
 OWN = re.compile(r"Claude I +([━╸─]+)  (\d+)% left")
-UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)
-ROW = re.compile(r"\x1b\[\d+;\d+H|\x1b\[[JK]|\n")
-CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def filled(bar):
@@ -42,67 +31,8 @@ def filled(bar):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class MetersGrowIn(unittest.TestCase):
-    def home(self, one=80, two=0):
-        """A Home with no seats and two Claude logins: `one` and `two` percent left, 0 spent."""
-        home = Home()
-        self.addCleanup(home.close)
-        fakeadapter.install(home, claude="pass")
-        akconfig.write(home, {"fable": "claude"}, providers={
-            "anthropic": {"mode": "subscription", "accounts": ["default", "two"]}})
-        clock.standing(home, "AK_MOTION_CLOCK", 1000.0)
-        self.read(home, one, two)
-        return home
-
-    def read(self, home, one, two=0):
-        """Write `one` and `two` left under the cache's lock, fresh so the menu's probe holds off."""
-        def login(left):
-            week = {"name": "weekly", "used": 100 - left, "window_secs": 604800}
-            if not left:
-                week["resets_at"] = time.time() + 2 * 86400
-            return {"meters": [week], "error": None, "probed_at": time.time()}
-        cache = home.path / ".agentkit/state/usage.json"
-        with open(cache.with_suffix(".lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            home.write(".agentkit/state/usage.new", {"fetched_at": time.time(), "providers": {
-                "anthropic": {"accounts": {"default": login(one), "two": login(two)}}}})
-            os.replace(cache.with_name("usage.new"), cache)
-
-    def at(self, home, seconds):
-        moment = Path(home.env["AK_MOTION_CLOCK"])
-        moment.with_suffix(".new").write_text(repr(seconds))
-        moment.with_suffix(".new").replace(moment)
-
-    def opened(self, home, size=(100, 40), env=COLOURS):
-        """The ak screen up in a terminal, its first probe landed, its pane piped."""
-        term = Terminal(home, size=size, env=env)
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        cache = home.path / ".agentkit/state/usage.json"
-        term.wait(lambda _: all("probe_error" in login for login in json.loads(
-            cache.read_text())["providers"]["anthropic"]["accounts"].values()))
-        term.raw = home.root / f"raw{term.pane.strip('%')}"
-        named = shlex.quote(str(term.raw)).replace("%", "%%").replace("#", "##")
-        piped = home.tmux("pipe-pane", "-O", "-t", term.pane, f"cat >>{named}", server=SERVER)
-        self.assertEqual(piped.code, 0, piped.err)
-        return term
-
-    def rows(self, term):
-        out = term.raw.read_bytes().decode("utf-8", "replace") if term.raw.exists() else ""
-        return [CSI.sub("", row) for update in UPDATE.findall(out) for row in ROW.split(update)]
-
-    def drawn(self, term, said):
-        deadline = time.monotonic() + 30
-        while not any(said in row for row in self.rows(term)):
-            self.assertLess(time.monotonic(), deadline, term.screen())
-            time.sleep(0.03)
-
-    def line(self, term, colours=False):
-        shown = term.screen(colours=True)
-        line, = [line for line in shown.splitlines()
-                 if all(label in CSI.sub("", line) for label in ("Claude I ", "Claude II"))]
-        return line if colours else CSI.sub("", line)
+class MetersGrowIn(MovingMeters, unittest.TestCase):
+    DEFAULT_TWO = 0
 
     def test_meters_grow_in_from_empty_and_settle(self):
         home = self.home(80, 0)

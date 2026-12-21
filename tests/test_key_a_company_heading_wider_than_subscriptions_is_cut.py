@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import look, plain, settled
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_subscriptions_page import PAGE, body, lines, title
 
 WIDTH = 50
@@ -52,10 +52,8 @@ class CompanyHeadingWiderThanSubscriptionsIsCut(unittest.TestCase):
                  "error": None, "probed_at": now}
         home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             name: meter for name in ("nuage", "boreal", "harbor", "acme")}})
-        term = Terminal(home, size=(WIDTH, 40))
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait(lambda screen: "c config" in screen and "esc leave" in screen)
+        term = measured_menu(self, home, size=(WIDTH, 40),
+                             ready=lambda screen: "c config" in screen and "esc leave" in screen)
         term.keys("c")
         term.wait("Subscriptions")
         for _ in range(20):

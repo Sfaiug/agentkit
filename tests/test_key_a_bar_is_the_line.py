@@ -18,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 TWENTY = r"Claude I +{}  20% left"        # the first subscription's meter, 20 of 100 left
 SEVENTY_FIVE = r"Claude II +━━━━━━━╸──  75% left"
@@ -41,10 +41,7 @@ class ABarIsTheLine(unittest.TestCase):
             "anthropic": {"accounts": {"default": used(80), "two": used(25)}}}})
 
     def menu(self, env):
-        term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1", **env})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        return term
+        return measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1", **env})
 
     def test_a_meter_and_an_effort_are_the_line(self):
         term = self.menu({})

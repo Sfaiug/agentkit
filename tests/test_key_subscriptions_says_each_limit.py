@@ -6,8 +6,8 @@ line reads what the line under its meter on the ak screen reads, less the label,
 note and the resets in hand, which the row and the account line say; it moves with the highlight,
 and a login whose reading says nothing more has no such line.  Black-box: `AK_BIN`'s menu in a
 terminal (tests/fixtures/akterm.py) over two Claude logins and a ChatGPT one in a temporary HOME,
-their harnesses faked (tests/fixtures/fakeadapter.py), whose failed probes leave each reading as
-written, NO_COLOR.  This test fails against `/bin/false`.
+their harnesses faked (tests/fixtures/fakeadapter.py), measuring each reading as written,
+NO_COLOR.  This test fails against `/bin/false`.
 """
 
 import sys
@@ -18,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_claude_reset_in_the_menu import METER, WEEK, under_grid
 from test_key_subscriptions_page import MAIN_KEYS, PAGE, UNLIT, body, lines, title
 
@@ -56,9 +56,8 @@ class SubscriptionsSaysEachLimit(unittest.TestCase):
         login = {"email": "owner@acme.test", "ends": None, "plan": None, "checked_at": now}
         self.home.write(".agentkit/state/logins.json", {
             "anthropic": {"default": login, "two": login}, "openai": {"default": login}})
-        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, size=(120, 40), env={"NO_COLOR": "1"},
+                                  ready=None)
         self.main = lines(self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                                          and "ChatGPT" in screen))
 

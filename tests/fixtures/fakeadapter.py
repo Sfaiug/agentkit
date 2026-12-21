@@ -140,8 +140,9 @@ class Adapter:
     def answer(self, verb, out, code=0, given=(), account=None, provider=None):
         """What a verb other than `run` prints, and its exit status, from now on: for its calls
         whose arguments end in `given`, every call when it is empty, on the login `account`
-        (AGENTKIT_ACCOUNT) and `provider` (AGENTKIT_PROVIDER) alone where named.  A `code` of
-        None waits for a line on its terminal, then exits 0; ^C there ends it with 130."""
+        (AGENTKIT_ACCOUNT, `"default"` for the usual login) and `provider` (AGENTKIT_PROVIDER)
+        alone where named.  A `code` of None waits for a line on its terminal, then exits 0; ^C
+        there ends it with 130."""
         answers = self._json("answers") or {}
         key = (" ".join([verb, *given]) + (f" @{account}" if account else "")
                + (f" :{provider}" if provider is not None else ""))
@@ -227,7 +228,7 @@ def main(directory, harness, ak, verb="", *args):
         # the answer set for the most of the arguments this call ends in, login and provider first
         answers = fake._json("answers") or {}
         login, prov = os.environ.get("AGENTKIT_ACCOUNT"), os.environ.get("AGENTKIT_PROVIDER")
-        tags = tuple(a + p for a in ((f" @{login}", "") if login else ("",))
+        tags = tuple(a + p for a in (f" @{login or 'default'}", "")
                      for p in ((f" :{prov}", "") if prov is not None else ("",)))
         answer = next((answers[tail + tag] for tail in (" ".join([verb, *args[i:]])
                                                         for i in range(len(args) + 1))

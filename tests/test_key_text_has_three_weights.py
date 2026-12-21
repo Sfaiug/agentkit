@@ -20,10 +20,12 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import look, looks, plain
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 
 # each role in the white theme, and in the black
 ROLES = {"border": ("b1b8c0", "3a3f46"), "muted": ("535962", "acb4bd"),
@@ -43,6 +45,7 @@ class TextHasThreeWeights(unittest.TestCase):
     def setUpClass(cls):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
+        fakeadapter.install(home, claude="pass")
         now = time.time()
         home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {"anthropic": {
             "meters": [{"name": "weekly", "used": 60, "window_secs": 604800}], "resets": 1,
@@ -103,9 +106,9 @@ class TextHasThreeWeights(unittest.TestCase):
         done = self.home.tmux("set-option", "-g", *option, server=SERVER)
         self.assertEqual(done.code, 0, done.err)
         self.at(OPENED)
-        menu = Terminal(self.home, size=(100, 50), env={"COLORTERM": "truecolor",
-                                                        "AK_MOTION_CLOCK": str(self.clock)})
-        self.addCleanup(self.home.tmux, "kill-session", "-t", menu.pane, server=SERVER)
+        menu = measured_menu(self, self.home, size=(100, 50), env={"COLORTERM": "truecolor",
+                                                                   "AK_MOTION_CLOCK": str(self.clock)},
+                             ready=None)
 
         def first(texts, *words):
             """The number of the first of `texts` showing every one of `words`."""

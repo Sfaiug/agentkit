@@ -30,7 +30,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_log_in_again_only_when_needed import DAY, LIT, MAIN_KEYS, METER, PAGE, UNLIT, lines
 
 GRID = re.compile(METER.pattern + r"|  — ")     # a meter, or the dash of one with no reading
@@ -88,9 +88,8 @@ class AMeterOpensItsSubscription(unittest.TestCase):
             "email": f"{name}@acme.test", "ends": int(now + until), "plan": None,
             "checked_at": now}} for provider, name, until in (("anthropic", "reef", ends),
                                                               ("openai", "shoal", 60 * DAY))})
-        self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
+        self.term = measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1"},
+                                  ready=None)
         return lines(self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                                     and "ChatGPT" in screen))
 

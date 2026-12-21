@@ -22,7 +22,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import plain
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_one_highlight import BLACK, click, grounds, lit_rows, point, starts
 from test_key_the_orchestrator_in_use_offers_no_press_on_c import calm, last_line, row_of
 from test_key_the_pointer_lights_nothing_a_click_ignores import unclocked
@@ -57,11 +57,8 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         self.record = self.home.path / f".agentkit/state/session-{SEAT}.json"
 
     def open_term(self, *args, **env):
-        term = Terminal(self.home, *args, size=(100, 30), env={"COLORTERM": "truecolor", **env})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        return term
+        return measured_menu(self, self.home, *args, size=(100, 30),
+                             env={"COLORTERM": "truecolor", **env})
 
     def open_c(self, *args, **env):
         term = self.open_term(*args, **env)

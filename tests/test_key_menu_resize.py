@@ -14,9 +14,10 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.measured import measured_menu
 
 WEEK = 7 * 24 * 3600
 CLOCK = re.compile(r"^agentkit +\d\d:\d\d$")
@@ -63,6 +64,7 @@ class MenuWidth(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
+        fakeadapter.install(cls.home, claude="pass", codex="pass")
         atoll = cls.home.path / "code" / "atoll"
         (atoll / ".git").mkdir(parents=True)
         # Seats are numbered in the order they were made, the highlight on the first.
@@ -78,8 +80,7 @@ class MenuWidth(unittest.TestCase):
             "openai": {"meters": [{"name": "weekly", "used": 31, "window_secs": WEEK}]}}})
 
     def menu(self, width, drawn=settled):
-        term = Terminal(self.home, size=(width, 30))
-        self.addCleanup(term.keys, "Escape")
+        term = measured_menu(self, self.home, size=(width, 30), ready=None)
         return term, shown(term.wait(drawn))
 
     def test_a_resize_to_40_columns_redraws_the_menu_in_its_narrow_form(self):

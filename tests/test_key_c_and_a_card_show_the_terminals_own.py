@@ -23,6 +23,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import looks, plain, settled
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
+from fixtures.measured import measured_menu
 from test_key_a_screen_is_painted import DARK, ON_DARK, OPENED, SIZE, fills, sgr
 
 LIT = frozenset({sgr(ON_DARK[2], "48")})        # the highlight on DARK
@@ -46,9 +47,9 @@ class CAndACardShowTheTerminalsOwn(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.clock, self.moment = home.root / "clock", OPENED
         self.clock.write_text(repr(OPENED))
-        self.term = Terminal(home, size=SIZE, env={"COLORTERM": "truecolor",
-                                                   "AK_MOTION_CLOCK": str(self.clock)})
-        self.addCleanup(home.tmux, "kill-session", "-t", self.term.pane, server=SERVER)
+        self.term = measured_menu(self, home, size=SIZE, env={"COLORTERM": "truecolor",
+                                                              "AK_MOTION_CLOCK": str(self.clock)},
+                                  ready=None)
 
     def rest(self, keys, shown):
         """The screen `keys` lead to, once it shows `shown` and rests, ak's motion moved past
