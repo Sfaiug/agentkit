@@ -1,15 +1,18 @@
 """Ctrl-b Up and Ctrl-b Down switch only the pressing client across open seats in menu order.
 
-In main-screen order (`acme`, `fix-api`, `docs` -- distinct from alphabetical and creation order),
-Ctrl-b Down moves the pressing client to the next open seat, Ctrl-b Up moves to the previous one
-wrapping at the ends, repeating the arrow after the switch steps again without a second prefix,
-closed and exited seats in between are skipped, other clients and seat panes stay untouched, and
-a single open seat sends no switch.  A tick also installs the bindings on an older server.
+In main-screen order (`acme`, `fix-api`, `docs` -- distinct from alphabetical and creation order,
+with `fix-api` filed via a run vote just as `menu.rows` does), Ctrl-b Down moves the pressing
+client to the next open seat, Ctrl-b Up moves to the previous one wrapping at the ends, repeating
+the arrow steps again without a second prefix, closed and exited seats are skipped, other clients
+and seat panes stay untouched, a single open seat sends no switch, seats named `switch` or `-h`
+still work, mid-handoff target close or client detach leaves no error or leftover option, and a
+tick installs the bindings on an older server.
 Black-box: runs `AK_BIN` from outside through tests/fixtures/akbin.py on Home's isolated tmux.
 """
 
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 import time
@@ -49,7 +52,6 @@ def open_seat(home, name, cwd):
 
 
 def attach_client(case, home, seat):
-    """Attach a terminal client to `seat` on ak's server and return `(terminal, client_name)`."""
     term = Terminal(home, "-L", SOCKET, "attach-session", "-t", f"={seat}:", program=REAL_TMUX)
     tty = home.tmux("display-message", "-p", "-t", term.pane, "#{pane_tty}",
                     server=SERVER).out.strip()
@@ -64,6 +66,11 @@ def clients(home):
     return dict(line.split("\t") for line in listed.splitlines() if "\t" in line)
 
 
+def pending_options(home):
+    return [line for line in home.tmux("show-options", "-s").out.splitlines()
+            if line.startswith("@ak_switch_")]
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class CtrlBArrowsSwitchSeats(unittest.TestCase):
     @classmethod
@@ -74,14 +81,18 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
         now = int(time.time())
         alpha, beta = make_project(home, "alpha"), make_project(home, "beta")
         open_seat(home, "acme", alpha)
+        # Unfiled `fix-api` (repo=None) with a run under `beta`: menu.rows files it under beta.
         cls.fix = Seat(home, "fix-api", cwd=beta,
-                       record={"repo": str(beta), "created": now - 200, "launched": now})
-        # Closed ghost seat between acme and fix-api, and oldest projectless seat `docs` last.
+                       record={"repo": None, "created": now - 200, "launched": now})
+        home.write(".agentkit/runs/20261220-0900-fix-api/run.json", {
+            "run_id": "20261220-0900-fix-api", "launched_session": "fix-api",
+            "repo": str(beta), "state": "queued",
+        })
         Seat(home, "ghost-mid", cwd=beta, alive=False,
              record={"repo": str(beta), "created": now - 250})
-        cls.docs = Seat(home, "docs", record={"created": now - 900})
+        cls.docs = Seat(home, "docs", record={"repo": None, "created": now - 900})
 
-    def test_conf_binds_repeatable_prefix_up_and_down(self):
+    def test_conf_binds_repeatable_prefix_up_and_down_without_shadowing_switch(self):
         lines = (self.home.path / CONF).read_text().splitlines()
         for key in ("Up", "Down"):
             with self.subTest(key=key):
@@ -93,36 +104,32 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
                 self.assertEqual(listed.code, 0, listed.err)
                 self.assertIn("-r", listed.out)
                 self.assertNotIn("select-pane", listed.out)
+        planned = self.home.ak("orch", "switch", "--dry-run", "--model", "opus", "--workers", "opus")
+        self.assertEqual(planned.code, 0, planned.err)
+        self.assertTrue(any(line.startswith("session switch in ")
+                            for line in planned.out.splitlines()), planned.out)
 
     def test_down_up_wrap_repeat_skip_closed_and_only_move_pressing_client(self):
-        order = self.home.ak("orch", "list").out.splitlines()
-        names = [line.split()[0] for line in order
-                 if line.split()[:1] in (["acme"], ["fix-api"], ["docs"])]
-        self.assertEqual(names, ["acme", "fix-api", "docs"], order)
-
-        # Generous repeat window so host load never expires `bind-key -r` between steps.
         self.assertEqual(self.home.tmux("set-option", "-g", "repeat-time", "10000").code, 0)
         first, mine = attach_client(self, self.home, "acme")
         second, theirs = attach_client(self, self.home, "acme")
         fix_typed, docs_typed = self.fix.typed(), self.docs.typed()
 
-        # Down from acme skips ghost-mid and switches only the pressing client to fix-api.
+        # Down from acme reconciles fix-api under beta, skips ghost-mid, moves only first.
         first.keys("C-b", "Down")
         until(lambda: clients(self.home).get(mine) == "fix-api", "switch first to fix-api")
         self.assertEqual(clients(self.home), {mine: "fix-api", theirs: "acme"})
 
-        # Up from fix-api steps to acme, and a bare Up repeat wraps around to docs.
+        # Up steps to acme, bare Up repeat wraps to docs, Down wraps back to acme.
         first.keys("C-b", "Up")
         until(lambda: clients(self.home).get(mine) == "acme", "step first back to acme")
         first.keys("Up")
         until(lambda: clients(self.home).get(mine) == "docs", "repeat Up wrap to docs")
         self.assertEqual(clients(self.home), {mine: "docs", theirs: "acme"})
-
-        # Down from docs wraps back to acme.
         first.keys("C-b", "Down")
         until(lambda: clients(self.home).get(mine) == "acme", "wrap first to acme")
 
-        # Killing fix-api's pane leaves it exited under remain-on-exit; Down from acme skips it.
+        # Killing fix-api's pane leaves it exited; Down from acme skips it to docs.
         pid = int(self.home.tmux("display-message", "-p", "-t", self.fix.pane, "#{pane_pid}").out)
         os.kill(pid, signal.SIGKILL)
         until(lambda: self.home.tmux("display-message", "-p", "-t", self.fix.pane,
@@ -131,11 +138,9 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
         until(lambda: clients(self.home).get(mine) == "docs", "skip exited fix-api to docs")
         self.assertEqual(clients(self.home), {mine: "docs", theirs: "acme"})
         self.assertEqual((self.fix.typed(), self.docs.typed()), (fix_typed, docs_typed))
-        leftover = [line for line in self.home.tmux("show-options", "-s").out.splitlines()
-                    if "@ak_switch_" in line]
-        self.assertEqual(leftover, [])
+        self.assertEqual(pending_options(self.home), [])
 
-    def test_single_open_seat_sends_no_switch(self):
+    def test_single_open_seat_help_named_seat_and_handoff_races(self):
         with Home(tmux_log=True) as home:
             home.fake("claude", CLAUDE)
             open_seat(home, "acme", make_project(home, "alpha"))
@@ -152,13 +157,54 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
             self.assertEqual([c for c in calls if any("@ak_switch_" in w for w in c)], [])
             self.assertEqual(clients(home), {tty: "acme"})
 
+        # Seat named `-h` is not swallowed by help handling and wraps to acme on Down.
+        with Home() as home:
+            home.fake("claude", CLAUDE)
+            open_seat(home, "acme", make_project(home, "alpha"))
+            Seat(home, "-h", record={"repo": None, "created": int(time.time())})
+            term, tty = attach_client(self, home, "-h")
+            term.keys("C-b", "Down")
+            until(lambda: clients(home).get(tty) == "acme", "wrap from -h to acme")
+
+        # Target closing or client detaching mid-handoff leaves no error and no leftover option.
+        for event in ("close", "detach"):
+            with self.subTest(event=event), Home() as home:
+                home.fake("claude", CLAUDE)
+                open_seat(home, "acme", make_project(home, "alpha"))
+                Seat(home, "fix-api", record={"repo": None, "created": int(time.time())})
+                tool = home.bin / "tmux"
+                wrapped = tool.with_name("tmux-original")
+                tool.rename(wrapped)
+                ready, release, done_flag = (home.root / n for n in ("ready", "release", "done"))
+                home.fake("tmux", (
+                    f"#!/bin/sh\n{shlex.quote(str(wrapped))} \"$@\"\nrc=$?\n"
+                    'for a in "$@"; do case "$a" in @ak_switch_*)\n'
+                    f'  touch {shlex.quote(str(ready))}\n'
+                    f'  i=0; while [ ! -f {shlex.quote(str(release))} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done\n'
+                    f'  touch {shlex.quote(str(done_flag))}; break ;; esac; done\nexit "$rc"\n'
+                ))
+                term, tty = attach_client(self, home, "acme")
+                term.keys("C-b", "Down")
+                until(ready.exists, "stage target option")
+                if event == "close":
+                    self.assertEqual(home.tmux("kill-session", "-t", "=fix-api:").code, 0)
+                else:
+                    self.assertEqual(home.tmux("detach-client", "-t", tty).code, 0)
+                    until(lambda: tty not in clients(home), "client detached")
+                release.touch()
+                until(done_flag.exists, "handoff resumed")
+                until(lambda: not pending_options(home), "staged option cleared")
+                if event == "close":
+                    self.assertEqual(clients(home).get(tty), "acme")
+                    self.assertNotIn("Can't find session: fix-api", home.tmux("show-messages").out)
+
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
 class TickInstallsArrowBindings(unittest.TestCase):
     def test_tick_replaces_default_prefix_arrows_on_running_server(self):
         with Home() as home:
             akconfig.write(home, ["opus"])
-            Seat(home, "acme")      # started on /dev/null with tmux's default select-pane arrows
+            Seat(home, "acme")
             self.assertIn("select-pane", home.tmux("list-keys", "-T", "prefix", "Up").out)
             tick = home.tick()
             self.assertEqual(tick.code, 0, tick.out + tick.err)

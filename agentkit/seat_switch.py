@@ -1,11 +1,13 @@
 """Switch a tmux client to the previous or next open seat in main-screen order.
 
 Hides the repeatable prefix-arrow bindings (`Up`, `Down`) emitted into `orch.server_conf`, the
-live open-seat list on ak's own server in `orch.numbered` order (skipping closed and exited
-seats), wrap-around neighbor selection, and the per-client `if-shell` handoff that lets tmux
-run `switch-client -c` inside its own repeat context so `Ctrl-b Up Up` stays repeatable.
+live open-seat list on ak's own server in `menu.rows` (`orch.numbered` + reconciled project
+filings) order skipping closed and exited seats, wrap-around neighbor selection, and the
+per-client `if-shell` handoff (with atomic target-alive and client-detach cleanup) that keeps
+`bind-key -r` repeatable without leaving stale server options or tmux error messages.
 """
 
+import re
 import shlex
 import sys
 
@@ -20,22 +22,36 @@ DIRECTION = {name: step for _, name, step in STEPS}
 TARGET_OPTION = "@ak_switch_"
 
 
+def _option_name(client):
+    return TARGET_OPTION + re.sub(r"[^A-Za-z0-9]", "_", client)
+
+
+def detach_cleanup():
+    """Synchronous `client-detached` hook command clearing any staged target for that client."""
+    return "run-shell -C " + tmux_word(f"set-option -squ {TARGET_OPTION}#{{s/[^A-Za-z0-9]/_/:hook_client}}")
+
+
 def bindings():
     """Repeatable prefix Up/Down bindings for `orch.server_conf`.
 
     Running `switch-client` from an external process resets tmux's key table to `root`, ending
     `bind-key -r` repeat mode after the first step.  Instead, `if-shell` queues each keypress on
-    the client's own command queue, asks `ak orch switch` for the target (stored in a per-client
-    server option, exiting 1 for no-op), and runs `switch-client -c` inside tmux's repeat context
-    so rapid and paused `Ctrl-b Up Up` repeats both step twice without leaking keys to a pane.
+    the client's own command queue, invokes the unlisted `seat-switch` entry (so seat names like
+    `switch`, `-h`, or `--help` are never shadowed or treated as help flags), stages the target
+    in a per-client option only while that client is attached, and atomically unsets the option
+    and guards `switch-client -c` on the target still being open inside tmux's repeat context.
     """
-    ak = shlex.join([sys.executable, "-S", str(versions.live() / "bin" / "ak"), "orch", "switch"])
-    inner = (f"switch-client -c ##{{q:client_name}} -t =##{{q:{TARGET_OPTION}#{{client_pid}}}} ; "
-             f"set-option -su {TARGET_OPTION}#{{client_pid}}")
+    ak = shlex.join([sys.executable, "-S", str(versions.live() / "bin" / "ak"), "seat-switch"])
+    opt = f"{TARGET_OPTION}#{{s/[^A-Za-z0-9]/_/:client_name}}"
+    alive = "##{W:##{P:##{?##{pane_dead},,1}}}"
+    exists = f"##{{?##{{S:##{{?##{{&&:##{{==:##{{session_name}},##{{{opt}}}}},{alive}}},1,}}}},1,0}}"
+    inner = (f"set-option -squ {opt} ; "
+             f"if-shell -F {exists} "
+             f"{{ switch-client -c ##{{q:client_name}} -t =##{{q:{opt}}} }}")
     switch = tmux_word("run-shell -C " + tmux_word("run-shell -C " + tmux_word(inner)))
     return "".join(
         f"bind-key -r {key} if-shell "
-        + tmux_word(f"{orch.tmux_text(ak)} {name} #{{q:session_name}} #{{client_pid}} >/dev/null 2>&1")
+        + tmux_word(f"{orch.tmux_text(ak)} {name} #{{q:session_name}} #{{q:client_name}} >/dev/null 2>&1")
         + f" {switch}\n"
         for key, name, _ in STEPS)
 
@@ -57,23 +73,36 @@ def neighbor(ordered, current, step):
     return None
 
 
-def pick(direction, current, client_pid):
-    """Record the next/previous open seat for `client_pid` from `current` on ak's own tmux
-    server, returning that seat name or None when nothing should switch."""
-    delta = DIRECTION.get(direction)
-    if delta is None or not current or not client_pid.isdigit():
-        return None
+def _open_ordered():
+    """Seats on ak's own tmux server in `menu.rows` (`orch.numbered`) order, reconciling older
+    or unfiled records against runs the same way `orch.listing` and `menu.rows` do."""
     ours = orch.server_sessions(None, False, False)
     if sum(1 for seat in ours if not seat.get("exited")) < 2:
-        return None
+        return []
     kept = config.session_records()
+    if any(seat["name"] in kept and "repo" not in kept[seat["name"]] for seat in ours):
+        orch.session_projects(kept)
     for seat in ours:
         seat["repo"] = (kept.get(seat["name"]) or {}).get("repo")
-    target = neighbor(orch.numbered(ours, kept), current, delta)
+    ordered = orch.numbered(ours, kept)
+    if any(not seat.get("repo") for seat in ordered):
+        from . import menu   # here, not at the top: menu imports orch
+        runs = [state for _, state in menu.run_records(rest_may_lag=True)]
+        orch.file_projectless(ordered, runs)
+    return ordered
+
+
+def pick(direction, current, client):
+    """Stage the next/previous open seat for `client` from `current` on ak's own tmux server
+    while `client` is still attached, returning that seat name or None for no-op."""
+    delta = DIRECTION.get(direction)
+    if delta is None or not current or not client:
+        return None
+    target = neighbor(_open_ordered(), current, delta)
     if not target or target == current:
         return None
-    rc, _ = orch.tmux_out("set-option", "-s", f"{TARGET_OPTION}{client_pid}",
-                          tmux_literal(target))
+    rc, _ = orch.tmux_out("refresh-client", "-t", client, ";",
+                          "set-option", "-s", _option_name(client), tmux_literal(target))
     return target if rc == 0 else None
 
 
