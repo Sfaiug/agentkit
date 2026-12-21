@@ -8,6 +8,7 @@ from test_codex_client_deadline import LocalPeer, frame, unframe
 from test_codex_main_target import FreshStart
 from test_codex_seat_states import tail
 from agentkit import config, harness, watch
+from agentkit.harness import codex
 
 SEAT = {"name": "acme", "legacy": False}
 
@@ -129,6 +130,28 @@ class CodexMainActivity(LocalPeer, FreshStart):
         self.assertTrue(all(limit <= watch.MAIN_ACTIVITY_WAIT for _, limit in self.exchanges))
         self.assertEqual((live["state"], decision["word"]), ("working", "working"))
 
+        # The same budget starts before local receipt lookup: a slow receipt read leaves no socket work.
+        original_read = codex.read
+        for delay, expect_state, expect_exchanges in ((0.6, "working", False), (0.3, "at_prompt", True)):
+            with self.subTest(receipt_delay=delay):
+                self.serve_thread("idle")
+                delayed = False
+
+                def slow_read(*args, **kwargs):
+                    nonlocal delayed
+                    if kwargs.get("blocking") is False and not delayed:
+                        self.now += delay
+                        delayed = True
+                    return original_read(*args, **kwargs)
+
+                with patch.object(codex, "read", slow_read):
+                    live, _ = self.observe(pane)
+                self.assertEqual(live["state"], expect_state)
+                self.assertEqual(bool(self.exchanges), expect_exchanges)
+                if expect_exchanges:
+                    self.assertTrue(all(limit <= watch.MAIN_ACTIVITY_WAIT - delay + 1e-9
+                                        for _, limit in self.exchanges))
+
         # Unreadable / missing socket
         os.unlink(self.sock)
         live, decision = self.observe(pane)
@@ -143,18 +166,25 @@ class CodexMainActivity(LocalPeer, FreshStart):
                 live, decision = self.observe(tail(name))
                 self.assertEqual((live["state"], decision["word"]), (state, word), name)
 
-            # Genuine working hook never consults server, even with a vertical bar.
+            # Genuine working hook and Interrupt never consult server.
             self.hook("UserPromptSubmit", at=9995.0)
             live, decision = self.observe(MAIN_WITH_BAR)
             self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+            self.hook("Interrupt", at=9996.0)
+            self.serve_thread("idle")
+            live, decision = self.observe(tail("approved"))
+            self.assertEqual((live["state"], live["rule"], self.exchanges),
+                             ("working", "working.interrupt", []))
 
-            # Another harness with Stop + busy pane never consults server.
+            # Another harness with Stop + busy pane never enters queue lookup or server reads.
             config.save_session(self.cfg, "other", "opus", ["astra"], {"cwd": str(self.root)})
             config.hook_facts_path("other").write_text(json.dumps({
                 "session": "other", "event": "Stop", "at": 9990.0}))
-            other = watch.live_state({"name": "other", "legacy": False}, "claude",
-                                     pane="esc to interrupt\n", cfg=self.cfg, now=10000.0)
-            self.assertEqual(other["state"], "working")
+            claude = harness.load("claude")
+            with patch.object(claude, "queues_on", wraps=claude.queues_on) as route:
+                other = watch.live_state({"name": "other", "legacy": False}, "claude",
+                                         pane="esc to interrupt\n", cfg=self.cfg, now=10000.0)
+            self.assertEqual((other["state"], route.call_count), ("working", 0))
 
             # Unprepared launch (no codex_queues) never consults server.
             self.hook("Stop", at=9990.0)

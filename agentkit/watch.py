@@ -3076,27 +3076,30 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
 
 
 def _resolve_busy_conflict(name, harness, fact, found, record=None):
-    """When a stopped seat's hook and a screen busy indicator disagree, read the verified main
-    conversation's activity under a short local budget.  Status stays separate from permission
-    to type: an idle correction marks `screen_busy` so callers never send keys into an ambiguous
-    pane."""
+    """When a stopped seat's Stop hook and a screen busy indicator disagree, read the verified
+    main conversation's activity under one short local budget.  Status stays separate from
+    permission to type: an idle correction marks `screen_busy` so callers never send keys into
+    an ambiguous pane."""
     found["screen_busy"] = False
     if (found["state"] != "working" or found["authority"] != "screen"
-            or found["hooked"] != "at_prompt"):
-        return found
-    hooked, event, spoken, when = hook_state(harness, fact)
-    if (hooked != "at_prompt"
-            or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
-        return found
-    seat = record if isinstance(record, dict) else config.session_record(name)
-    if not isinstance(seat, dict):
+            or found["hooked"] != "at_prompt" or found["hooked_event"] != "Stop"):
         return found
     plugin = harness_load(harness)
-    expected = plugin.queues_on(seat)
-    if not isinstance(expected, str) or not expected:
+    if not (hasattr(plugin.module, "result_thread") and hasattr(plugin.module, "read_thread_status")):
         return found
-    activity = plugin.main_activity(name, expected, deadline=time.monotonic() + MAIN_ACTIVITY_WAIT)
-    if activity != "idle" or seat_fact(name, harness, record) != fact:
+    hooked, event, spoken, when = hook_state(harness, fact)
+    if (hooked != "at_prompt" or event != "Stop"
+            or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
+        return found
+    deadline = time.monotonic() + MAIN_ACTIVITY_WAIT
+    seat = record if isinstance(record, dict) else config.session_record(name)
+    if not isinstance(seat, dict) or time.monotonic() >= deadline:
+        return found
+    expected = plugin.queues_on(seat)
+    if not isinstance(expected, str) or not expected or time.monotonic() >= deadline:
+        return found
+    activity = plugin.main_activity(name, expected, deadline=deadline)
+    if activity != "idle" or time.monotonic() >= deadline or seat_fact(name, harness, record) != fact:
         return found
     return {**found, "state": "at_prompt", "since": when, "began": when,
             "authority": "hook", "rule": event, "rule_key": None,
