@@ -14,6 +14,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1598,25 +1599,39 @@ def queue_submission(name, expected, line, message_id, allow, deadline=None):
     return outcome
 
 
-def read_result_seen(name, expected, line, message_id, deadline=None):
-    """True only when a recent turn's userMessage matches `message_id` and `line`."""
+def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):
+    """True only when a turn's userMessage matches `message_id` and `line`: one of the two most
+    recent, or, given the `time.time()` it was offered at and a finite deadline, one on the older
+    pages the turns started since then could have pushed it to."""
     if not isinstance(line, str) or not line.strip() or not isinstance(message_id, str) or not message_id.strip():
         return None
     accepted = _result_content(line)
     params = {"threadId": expected, "limit": 2, "deferImages": True}
+    # startedAt is in whole seconds: a turn started in the offer's own second may be the result
+    since = (math.floor(offered_at) if all(type(value) in (int, float) and math.isfinite(value)
+                                           for value in (offered_at, deadline)) else None)
 
     def read(client, target):
-        turns = client.call("thread/turns/list", params).get("data")
-        if isinstance(turns, list) and any(
-                isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"].strip()
-                and isinstance(turn.get("items"), list)
-                and any(isinstance(entry, dict) and entry.get("type") == "userMessage"
-                        and entry.get("clientId") == message_id
-                        and entry.get("content") in accepted
-                        for entry in turn["items"])
-                for turn in turns):
-            return True
-        return None
+        page, cursors = client.call("thread/turns/list", params), set()
+        while True:
+            turns, cursor = page.get("data"), page.get("nextCursor")
+            if not isinstance(turns, list):
+                return None
+            if any(isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"].strip()
+                   and isinstance(turn.get("items"), list)
+                   and any(isinstance(entry, dict) and entry.get("type") == "userMessage"
+                           and entry.get("clientId") == message_id
+                           and entry.get("content") in accepted
+                           for entry in turn["items"])
+                   for turn in turns):
+                return True
+            started = [turn.get("startedAt") if isinstance(turn, dict) else None for turn in turns]
+            # a turn started before the offer puts the result, had it arrived, on a page read
+            if (since is None or not isinstance(cursor, str) or not cursor or cursor in cursors
+                    or not started or any(type(at) is not int or at < since for at in started)):
+                return None
+            cursors.add(cursor)
+            page = client.call("thread/turns/list", params | {"cursor": cursor})
 
     return _with_main(name, expected, deadline, on_known=read)
 

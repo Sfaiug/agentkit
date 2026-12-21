@@ -490,7 +490,8 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
         try:
             seen = harness.load(typed.get("harness")).result_seen(
                 config.resolve_session(seat), typed.get("conversation"), typed.get("text"),
-                typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT)
+                typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT,
+                offered_at=typed.get("at"))
         except (OSError, config.Error):     # a seat or mark unread says nothing either way
             seen = None
         return "sent" if seen else "busy"

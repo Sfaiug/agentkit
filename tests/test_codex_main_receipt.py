@@ -23,8 +23,12 @@ LIST = {"id": 3, "method": "thread/turns/list",
         "params": {"threadId": "main", "limit": 2, "deferImages": True}}
 
 
-def turns(data, **extra):
-    return frame({"id": 3, "result": {"data": data, **extra}})
+def turns(data, serial=3, **extra):
+    return frame({"id": serial, "result": {"data": data, **extra}})
+
+
+def older(serial, cursor):
+    return LIST | {"id": serial, "params": LIST["params"] | {"cursor": cursor}}
 
 
 class MainReceipt(LocalPeer, FreshStart):
@@ -32,12 +36,15 @@ class MainReceipt(LocalPeer, FreshStart):
         super().setUp()
         self.seen = harness.load("codex").result_seen
 
-    def check(self, expected, *replies, packets=None, status="active", deadline=112, **changes):
+    def check(self, expected, *replies, packets=None, status="active", deadline=112, at=None,
+              tick=0, **changes):
         sock = self.serve(self.listener)
+        self.now, self.tick = 100, tick
         thread = {"id": "main", "ephemeral": False, "path": str(self.path),
                   "status": {"type": status}, **changes}
         self.chunks += [frame({"id": 2, "result": {"thread": thread}}), *replies]
-        self.assertIs(self.seen("acme", "main", LINE, MESSAGE, deadline=deadline), expected)
+        self.assertIs(self.seen("acme", "main", LINE, MESSAGE, deadline=deadline, offered_at=at),
+                      expected)
         self.assertEqual(sock.fileno(), -1)
         got = [unframe(packet) for packet in self.sent[3:]]
         self.assertEqual(got, [READ, LIST] if packets is None else packets)
@@ -64,6 +71,50 @@ class MainReceipt(LocalPeer, FreshStart):
         self.check(True, notice, turns([idle_turn], nextCursor="older"), status="idle")
         for order, deadline in (([TURN, NEWER], 112), ([NEWER, TURN], None)):
             self.check(True, turns(order, nextCursor="older"), status="active", deadline=deadline)
+
+    def test_earlier_turn(self):
+        """Offered at `at`, the result's turn started in that whole second or later: older pages
+        are read only while every turn on the page did too, each cursor once, in the deadline."""
+        def started(*seconds, items=(OTHER,)):
+            return [{"id": f"turn-{at}", "items": list(items), "startedAt": at} for at in seconds]
+
+        newer = turns(started(107, 106), nextCursor="older")
+        result = started(105, items=[USER])     # queued behind the owner's running turn
+        self.check(True, newer, turns(result + started(90), 4), at=100.5,
+                   packets=[READ, LIST, older(4, "older")])
+        self.check(True, turns(started(106, 104), nextCursor="older"),
+                   turns(started(104, items=[USER]), 4), at=104.9,
+                   packets=[READ, LIST, older(4, "older")])
+        self.check(True, newer, turns(started(105, 104), 4, nextCursor="oldest"),
+                   turns(result, 5), at=100.5,
+                   packets=[READ, LIST, older(4, "older"), older(5, "oldest")])
+        self.check(True, turns(result + started(99), nextCursor="older"), at=100.5)
+        # a turn from before the offer's second ends the reading: the result would be newer
+        self.check(None, turns(started(107, 99), nextCursor="older"), at=100.5)
+        for at, deadline in ((None, 112), (100.5, None), (100.5, float("inf")), (True, 112),
+                             ("100", 112), (float("nan"), 112), (float("-inf"), 112)):
+            with self.subTest(at=at, deadline=deadline):
+                self.check(None, newer, at=at, deadline=deadline)
+        for page in (turns(started(107, 106)), turns(started(107, 106), nextCursor=None),
+                     turns(started(107, 106), nextCursor=""),
+                     turns(started(107, 106), nextCursor=1), turns([], nextCursor="older")):
+            with self.subTest(page=page):
+                self.check(None, page, at=100.5)
+        for turn in [None, NEWER, *(NEWER | {"startedAt": value}
+                                    for value in (None, 106.0, "106", True))]:
+            with self.subTest(turn=turn):
+                self.check(None, turns(started(107) + [turn], nextCursor="older"), at=100.5)
+        miss = [USER | {"clientId": "other"}, USER | {"content": [ITEM | {"text": "done"}]}]
+        for item in miss:
+            with self.subTest(item=item):
+                self.check(None, newer, turns(started(105, items=[item]), 4), at=100.5,
+                           packets=[READ, LIST, older(4, "older")])
+        self.check(None, newer, turns(started(105, 104), 4, nextCursor="older"), at=100.5,
+                   packets=[READ, LIST, older(4, "older")])     # never the same cursor twice
+        # the second page shares the read's one deadline
+        for deadline, expected in ((114, True), (113, None)):
+            self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
+                       packets=[READ, LIST, older(4, "older")])
 
     def test_only_known_main_thread(self):
         for change in ({"id": "side"}, {"ephemeral": True},
