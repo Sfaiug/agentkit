@@ -1229,14 +1229,15 @@ def _unstaged_for_staged(wt, staged, env):
     stage = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
                      "ls-files", "--stage", "-z", check=True, env=env, decode=probe_decode)
     info = b"".join(os.fsencode(entry) + b"\0" for entry in stage.split("\0")
-                    if entry and entry.partition("\t")[2] in flagged)
+                    if entry and ((p := entry.partition("\t")[2]) in flagged
+                                  or p == ".gitattributes" or p.endswith("/.gitattributes")))
     if not info:
         return unstaged
     with tempfile.TemporaryDirectory() as tmp:
         tmp_env = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
             "update-index", "-z", "--index-info", env=tmp_env, decode=bytes, data=info)
-        return unstaged | set(_diff_paths(wt, env=tmp_env, check=True))
+        return unstaged | (set(_diff_paths(wt, env=tmp_env, check=True)) & flagged)
 
 
 def refuse_mixed_staged(wt, artifacts=(), env=None):
@@ -1254,13 +1255,8 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
     if not staged:
         return
     unstaged = _unstaged_for_staged(wt, staged, call_env)
-    mixed = []
-    for path in staged:
-        if path not in unstaged:
-            continue
-        name = _text_name(path)
-        if name in artifacts or not leftover_junk(wt, path):
-            mixed.append(name)
+    mixed = [name for path in staged if path in unstaged
+             and ((name := _text_name(path)) in artifacts or not leftover_junk(wt, path))]
     if mixed:
         raise config.Error(f"a cleanup would lose staged work for {', '.join(mixed[:3])}: "
                            "index and disk hold different versions")

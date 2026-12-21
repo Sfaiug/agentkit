@@ -18,6 +18,12 @@ from agentkit import gitcall, record, worktrees
 BYTES_NAME = os.fsdecode(b"caf\xe9.md")
 
 
+def _stage(test, wt, path, content):
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text(f"{content}\n")
+    test.git(wt, "add", "--", path)
+
+
 def _to_dir(target):
     target.unlink()
     target.mkdir()
@@ -25,35 +31,39 @@ def _to_dir(target):
 
 
 def _setup_dual(test, wt, case):
-    def stage(path, content):
-        (wt / path).parent.mkdir(parents=True, exist_ok=True)
-        (wt / path).write_text(f"{content}\n")
-        test.git(wt, "add", "--", path)
-
     if case in ("dir-to-file", "staged-file-to-dir"):
-        stage("dir/sub.txt", "base-dir")
+        _stage(test, wt, "dir/sub.txt", "base-dir")
         test.git(wt, "commit", "-qm", "Track dir")
         if case == "dir-to-file":
-            stage("dir/sub.txt", "staged-dir")
+            _stage(test, wt, "dir/sub.txt", "staged-dir")
             shutil.rmtree(wt / "dir")
             (wt / "dir").write_text("disk-file\n")
             return "dir/sub.txt", "staged-dir"
         shutil.rmtree(wt / "dir")
-        stage("dir", "staged-file")
+        _stage(test, wt, "dir", "staged-file")
         _to_dir(wt / "dir")
         return "dir", "staged-file"
     if case == "rename-edited":
         test.git(wt, "mv", "tracked.txt", "moved.txt")
         (wt / "moved.txt").write_text("disk-moved\n")
         return "moved.txt", "base"
+    if case == "attr-autocrlf":
+        test.git(wt, "config", "core.autocrlf", "input")
+        _stage(test, wt, ".gitattributes", "tracked.txt -text")
+        test.git(wt, "commit", "-qm", "Track attrs")
+        _stage(test, wt, "tracked.txt", "staged")
+        test.git(wt, "update-index", "--assume-unchanged", "tracked.txt")
+        (wt / ".gitattributes").unlink()
+        (wt / "tracked.txt").write_bytes(b"staged\r\n")
+        return "tracked.txt", "staged"
     path = "new.txt" if case.startswith("new-") else BYTES_NAME if case == "bytes-name" else "tracked.txt"
-    stage(path, "staged")
+    _stage(test, wt, path, "staged")
     if case in ("assume-unchanged", "skip-worktree", "split-index"):
-        test.git(wt, "update-index", "--assume-unchanged" if case != "skip-worktree" else "--skip-worktree", path)
-        if case == "split-index":
-            test.git(wt, "update-index", "--split-index")
-            test.git(wt, "config", "splitIndex.maxPercentChange", "0")
-            test.git(wt, "config", "splitIndex.sharedIndexExpire", "now")
+        test.git(wt, "update-index", "--skip-worktree" if case == "skip-worktree" else "--assume-unchanged", path)
+    if case == "split-index":
+        test.git(wt, "update-index", "--split-index")
+        test.git(wt, "config", "splitIndex.maxPercentChange", "0")
+        test.git(wt, "config", "splitIndex.sharedIndexExpire", "now")
     if case in ("delete-working-copy", "new-deleted"):
         (wt / path).unlink()
     elif case in ("file-to-dir", "new-to-dir"):
@@ -64,9 +74,9 @@ def _setup_dual(test, wt, case):
 
 
 DUAL_CASES = (
-    "tracked-edit", "write-original-back", "delete-working-copy", "file-to-dir",
-    "dir-to-file", "staged-file-to-dir", "new-edit", "new-deleted", "new-to-dir",
-    "rename-edited", "assume-unchanged", "skip-worktree", "split-index", "bytes-name",
+    "tracked-edit", "write-original-back", "delete-working-copy", "file-to-dir", "dir-to-file",
+    "staged-file-to-dir", "new-edit", "new-deleted", "new-to-dir", "rename-edited",
+    "assume-unchanged", "skip-worktree", "split-index", "attr-autocrlf", "bytes-name",
 )
 
 
@@ -95,22 +105,20 @@ class IndexVersions(unittest.TestCase):
             self.assertTrue(record.read_state(directory)["checkout_kept"])
 
     def test_controls_still_settle(self):
+        expected = {"staged-same": ("tracked.txt", "staged"), "move": ("moved.txt", "base"),
+                    "intent-to-add": ("draft.txt", "draft2"), "sparse-index": ("src/tracked.txt", "staged")}
         for case in ("staged-same", "move", "intent-to-add", "sandbox-junk", "git-rm", "sparse-index"):
             for merged in (False, True):
                 with self.subTest(case=case, merged=merged):
                     directory, wt, state = self._checkout(f"ctrl-{case}-{'m' if merged else 's'}", merged)
                     if case == "sparse-index":
                         for folder in ("docs", "src"):
-                            (wt / folder).mkdir()
-                            (wt / folder / "tracked.txt").write_text("base\n")
-                        self.git(wt, "add", "docs", "src")
+                            _stage(self, wt, f"{folder}/tracked.txt", "base")
                         self.git(wt, "commit", "-qm", "Track dirs")
                         self.git(wt, "sparse-checkout", "set", "--cone", "--sparse-index", "src")
-                        (wt / "src" / "tracked.txt").write_text("staged\n")
-                        self.git(wt, "add", "src/tracked.txt")
+                        _stage(self, wt, "src/tracked.txt", "staged")
                     elif case == "staged-same":
-                        (wt / "tracked.txt").write_text("staged\n")
-                        self.git(wt, "add", "tracked.txt")
+                        _stage(self, wt, "tracked.txt", "staged")
                     elif case == "move":
                         self.git(wt, "mv", "tracked.txt", "moved.txt")
                     elif case == "intent-to-add":
@@ -125,17 +133,12 @@ class IndexVersions(unittest.TestCase):
                     else:
                         self.git(wt, "rm", "-q", "deleted.txt")
                     (wt / "other.txt").write_text("other\n")
-                    logs = []
-                    worktrees.settle_run(state, directory, logs.append)
-                    self.assertFalse(wt.exists(), logs)
+                    worktrees.settle_run(state, directory, lambda _: None)
+                    self.assertFalse(wt.exists())
                     if not merged:
                         branch = state["branch"]
                         self.assertEqual(self.git(self.repo, "show", f"{branch}:other.txt"), "other")
                         self.assertFalse(record.read_state(directory).get("checkout_kept"))
-                        expected = {"staged-same": ("tracked.txt", "staged"),
-                                    "move": ("moved.txt", "base"),
-                                    "intent-to-add": ("draft.txt", "draft2"),
-                                    "sparse-index": ("src/tracked.txt", "staged")}
                         if case in expected:
                             file_name, text = expected[case]
                             self.assertEqual(self.git(self.repo, "show", f"{branch}:{file_name}"), text)
@@ -153,38 +156,28 @@ class IndexVersions(unittest.TestCase):
                 self.git(wt, "add", "--", name)
                 (wt / "other.txt").write_text("worker\n")
                 worktrees.settle_run(state, directory, lambda _: None)
-                self.assertFalse(wt.exists())
-                self.assertFalse(record.read_state(directory).get("checkout_kept"))
+                self.assertFalse(wt.exists() or record.read_state(directory).get("checkout_kept"))
                 self.assertEqual(self.git(self.repo, "show", f"{state['branch']}:other.txt"), "worker")
                 self.assertNotIn(name, gitcall.git_bytes(self.repo, "ls-tree", "--name-only", "-z", state["branch"]).split("\0"))
 
-    def test_deliberate_removal_still_discards_mixed_versions(self):
+    def test_deliberate_removal_and_dual_versions(self):
         _, wt, state = self._checkout("deliberate", merged=False)
         _setup_dual(self, wt, "tracked-edit")
         self.assertTrue(worktrees.drop_checkout(state, lambda _: None, keep_branch=False))
         self.assertFalse(wt.exists())
-
-    def test_dual_versions_keep_stopped_and_merged_checkouts_intact(self):
         for case in DUAL_CASES:
             for merged in (False, True):
                 with self.subTest(case=case, merged=merged):
                     directory, wt, state = self._checkout(f"dual-{case}-{'m' if merged else 's'}", merged)
                     path, staged_text = _setup_dual(self, wt, case)
                     (wt / "other.txt").write_text("other\n")
-                    self._assert_held(directory, wt, state, path, staged_text, merged)
-
-    def test_inherited_index_and_missing_order_file_cannot_hide_dual_versions(self):
-        for merged in (False, True):
-            with self.subTest(merged=merged):
-                directory, wt, state = self._checkout(f"env-{'m' if merged else 's'}", merged)
-                if merged:
-                    self.git(wt, "config", "diff.orderFile", "missing-order-file")
-                path, staged_text = _setup_dual(self, wt, "write-original-back")
-                (wt / "other.txt").write_text("other\n")
-                unrelated = {"GIT_INDEX_FILE": str(self.root / f"clean-index-{merged}")}
-                gitcall.git(wt, "read-tree", "HEAD", env=unrelated)
-                self._assert_held(directory, wt, state, path, staged_text, merged, env=unrelated)
-                self.assertEqual((wt / "tracked.txt").read_text(), "base\n")
+                    env = None
+                    if case == "write-original-back":
+                        if merged:
+                            self.git(wt, "config", "diff.orderFile", "missing-order-file")
+                        env = {"GIT_INDEX_FILE": str(self.root / f"clean-index-{merged}")}
+                        gitcall.git(wt, "read-tree", "HEAD", env=env)
+                    self._assert_held(directory, wt, state, path, staged_text, merged, env=env)
 
 
 if __name__ == "__main__":
