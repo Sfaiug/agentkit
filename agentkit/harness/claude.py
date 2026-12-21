@@ -4,7 +4,7 @@ An alternate login also needs the seat's trust in its own config directory; it r
 login's settings through a link (adapters/claude.sh's `share`).
 """
 
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 import codecs
 import json
@@ -915,6 +915,27 @@ def opened(cwd, conversation, account=None):
     if not path.parents[1].exists():    # the launch links it to the usual login's (`share`)
         path = transcript_path({"cwd": cwd}, conversation)
     return path.exists()
+
+
+@contextmanager
+def hold_history(cwd, conversation, source, target):
+    from .. import config
+    # Hold the file open so even removing its last name cannot free its inode for a replacement.
+    path = transcript_path({"cwd": cwd, "account": source}, conversation)
+    with ExitStack() as files:
+        try:
+            original = files.enter_context(config.open_regular(path))
+        except FileNotFoundError:
+            yield None
+            return
+
+        def same_history():
+            # Command preparation already ran `share`. The target's own path must work now.
+            destination = transcript_path({"cwd": cwd, "account": target}, conversation)
+            with config.open_regular(destination) as current:
+                return os.path.sameopenfile(original.fileno(), current.fileno())
+
+        yield same_history
 
 
 def _write(path, data):
