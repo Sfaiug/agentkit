@@ -161,9 +161,8 @@ def final(ended, completed=True):
 
 
 def enter(path, granted=None):
-    """All imports and child commands come from the same checkout after this exec.  `granted`, the
-    slot a resume holds (`run.grant`), goes with that exec alone, for the version entered to
-    confirm before it acts (`granted`)."""
+    """All imports and child commands come from the same checkout after this exec.  `granted`, the slot
+    a resume holds (`run.grant`), goes with that exec alone, for the version entered to confirm (`granted`)."""
     os.environ[CODE_ENV] = str(path)
     os.environ["PATH"] = os.pathsep.join((str(path / "bin"), os.environ.get("PATH", os.defpath)))
     if path != config.REPO:
@@ -175,9 +174,8 @@ def enter(path, granted=None):
 
 
 def granted(pop=False):
-    """What `enter` took along for this very process into this checkout, else None.  A version
-    predating it passes it on, to what that version starts and wherever this process goes next:
-    only this pid in this checkout takes it, and not back from a waiter (`waiter.SLOT_WAIT_ENV`)."""
+    """What `enter` took along for this very process into this checkout, else None.  An older version passes
+    it on to what it starts, and so does this process: only this pid here takes it, and not back from a waiter."""
     from . import waiter
     raw = os.environ.pop(GRANTED_ENV, None) if pop else os.environ.get(GRANTED_ENV)
     try:

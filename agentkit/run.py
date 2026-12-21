@@ -897,32 +897,35 @@ HELD = ("rounds", "round_summaries", "executor", "reviewer", "verdict", "finding
 
 
 def grant(state):
-    """All `_check_grant` reads of `state`, small enough to go along with an exec (`versions.enter`):
-    the `GRANTED` fields as they are, and which of `HELD` it has."""
+    """What `_granted` reads of `state`, small enough for an exec: `GRANTED` as it is, and which of `HELD` it has."""
     return {**{key: state[key] for key in GRANTED if key in state}, **{key: True for key in HELD if key in state}}
 
 
-def _check_grant(run_dir, state, current):
-    """A broken, linked or displaced grant gives this launch no receipt to pin or finish: `state` as
-    it won it, or as `grant` took it into the version it entered."""
+def _granted(run_dir, state, current):
+    """Whether `current` is still the grant `state`, as the launch won it or as `grant` took it into the
+    version it entered: a broken, linked or displaced one gives it no receipt to pin or finish."""
     # Compare as saved so 0 differs from False and a float from an integer, even inside process_identity.
     granted = lambda s: json.dumps({key: s[key] for key in GRANTED if key in s}, sort_keys=True)
-    if (granted(current) != granted(state) or not _valid_resume_receipt(current, reporting=False)
-            or any(key in state and key not in current for key in HELD) or (run_dir / "run.json").is_symlink()):
-        raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
+    return (granted(current) == granted(state) and _valid_resume_receipt(current, reporting=False)
+            and all(key in current for key in HELD if key in state) and not (run_dir / "run.json").is_symlink())
 
 
 @contextmanager
-def run_slot(run_dir, prior=None, validate=None, held=None):
+def run_slot(run_dir, prior=None, validate=None, ending=None):
     between = functools.partial(pickup_while_queued, run_dir, validate=validate)
+    accepted = [None]   # the receipt the gate last accepted: the very copy it saves next, claimed or waiting
+    def check(state):
+        validate(state)
+        accepted[0] = state
     try:
-        state = gate.wait_for_slot(run_dir, between=between, validate=validate)
+        state = gate.wait_for_slot(run_dir, between=between, validate=validate and check)
     except Exception:
         if validate is not None:
-            # Failing to take up its slot, it may have lost the receipt: under the lock until drive
-            # has written the ending (`held`), it ends only its own launch.
-            held.enter_context(run_record.recovery_lock(run_dir))
-            validate(run_record.read_state(run_dir) or {})
+            # It may have lost the receipt: under the lock until drive writes the ending, it ends only its own.
+            ending.enter_context(run_record.recovery_lock(run_dir))
+            current = run_record.read_state(run_dir) or {}
+            if not (accepted[0] and _granted(run_dir, accepted[0], current)):
+                validate(current)
         raise
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
         # The receipt's lock is held from this read through the checkout and its entry, taken before
@@ -933,7 +936,8 @@ def run_slot(run_dir, prior=None, validate=None, held=None):
                 current = held.enter_context(run_record.record(run_dir))
             except run_record.Unreadable:
                 current = {}
-            _check_grant(run_dir, state, current)
+            if not _granted(run_dir, state, current):
+                raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
             path = held.enter_context(versions.checkout(versions.pinned(state)))
             current["ak_checkout"] = state["ak_checkout"] = str(path)
             current.flush()
@@ -2140,13 +2144,8 @@ def _owns_queued_resume(run_dir, state, seen, *, for_error=True):
 
 
 def _owns_granted(run_dir, state, seen, held):
-    """Whether `state` is still the slot this process `held` as it entered this version (`run_slot`),
-    the birth it held then proved again (`_born_as`)."""
-    try:
-        _check_grant(run_dir, held, state or {})
-    except run_record.StopRequested:
-        return False
-    return _born_as(run_dir, state, seen)
+    """Whether `state` is still the slot this process `held` entering this version, its birth proved again."""
+    return _granted(run_dir, held, state or {}) and _born_as(run_dir, state, seen)
 
 
 def _observed(seen, key, read):
@@ -2246,9 +2245,8 @@ def resume_args(argv):
 
 def resume_run(argv, seen=None):
     seen = {} if seen is None else seen     # this process as this resume reads it (`_observed`)
-    # back from a lightweight waiter or a head pickup (`pickup_while_queued`), or entering the version
-    # its slot was won for (`run_slot`), its word gone before any worker could inherit it: either
-    # carries on only its own receipt
+    # back from a lightweight waiter or a head pickup (`pickup_while_queued`), or entering the version its slot
+    # was won for (`run_slot`), its word taken before any worker inherits it: it carries on only its own receipt
     holds = seen["granted"] = versions.granted(pop=True)    # the slot it holds, as `grant` keeps it
     returning = bool(holds or os.environ.get(waiter.SLOT_WAIT_ENV, "").strip())
     ids = [arg for arg in argv if not arg.startswith("-") and arg != "--bg"]
@@ -2353,8 +2351,7 @@ def resume_run(argv, seen=None):
         if state.get("review_pr"):
             job = lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log)
         elif leaves_line(dict(state), cfg):
-            # Let in as a delivery, it holds no PASS that stands: it asks again, as work, as its own
-            # queued launch: one that entered with its slot holds it through a note left since (`owns`)
+            # Let in as a delivery, it holds no PASS that stands: it asks again, as work, its slot held through notes (`owns`)
             with gate.slot_lock(run_dir):
                 current = run_record.read_state(run_dir)
                 if not (owns(current) if holds else current == state) or not leaves_line(current, cfg):
@@ -2362,8 +2359,7 @@ def resume_run(argv, seen=None):
                 state = current
                 state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
                 run_record.save_state(run_dir, state)
-            # what it holds from here is the queued receipt it wrote
-            holds, launch = grant(state), functools.partial(drive, validate=validate)
+            holds, launch = grant(state), functools.partial(drive, validate=validate)    # the queued receipt it wrote
         seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
         return launch(cfg, run_dir, opts, log, prior=state if wt and not job else None, job=job)
     active = not child and state.get("state") in run_record.ACTIVE

@@ -20,7 +20,7 @@ TAKEN = {"lost birth": lambda s: s.update(process_identity=None), "still waiting
          "broken depth": lambda s: s.update(run_depth=["acme"])}
 # where the version entered may meet a change: right after each of these returns
 WINDOWS = {"drive": (run, "started_on"), "admission": (gate, "wait_for_slot"), "requeue": (record, "save_state"), "config": (config, "load"),
-           "unit": (run, "own_unit")}
+           "unit": (run, "own_unit"), "won": (gate.handback, "redress_seat")}   # its slot won and saved
 
 
 class GrantedEntry(PinnedReturn):
@@ -96,8 +96,10 @@ class GrantedEntry(PinnedReturn):
                 if owner:
                     self.assertEqual(ended, 1)
                     self.untouched(*self.seen[0])
-        # its own slot's failure is its own
+        # its own slot's failure is its own, before it won its slot or after, asking again
         self.assertEqual((ended, record.read_state(self.target)["state"]), (2, "error"))
+        self.assertEqual(self.entered(self.member, won=lambda: (_ for _ in ()).throw(OSError("acme seat"))), 2)
+        self.assertEqual((record.read_state(self.target)["state"], (self.target / "result.md").exists()), ("error", True))
 
     def test_another_birth_of_its_pid_takes_up_nothing(self):
         def reborn():   # the word, receipt and pid agree, but this process was born after the slot was won
