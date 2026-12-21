@@ -1160,14 +1160,11 @@ def _home_config():
 
 
 def _answer_on(name, path, cfg=None):
-    """Whether the config reader a rule's `answer_if` names is on (off on a bad config value)."""
-    if not isinstance(name, str) or not name or name.startswith("_"):
-        raise config.Error(f"{path}: answer_if must name a config reader")
-    read = getattr(config, name, None)
-    if not callable(read):
+    """Whether the config switch reader a rule's `answer_if` names is on (off on a bad value)."""
+    if not isinstance(name, str) or name not in config.SWITCHES:
         raise config.Error(f"{path}: unknown answer_if {name!r}")
     try:
-        return bool(read(_home_config() if cfg is None else cfg))
+        return bool(getattr(config, name)(_home_config() if cfg is None else cfg))
     except config.Error:
         return False
 

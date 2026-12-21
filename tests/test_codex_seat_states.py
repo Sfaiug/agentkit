@@ -182,9 +182,10 @@ class CodexSeatStates(Sandbox):
             found = watch.classify("codex", pane, {"event": "UserPromptSubmit", "at": 1.0}, None, {}, 2.0)
             self.assertEqual((found["state"], found["authority"], found["rule"], found["answerable"]),
                              ("asking", "screen", "asking.daybreak", want), body)
-        with self.assertRaises(config.Error):
-            watch._rule({"state": "asking", "answer": "Escape", "answer_if": "no_such_setting"},
-                        "adapters/acme.toml")
+        for bad in ("no_such_setting", "save", ["continue_safety_pause"]):
+            with self.assertRaises(config.Error):
+                watch._rule({"state": "asking", "answer": "Escape", "answer_if": bad},
+                            "adapters/acme.toml")
 
 
 if __name__ == "__main__":

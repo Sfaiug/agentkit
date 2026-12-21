@@ -3592,6 +3592,10 @@ def _switch(cfg, key, default):
     return value
 
 
+# The boolean switch readers of config.toml (`watch._answer_on` accepts only these, never a writer).
+SWITCHES = frozenset(("remote_control", "continue_safety_pause"))
+
+
 def provider_env(providers):
     """What an adapter call is told about the providers it is for: their names in
     AGENTKIT_PROVIDER, space-separated.  A harness that runs several providers' models
