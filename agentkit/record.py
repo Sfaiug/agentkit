@@ -376,9 +376,10 @@ def _read_named_hints(path, root):
         payload = file.read(size - header + 1)
     if len(payload) + header != size or digest != hashlib.sha256(payload).hexdigest().encode() + b"\n":
         return {}
-    # Drop the bytes before decoding. No object_hook: Python inside the decoder takes a recursion
-    # level a plain decode does without, and can raise SystemError past the receipt fallback.
-    payload = payload.decode()
+    # Drop the bytes before decoding, read as json.loads reads bytes. No object_hook: Python inside
+    # the decoder takes a recursion level a plain decode does without, and can raise SystemError
+    # past the receipt fallback.
+    payload = payload.decode(json.detect_encoding(payload), "surrogatepass")
     data = json.loads(payload)
     del payload
     if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1

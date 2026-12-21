@@ -142,8 +142,10 @@ class NamedTransfer(unittest.TestCase):
             self.put(name)
         self.check("admit", [*BASE, *"abcde"])
         self.check("admit", BASE)
-        self.hint.write_bytes(older)
-        self.check("branches", [*BASE, *"abcde"])
+        for encoding in ("ascii", "utf-8-sig", "utf-16", "utf-32"):    # each one json.loads reads
+            payload = older.partition(b"\n")[2].decode().encode(encoding)
+            self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
+            self.check("branches", [*BASE, *"abcde"])
 
         cold = [*self.names, "broken"]
         body = json.loads(older.partition(b"\n")[2])
