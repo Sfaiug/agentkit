@@ -465,12 +465,12 @@ def join_session_project(session, runs=None):
         session = config.resolve_session(session)
     except config.Error:
         return None
-    # A launch cannot change a manual filing. It need only wait behind a bar
-    # update if taking the lock may also settle a deferred clear.
-    if runs is None:
+    # A launch cannot change a manual filing. Read it last so a rename during
+    # the clear scan leaves a pointer for the locked path to follow.
+    if runs is None and not any(notify.pending_clears(session)):
         with look.aside():
             current = config.session_record(session)
-        if current and current.get("filed") and not any(notify.pending_clears(session)):
+        if current and current.get("filed"):
             return current.get("repo")
     # One count at a time per session: a count taken before a later launch's run was on
     # disk must not be written after that launch's, or the minority wins until the next.

@@ -131,6 +131,24 @@ class SeatProjectFiled(Sandbox):
         self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
         self.assertEqual(list(notify.outbox().glob("*.clear")), [other])
 
+    def test_a_filed_launch_settles_a_clear_across_a_rename(self):
+        self.file("bramble")
+        notify.record("fix-api", "needs", "ended: continue?")
+        with notify.name_lock("fix-api"):
+            notify.clear("fix-api", prefix="ended", wait=False)
+        request, = notify.outbox().glob("*.clear")
+        pending = notify.pending_clears
+
+        def rename_before_scan(session):
+            if session == "fix-api":
+                config.rename_session(session, "parse-api")
+            return pending(session)
+
+        with patch.object(notify, "pending_clears", rename_before_scan):
+            self.assertEqual(run.join_session_project("fix-api"), str(self.bramble))
+        self.assertIsNone(notify.last("parse-api"))
+        self.assertFalse(request.exists())
+
     def test_filed_seat_stays_whatever_its_runs_vote(self):
         self.file("bramble")
         for name in ("first", "second", "third"):
