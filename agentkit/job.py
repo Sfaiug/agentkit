@@ -484,7 +484,16 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     owner instead, and nor is one the tick has yet to reopen (`watch.slept`).  Only `gone` is.
     `typed` and `receipt` are the job record's side of `watch.type_at_prompt`'s: a line in the
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
+    A mark of a result offered directly (`_direct`) is only looked for in its conversation.
     """
+    if _direct(typed):
+        try:
+            seen = harness.load(typed.get("harness")).result_seen(
+                config.resolve_session(seat), typed.get("conversation"), typed.get("text"),
+                typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT)
+        except (OSError, config.Error):     # a seat or mark unread says nothing either way
+            seen = None
+        return "sent" if seen else "busy"
     seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
     # A typed line waits for its own Enter, independently of whether the seat takes new lines.
     fresh = busy is not None and not typed
@@ -496,15 +505,14 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     return answer
 
 
+def _direct(typed):
+    """Whether that mark is of a result offered to its conversation directly: it went in
+    through no composer, so only its own turn seen there delivers it, and whatever else is read
+    -- no seat, no input receipt, another line pending since -- never says it did not arrive."""
+    return isinstance(typed, dict) and "message_id" in typed
+
+
 def _offer_job_line(seat, line, log, typed, receipt):
-    if isinstance(typed, dict) and "message_id" in typed:
-        # A result offered to its conversation directly went in through no composer, so only
-        # its own turn seen there delivers it: whatever else is read (no seat, no input
-        # receipt, another line pending since) never says it did not arrive, so it waits.
-        seen = harness.load(typed.get("harness")).result_seen(
-            seat, typed.get("conversation"), typed.get("text"), typed.get("message_id"),
-            deadline=time.monotonic() + watch.SENT_WAIT)
-        return "sent" if seen is True else "busy"
     refusal = watch.too_long(line)
     if refusal:
         log(f"WARN {line[:60]}… not handed to {seat}: {refusal}")
@@ -579,8 +587,8 @@ def deliver_job_handbacks(log):
             seat = (job or {}).get("seat")
             if not line or not seat or waits_live(job):
                 continue
-            try:
-                line = seat_line(job_dir, line)
+            try:    # a line offered directly is never typed again: it needs no preparing
+                line = line if _direct(job.get("handback_typed")) else seat_line(job_dir, line)
             except OSError as exc:
                 log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
                 continue
