@@ -2628,6 +2628,20 @@ def change_session(name, change):
     return changed
 
 
+def seat_first(record):
+    return (record or {}).get("seat_first") is True
+
+
+def set_seat_first(name, first):
+    def change(record, cfg):
+        if first:
+            record["seat_first"] = True
+        else:
+            record.pop("seat_first", None)
+        return record
+    return change_session(name, change)
+
+
 def own_efforts(models, name, data):
     """Seat `name`'s record `data` holding the efforts of each model it runs: one it holds none
     for takes its entry's in `models`, the defaults, once -- at the seat's creation, a model

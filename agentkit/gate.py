@@ -112,18 +112,20 @@ def _slot_sessions(waiting):
     # afresh even if every launch name originally pointed to itself.
     current = {name: name for state in waiting if (name := transitions.launched_name(state))}
     for step in range(config.RENAME_HOPS + 1):
-        resolved = {}
+        resolved, records = {}, {}
         with look.aside(), look.one_look():
             for name in dict.fromkeys(current.values()):
                 try:
-                    resolved[name], _ = config.followed_session(name)
+                    current_name, record = config.followed_session(name)
+                    resolved[name] = current_name
+                    records[current_name] = record
                 except (config.Error, OSError):
                     resolved[name] = None
         updated = {old: resolved[name] or old for old, name in current.items()}
         if step and updated == current:
             break
         current = updated
-    return current
+    return current, {name for name, record in records.items() if config.seat_first(record)}
 
 
 # Memory is what admission guards, and the CPU only once the runs building stand still for it
@@ -235,7 +237,7 @@ def _slot_places(state):
             yield other, slot_place(other)
 
 
-def _slot_census(state, *, remember):
+def _slot_census(state, *, remember, green=False):
     """Keep the owners this claim counted for its memory and load checks."""
     holders, waiting = [], [state]
     for other, place in _slot_places(state):
@@ -243,7 +245,7 @@ def _slot_census(state, *, remember):
             holders.append(other)
         elif place == "waiting":
             waiting.append(other)
-    sessions = _slot_sessions(waiting)
+    sessions, first = _slot_sessions(waiting)
     # A pending run carries its batch's turns through a rename, within its priority only.
     previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
                 for run_id in pending if isinstance(run_id, str)}
@@ -252,27 +254,36 @@ def _slot_census(state, *, remember):
         order = slot_order(other)
         priority, run_id = order[:3], order[-1]
         name = sessions.get(transitions.launched_name(other), "")
+        # Owner, 21 Dec 2026: "instead of having an order for priority, instead we just have
+        # two classes. One with high priorty, and just the others." "always the first session
+        # gets all hardware requirements it needs, if some is left then the second gets some".
+        group = (name not in first, *priority)
         # A seatless run has its own turn even if a seat shares its run id.
         seat = (*priority, name, "" if name else run_id)
-        batches.setdefault(seat, []).append(order[3:])
+        batches.setdefault((group, seat), []).append(order[3:])
         if (count := previous.get((priority, run_id))) is not None:
             counts[seat] = max(count, counts.get(seat, 0))
-            floor[priority] = max(count, floor.get(priority, 0))
+            floor[group] = max(count, floor.get(group, 0))
     # A new batch joins the back of its priority's round, level with the seat served most. From
     # 0, or level with the least, it went ahead of every seat still working down an older batch:
     # one whose backlog outlived the other seats' batches got no slot for four days while they
     # took about 300.
     turns, orders = {}, []
-    for seat, batch in batches.items():
-        count = counts.get(seat, floor.get(seat[:3], 0))
+    for (group, seat), batch in batches.items():
+        count = counts.get(seat, floor.get(group, 0))
         turns[seat] = (count, [run_id for _, run_id in batch])
         for rank, arrival in enumerate(sorted(batch), count):
-            orders.append((*seat[:3], rank, *arrival))
-    queue = [order[-1] for order in sorted(orders)]
+            orders.append((*group, rank, *arrival))
+    orders.sort()
+    queue = [order[-1] for order in orders]
     ahead = queue.index(state.get("run_id") or "")
     if remember:
         _save_queue(len(holders), queue, turns=turns)
-    return holders, ahead, queue[:ahead] + queue[ahead + 1:]
+    others = queue[:ahead] + queue[ahead + 1:]
+    # Green deliveries can pass every waiter in their own class.
+    if green and orders[ahead][0] == orders[0][0]:
+        ahead = 0
+    return holders, ahead, others
 
 
 def seat_full(seat, launches):
@@ -662,7 +673,8 @@ def claim_slot(state, limit, readings=None, launch=False):
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables count and host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
     bypass = state.get("run_depth", 0) or ungated
-    holders, ahead, others = _slot_census(state, remember=not bypass)
+    green = landing.green_delivery(state.get("waiting_on") or {})
+    holders, ahead, others = _slot_census(state, remember=not bypass, green=green)
     if bypass:
         _let_in(state)
         return True
@@ -672,8 +684,7 @@ def claim_slot(state, limit, readings=None, launch=False):
     # gate guards, every member behind it in the line waits on it, and the queue's one admission
     # a poll has nothing to pace for it: 47 taking turns there held every other run back for half
     # an hour (30 Oct 2026). Who merges next is the line's order (`deliver.merge_lock`).
-    green = landing.green_delivery(state.get("waiting_on") or {})
-    if (ahead and not green) or (limit and running >= limit and not is_first):
+    if ahead or (limit and running >= limit and not is_first):
         return _held(state, slot_line(running, ahead, limit, is_first), "count")
     state.pop("slot_stall", None)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
