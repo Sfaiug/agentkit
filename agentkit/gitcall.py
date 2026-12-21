@@ -641,7 +641,9 @@ def dirty_paths(wt, env=None, check=False, *, decode=None, refresh=False):
     """
     # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
     # advisories so a checked tracked listing fails only on real read errors.
-    refresh_args = ("-c", "diff.autoRefreshIndex=true") if refresh else ()
+    # A refresh can run post-index-change. Its output would look like a partial read.
+    refresh_args = ("-c", "diff.autoRefreshIndex=true",
+                    "-c", f"core.hooksPath={os.devnull}") if refresh else ()
     tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                        *refresh_args, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
                        check=check, env=env, decode=decode)
@@ -1620,7 +1622,11 @@ def save_probe_checkout(lp, head, branch, before, label):
     lp.write()
 
 
-def restore_probe_checkout(lp):
+def _recovery_paths(wt):
+    return dirty_paths(wt, decode=probe_decode)
+
+
+def restore_probe_checkout(lp, *, inventory=_recovery_paths):
     """Discard probe edits; keep recovery pending until the original checkout is restored."""
     probe = lp.state["probe_checkout"]
     head, branch, label = probe["head"], probe["branch"], probe["label"]
@@ -1640,7 +1646,7 @@ def restore_probe_checkout(lp):
     stopped = None
     restored = False
     try:
-        reset_checkout(lp.wt, "HEAD", before, inventory=probe_paths)
+        reset_checkout(lp.wt, "HEAD", before, inventory=inventory)
     except Stopped as exc:
         stopped = exc
     try:
@@ -1651,7 +1657,7 @@ def restore_probe_checkout(lp):
                     and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
                                            "HEAD", check=False) == branch)
                     and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
-                    and not (set(probe_paths(lp.wt)) - before))
+                    and not (set(inventory(lp.wt)) - before))
         if not restored:
             lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
                    "cleanly; checkout recovery is still pending")

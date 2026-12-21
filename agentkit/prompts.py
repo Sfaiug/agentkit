@@ -561,7 +561,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None):
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
         finally:
             if not lp.scratch:
-                gitcall.restore_probe_checkout(lp)
+                gitcall.restore_probe_checkout(lp, inventory=gitcall.probe_paths)
 
 
 def before_at_base(lp, row):

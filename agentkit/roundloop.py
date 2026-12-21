@@ -1061,7 +1061,7 @@ def target_fails(lp, upstream, dw_log):
                 output = said.read().decode(errors="replace")
             return code, output, killed
         finally:
-            gitcall.restore_probe_checkout(lp)
+            gitcall.restore_probe_checkout(lp, inventory=gitcall.probe_paths)
 
     result = probe(tip, upstream)
     if result is None:
