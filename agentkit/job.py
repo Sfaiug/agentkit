@@ -352,10 +352,8 @@ def job_create(cfg, task_paths, opts, parallel, *, plan_lines=False):
                     f"started {started}, \"{first['title']}\") shares {detail}; "
                     f"{run.rival_advice()}")
     # an ordered job holds one run at a time
-    run.check_seat_queue(1 if opts.get("--in-order") else len(infos))
-    seat = config.current_session()
-    seat = config.resolve_session(seat) if seat else seat
-    with gate.admission():
+    with run.launch_admission(1 if opts.get("--in-order") else len(infos)):
+        seat = config.current_session()
         if plan_lines:
             taken = run.claimed_plan_lines(seat)
             for info in infos:

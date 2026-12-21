@@ -8,6 +8,7 @@ temporary HOME (`fixtures.live_runs`), invented seat/repo, live holder record, r
 """
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import fcntl
 import io
 import json
 import os
@@ -181,14 +182,52 @@ class CapacityFreshQueue(LiveRuns):
         config.session_path(SEAT).write_bytes(config.session_path(RENAMED).read_bytes())
         lock = config._record_lock
 
-        def finish_rename_before_lock(path):
+        def finish_rename_before_lock(path, **kwargs):
             with patch.object(config, "_record_lock", lock):
                 config.rename_session(RENAMED, SEAT)
-            return lock(path)
+            return lock(path, **kwargs)
 
         with patch.object(config, "_record_lock", finish_rename_before_lock):
             with self.assertRaisesRegex(config.Error, f"`ak wait {winner}`"):
                 run.check_seat_queue(1)
+
+    def test_waiting_for_a_seat_leaves_the_host_lock_free(self):
+        self.assertEqual(run.main([str(self.task_a), "--bg"]), 0)
+        winner, = self.seat_runs()
+        flock = fcntl.flock
+        with config.record_lock_path(config.session_path(SEAT)).open("a") as writer:
+            flock(writer, fcntl.LOCK_EX)
+
+            def observe(fd, operation):
+                number = fd if isinstance(fd, int) else fd.fileno()
+                if operation == fcntl.LOCK_EX and os.path.sameopenfile(number, writer.fileno()):
+                    with (config.RUNS / ".slots.lock").open("a") as unrelated:
+                        flock(unrelated, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    flock(writer, fcntl.LOCK_UN)
+                return flock(fd, operation)
+
+            with patch.object(fcntl, "flock", observe):
+                with self.assertRaisesRegex(config.Error, f"`ak wait {winner}`"):
+                    run.main([str(self.task_b), "--bg"])
+        self.assertEqual(self.seat_runs(), [winner])
+
+    def test_rename_keeps_the_oldest_supported_alias_visible_before_flattening(self):
+        self.assertEqual(run.main([str(self.task_a), "--bg"]), 0)
+        winner, = self.seat_runs()
+        chain = [SEAT, *(f"acme-{i}" for i in range(config.RENAME_HOPS))]
+        config.rename_session(SEAT, chain[-1])
+        for former, following in zip(chain, chain[1:]):
+            config._write_json(config.session_path(former), {"renamed": following})
+        write = config._write_json
+
+        def after_pointer(path, data, **kwargs):
+            write(path, data, **kwargs)
+            if path == config.session_path(chain[-1]):
+                self.assertEqual(config.resolve_session(SEAT), RENAMED)
+
+        with patch.object(config, "_write_json", after_pointer):
+            config.rename_session(chain[-1], RENAMED)
+        self.assertIn(f"`ak wait {winner}`", gate.seat_full(RENAMED, 1))
 
     def test_admission_lock_serializes_check_and_publication_with_git_outside_lock(self):
         """Inside gate.admission(), check_seat_queue(1) runs before claim/allocation and

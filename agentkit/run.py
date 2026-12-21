@@ -879,6 +879,23 @@ def check_seat_queue(tasks):
         raise config.Error(refusal)
 
 
+@contextmanager
+def launch_admission(tasks):
+    """Keep the queue check and publication together. Wait for a rename outside the
+    host lock, then count again in case another launch took the waiting place."""
+    while True:
+        with gate.admission():
+            try:
+                if tasks:
+                    check_seat_queue(tasks)
+            except config.RecordBusy as busy:
+                wait = busy.wait
+            else:
+                yield
+                return
+        wait()
+
+
 def depth_refused():
     depth = run_depth()
     if depth < 2:
@@ -1461,11 +1478,8 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         cmds = taskfile.done_when(body, path)
         repo = (receipt_repo(receipt, path) if "scratch" in receipt
                 else task_repo(meta, path, task_file))
-    with gate.admission():
-        if run_dir is None and not job_id and not url:
-            # One decision with the first receipt so simultaneous fresh launches from one seat
-            # cannot both take its one waiting place.
-            check_seat_queue(1)
+    fresh = run_dir is None and not job_id and not url
+    with launch_admission(1 if fresh else 0):
         if match:
             plan_line, plan_check = claim_plan_match(
                 session_at_launch, Path(task_file), cmds,
