@@ -3,8 +3,8 @@ and watch.start_look's look, hears every event but a Stop, which its hook writes
 judges the turn's end hooks/orchestrator-stop.sh hands over (`turn_end.judge`).
 
 A fresh Python spends seconds on its imports and on reading every run before it writes, looks or
-judges (`watch.hook_look`).  `serve`, forked by the warm server and leaving with it, has both
-done, at the server's priority, and reads the runs again at each wake as the menu does
+judges (`watch.hook_look`).  `serve`, forked by the warm server's reader and leaving with it,
+has both done, at the server's priority, and reads the runs again at each wake as the menu does
 (`menu.run_records`).  `ask`, Python without agentkit, hands it the look over a socket in STATE,
 and it forks a child per call to hear the event (`record`, a prompt's `prompted`) and look on
 the runs as read, or to judge, on the runs read again through what the looker parsed.  Anything
@@ -197,15 +197,15 @@ def look(seat, answered, event, said, records=None):
                     records=records)
 
 
-def serve():
-    """The looker, in a fork of the warm server, until the server is gone, its code is older
-    than the install or its socket is not its own: one that refuses sends each event cold."""
+def serve(server=None):
+    """The looker, in a fork of `server`, the warm server's reader, until that is gone, its code is
+    older than the install or its socket is not its own: one that refuses sends each event cold."""
     import select
     import signal
     import socket
     # turn_end too, what each fork judges with, imported once here
     from . import config, menu, turn_end, update, warm  # noqa: F401
-    server = os.getppid()
+    server = os.getppid() if server is None else server
     records = menu.run_records(cache=False, rest_may_lag=True)   # no SQLite crosses a fork
     if os.getppid() != server or update.outdated():
         os._exit(0)            # its server went, or was installed over, as it read: no socket
