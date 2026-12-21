@@ -621,9 +621,10 @@ def _offer_owner_notice(job_dir, job, seat, card, log, *, clear_before=False):
 
     Re-checks under both locks before calling the notifier, so a job removed, unreadable,
     superseded or already answered during `job_hand_back` gets no call and stays untouched.
-    The launcher clears the pending seat line before offering (`clear_before`), matching its
-    handoff; the tick keeps it pending until the notifier returns so a transient error
-    retries on the next pass.  Returns False only when a notice was offered and refused.
+    The launcher clears the pending seat line before offering (`clear_before`) and saves
+    `card_pending` before logging a refusal; the tick keeps the line pending until the
+    notifier and refusal log finish so a transient error retries on the next pass.
+    Returns False only when a notice was offered and refused.
     """
     if not _write_job_delivery(job_dir, job, LINE_STRUCK if clear_before else {}, pending=True):
         return True
@@ -631,10 +632,16 @@ def _offer_owner_notice(job_dir, job, seat, card, log, *, clear_before=False):
                      event_id=f"job:{job.get('job_id')}:{job.get('finished_at')}") == 0:
         mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
                                                    "at": job.get("finished_at")},
-                          **LINE_STRUCK)
+                          **({} if clear_before else LINE_STRUCK))
         return True
-    mark_job_delivery(job_dir, job, card_pending=True, **LINE_STRUCK)
-    log(f"WARN job {Path(job_dir).name}: its card was not accepted; retry required")
+    warning = ("WARN job card was not accepted; retry required" if clear_before
+               else f"WARN job {Path(job_dir).name}: its card was not accepted; retry required")
+    if clear_before:
+        mark_job_delivery(job_dir, job, card_pending=True)
+        log(warning)
+    else:
+        log(warning)
+        mark_job_delivery(job_dir, job, card_pending=True, **LINE_STRUCK)
     return False
 
 

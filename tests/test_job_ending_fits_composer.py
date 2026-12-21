@@ -419,6 +419,19 @@ class JobEndingFitsComposer(Sandbox):
         self.assertEqual(self.cards, [card])
         self.assertEqual(jobs.read_job(self.job_dir)["card_sent"], {"kind": "needs", "at": 9990})
         jobs.save_job(self.job_dir, pending)
+        with patch.object(jobs, "job_hand_back", return_value="gone"), \
+                patch.object(notify, "shaped", return_value=1):
+            with self.assertRaises(BrokenPipeError):
+                jobs.deliver_job_handbacks(lambda _msg: (_ for _ in ()).throw(BrokenPipeError()))
+        self.assertEqual(jobs.read_job(self.job_dir)["handback_pending"],
+                         pending["handback_pending"])
+        self.assertNotIn("card_pending", jobs.read_job(self.job_dir))
+        self.cards.clear()
+        with patch.object(jobs, "job_hand_back", return_value="gone"):
+            jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(self.cards, [card])
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"], {"kind": "needs", "at": 9990})
+        jobs.save_job(self.job_dir, pending)
         self.cards.clear()
         with patch.object(jobs, "job_hand_back", return_value="gone"), \
                 patch.object(jobs, "save_job", side_effect=OSError("disk full")):
