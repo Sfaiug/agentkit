@@ -1,5 +1,7 @@
-"""A product file outside a recovery helper's owner may not from-import it, however it names it:
-the real import check, tests/every_file.py, reading a small temporary checkout."""
+"""A product file outside a recovery helper's owner may not from-import it, however it names it,
+nor reach it through the owner past the boundary maxima: the real import check,
+tests/every_file.py, and the real boundary rules, tests/test_boundaries.py, reading a small
+temporary checkout."""
 
 import os
 from pathlib import Path
@@ -7,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from every_file import import_errors
+import test_boundaries as boundaries
 
 TREE = {
     "tools/acme_sweep.py": "from agentkit.watch import wait_over; "
@@ -36,25 +40,84 @@ FOUND = [f"{where}: from-imports a recovery helper owned by {owners}" for where,
     ("agentkit/view/rows.py:4", "agentkit.job"),
     ("tools/acme_sweep.py:1", "agentkit.watch and agentkit.worktrees"),
 )]
+# Twelve lines reaching a helper through its owner, in calls, callbacks and values: none imports
+# one, and no older rule finds one.
+QUALIFIED = {
+    "agentkit/pool.py": "from . import job as jobs, watch, worktrees\n"
+                        "pool.submit(jobs.job_start_task, cfg)\n"
+                        "done = watch.wait_mark\n"
+                        "jobs.save_job(job_dir, jobs.read_job(job_dir)) or watch.wait_over(run)\n"
+                        "cleanup = (worktrees\n"
+                        "           .preserve_checkout)\n"
+                        "jobs.spawn_job_bg(job_dir) or jobs.run_job_loop(cfg, job_dir, job)\n",
+    "agentkit/menu.py": "import agentkit.job, agentkit.watch\n"
+                        "from . import watch as _watch\n"
+                        "ready = _watch.wait_over(run_dir)\n"
+                        "marks = [agentkit.watch.wait_mark]\n"
+                        "result = (agentkit.job\n"
+                        "          .cmd_job_resume(argv))\n",
+    "agentkit/watch.py": "watch.wait_mark(run_dir)\njobs.spawn_job_bg(job_dir, relaunch=job)\n",
+    "bin/acme": "#!/usr/bin/env python3\nfrom agentkit import job\njob.run_job_loop(cfg, job_dir, run)\n",
+    # Git greps this one's index and skips the next one as binary.
+    "tools/acme_sweep.py": "from agentkit import worktrees\nworktrees.preserve_checkout(run_dir)\n",
+    "agentkit/acme.py": "worktrees.run_repo_cleanup(repo, run_dir)\n",
+    ".gitattributes": "agentkit/acme.py -diff\n",
+    # Controls: owners, other receivers, readers, words that only look like one, and a test.
+    "agentkit/job.py": "jobs.save_job(job_dir, job)\njob.spawn_job_bg(job_dir)\n",
+    "agentkit/worktrees.py": "worktrees.run_repo_cleanup(repo, run_dir)\n",
+    "agentkit/export.py": "exporter.save_job(job)\nself.jobs.save_job(job)\njobs.read_job(job_dir)\n"
+                          "# jobs.save_job(job_dir, job)\nNOTE = 'watch.wait_mark'\n",
+    "tests/test_acme.py": "jobs.save_job(job_dir, job)\n",
+}
+REFERENCES = {
+    "job recovery helpers": ["agentkit/menu.py:6", "agentkit/pool.py:2", "agentkit/pool.py:4",
+                             "agentkit/pool.py:7", "agentkit/watch.py:2", "bin/acme:3"],
+    "watch recovery helpers": ["agentkit/menu.py:3", "agentkit/menu.py:4", "agentkit/pool.py:3",
+                               "agentkit/pool.py:4"],
+    "worktree recovery helpers": ["agentkit/acme.py:1", "agentkit/pool.py:6",
+                                  "tools/acme_sweep.py:3"],
+}
+
+
+def write(root, tree):
+    for name, text in tree.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+
+
+def track(root, skipped):
+    """Everything under `root` added to a new repository, whose Git reads `skipped` from its
+    index, whatever the disk holds."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for args in (["init", "-q"], ["add", "."], ["update-index", "--skip-worktree", skipped]):
+        subprocess.run(["git", *args], cwd=root, env=env, check=True)
 
 
 class Recovery(unittest.TestCase):
     def test_each_line_importing_a_helper_outside_its_owner_is_named(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name, text in TREE.items():
-                (root / name).parent.mkdir(parents=True, exist_ok=True)
-                (root / name).write_text(text)
+            write(root, TREE)
             self.assertEqual(import_errors(root), FOUND)
             # The check reads the files on disk, whatever Git's index says of them.
-            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-            for args in (["init", "-q"], ["add", "."],
-                         ["update-index", "--skip-worktree", "agentkit/panel.py"]):
-                subprocess.run(["git", *args], cwd=root, env=env, check=True)
+            track(root, "agentkit/panel.py")
             self.assertEqual(import_errors(root), FOUND)
             (root / "agentkit/panel.py").write_text("pass\n")
             self.assertEqual(import_errors(root), FOUND[:1] + FOUND[2:])
+
+    def test_qualified_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, QUALIFIED)
+            track(root, "tools/acme_sweep.py")
+            # The rules read the disk's line 3, where Git still greps the index's line 2.
+            write(root, {"tools/acme_sweep.py": "from agentkit import worktrees\npass\n"
+                                                "worktrees.run_repo_cleanup(repo, run_dir)\n"})
+            self.assertEqual(import_errors(root), [])
+            with patch.object(boundaries, "REPO", root):
+                found = {rule["name"]: boundaries.outside(rule) for rule in boundaries.RULES}
+        self.assertEqual(found, dict.fromkeys(found, []) | REFERENCES)
 
 
 if __name__ == "__main__":

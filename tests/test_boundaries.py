@@ -5,18 +5,24 @@ and `max`: the count of matching lines outside that home on the day the rule was
 A rule's `names` are what the pattern also finds that is not that knowledge, such as ak's own
 names or another rule's: a line counts only if the pattern still finds something once they are
 taken out of it.
+A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
+attribute on one of those spellings of its home's module names one of that module's recovery
+helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
 to lower.  Any task may lower a `max` in the area it touches, and no task raises one.
 Existing maxima cannot exceed origin/main's; an unreadable target skips that comparison.
 The files every model ak runs is handed whole have a word `max` that only goes down the same way.
-Offline: `git grep` over the tracked files of this checkout.
+Offline: `git grep` over the tracked files of this checkout, and Python's parse of its files.
 """
 
 import ast
+import functools
 import re
 import subprocess
 import unittest
 from pathlib import Path
+
+from every_file import PRODUCT, RECOVERY, python_files
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -256,6 +262,24 @@ RULES = [
      "pattern": r"run_repo_cleanup\(",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
+    # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
+    # is one more way into recovery that a change to it has to find (a from-import of one fails
+    # tests/every_file.py).  A spelling counts whatever it is bound to: following Python's
+    # aliases misled three rounds, and the names ak gives each module reach every site.  Five on
+    # the day written, all a job's: run.py's resume, background start and job loop, stop.py's
+    # explicit stop and the watcher's relaunch of a job whose launcher is gone.
+    {"name": "job recovery helpers",
+     "receivers": ("jobs", "job", "agentkit.job"),
+     "home": ("agentkit/job.py",),
+     "max": 5},
+    {"name": "watch recovery helpers",
+     "receivers": ("watch", "_watch", "agentkit.watch"),
+     "home": ("agentkit/watch.py",),
+     "max": 0},
+    {"name": "worktree recovery helpers",
+     "receivers": ("worktrees", "agentkit.worktrees"),
+     "home": ("agentkit/worktrees.py",),
+     "max": 0},
     # Typing into a seat is the tick's, under its lock: a second typer needs claims and
     # delivery reports that each review round found a new race in (#439, 3 rounds).  The
     # guard names the typing commands to refuse them in a seat; each call outside watch.py
@@ -312,8 +336,37 @@ RULES = [
 WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1781}
 
 
+# Each recovery helper's home: the file of the module owning it.
+HOMES = {helper: (module.replace(".", "/") + ".py",)
+         for module, helpers in RECOVERY.items() for helper in helpers}
+
+
+@functools.cache
+def references(root):
+    """The `path:line`s each rule with `receivers` counts under `root`, by the rule's name: one
+    pass serves them all, kept as nothing changes while the rules count."""
+    rules = {rule["home"]: rule for rule in RULES if "receivers" in rule}
+    found = {rule["name"]: set() for rule in rules.values()}
+    named = re.compile("|".join(HOMES).encode())
+    for path in (path for folder in PRODUCT for path in python_files(root / folder)):
+        source = path.read_bytes()
+        if not named.search(source):    # most files name no helper, so need no parse
+            continue
+        where = str(path.relative_to(root))
+        for node in ast.walk(ast.parse(source, where)):
+            if isinstance(node, ast.Attribute) and node.attr in HOMES:
+                rule = rules[HOMES[node.attr]]
+                if where not in rule["home"] and ast.unparse(node.value) in rule["receivers"]:
+                    found[rule["name"]].add((where, node.end_lineno))
+    return {name: [f"{where}:{line}" for where, line in sorted(lines)]
+            for name, lines in found.items()}
+
+
 def outside(rule):
-    """Each `path:line: text` matching the rule outside its home."""
+    """Each `path:line: text` matching the rule outside its home; a `path:line` for a rule with
+    `receivers`."""
+    if "receivers" in rule:
+        return references(REPO)[rule["name"]]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],

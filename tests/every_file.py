@@ -70,6 +70,7 @@ RECOVERY = {"agentkit.worktrees": {"run_repo_cleanup", "_run_cleanup_line", "pre
             "agentkit.job": {"job_start_task", "run_job_loop", "spawn_job_bg", "cmd_job_resume",
                              "save_job"},
             "agentkit.watch": {"wait_mark", "wait_over"}}
+PRODUCT = ("agentkit", "tools", "bin")   # the folders of ak's own code: tests/ only tests it
 
 
 def source_files(root):
@@ -79,6 +80,19 @@ def source_files(root):
                       if name != ".git" and not name.startswith(".ak-test-")]
         for name in names:
             yield Path(directory) / name
+
+
+def python_files(folder):
+    """Each Python file under `folder`, in order: a .py file or a script whose first line runs
+    python."""
+    for path in sorted(source_files(folder)):
+        if not path.is_file():
+            continue
+        if path.suffix != ".py":
+            first = path.read_bytes().split(b"\n", 1)[0]
+            if not first.startswith(b"#!") or b"python" not in first:
+                continue
+        yield path
 
 
 def _import_nodes(tree):
@@ -107,15 +121,9 @@ def import_errors(root):
         local.update(path.relative_to(root).parts[:-1])
     allowed = sys.stdlib_module_names | local
     errors = []
-    for folder in ("agentkit", "tools", "bin", "tests"):
-        owners = {} if folder == "tests" else RECOVERY
-        for path in sorted(source_files(root / folder)):
-            if not path.is_file():
-                continue
-            if path.suffix != ".py":
-                first = path.read_bytes().split(b"\n", 1)[0]
-                if not first.startswith(b"#!") or b"python" not in first:
-                    continue
+    for folder in (*PRODUCT, "tests"):
+        owners = RECOVERY if folder in PRODUCT else {}
+        for path in python_files(root / folder):
             try:
                 with tokenize.open(path) as fh:
                     tree = ast.parse(fh.read(), filename=str(path), feature_version=(3, 11))
