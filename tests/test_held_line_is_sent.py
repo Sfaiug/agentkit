@@ -21,12 +21,25 @@ SECOND = "run 20261022-1740-acme-docs ended PASS, merged; your wait is over."
 OWNER = "and also look at the login page"
 
 
-def fail_publication():
+def fail_publication(*, times=None, seen=None, on_fail=None):
     replace = Path.replace
+    count = 0
 
     def publish(path, target):
-        if path.name == "job.tmp" and "handback_typed" in json.loads(path.read_text()):
-            raise OSError("cannot publish job receipt")
+        nonlocal count
+        if path.name == "job.tmp":
+            try:
+                marked = "handback_typed" in json.loads(path.read_text())
+            except (OSError, ValueError):
+                marked = True
+            if marked:
+                count += 1
+                if seen is not None:
+                    seen.append((path, target))
+                if times is None or count <= times:
+                    if on_fail is not None:
+                        on_fail(path, target)
+                    raise OSError("cannot publish job receipt")
         return replace(path, target)
 
     return patch.object(Path, "replace", publish)
@@ -345,6 +358,83 @@ class HeldLineIsSent(Seats):
             self.assertFalse(self.type(FIRST))
             self.draw(*self.undrawn)
             self.finish_held(sent=True)
+
+    def test_retry_mark_rename(self):
+        for via in ("tick", "launcher"):
+            with self.subTest(via=via), self.jobs_home(f"jobs-retry-{via}"):
+                self.pane, self.typed, self.keys, self.undrawn = self.base, [], [], []
+                job_dir = config.JOBS / f"job-retry-{via}"
+                job_dir.mkdir()
+                line = f"job {job_dir.name}: all 1 tasks finished. Result: x. Decide the next step."
+                seen = []
+                with fail_publication(times=1, seen=seen):
+                    if via == "tick":
+                        jobs.save_job(job_dir, {
+                            "job_id": job_dir.name, "seat": SEAT, "finished_at": 9990,
+                            "tasks": [], "handback_pending": line,
+                        })
+                        jobs.deliver_job_handbacks(lambda _: None)
+                    else:
+                        with redirect_stdout(io.StringIO()):
+                            jobs.run_job_loop({}, job_dir, {
+                                "job_id": job_dir.name, "seat": SEAT, "tasks": [],
+                            })
+                        line = jobs.read_job(job_dir)["handback_pending"]
+                self.assertEqual(len(seen), 2)
+                self.assertEqual((self.typed, self.undrawn, self.keys), ([line], [line], []))
+                self.assertFalse((job_dir / "job.tmp").exists())
+                self.assertEqual(jobs.read_job(job_dir)["handback_typed"],
+                                 {"line": line, "seat": self.seat["created"]})
+                self.draw(*self.undrawn)
+                self.finish_held(sent=True)
+                jobs.deliver_job_handbacks(lambda _: None)
+                self.assertEqual((self.typed, self.keys), ([line], ["Enter"]))
+                done = jobs.read_job(job_dir)
+                self.assertEqual(done["card_sent"]["kind"], "handback")
+                self.assertFalse(set(jobs.LINE_STRUCK) & set(done))
+
+        for case in ("permanent", "removed", "changed", "staged_removed", "staged_changed"):
+            with self.subTest(case=case), self.jobs_home(f"jobs-retry-{case}"):
+                self.pane, self.typed, self.keys, self.undrawn = self.base, [], [], []
+                job_dir = config.JOBS / f"job-retry-{case}"
+                job_dir.mkdir()
+                line = f"job {job_dir.name}: all 1 tasks finished. Result: y. Decide the next step."
+                initial = {
+                    "job_id": job_dir.name, "seat": SEAT, "finished_at": 9991,
+                    "tasks": [], "handback_pending": line,
+                }
+                changed = {
+                    "job_id": job_dir.name, "seat": SEAT, "finished_at": 9991,
+                    "tasks": [], "card_sent": {"kind": "resumed", "at": 9991},
+                }
+                jobs.save_job(job_dir, initial)
+                seen = []
+
+                def mutate(tmp, target):
+                    if case == "removed":
+                        target.unlink()
+                    elif case == "changed":
+                        target.write_text(json.dumps(changed))
+                    elif case == "staged_removed":
+                        tmp.unlink()
+                    elif case == "staged_changed":
+                        tmp.write_text(json.dumps({**initial, "handback_typed": {
+                            "line": "other", "seat": 99}}))
+
+                with fail_publication(times=None if case == "permanent" else 1,
+                                      seen=seen, on_fail=mutate):
+                    jobs.deliver_job_handbacks(lambda _: None)
+                self.assertEqual(len(seen), 2 if case == "permanent" else 1)
+                self.assertEqual((self.typed, self.undrawn, self.keys), ([line], [line], []))
+                self.assertFalse((job_dir / "job.tmp").exists())
+                if case == "removed":
+                    self.assertFalse((job_dir / "job.json").exists())
+                elif case == "changed":
+                    self.assertEqual(jobs.read_job(job_dir), changed)
+                else:
+                    self.assertEqual(jobs.read_job(job_dir), initial)
+                self.draw(*self.undrawn)
+                self.finish_held(sent=False)
 
 
 if __name__ == "__main__":

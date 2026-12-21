@@ -599,20 +599,38 @@ def _current_delivery(job_dir, job):
         yield current if current is not None and handback.same_attempt(job, current) else None
 
 
+def _intact(path, expected, before):
+    try:
+        return retention.fingerprint(path) == before and _read_receipt(path) == expected
+    except OSError:
+        return False
+
+
 @contextmanager
 def _prepare_job_mark(job_dir, job, mark):
     """A full disk must stop the text itself. Only accepted keys earn the staged mark."""
     with _current_delivery(job_dir, job) as current:
         if current is None or not current.get("handback_pending"):
             raise config.Error(f"job {job_dir.name} has moved on: its delivery mark was refused")
-        current["handback_typed"] = mark
-        tmp = _stage_job(job_dir, current)
-
-        def publish():
-            tmp.replace(receipt_path(job_dir))
-            job["handback_typed"] = mark
-
+        path = receipt_path(job_dir)
+        before = retention.fingerprint(path)
+        staged = {**current, "handback_typed": mark}
+        tmp = _stage_job(job_dir, staged)
         try:
+            staged_before = retention.fingerprint(tmp)
+
+            def publish():
+                try:
+                    tmp.replace(path)
+                except OSError:
+                    # A single transient rename failure after literal keys went in must not strand
+                    # the mark; retry once only while both files still match what was staged.
+                    if not (_intact(tmp, staged, staged_before)
+                            and _intact(path, current, before)):
+                        raise
+                    tmp.replace(path)
+                job["handback_typed"] = mark
+
             yield publish
         finally:
             tmp.unlink(missing_ok=True)
