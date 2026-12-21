@@ -1721,7 +1721,7 @@ def server_sessions(socket, marked_only, legacy, finding=None):
             created = int(time.time())
         found.append({"name": name, "path": path, "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
-                      "legacy": legacy, "resumable": False, "id": sid})
+                      "legacy": legacy, "resumable": False})
         listed[name] = (sid, mark)
     seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]

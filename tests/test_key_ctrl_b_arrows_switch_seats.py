@@ -180,8 +180,6 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
             open_seat(home, "acme", make_project(home, "alpha"))
             Seat(home, "fix-api", record={"repo": None, "created": now})
             Seat(home, "docs", record={"repo": None, "created": now + 1})
-            sids = dict(line.split("\t") for line in home.tmux(
-                "list-sessions", "-F", "#{session_name}\t#{session_id}").out.splitlines())
             tool = home.bin / "tmux"
             wrapped = tool.with_name("tmux-original")
             tool.rename(wrapped)
@@ -190,10 +188,10 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
                 f"root, argv = Path({str(home.root)!r}), [{str(wrapped)!r}, *sys.argv[1:]]\n"
                 "wait = lambda n: [time.sleep(0.02) for _ in range(150) if not (root / n).exists()]\n"
                 "if not any(a.startswith('@ak_switch_') for a in argv): os.execv(argv[0], argv)\n"
-                f"if {sids['fix-api']!r} in argv:\n"
+                "if argv[-1] == 'fix-api':\n"
                 "  (root / 'old-ready').touch(); wait('release-old')\n"
                 "  rc = subprocess.call(argv); (root / 'old-done').touch(); sys.exit(rc)\n"
-                f"if {sids['acme']!r} in argv:\n"
+                "if argv[-1] == 'acme':\n"
                 "  rc = subprocess.call(argv); (root / 'new-staged').touch(); wait('release-new'); sys.exit(rc)\n"
                 "os.execv(argv[0], argv)\n"
             ))
