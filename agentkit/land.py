@@ -223,13 +223,25 @@ def _continues(state, wait):
             and (record.process_active(state) or transitions.tick_resumes(state)))
 
 
+def _first_seat(state):
+    """Whether the seat that launched this run is marked first; one that cannot be read is not."""
+    name = transitions.launched_name(state)
+    try:
+        return bool(name) and config.seat_first(config.resolved_record(name))
+    except (config.Error, OSError):
+        return False
+
+
 def line(turn):
     """Green deliveries in tested stack order, then the rest in join order, the fixes of what
     holds them all first: a held install's (`update.first_place`) and the target's repair
     (`handback.start_followups`), on whose stack every one behind is checked excused none of
     the target's red (`holding`).  Joined 18th of 20, a repair was in neither of two passes
     that found the target red in more tests and moved nobody, checking 9 then 5 from the front
-    (16 Nov 2026).  Their records every reader's, so only read."""
+    (16 Nov 2026).  Behind those, the changes of seats marked first, bar one the line has failed
+    twice (`deliver.rejoin_line`).  The owner, 21 Dec 2026: "always the first session gets  all
+    hardware requirements it needs"; in three days runs had waited 465 h to land and 21 h for a
+    slot.  Their records every reader's, so only read."""
     members = [(directory, state) for directory, state in record.unended_or_snapshot()
                if member(state) and state["waiting_on"]["line"] == turn.name]
     deliveries = {directory.name: state["waiting_on"]["land"] for directory, state in members
@@ -241,7 +253,8 @@ def line(turn):
         sum(deliveries.get(name) == tree
             for name, tree in member[1]["waiting_on"].get("after", {}).items())
         if green_delivery(member[1]["waiting_on"])
-        else not (member[1].get("repair") or update.first_place(member[1])),
+        else 0 if member[1].get("repair") or update.first_place(member[1])
+        else 1 if (member[1].get("landing_reds") or 0) < 2 and _first_seat(member[1]) else 2,
         member[1]["waiting_on"]["joined"], member[0].name))
 
 
