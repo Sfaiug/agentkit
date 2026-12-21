@@ -108,9 +108,7 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
                            (("tree", tree), ("kind", _SUITE), ("rules", rules), ("command_sha256", digest)))
     if observation is None:
         return None
-    if interrupted in known:
-        owed = [*owed, (interrupted, known[interrupted])]
-    unpaid = _unpaid(observation, owed, paid)
+    unpaid = _unpaid(observation, owed, paid, [(interrupted, known[interrupted])] if interrupted in known else [])
     # carry ends a batch at the observed tip, which may have been published before a sibling.
     pairs = [list(pair) for pair in unpaid.items()]
     cut = list(unpaid).index(tip) + 1 if tip in unpaid else len(pairs)
@@ -120,13 +118,14 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     return dict(observation, unanswered=pairs), _owe(coverage, pairs[cut:], limit)
 
 
-def _unpaid(observation, owed, paid):
-    """{commit: tree} of owed, then observation's unanswered, less its paid commit and exact passes."""
+def _unpaid(observation, owed, paid, also=()):
+    """{commit: tree} of owed, also and observation's unanswered, less its paid commit and exact
+    passes. Only published owed decides the passes storage keeps, so only it may settle the tip."""
     tip = observation["commit"]
     settled = {c for c, _ in paid if c != tip}
     if observation["outcome"] == "pass" or tip in dict(_passes(paid, observation, owed)):
         settled.add(tip)
-    return {c: t for c, t in [*owed, *observation["unanswered"]] if c not in settled}
+    return {c: t for c, t in [*owed, *also, *observation["unanswered"]] if c not in settled}
 
 
 def _owe(coverage, pairs, limit):
@@ -184,14 +183,16 @@ def visit(path, row, prior, slot, *, check):
     # newest debt, leaving history incomplete. Tip's own entry stays, as its replay must agree.
     coverage = result["coverage"]
     spare = [pair for pair in [*result["passed"], *reversed(coverage["unanswered"])] if pair[0] != tip]
-    while not (fits := verification._report(result)) and spare:
+    while not verification._report(result) and spare:
         pair = spare.pop(0)
         if pair in result["passed"]:
             result["passed"].remove(pair)
         else:
             coverage["unanswered"].remove(pair)
             coverage["incomplete"] = True
-    return result if fits else None
+    # Count bounds may already have cut tip's own entry, and a report its next visit refuses would
+    # block every later one: such a result is not kept.
+    return result if _reported(result, len(tip)) else None
 
 
 def _passes(paid, observation, pending=None):
