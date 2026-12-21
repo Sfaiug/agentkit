@@ -5120,7 +5120,8 @@ def _send_enter(session, log):
     return True
 
 
-def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None):
+def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
+               receipt_fields=None):
     """Type one literal line; the caller waits KEY_GAP before sending its Enter.
 
     `typed` is told the moment the text is in, before the Enter that can still fail.
@@ -5128,6 +5129,8 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None)
     None means unread input, or a cursor off the composer (`off_composer`), deferred this line
     before any receipt or key was written.
     `put`, where given, puts the text in in place of its keys, and says whether it did.
+    `receipt_fields`, where given, adds caller metadata to the input receipt before typing, so
+    it survives a failed `typed` callback.
     """
     if pane_unread(session) or off_composer(session):
         return None
@@ -5135,6 +5138,8 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None)
     record = config.session_records().get(name, {})
     plugin = orch.seat_plugin(record)
     sent = plugin.receipt(record, plugin.conversation(record, record.get("cwd")), text, source)
+    if receipt_fields:
+        sent = {**receipt_fields, **sent}
     # A restart between text and Enter must still know whose line is in the composer.
     with input_receipt(name, sent) as retract:
         rc, out = (orch.tmux_out("send-keys", "-t", _pane(session), "-l", text,
@@ -5166,7 +5171,7 @@ def kept_asked_first(session, harness=None, held=True):
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
                  veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak",
-                 entered=lambda: None):
+                 entered=lambda: None, receipt_fields=None):
     """Type one line with a gap before Enter, and confirm it left the composer's line.
 
     Delivery is at least once: no mark, receipt or transcript read closes every crash window
@@ -5220,7 +5225,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if veto(held if held is not None else name):
             return False
         if not pending:
-            sent = _send_line(seat, text, log, typed, source=source)
+            sent = _send_line(seat, text, log, typed, source=source,
+                              receipt_fields=receipt_fields)
             if not sent:
                 return sent
             time.sleep(KEY_GAP)
@@ -5511,7 +5517,9 @@ def _joined(name, held, *, owner=True):
     names no conversation: receipts of two launches that named none look alike.  Nor is one
     queued into the conversation directly, whose receipt holds its `message_id`: it never went
     through the composer, so a draft matching it is the owner's.  With `owner` false, a latest
-    match touching an owner receipt returns None so no fixed line overrides it."""
+    match touching an owner receipt returns None so no fixed line overrides it.  A latest match
+    touching a job receipt whose job rejects it (`job.receipt_eligible`) makes the whole group
+    ineligible."""
     seat = notify.conversation_of(name)
     if seat is None or (owner and not seat[3]):
         return None if seat is None and not owner else []
@@ -5525,8 +5533,16 @@ def _joined(name, held, *, owner=True):
         while start and len("".join(bare[start:end])) < len(held):
             start -= 1
         if "".join(bare[start:end]) == held:
-            return (None if not owner and any(sent.get("source") == "owner" for sent in receipts[start:end])
-                    else [str(sent.get("text")) for sent in receipts[start:end]] if conversation else [])
+            group = receipts[start:end]
+            if not owner and any(sent.get("source") == "owner" for sent in group):
+                return None
+            if not conversation:
+                return []
+            if any("job" in sent for sent in group):
+                from . import job as jobs
+                if not all(jobs.receipt_eligible(sent) for sent in group):
+                    return []
+            return [str(sent.get("text")) for sent in group]
     return []
 
 
@@ -5943,7 +5959,8 @@ def _past_text(session, cfg=None):
     return where if read and past(*read) else None
 
 
-def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source="ak"):
+def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source="ak",
+                  receipt_fields=None):
     """Under the seat's send lock: the line in through ak's editor, which sets aside what else the
     composer holds (`aside_editor`), its Enter once the composer shows the line alone, and the
     text kept given back into the composer that Enter emptied, never into a question its turn
@@ -5951,7 +5968,8 @@ def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source=
     pane, once the line is in; what is left undone is that mark's pass's (`_line_left`)."""
     text = mark["line"]
     if not (_send_line(session, text, log, lambda: receipt(dict(mark, pane=where["id"])),
-                       source=source, put=lambda: _edit(session, where, "line", text) == "line")
+                       source=source, put=lambda: _edit(session, where, "line", text) == "line",
+                       receipt_fields=receipt_fields)
             and _wait_alone(lambda name: composer_holds(name, session, text, cfg) == "line",
                             held, text, log)):
         return False
@@ -6048,7 +6066,7 @@ def _asks(session, name, text, log, cfg, answered):
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark: None, *,
                    source="ak", stale=lambda held: False, answered=None, switch=False,
-                   entered=lambda: None, unseen=None):
+                   entered=lambda: None, unseen=None, receipt_fields=None):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
     (`switch`) in a turn too, where its harness takes one there (`takes_line`).
 
@@ -6143,7 +6161,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
                 return False
             kept_asked_first(dict(session, name=held))
             return _line_through(dict(session, name=held), where, held, mark, log, receipt, cfg,
-                                 source=source)
+                                 source=source, receipt_fields=receipt_fields)
     if not takes_line(session, cfg=cfg, switch=switch):
         return False
     composed = []
@@ -6159,7 +6177,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
-                         typed=lambda: receipt(mark), source=source, entered=entered)
+                         typed=lambda: receipt(mark), source=source, entered=entered,
+                         receipt_fields=receipt_fields)
             and composer_holds(session["name"], session, text, cfg) == "empty"
             and not pane_unread(session))
 
