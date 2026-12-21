@@ -297,6 +297,35 @@ class NewSessionScreen(unittest.TestCase):
         screen.saw("<created new opus opus,astra opus,astra>")
         screen.leave()
 
+    def test_the_row_warns_under_its_crew_while_its_orchestrator_is_used_up(self):
+        warning = "     Opus 5.5 is used up; this session starts on it anyway"
+        screen = Screen(self, providers=SPENT)
+        screen.menu()
+        screen.send(b"n")
+        lines = [line.rstrip() for line in screen.born()]
+        at = lines.index(warning)
+        self.assertRegex(lines[at - 2], r"^› \d+ .*Opus 5.5")
+        self.assertRegex(lines[at - 1], r"^     build")       # who builds and reviews stays
+        screen.send(TAB)
+        screen.picker()
+        screen.send(DOWN * 2 + SPACE)              # Astra, with usage left, orchestrates
+        screen.picker(lambda lines: full("astra") in highlighted(lines)
+                      and marks(highlighted(lines)).startswith("●"))
+        mark = len(screen.text())
+        screen.send(ESC)
+        self.assertNotIn("used up", "\n".join(screen.born(after=mark)))
+        screen.send(TAB)
+        screen.picker()
+        screen.send(DOWN + SPACE)                  # and Opus again
+        screen.picker(lambda lines: full("opus") in highlighted(lines)
+                      and marks(highlighted(lines)).startswith("●"))
+        mark = len(screen.text())
+        screen.send(ESC)
+        self.assertIn(warning, [line.rstrip() for line in screen.born(after=mark)])
+        screen.start()
+        screen.saw("<created new opus ")
+        screen.leave()
+
     def test_with_everything_spent_the_row_keeps_its_marks_and_marks_move_it(self):
         screen = Screen(self, providers=EVERYTHING_SPENT)
         screen.menu()

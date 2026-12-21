@@ -2059,7 +2059,7 @@ def _last_text(info, room, narrow=False):
 def detail(info, room):
     """The lines under a seat's row, in `room` cells: first `¶` and the whole text the owner left
     unsent, in the needs-you colour; then, whatever its word, who builds and who reviews (`crew`)
-    alone.  The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
+    alone, and under the row `n` makes its warning (`born_warning`).  The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
     have the 'x task' indicator, and then when we open the seat it shows the actual task
     status": the row counts its tasks (`last_column`), and the seat's bar draws their squares
     (`statusbar.whys`).  Never a sentence the seat, or ak about it, says: its row says its word
@@ -2071,7 +2071,24 @@ def detail(info, room):
     unsent = [terminal.styled(line, "needs you") for line in
               terminal.wrap(unsent_mark(info["unsent"]), room)] if info.get("unsent") else []
     who = crew(info, room=room)
-    return unsent + ([who] if who else [])
+    return unsent + ([who] if who else []) + born_warning(info.get("born"), room)
+
+
+def born_warning(born, room):
+    """Under the row `n` makes, in the needs-you colour: that its orchestrator is used up, where
+    `orch.choose` warned of it as the row opened and the row still starts on that model.  The
+    row holds that one verdict with the readings it was made from, and Enter hands both to
+    `orch.create` (`start_born`): no draw reads a meter for it, and the line never says other
+    than what Enter starts.  A model picked on Tab's screen reads used up there."""
+    # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even when
+    # it is used up, with a warning".
+    if not born or not born["reason"].startswith("WARN"):   # as every warning opens (`notices`)
+        return []
+    model = born["selected"]["orchestrator"]
+    if model != born["default"]:
+        return []
+    text = f"{config.model_name(born['cfg'], model)} is used up; this session starts on it anyway"
+    return [terminal.styled(line, "needs you") for line in terminal.wrap(text, room)]
 
 
 def v5o_column_widths(infos, term_width):
