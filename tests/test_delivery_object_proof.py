@@ -335,8 +335,9 @@ class ObjectProof(Sandbox):
             go(repo, fx["base"], fx["tip"], 3, lambda _r, c: {**good(c, "fail", 0), "command_sha256": "0" * 64}),
             {"commit": fx["tip"], "tree": tree(fx["tip"]), "outcome": "fail",
              "command_sha256": "0" * 64, "seconds": 0, "unanswered": line})
-        self.assertEqual([go(repo, fx["merged"], fx["tip"], 1, lambda _r, c, o=o: good(c, o, kind="whole"))["unanswered"]
-                          for o in ("pass", "fail")], [[], line[-1:]])
+        for tag in ({}, {"kind": "whole"}):
+            self.assertEqual([go(repo, fx["merged"], fx["tip"], 1, lambda _r, c, o=o: good(c, o, **tag))["unanswered"]
+                              for o in ("pass", "fail")], [[], line[-1:]], tag)
 
         # Mismatched, malformed, subclassed, missing or not whole replies yield unknown with no digest
         # or timing, from the one probe call.
