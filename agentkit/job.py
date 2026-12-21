@@ -84,13 +84,17 @@ def save_job(job_dir, job):
     a copy from before `ak run stop <job>` raises `StopRequested` instead of replacing it.
     The check and the write hold the lock the stop marks under.
     """
-    path = Path(job_dir) / "job.json"
     with record.recovery_lock(job_dir):
-        if not job.get("finished_at") and (read_job(job_dir) or {}).get("finished_at"):
-            raise record.StopRequested(f"{Path(job_dir).name} was stopped")
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(job, indent=2, ensure_ascii=False))
-        tmp.replace(path)
+        _stage_job(job_dir, job).replace(receipt_path(job_dir))
+
+
+def _stage_job(job_dir, job):
+    """Keep the recovery lock until this save is published or discarded."""
+    if not job.get("finished_at") and (read_job(job_dir) or {}).get("finished_at"):
+        raise record.StopRequested(f"{Path(job_dir).name} was stopped")
+    tmp = receipt_path(job_dir).with_suffix(".tmp")
+    tmp.write_text(json.dumps(job, indent=2, ensure_ascii=False))
+    return tmp
 
 
 def job_claim(job_dir, current, seen):
@@ -515,8 +519,16 @@ def receipt_eligible(sent):
             and typed.get("line") == text)
 
 
+def _hand_back_pending(job_dir, job, line, log, busy=None):
+    return job_hand_back(
+        job["seat"], line, log, job.get("handback_typed"),
+        lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
+        receipt_fields=_receipt_fields(job_dir, job),
+        prepare=lambda mark: _prepare_job_mark(job_dir, job, mark))
+
+
 def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, busy=None,
-                  receipt_fields=None):
+                  receipt_fields=None, prepare=None):
     """Type a finished job's line into its seat: `sent`, `busy` or `gone`.
 
     The seat has to be found and typed into in the same world -- see `launcher_world` -- and
@@ -546,7 +558,8 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     if fresh and seat in busy:
         return "busy"
     try:
-        answer = _offer_job_line(seat, line, log, typed, receipt, receipt_fields=receipt_fields)
+        answer = _offer_job_line(seat, line, log, typed=typed, receipt=receipt,
+                                 receipt_fields=receipt_fields, prepare=prepare)
     except (OSError, config.Error):             # a seat unread mid-offer says nothing either way
         answer = "busy"
     if fresh and answer == "busy":
@@ -561,7 +574,7 @@ def _direct(typed):
     return isinstance(typed, dict) and "message_id" in typed
 
 
-def _offer_job_line(seat, line, log, typed, receipt, *, receipt_fields=None):
+def _offer_job_line(seat, line, log, **delivery):
     refusal = watch.too_long(line)
     if refusal:
         log(f"WARN {line[:60]}… not handed to {seat}: {refusal}")
@@ -569,10 +582,41 @@ def _offer_job_line(seat, line, log, typed, receipt, *, receipt_fields=None):
     with handback.launcher_world(seat) as live:
         if not live:
             return "busy" if watch.slept(seat) else "gone"
-        if watch.type_at_prompt(orch.find(seat) or {"name": seat}, line, log,
-                                typed=typed, receipt=receipt, receipt_fields=receipt_fields):
+        if watch.type_at_prompt(orch.find(seat) or {"name": seat}, line, log, **delivery):
             return "sent"
     return "busy"
+
+
+@contextmanager
+def _current_delivery(job_dir, job):
+    with ExitStack() as held:
+        try:
+            held.enter_context(handback.delivery_lock(job_dir))
+            held.enter_context(record.recovery_lock(job_dir))
+        except FileNotFoundError:   # its directory is gone, job.json with it
+            yield None
+            return
+        current = read_job(job_dir)
+        yield current if current is not None and handback.same_attempt(job, current) else None
+
+
+@contextmanager
+def _prepare_job_mark(job_dir, job, mark):
+    """A full disk must stop the text itself. Only accepted keys earn the staged mark."""
+    with _current_delivery(job_dir, job) as current:
+        if current is None or not current.get("handback_pending"):
+            raise config.Error(f"job {job_dir.name} has moved on: its delivery mark was refused")
+        current["handback_typed"] = mark
+        tmp = _stage_job(job_dir, current)
+
+        def publish():
+            tmp.replace(receipt_path(job_dir))
+            job["handback_typed"] = mark
+
+        try:
+            yield publish
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _write_job_delivery(job_dir, job, marks, *, pending=False):
@@ -583,15 +627,8 @@ def _write_job_delivery(job_dir, job, marks, *, pending=False):
             else:
                 receipt[key] = value
 
-    with ExitStack() as held:
-        try:
-            held.enter_context(handback.delivery_lock(job_dir))
-            held.enter_context(record.recovery_lock(job_dir))
-        except FileNotFoundError:   # its directory is gone, job.json with it
-            return False
-        current = read_job(job_dir)
-        if (current is None or not handback.same_attempt(job, current)
-                or (pending and not current.get("handback_pending"))):
+    with _current_delivery(job_dir, job) as current:
+        if current is None or (pending and not current.get("handback_pending")):
             return False
         if marks:
             onto(current)
@@ -695,10 +732,7 @@ def deliver_job_handbacks(log):
             except OSError as exc:
                 log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
                 continue
-            answer = job_hand_back(
-                seat, line, log, job.get("handback_typed"),
-                lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
-                receipt_fields=_receipt_fields(job_dir, job))
+            answer = _hand_back_pending(job_dir, job, line, log, busy)
             if answer == "busy":
                 continue
             # the card says what the job's own card says, never the typed line: that one
@@ -1926,10 +1960,7 @@ def run_job_loop(cfg, job_dir, job):
             mark_job_delivery(job_dir, job, card_sent={"kind": "needs", "at": job["finished_at"]},
                               **LINE_STRUCK)
         else:
-            answer = "live" if waits_live(job) else job_hand_back(
-                seat, line, log, job.get("handback_typed"),
-                lambda mark: _marked(job_dir, job, handback_typed=mark),
-                receipt_fields=_receipt_fields(job_dir, job))
+            answer = "live" if waits_live(job) else _hand_back_pending(job_dir, job, line, log)
             if answer == "sent":
                 mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
                                                            "at": job["finished_at"]}, **LINE_STRUCK)
