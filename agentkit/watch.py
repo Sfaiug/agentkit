@@ -49,7 +49,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (aside_editor, box, browser, change_rules, command_help, config, front, gc, gitcall,
+from . import (aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
                seat_pass, seat_tokens, staffing,
@@ -557,6 +557,7 @@ def tick_health():
     """The line `--dry-run` and `ak doctor` print: who holds the lock, when the last tick ended
     and what it took, how big the log is, when git housekeeping last ran; and whether the tick
     reads as hung."""
+    from . import gc
     running = tick_running()
     lock = (f"lock held by pid {running[0]} for {int(running[1] // 60)} min" if running
             else "lock free")
@@ -11183,7 +11184,7 @@ def local_passes(state, dry_run, log):
     Each pass re-derives placement or state from what it finds: a finding remembered from one
     tick to the next loses its race.
     """
-    from . import (alive, cores, history, job as jobs, logins, machine_setup, machines,
+    from . import (alive, cores, gc, history, job as jobs, logins, machine_setup, machines,
                    night_review, nightly, retire, run, waiter)
     providers, fetched = {}, set()
 
