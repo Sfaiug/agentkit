@@ -593,6 +593,27 @@ def _answered_kept(name, replies, at, renewed, renewed_at):
     return found
 
 
+def _prune_delivered(session, took):
+    """Forget carried delivery ids `_answered_kept` removed unless still pending or noticed."""
+    removed = {qid for q in took if isinstance(qid := q.get("id"), str) and qid}
+    try:
+        card = _card_read(session) if removed else {}
+        delivered = card.get("delivered_question_ids")
+        if not isinstance(delivered, list) or not any(isinstance(q, str) and q in removed for q in delivered):
+            return
+        from . import watch
+        seat = config._read_json(config.seat_state_path(session))
+        open_ids = {*(qid for q in watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
+                      if isinstance(qid := q.get("id"), str) and qid),
+                    *notice_question_ids(config._read_json(config.notify_path(session), shared=True))}
+        kept = [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]
+        if kept != delivered:
+            _card_write(session, {**card, "delivered_question_ids": kept} if kept
+                        else {k: v for k, v in card.items() if k != "delivered_question_ids"})
+    except (OSError, ValueError, config.Error):
+        return
+
+
 def answered(session, at, typed=None, replies=None):
     """The owner submitted a prompt; only the seat's question already standing is answered.
 
@@ -610,7 +631,7 @@ def answered(session, at, typed=None, replies=None):
     only those, and those one takes the place of (`again`).  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
-    with session_lock(session) as session:
+    with session_lock(session) as session, ExitStack() as after:
         # a standing question asked again, kept back under a newer card, is that card's now,
         # as its turn's end will record it (`_said`)
         renewed, renewed_at = {}, {}
@@ -625,6 +646,8 @@ def answered(session, at, typed=None, replies=None):
                         renewed_at.pop(key, None)
         reply_at = typed or at
         took = _answered_kept(session, replies, reply_at, renewed, renewed_at) if replies is not None else []
+        if took:
+            after.callback(_prune_delivered, session, took)
         partial = bool(took)
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below

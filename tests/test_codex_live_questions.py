@@ -1521,6 +1521,45 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual([r[0] for r in history.owner(0, self.now + 1) if r[1] == "paged"],
                              [at for _, at in seen])
 
+    def test_release_answered_ids(self):
+        self.status, ids, other = "delivered", [codex.question_id("call_one", i) for i in range(2)], codex.question_id("other", 0)
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        for mod in (watch, notify):
+            self.stack.enter_context(patch.object(mod.time, "time", side_effect=lambda: self.now))
+        def ask_deliver(turn, text, posts):
+            self.now += 1
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            self.assertTrue(watch.keep_questions(SEAT, [(text, qid) for qid in ids], (native, False)))
+            self.assertEqual(([self.looked("queued")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count,
+                              self.card_event()["question_ids"], self.looked("worked-on")[0], notify._card_read(SEAT)["delivered_question_ids"]),
+                             (["needs you"] * 2, posts, posts, ids, "working", ids))
+        # Partial answer prunes only the removed id; raw/unmatched replies, standing notice, unrelated ids and other fields stay.
+        ask_deliver("first", "Which shape?", 1)
+        card = {**notify._card_read(SEAT), "delivered_question_ids": [*ids, other], "delivered_form": ["f1"]}
+        notify._card_write(SEAT, card)
+        self.assertEqual((notify.answered(SEAT, self.now + 1), notify.answered(SEAT, self.now + 1, replies=[other]), notify._card_read(SEAT)), (False, False, card))
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other]}))
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Standing?", at=self.now + 10, question_ids={"Standing?": ids[1]})
+        self.assertEqual((notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[ids[1]]), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1], other]))
+        notify.clear(SEAT), notify.forget_card(SEAT)
+        # Full answer (direct and typed from conversation) lets the next turn alert; old replay and read/write errors stay safe.
+        ask_deliver("second", "Which shape?", 2)
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids), notify._pending_question_ids(SEAT), "delivered_question_ids" in notify._card_read(SEAT)), (True, [], False))
+        ask_deliver("third", "Which size?", 3)
+        replied_at, seat = self.now + 1, (orch.harness_plugin("codex"), {}, str(self.root), "thread-1")
+        with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": replied_at, "replies": ids}]):
+            self.assertEqual((notify.answer_written(SEAT, at=replied_at), "delivered_question_ids" in notify._card_read(SEAT)), (True, False))
+            self.now = replied_at
+            ask_deliver("fourth", "Which port?", 4)
+            self.assertEqual((notify.answer_written(SEAT, at=self.now + 1), notify._card_read(SEAT)["delivered_question_ids"], [self.looked("queued")[0] for _ in "ab"], len(self.posts), notify.terminal_notice.call_count), (False, ids, ["needs you"] * 2, 4, 4))
+        self.looked("worked-on")
+        with patch.object(notify, "_card_write", side_effect=OSError("disk")):
+            self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._pending_question_ids(SEAT), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1]], ids))
+        config.card_path(SEAT).write_text("{")
+        self.assertEqual((notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids[1]]), notify._pending_question_ids(SEAT)), (True, []))
+
 
 if __name__ == "__main__":
     unittest.main()
