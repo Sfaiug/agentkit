@@ -1143,7 +1143,36 @@ def _pattern(source, path, flags=0):
         raise config.Error(f"{path}: {exc}")
 
 
-def _rule(entry, path):
+def _read_home_config(path):
+    return config._read_toml(path) or {}
+
+
+def _home_config():
+    """Home config.toml as a dict, {} when missing or unreadable; read once per look pass."""
+    path = config.HOME / config.CONFIG_NAME
+
+    def read():
+        try:
+            return parsed.read(path, _read_home_config)
+        except (OSError, config.Error):
+            return {}
+    return look.once(("home_config", os.fspath(path)), read)
+
+
+def _answer_on(name, path, cfg=None):
+    """Whether the config reader a rule's `answer_if` names is on (off on a bad config value)."""
+    if not isinstance(name, str) or not name or name.startswith("_"):
+        raise config.Error(f"{path}: answer_if must name a config reader")
+    read = getattr(config, name, None)
+    if not callable(read):
+        raise config.Error(f"{path}: unknown answer_if {name!r}")
+    try:
+        return bool(read(_home_config() if cfg is None else cfg))
+    except config.Error:
+        return False
+
+
+def _rule(entry, path, cfg=None):
     """One [[rule]] table, with its marks folded and its patterns compiled."""
     if not isinstance(entry, dict) or entry.get("state") not in LIVE:
         raise config.Error(f"{path}: every [[rule]] needs state = one of {', '.join(LIVE)}")
@@ -1152,6 +1181,9 @@ def _rule(entry, path):
         return tuple(str(m).lower() for m in entry.get(key) or ())
     if entry.get("whole") and not entry.get("rows"):
         raise config.Error(f"{path}: a [[rule]] with whole = true needs rows")
+    answer = str(entry.get("answer") or "")
+    if (gate := entry.get("answer_if")) is not None and not _answer_on(gate, path, cfg):
+        answer = ""
     return {"id": str(entry.get("id") or entry["state"]), "state": entry["state"],
             "lines": max(1, int(entry.get("lines", 8))), "all": marks("all"),
             "any": marks("any"), "none": marks("none"), "row": _pattern(entry.get("row"), path),
@@ -1165,17 +1197,23 @@ def _rule(entry, path):
             "raw_rows": _pattern(entry.get("raw_rows"), path, re.M),
             "newest": _pattern(entry.get("newest"), path), "chrome": bool(entry.get("at_composer")),
             "picker": bool(entry.get("picker")),
-            # the key that puts away what it reads, sent before a look (`dismiss`)
-            "answer": str(entry.get("answer") or "")}
+            # the key that puts away what it reads, sent before a look (`dismiss`); cleared while
+            # `answer_if`'s config reader is off so every reader of `answer` sees one truth
+            "answer": answer}
 
 
 def screen(harness):
     """The compiled `[screen]` chrome and `[[rule]]` list of that harness's adapter manifest."""
     data = config.manifest(harness)
-    cached = _SCREEN.get(harness)
-    if cached is not None and cached[0] is data:
-        return cached[1]
     path = f"adapters/{harness}.toml"
+    rules = data.get("rule") or ()
+    gates = [entry["answer_if"] for entry in rules
+             if isinstance(entry, dict) and entry.get("answer_if") is not None]
+    cfg = _home_config() if gates else None
+    key = tuple((gate, _answer_on(gate, path, cfg)) for gate in gates)
+    cached = _SCREEN.get(harness)
+    if cached is not None and cached[0] is data and cached[1] == key:
+        return cached[2]
     block = data.get("screen") if isinstance(data.get("screen"), dict) else {}
     footer = "|".join(f"(?:{part})" for part in block.get("footer") or ())
     built = {"composer": _pattern(block.get("composer"), path),
@@ -1215,8 +1253,8 @@ def screen(harness):
                                    if isinstance(shown, str) and shown),
              # a paste that editor would lose or never takes (`_may_paste`)
              "pasted": _pattern(block.get("pasted"), path),
-             "rules": [_rule(entry, path) for entry in data.get("rule") or ()]}
-    _SCREEN[harness] = (data, built)
+             "rules": [_rule(entry, path, cfg) for entry in rules]}
+    _SCREEN[harness] = (data, key, built)
     return built
 
 
