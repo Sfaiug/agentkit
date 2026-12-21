@@ -486,28 +486,32 @@ class CodexLiveQuestions(Sandbox):
 
         # A skip during capture or a busy receipt leaves the single draw for the next poll.
         path = codex.prepare(SEAT, self.root, None)
-        def skip(_seat):
+        def skip(qid):
             with codex._locked_receipt(path) as receipt:
-                receipt["skipped_questions"] = [a]
+                receipt["skipped_questions"] = [qid]
             return "\n".join(PANES["counting"])
 
-        keep(a, a2, a3)
+        start(a4, b, p1)
+        tick(lambda _: skip(a4)), stale(3)
         self.assertNotIn("question_ids", self.mismatch_episode(4))
-        self.looked("worked-on"), self.looked("counting")
-        tick(skip), stale(4)
+        keep(a, a2, a3)
         self.assertNotIn("question_ids", self.mismatch_episode(5))
-        self.assertIsNone(self.mismatch_episode(5))
+        self.looked("worked-on"), self.looked("counting")
+        tick(lambda _: skip(a)), stale(5)
+        self.assertNotIn("question_ids", self.mismatch_episode(6))
+        self.assertIsNone(self.mismatch_episode(6))
         with codex._locked_receipt(path) as receipt:
-            tick(PANES["counting"]), stale(5)
+            tick(PANES["counting"]), stale(6)
             receipt["skipped_questions"] = [a, a2]
         tick(PANES["counting"])
         self.assertNotIn("question_ids", self.card_event())
-        self.assertIsNone(self.mismatch_episode(6))
-        for posts in (7, 8):   # two drawn against three is outside the single-question case
+        self.assertIsNone(self.mismatch_episode(7))
+        for posts in (8, 9):   # two drawn against three is outside the single-question case
             self.assertNotIn("question_ids", self.mismatch_episode(posts, "queued"))
         path.write_text("{")
         keep(a, a2)
-        self.assertNotIn("question_ids", self.mismatch_episode(9))
+        for posts in (10, 11):   # an unreadable receipt could have missed a skip
+            self.assertNotIn("question_ids", self.mismatch_episode(posts))
 
     def test_new_queue_between_polls(self):
         ids = [codex.question_id(f"call_{n}", 0) for n in range(9)]

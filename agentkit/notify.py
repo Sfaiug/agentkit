@@ -1450,19 +1450,19 @@ def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
     went = _retire(card)
+    seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
+            for q in ids if isinstance(q, str) and q]
+    if seen:
+        open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
+        if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
+            carried["delivered_question_ids"] = kept
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
-    seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
-            for q in ids if isinstance(q, str) and q]
-    single = carried.get("delivered_single_from")
-    pending = _pending_question_ids(session) if seen or single else []
-    if single and single.get("ids") != pending:
+    # A forwarded skip can go unrecorded while the receipt is unreadable.
+    if (single := carried.get("delivered_single_from")) and (
+            single.get("skipped") is None or single.get("ids") != _pending_question_ids(session)):
         del carried["delivered_single_from"]
-    if seen:
-        open_ids = {*pending, *notice_question_ids(last(session))}
-        if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
-            carried["delivered_question_ids"] = kept
     # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
