@@ -3039,11 +3039,11 @@ def same_wait(wait, other):
         wait.get(key) == other.get(key) for key in WAIT_ORIGIN_KEYS)
 
 
-def wait_mark(name, wait, **marks):
+def wait_mark(name, wait, *, expected_typed=None, **marks):
     """Put marks on that seat's wait, only while it is still that wait; True where it was.
 
-    The tick's one write about a wait: `typed` while the line is in the composer, `told` once
-    the confirmed send took it.  A wait the seat replaced meanwhile -- a newer `ak wait` is a
+    The tick's one write about a wait: `typed` for a line in the composer or offered directly,
+    `told` once confirmed. A wait the seat replaced meanwhile -- a newer `ak wait` is a
     new wait, and `ak notify` ends one -- is left as the seat wrote it, so the compare and the
     write are one stretch under the seat's lock.
     """
@@ -3052,6 +3052,9 @@ def wait_mark(name, wait, **marks):
             data = seat_read(name)
             current = data.get("wait")
             if not same_wait(current, wait):
+                return False
+            if expected_typed is not None and (
+                    current.get("told") or current.get("typed") != expected_typed):
                 return False
             _seat_put(name, data, {"wait": dict(current, **marks)})
             return True
@@ -4803,6 +4806,7 @@ def wait_over(cfg, log):
     own run or job hands back to the seat is that line already: none is typed
     for it, and the wait is told once the hand-back is in.
     """
+    from . import job as jobs
     waiting = {}
     for name in config.session_records():
         wait = seat_read(name).get("wait")
@@ -4855,8 +4859,18 @@ def wait_over(cfg, log):
             if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
             wait = marked
+        typed = wait.get("typed")
+        if jobs._direct(typed):
+            # Even a damaged offer rules out a second send. Only its own turn can confirm it.
+            if not (0 < (_stamp(typed.get("at")) or 0) < math.inf
+                    and all(isinstance(typed.get(key), str) and typed[key].strip()
+                            for key in ("harness", "conversation", "text", "message_id"))):
+                continue
+            if (jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
+                    and wait_mark(name, wait, expected_typed=typed, told=time.time())):
+                log(f"{name}: told that {wait['over']}; its wait is over")
+            continue
         if wait.get("kind") == "job":
-            from . import job as jobs
             job = jobs.read_job(config.JOBS / wait["on"])
             if job and transitions.launched_session({"launched_session": job.get("seat")}) == name:
                 if job.get("handback_pending"):
@@ -4906,7 +4920,7 @@ def wait_over(cfg, log):
                                wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
-        if type_at_prompt(session, line, log, cfg=cfg, typed=wait.get("typed"),
+        if type_at_prompt(session, line, log, cfg=cfg, typed=typed,
                           receipt=lambda mark, name=name, wait=wait:
                           wait_mark(name, wait, typed=mark)):
             if wait_mark(name, wait, told=time.time()):
