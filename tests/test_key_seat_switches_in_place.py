@@ -1,8 +1,8 @@
-"""A seat moved on `c` to another model of its harness and login is typed `/model <id>` then
-`/effort <level>` in its harness's process, whichever window it shows, asking nothing, and keeps
-its conversation; to another harness's model, or with that process's pane gone, it asks, restarts,
-and the text in its input field goes on into the new harness's once that draws one, though the
-popup closed at once.
+"""A seat moved on `c` to another model of its harness and login asks on the card (`Switch`) and
+is typed `/model <id>` then `/effort <level>` in its harness's process, whichever window it shows,
+keeping its conversation; to another harness's model, or with that process's pane gone, it asks
+`Restart`, restarts, and the text in its input field goes on into the new harness's once that
+draws one, though the popup closed at once.
 
 The owner (30 Oct 2026): "if its a different harness, then yes, a restart must happen, but if
 it is merely a model change or effort, or both, then the change should be able to happen inside
@@ -75,10 +75,13 @@ class SeatSwitchesInPlace(unittest.TestCase):
         self.term.keys("Down", "Enter")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
 
-    def test_another_model_of_its_harness_is_typed_into_it_asking_nothing(self):
+    def test_another_model_of_its_harness_asks_switch_and_is_typed_into_it(self):
         self.home.tmux("new-window", "-t", f"={SEAT}:", "sleep 86400")   # the one it shows
         pid = self.pid()
         self.term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
+        self.term.wait(lambda screen: f"  Move {SEAT} to Fable 5.1?" in rows(screen)
+                       and "  × Switch" in rows(screen))
+        self.term.keys("Down", "Enter")
         self.assertEqual(self.seat.wait_lines(2), ["/model claude-fable-5-1", "/effort xhigh"])
         screen = self.term.wait(lambda screen: key_line(screen) == KEYS
                                 and self.orchestrator() == "fable")
@@ -86,6 +89,23 @@ class SeatSwitchesInPlace(unittest.TestCase):
         self.assertEqual(self.pid(), pid)
         self.assertEqual(self.fakes["claude"].calls("interactive"), [])
         self.assertEqual(self.record()["conversation"], f"conv-{SEAT}")
+
+    def test_a_model_removed_while_switch_is_open_is_refused(self):
+        self.term.keys("Down", "Space")
+        self.term.wait("  × Switch")
+        akconfig.write(self.home, ["opus", "astra"], workers=["opus"])
+        self.term.keys("Down", "Enter")
+        self.term.wait("unknown model 'fable'")
+        self.assertEqual((self.orchestrator(), self.seat.lines()), ("opus", []))
+
+    def test_a_bad_effort_saved_while_c_is_open_is_refused(self):
+        record = self.record()
+        record["efforts"] = {"fable": "high"}
+        self.path.write_text(json.dumps(record))
+        self.term.keys("Down", "Space")
+        self.term.wait(lambda screen: "efforts must give each model its effort"
+                       in " ".join(screen.split()))
+        self.assertEqual((self.record(), self.seat.lines()), (record, []))
 
     def test_another_harness_s_model_asks_and_restarts_it(self):
         self.fakes["codex"].answer("interactive", "", 3, given=["new"])  # Codex takes no id of ours

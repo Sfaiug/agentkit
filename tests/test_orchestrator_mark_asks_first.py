@@ -3,10 +3,9 @@ builds and reviews marks save at once, asking nothing.
 
 The owner (24 Oct): "when pressing a different orch, it should ask me to confirm. As this
 restarts the session. for exec and review should be instant."  Space on that mark asks on the
-card `x` asks on (terminal.confirm), nothing moved yet; Esc keeps the seat, and `Move` moves
-it (menu.session_mark, orch.switch_orchestrator).  A move ak refuses (orch._switch_plan) is
-said with no question, and one its running harness takes in place (orch.switch_lines) is made
-with none: tests/test_key_seat_switches_in_place.py.
+card `x` asks on (terminal.confirm). Esc keeps the seat and `Restart` moves it
+(menu.session_mark, orch.switch_orchestrator). A refusal comes before `Restart`.
+For a move in place, see tests/test_a_switch_inside_the_conversation_asks_first.py.
 
 Offline: a throwaway HOME, the keys fed in, the question card the real one with each ask
 recorded, and the switch real from its plan on: the plan, the new harness's command and its
@@ -15,6 +14,7 @@ launch faked.
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 from pathlib import Path
 import sys
 import threading
@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, terminal, update, usage
+from agentkit import config, menu, orch, terminal, update, usage, watch
 from agentkit.terminal import Key
 
 
@@ -49,6 +49,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             return confirm(question, meaning, *args, **kw)
         for target, name, value in (
                 (terminal, "confirm", ask),
+                (terminal, "read_key", lambda *_a, **_kw: Key("eof")),
                 (orch, "_switch_plan", lambda *_a, **_kw: (self.refusal, None)),
                 (orch, "sessions", lambda *_a, **_kw: []),
                 (orch, "fresh_command", lambda *_a, **_kw: (["harness"], None)),
@@ -58,6 +59,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             self.stack.enter_context(patch.object(target, name, side_effect=value))
         # the terminal taken, as Keyboard says: the card's wait reads keys, not lines (menu.moving)
         self.stack.enter_context(patch.object(terminal, "_TAKEN", Keyboard()))
+        self.stack.enter_context(redirect_stdout(io.StringIO()))
 
     def orchestrator(self):
         return config.load_session(self.cfg, "fix-api")["orchestrator"]
@@ -97,6 +99,75 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.screen(Key("space"), Key("down"), Key("enter"))
         self.assertEqual(len(self.asked), 2)
         self.assertEqual((self.orchestrator(), self.launched), ("fable", ["fable"]))
+
+    def test_the_card_uses_the_effort_saved_when_opencode_is_checked(self):
+        cfg, lines = self.cfg, orch.switch_lines
+        cfg["models"]["opus"] = dict(cfg["models"]["mimo"], model="mimo/old")
+        variants = {"provider": {"mimo": {"models": {"new": {"variants": {"none": {}}}}}}}
+        reply = SimpleNamespace(returncode=0, stdout=json.dumps(variants))
+
+        def save(effort):
+            config.change_efforts("fix-api", lambda record: config.orchestrating_at(
+                cfg["models"], record, "mimo", effort))
+
+        def check(*args, **kw):
+            save(current)
+            return lines(*args, **kw)
+
+        changes = [("none", "high", "Switch"), ("high", "none", "Restart")]
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
+                patch.object(orch, "launch_pane", return_value="%7"), \
+                patch.object(orch, "tmux_out", return_value=(0, "0")), \
+                patch.object(config, "run_adapter", return_value=reply), \
+                patch.object(orch, "switch_lines", check), patch.object(watch, "move_behind"):
+            for before, current, expected in changes:
+                save(before)
+                selected = config.load_session(cfg, "fix-api")
+                asked = []
+                menu.session_mark(cfg, "fix-api", selected, "mimo", 0, {},
+                                  lambda _q, _m, action: asked.append(action))
+                self.assertEqual((asked, self.orchestrator()), ([expected], "opus"))
+
+    def test_a_malformed_effort_saved_as_the_pane_check_starts_is_refused(self):
+        path, lines = config.session_path("fix-api"), orch.switch_lines
+        selected = config.load_session(self.cfg, "fix-api")
+        before = path.read_text()
+
+        def check(*args, **kw):
+            config.change_efforts("fix-api", lambda _: {"fable": entry})
+            try:
+                return lines(*args, **kw)
+            finally:
+                path.write_text(before)    # repaired before the menu handles the error
+
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
+                patch.object(orch, "launch_pane", return_value="%7"), \
+                patch.object(orch, "tmux_out", return_value=(0, "0")), \
+                patch.object(orch, "switch_lines", check):
+            for entry in ("high", {}):
+                note = menu.session_mark(self.cfg, "fix-api", selected, "fable", 0, {},
+                                         lambda question, *_: self.fail(question))
+                self.assertIn("efforts must give each model its effort", note)
+                self.assertEqual((path.read_text(), selected["orchestrator"]), (before, "opus"))
+                self.assertFalse(watch.seat_read("fix-api").get("owed_lines"))
+
+    def test_a_slow_pane_check_shows_the_switching_wait_before_restart(self):
+        shown, frame = threading.Event(), terminal.frame
+
+        def framed(title, body=(), *args, **kw):
+            if any("switching fix-api to Fable 5.1" in line for line in body):
+                shown.set()
+            return frame(title, body, *args, **kw)
+
+        def no_lines(*_args, **_kw):
+            self.assertTrue(shown.wait(5))
+            return None
+
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]), \
+                patch.object(terminal, "frame", side_effect=framed), \
+                patch.object(orch, "switch_lines", side_effect=no_lines):
+            self.screen(Key("space"), Key("esc"))
+        self.assertEqual([question for question, *_ in self.asked], ["Restart fix-api on Fable 5.1?"])
 
     def test_a_slow_restart_waits_without_spending_the_next_key(self):
         # Hold the restart past one frame so `waited` enters its `read_key` loop; release on an
@@ -220,7 +291,6 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.assertFalse(workers[0].is_alive())
 
     def test_worker_writes_nothing_to_taken_terminal_stderr(self):
-        from agentkit import watch
         err = io.StringIO()
         with patch.object(watch, "_write_state", side_effect=OSError("disk full")), \
                 patch.object(watch, "_seat_put", side_effect=OSError("disk full")), \

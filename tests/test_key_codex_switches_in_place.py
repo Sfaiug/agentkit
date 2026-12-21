@@ -1,5 +1,5 @@
-"""A Codex seat moved on `c` to another Codex model of its login is typed `/model <id>
---reasoning=<level>` in its harness's process, asking nothing, and runs on.
+"""A Codex seat moved on `c` to another Codex model of its login asks on the card (`Switch`) and is
+typed `/model <id> --reasoning=<level>` in its harness's process, and runs on.
 
 The owner (30 Oct 2026), of a move within one harness: in place, with no restart, "for every
 harness".  Black-box: `AK_BIN`, as the popup over a seat on 6 Astra whose pane keeps each
@@ -32,7 +32,7 @@ def key_line(screen):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class CodexSwitchesInPlace(unittest.TestCase):
-    def test_another_codex_model_of_its_login_is_typed_into_it_asking_nothing(self):
+    def test_another_codex_model_of_its_login_asks_switch_and_is_typed_into_it(self):
         home = Home()
         self.addCleanup(home.close)
         fakes = fakeadapter.install(home, codex="pass")
@@ -48,6 +48,8 @@ class CodexSwitchesInPlace(unittest.TestCase):
         pid = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_pid}").out
         path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         term.keys("Down", "Space")     # the other Codex model's orchestrator mark
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         self.assertEqual(seat.wait_lines(1), ["/model gpt-5.6-luna --reasoning=high"])
         screen = term.wait(lambda screen: key_line(screen) == KEYS
                            and json.loads(path.read_text())["orchestrator"] == "luna")

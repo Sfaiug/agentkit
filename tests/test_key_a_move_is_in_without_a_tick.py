@@ -69,6 +69,8 @@ class AMoveIsInWithoutATick(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: "esc back" in key_line(screen) and "› Opus 5.5" in screen)
         term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         return seat
 
     def owed(self, name):

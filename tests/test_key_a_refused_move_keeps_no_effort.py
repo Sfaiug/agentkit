@@ -53,6 +53,8 @@ class ARefusedMoveKeepsNoEffort(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         term.keys("Down", "Space")      # Fable 5.1's orchestrator mark
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         term.wait(lambda screen: "session:" in screen)
         held = json.loads(record.read_text())
         self.assertEqual((held["orchestrator"], "fable" in held.get("efforts", {}),
@@ -64,6 +66,8 @@ class ARefusedMoveKeepsNoEffort(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         term.keys("Down", "Space")
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         self.assertEqual(seat.wait_lines(2), ["/model claude-fable-5-1", "/effort low"])
 
 

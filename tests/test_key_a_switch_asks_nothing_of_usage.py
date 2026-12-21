@@ -56,6 +56,8 @@ class SwitchAsksNothingOfUsage(unittest.TestCase):
 
     def test_a_model_whose_window_is_full_is_typed_into_it(self):
         self.term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
+        self.term.wait("  × Switch")
+        self.term.keys("Down", "Enter")
         screen = self.term.wait(lambda screen: said(screen)
                                 or "[●]" in row(screen, "Fable 5.1"))
         self.assertEqual(said(screen), [])

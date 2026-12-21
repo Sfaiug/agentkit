@@ -3924,7 +3924,9 @@ APPLY_ASK = "Apply these models and efforts to {}?"
 # Whom `c`'s marks are for, over a seat, when they are no seat's: [defaults], what the next `n`
 # starts from.  A window of its own edits nothing but these, so names no one.
 NEW_SEATS = "new seats"
-MOVE_ASK = "Restart {} on {}?"     # what another model's orchestrator mark asks, and what it means
+SWITCH_ASK = "Move {} to {}?"
+SWITCH_MEANS = "Its conversation goes on."
+MOVE_ASK = "Restart {} on {}?"
 MOVE_MEANS = {True: "It keeps its conversation.",
               False: "It starts a new conversation, handed the one it had."}
 RESTART_ASK = "Restart {} on {} at {}?"   # what a move of a seat's orchestrator at an effort asks
@@ -8132,21 +8134,44 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     """Act on one of a session's marks, saving it to the session's record at once.
 
     `column` is 0 for the orchestrator and 1 for executes and 2 for reviews, as
-    `orch.role_mark` numbers them. The orchestrator moves the seat to that model under the
-    same name, inside its running harness asking nothing where that harness takes the move
-    (orch.switch_lines), else by a restart once `Restart` is picked on the card `ask` asks on
-    (asking), the owner's 24 Oct words: "when pressing a different orch, it should
-    ask me to confirm. As this restarts the session. for exec and review should be instant."
-    A harness that is not installed or not logged in is refused in one line before any
-    question with the seat as it was, and so is a record naming a model removed on this
-    screen; a spent model is not (orch._switch_plan). An executor or reviewer mark flips on the
-    record as it stands (roles_saved): the role gains the model `selected` shows unmarked, or
-    loses it. Either role may be left empty, and a flip leaving no allowed pair is refused. A
+    `orch.role_mark` numbers them. Where the running harness takes the move in place
+    (orch.switch_lines), ask for `Switch` first. Read the page's config again on confirmation
+    and start the move afresh (switch_waited). It can still refuse or ask for `Restart` if
+    the pane ended while the card was up.
+    An executor or reviewer mark flips at once on the current record (roles_saved). The role
+    gains the model `selected` shows unmarked or loses the one it shows marked.
+    Either role may be left empty, and a flip leaving no allowed pair is refused. A
     run launched afterwards reads the record as left here; one already going keeps the groups
     its receipt saved. A refusal, a move not picked or a save that fails leaves the record, and
     `selected`, alone.  What to say under the rows, or "".
     """
     if column == 0:
+        if ask and (record := selection_of(cfg, name)):
+            name = config.resolve_session(name)
+            shown = config.model_at(cfg, record, model, "orchestrator")
+
+            @look.one_look()
+            def in_place():
+                # A seat tmux does not hold cannot switch in place; avoid asking for its pane.
+                if not orch.find(name):
+                    return None
+                # Another page may have saved a new effort. If the raw record fails,
+                # let the session reader diagnose that same record.
+                try:
+                    return orch.switch_lines(cfg, name, model)
+                except (KeyError, TypeError, ValueError):
+                    config.load_session(cfg, name)
+                    raise
+
+            try:
+                lines = _wait_job(in_place, "switching", f"switching {name} to {shown}")
+            except config.Error as exc:
+                return str(exc)
+            if lines:
+                question = SWITCH_ASK.format(name, config.model_name(cfg, model))
+                if not ask(question, SWITCH_MEANS, "Switch"):
+                    return ""
+                cfg = _reread(cfg)
         note = switch_waited(cfg, name, model, providers=providers, ask=ask)
         if note == "":
             selected["orchestrator"] = model

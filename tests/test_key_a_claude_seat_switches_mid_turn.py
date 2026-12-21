@@ -80,6 +80,8 @@ class AClaudeSeatSwitchesMidTurn(unittest.TestCase):
         self.until(lambda: self.turn()[0], lambda: "its word never published")
         self.was = self.turn()
         term.keys("Down", "Space")     # the other model's orchestrator mark
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         return seat
 
     def turn(self):

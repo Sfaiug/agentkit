@@ -5689,7 +5689,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     """Move that seat to the record fields `chosen` name -- its orchestrator, and the account
     of another provider -- at `effort` where given, by owing its harness the lines
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
-    typed in behind it (`watch.move_behind`): nothing restarts, so nothing is cut or asked.
+    typed in behind it (`watch.move_behind`). Nothing restarts or cuts off a turn.
     The record takes the move first, those fields and the effort, put back where it or the
     lines cannot be written, so a refused move is left to make again; where the harness refused
     a line, `watch.follow_model` puts it back from what that harness last recorded of its model
@@ -5745,8 +5745,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
 def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None,
                         still=None, resumes=None, stepped=False):
     """Move the open seat to another orchestrator at once, under the same name: inside its
-    running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
-    restart.
+    running harness where that takes lines for it (`switch_lines`), else by a restart.
+    A session's orchestrator mark asks before an in-place move (menu.session_mark).
 
     The old harness process ends and the new one starts in the seat's directory: a live or
     exited pane is respawned, a seat tmux has lost is started again. The runs it launched

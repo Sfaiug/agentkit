@@ -1,7 +1,7 @@
-"""An OpenCode seat moved on `c` to another OpenCode model, at a variant OpenCode itself defines, is
-typed `/ak-model <id> <effort>` in its harness's process, asking nothing; moved at `none`, a
-variant only a launch defines, or to an id `/ak-model` cannot parse (such as one with a space), it
-asks and restarts as before, and is typed nothing.
+"""An OpenCode seat moved on `c` to another OpenCode model, at a variant OpenCode itself defines,
+asks on the card (`Switch`) and is typed `/ak-model <id> <effort>` in its harness's process; moved
+at `none`, a variant only a launch defines, or to an id `/ak-model` cannot parse (such as one with
+a space), it asks `Restart` and restarts as before, and is typed nothing.
 
 The owner (30 Oct 2026), of a move within one harness: in place, with no restart, "for every
 harness".  OpenCode reads the variants a launch defines only as it starts.  Black-box: `AK_BIN`,
@@ -73,8 +73,10 @@ class OpencodeSwitchesInPlace(unittest.TestCase):
     def pane_pid(self, seat):
         return self.home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_pid}").out.strip()
 
-    def test_a_variant_opencode_defines_is_typed_into_it_asking_nothing(self):
+    def test_a_variant_opencode_defines_asks_switch_and_is_typed_into_it(self):
         seat, term, path = self.move("high")
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         self.assertEqual(seat.wait_lines(1), [f"/ak-model {GLM} high"])
         screen = term.wait(lambda screen: key_line(screen) == KEYS
                            and json.loads(path.read_text())["orchestrator"] == "glm")
@@ -95,6 +97,8 @@ class OpencodeSwitchesInPlace(unittest.TestCase):
 
     def test_a_quoted_id_without_spaces_switches_in_place(self):
         seat, term, path = self.move("low", target=QUOTED, label="Flash Preview")
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         self.assertEqual(seat.wait_lines(1), [f"/ak-model {QUOTED} low"])
         screen = term.wait(lambda screen: key_line(screen) == KEYS
                            and json.loads(path.read_text())["orchestrator"] == "glm")

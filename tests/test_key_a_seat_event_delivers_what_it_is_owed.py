@@ -90,6 +90,8 @@ class ASeatEventDeliversWhatItIsOwed(unittest.TestCase):
         term.keys("c")
         term.wait("› Opus 5.5")
         term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
+        term.wait("  × Switch")
+        term.keys("Down", "Enter")
         # the move's own passes find its question up, type nothing, and are over
         self.until(self.ak_on, "the move's passes never started: {}", self.owed)
         self.until(lambda: not self.ak_on(), "still on it: {}", self.ak_on)
