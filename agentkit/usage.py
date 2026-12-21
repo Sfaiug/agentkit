@@ -744,7 +744,7 @@ def _gate_flags(providers, now, cfg, provider=None):
         kept = _with(prov, held)
         prov.clear()
         prov.update(kept)
-        parked = bool(held) and all(any(_parks(cfg, model, prov, mark, now) for mark in held)
+        parked = bool(held) and all(any(_parks(cfg, model, prov, mark) for mark in held)
                                     for model, entry in config.model_entries(cfg).items()
                                     if entry.get("provider") == (provider or name))
         spent = False
@@ -780,7 +780,7 @@ def _gate_flags(providers, now, cfg, provider=None):
 _WRITES = itertools.count()   # a temporary name of each writer's own; see `_write`
 EARLIER = "exhausted_earlier"     # the refusals in force beside the newest, each its own fields
 MARK = ("exhausted_until", "exhausted_at", "exhausted_ends", "exhausted_used", "exhausted_by",
-        "exhausted_meters", "exhausted_model", EARLIER)
+        "exhausted_meters", "exhausted_gates", "exhausted_model", EARLIER)
 SCOPED = "scoped_resets"    # {scope: {"spent_at", "names"}}: the last reset of each one cap
 
 
@@ -1406,6 +1406,12 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
             "exhausted_meters": named if (scoped or model) else None,
+            # each meter those name, as far as says whom it gates (`_gating_meters`), which a
+            # name and scope alone do not: a model naming a `meter` is gated by any other only
+            # as a 5h window
+            "exhausted_gates": [{key: meter.get(key) for key in ("name", "scope", "window_secs")}
+                                for meter in meters if _identity(meter) in named
+                                ] if (scoped or model) else None,
             **({"exhausted_model": model} if model and not named else {})}
 
 
@@ -1446,7 +1452,9 @@ def mark_exhausted(cfg, provider, until=None, account=None, model=None, words=No
     The refusal shows on a meter gating `model`, and the mark records the meters it can have
     come from (`exhausted_meters`): that one, or with none showing it, every meter gating
     `model`.  It parks only the models those all gate (`_parks`), so a refusal of Fable's own
-    cap leaves Opus to its meters.  Where `words` names exactly one scope carried by meters of
+    cap leaves Opus to its meters.  It keeps each of them as far as says whom it gates
+    (`exhausted_gates`), so a seat reads whose the refusal was whatever the reading has lost
+    since (`spent_now`).  Where `words` names exactly one scope carried by meters of
     this reading (`<scope> limit`, ignoring case), those meters stand in place of `model`'s
     gates: a seat whose record moved on from Fable before its harness did still books Fable's
     refusal on Fable's cap rather than on Opus's shared week.  A mark made without a model --
@@ -1901,28 +1909,17 @@ def _names(recorded, meter):
     return recorded in (meter.get("name"), _identity(meter))
 
 
-def _parks(cfg, name, prov, mark, now):
+def _parks(cfg, name, prov, mark):
     """Whether the refusal `mark` on `prov`, a reading of this model's provider, can have been
     meant for this model: each meter it can have come from (`mark_exhausted`) can be one gating it.
 
     The mark names meters (`_names`), not the model refused, so it reads whatever config.toml
-    says whose each meter is by now.  No read keeps a window that has rolled over (`collect`),
-    so a meter this reading no longer holds stands in for itself where the mark says whose it
-    was: a cap by the scope named beside it, a meter of no scope by its name once the mark saw
-    its window end by `now` (`exhausted_ends`).  One naming none -- made without a model, or
-    before marks named any -- or any other meter this reading no longer holds parks every
-    model: whose it was, nobody knows.
+    says whose each meter is by now.  One naming none -- made without a model, or before marks
+    named any -- or a meter this reading no longer holds parks every model: whose it was, nobody
+    knows.
     """
     recorded = mark.get("exhausted_meters")
     meters = [m for m in prov.get("meters") or [] if isinstance(m, dict)]
-    if isinstance(recorded, list):
-        ends = _record(mark.get("exhausted_ends"))
-        # The mark kept no window of it, so the stand-in runs on the one that gates a model
-        # whatever `meter` that model names (`_gating_meters`): it can have been one gating it.
-        meters += [{"name": r[0], "scope": r[1], "window_secs": SESSION_SECS}
-                   for r in recorded if isinstance(r, list) and len(r) == 2
-                   and not any(_names(r, m) for m in meters)
-                   and (_text(r[1]) or _text(r[0]) and _past({"resets_at": ends.get(r[0])}, now))]
 
     def named(among):
         return all(any(_names(r, m) for m in among) for r in recorded)
@@ -2194,7 +2191,7 @@ def parked_until(cfg, name, prov, now=None):
     `name`, or None when none does."""
     now = time.time() if now is None else now
     return max((mark["exhausted_until"] for mark in _in_force(prov, _marks(prov), now)
-                if _parks(cfg, name, prov, mark, now)), default=None)
+                if _parks(cfg, name, prov, mark)), default=None)
 
 
 def back_at(cfg, name, prov, now=None):
@@ -2253,14 +2250,24 @@ def model_exhausted(cfg, name, providers, *, reading=None):
 
 def spent_now(cfg, name, prov):
     """Whether `name` is spent now for a seat on `prov`, one login's reading however long it
-    has been held: a refusal in force parks it there (`parked_until`), or a meter gating it
-    reads 100% used with no credits left (`spent_meter`).  The refusal is read against every
-    meter the reading holds, for one that has rolled over since still says whose the refusal
-    was (`_parks`); the used% off those `legible` now alone, for such a window answers for
-    nothing: no read keeps one (`collect`)."""
+    has been held: a refusal in force there was meant for it, or a meter gating it reads 100%
+    used with no credits left (`spent_meter`).
+
+    The used% is read off the meters `legible` now alone: a window that has rolled over answers
+    for nothing, and no read keeps one (`collect`).  Whose a refusal was is read off the meters
+    its mark kept as it was made (`exhausted_gates`), whatever the reading has lost since: a
+    pick parks every model on a mark naming a meter its reading no longer holds (`_parks`),
+    which here would make another model's refusal this one's.  A mark that kept none is read
+    off the reading."""
     now, prov = time.time(), _record(prov)
     live = {config.model(cfg, name)["provider"]: {**prov, "meters": legible(prov, now)}}
-    return parked_until(cfg, name, prov, now) is not None or bool(spent_meter(cfg, name, live))
+
+    def meant(mark):
+        gates = mark.get("exhausted_gates")
+        return _parks(cfg, name, {"meters": gates} if isinstance(gates, list) else prov, mark)
+
+    return (any(meant(mark) for mark in _in_force(prov, _marks(prov), now))
+            or bool(spent_meter(cfg, name, live)))
 
 
 def running_low(meters, every):

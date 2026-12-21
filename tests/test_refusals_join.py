@@ -4,8 +4,7 @@ Turns already running refuse one after another.  A refused Opus turn parks every
 login, and a Fable turn refused after it frees none of them; a refusal marked without a model
 parks every model, whatever was marked before.  Each refusal ends at its own deadline or at a
 fresh window on the meter that showed it, and neither ends another: Fable's refusals alone, or
-Fable's and Nova's, leave Opus to its own meters, however often a reading holds Fable's cap,
-and as much once a window the refusal names has rolled over and no read keeps it.
+Fable's and Nova's, leave Opus to its own meters, however often a reading holds Fable's cap.
 A refusal recorded before marks named a meter's scope parks every model its names can mean.
 Caps of one name and two scopes are two meters: a refusal of Fable's ends on Fable's alone, a
 turn's ask of Opus's is none of Fable's while its ask of Fable's is, a probe's ask of Opus's
@@ -18,6 +17,11 @@ reading written in between included; one made after the reset stays.  A reset of
 (`Fable`) lifts only a refusal that can have come from that cap, whatever it reads back: one
 naming that cap by name alone is lifted, one naming only the week stays, and a reset of the
 login spent before it still lifts every refusal made before that.
+A seat reads a refusal as it was made (`usage.spent_now`): the models it parked then are the
+models spent there once a window it names has rolled over and no read keeps it, where a pick
+parks every model -- another model's cap or bucket, one of a name or a scope two models
+share, the 5h window.  One that kept no meters, as each made before marks kept any, it reads
+as a pick does.
 
 Fake meters in a temporary HOME: nothing here reaches a real usage endpoint or a real
 credential.
@@ -150,6 +154,13 @@ class RefusalsJoin(unittest.TestCase):
                        if usage.model_exhausted(self.cfg, name, providers)[0]),
                 providers["acme"]["exhausted"])
 
+    def spent(self):
+        """(the models a seat on the login reads as spent, the meters its reading holds)."""
+        reading = usage.collect(self.cfg)["acme"]
+        return (sorted(name for name in self.cfg["models"]
+                       if usage.spent_now(self.cfg, name, reading)),
+                [usage._identity(meter) for meter in reading["meters"]])
+
     def test_a_fable_refusal_after_an_opus_one_frees_no_model(self):
         self.refused("opus", "fable")
         self.assertEqual(self.parked(), (["fable", "nova", "opus"], True))
@@ -191,25 +202,52 @@ class RefusalsJoin(unittest.TestCase):
         self.refused("fable")
         self.assertEqual(self.parked(), (["fable", "nova", "opus"], True))
 
-    def test_a_refusal_naming_a_meter_rolled_over_since_parks_the_models_it_did(self):
-        soon, every = {"resets_at": NOW + 60}, ["fable", "nova", "opus"]
-        shared, cap = week("weekly_all", 60), week("weekly_scoped", 90, scope="Fable")
+    def test_a_seat_reads_a_refusal_as_it_was_made_whatever_window_has_rolled_over_since(self):
+        soon = {"resets_at": NOW + 60}
         session = week("session", 40, window_secs=usage.SESSION_SECS, **soon)
-        for model, meters, parked in (      # what rolls over a minute on:
-                ("fable", [shared, {**cap, **soon, "used": 100}], ["fable"]),   # the cap showing it
-                ("fable", [shared, {**cap, **soon}], ["fable"]),        # none showed it: its cap,
-                ("fable", [{**shared, **soon}, cap], ["fable"]),        # the week,
-                ("fable", [session, shared, cap], ["fable"]),           # the session
-                ("opus", [{**shared, **soon}, cap], every)):            # every model's week
-            with self.subTest(model=model, meters=meters):
+        own = {name: f"{name}_week" for name in self.cfg["models"]}     # each model its `meter`
+        for claims, meters, model, spent in (      # the first meter rolls over
+                # Fable's cap showed it
+                ({}, [week("weekly_scoped", 100, scope="Fable", **soon), week("weekly_all", 60)],
+                 "fable", ["fable"]),
+                # each model's bucket its own, of no scope and of one they share: Fable's showed it
+                (own, [week("fable_week", 100, **soon), week("nova_week", 35)],
+                 "fable", ["fable"]),
+                (own, [week("fable_week", 100, scope="Acme", **soon),
+                       week("nova_week", 35, scope="Acme")], "fable", ["fable"]),
+                # no meter showed it: Fable's bucket beside Nova's cap of its name,
+                ({"fable": "fable_week"},
+                 [week("fable_week", 80, **soon), week("fable_week", 35, scope="Nova")],
+                 "fable", ["fable"]),
+                # the 5h window beside the week and Fable's cap
+                ({}, [session, week("weekly_all", 60), week("weekly_scoped", 90, scope="Fable")],
+                 "fable", ["fable"]),
+                # the 5h window showed it: every model's, one naming a `meter` of its own too
+                ({"fable": "fable_week"}, [{**session, "used": 100}, week("fable_week", 50)],
+                 "opus", ["fable", "nova", "opus"])):
+            with self.subTest(claims=claims, meters=meters, model=model):
                 self.now = NOW
+                for name, entry in self.cfg["models"].items():
+                    entry.pop("meter", None)
+                    entry.update({"meter": claims[name]} if name in claims else {})
+                config.save(self.cfg)
                 self.read(*meters)
                 self.refused(model)
+                held = [usage._identity(meter) for meter in meters]
+                self.assertEqual(self.spent(), (spent, held))
                 self.now = NOW + 90     # its adapter was asked a moment ago: the cache answers
                 with patch.object(usage, "_probe_gently", side_effect=config.Error("too soon")):
-                    self.assertEqual([m["name"] for m in usage.collect(self.cfg)["acme"]["meters"]],
-                                     [m["name"] for m in meters if m["resets_at"] > self.now])
-                    self.assertEqual(self.parked(), (parked, parked == every))
+                    self.assertEqual(self.spent(), (spent, held[1:]))
+
+    def test_a_seat_reads_a_refusal_that_kept_no_meters_as_a_pick_reads_it(self):
+        self.refused("fable")
+        cache = config.STATE / "usage.json"
+        blob = json.loads(cache.read_text())
+        del blob["providers"]["acme"]["exhausted_gates"]    # as one made before marks kept any
+        cache.write_text(json.dumps(blob))
+        self.assertEqual((self.spent()[0], self.parked()[0]), (["fable"], ["fable"]))
+        self.reads(week("weekly_all", 60))      # Fable's cap gone: whose it was, nobody knows
+        self.assertEqual((self.spent()[0], self.parked()[0]), (["fable", "nova", "opus"],) * 2)
 
     def test_a_refusal_naming_meters_by_name_alone_parks_what_those_names_say(self):
         self.refused("fable")
