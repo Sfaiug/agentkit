@@ -254,6 +254,203 @@ class DeliveryReceipts(Sandbox):
                     self.assertIsNone(verification_result.reference(1))
             self.assertEqual(verification_result.clean_split(1), ("a" * 12, "b" * 24, 2))
 
+    def attach_trial(self, asked, outcome="pass", labels=(), *, forecast_raw=..., trial_raw=...,
+                     trial_changes=None, result_changes=None, late=False, rowid=1):
+        with closing(sqlite3.connect(history.path())) as db:
+            cols = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
+            for col in ("verification_forecast", "verification_trial"):
+                if col not in cols:
+                    db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {col} TEXT")
+            head, tree, started, ended = db.execute(
+                "SELECT head_sha, tree_sha, started_at, finished_at FROM landing_decisions WHERE rowid=?",
+                (rowid,)).fetchone()
+            forecast = (json.dumps(dict(v=1, sample=dict(files=asked, known_seconds=1)))
+                        if forecast_raw is ... else forecast_raw)
+            evidence = dict(kind="selected", asked=asked, commit=head, tree=tree, rules="e" * len(head),
+                            command_sha256=digest(SUITE), reported=len(set(asked).union(labels)),
+                            outcome=outcome, labels=list(labels), flaky=[], absent=[], seconds=0.5,
+                            box_cpu_seconds=None, peak_mb=None) | (result_changes or {})
+            src = forecast.encode() if type(forecast) is str else b""
+            trial = (json.dumps(dict(v=1, forecast=hashlib.sha256(src).hexdigest(), started_at=started,
+                                     finished_at=ended, late=late, result=evidence) | (trial_changes or {}))
+                     if trial_raw is ... else trial_raw)
+            with db:
+                db.execute("UPDATE landing_decisions SET verification_forecast=?, verification_trial=? "
+                           "WHERE rowid=?", (forecast, trial, rowid))
+            return forecast, trial, started, ended
+
+    def test_comparison_scores_clean_passes_failures_late_trials_and_nullable_costs(self):
+        a, b, c = landing_history._digests(["tests/a.py", "tests/b.py", "tests/c.py"])
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("UPDATE landing_decisions SET started_at=10000, finished_at=10010 WHERE rowid=1")
+            self.attach_trial([a], "pass", trial_changes=dict(started_at=10001, finished_at=10004))
+            got = verification_result.comparison(1)
+            self.assertEqual(got["reference"], verification_result.reference(1))
+            self.assertEqual((got["verdict"], got["missed"], got["late"], got["elapsed"], got["whole_seconds"],
+                              got["result"]["box_cpu_seconds"], got["result"]["peak_mb"]),
+                             ("agree", [], False, 4, 10, None, None))
+            self.attach_trial([a], "pass", result_changes=dict(box_cpu_seconds=1.25, peak_mb=64.0))
+            res = verification_result.comparison(1)["result"]
+            self.assertEqual((res["box_cpu_seconds"], res["peak_mb"]), (1.25, 64.0))
+            for outcome, labels, late, finish, expected in (
+                    ("fail", [a], False, 10010, ("extra", [], False, 10)),
+                    ("unknown", [a], False, 10010, ("unknown", [], False, 10)),
+                    ("pass", [], True, 10010, ("agree", [], True, 10)),
+                    ("pass", [], False, 10013, ("agree", [], True, 13))):
+                self.attach_trial([a], outcome, labels, late=late,
+                                  trial_changes=dict(started_at=10001, finished_at=finish))
+                got = verification_result.comparison(1)
+                self.assertEqual((got["verdict"], got["missed"], got["late"], got["elapsed"]), expected)
+            # Named and unnamed failures survive deleted check rows; late results keep their verdict.
+            with db:
+                db.execute("DELETE FROM checks")
+                db.execute("UPDATE landing_decisions SET outcome='fail', verification_alert=? WHERE rowid=1",
+                           (json.dumps(dict(v=1, labels=[a, b], flaky=[], attempts=[1, 1])),))
+            for outcome, labels, verdict, missed in (
+                    ("pass", [], "miss", [a, b]), ("fail", [a, b], "caught", []),
+                    ("fail", [a], "different", [b]), ("fail", [a, b, c], "different", []),
+                    ("fail", [c], "different", [a, b]), ("unknown", [a], "unknown", [])):
+                self.attach_trial([a], outcome, labels, late=True,
+                                  trial_changes=dict(started_at=10000, finished_at=10012))
+                got = verification_result.comparison(1)
+                self.assertEqual((got["verdict"], got["missed"], got["late"]), (verdict, missed, True))
+            with db:
+                db.execute("UPDATE landing_decisions SET verification_alert=? WHERE rowid=1",
+                           (json.dumps(dict(v=1, labels=[], flaky=[], attempts=[1, 1])),))
+            for outcome, labels, verdict in (("pass", [], "miss"), ("fail", [a], "different"),
+                                             ("unknown", [], "unknown")):
+                self.attach_trial([a], outcome, labels)
+                got = verification_result.comparison(1)
+                self.assertEqual((got["verdict"], got["missed"]), (verdict, []))
+            # 64-character SHA-256 repositories require a 64-character rules OID.
+            wide = landing_history._shadow_payload("main", "b" * 64, "c" * 64, ("a" * 64, "b" * 64, (SUITE,)))
+            with db:
+                db.execute("UPDATE landing_decisions SET tree_sha=?, head_sha=?, verification_shadow=? "
+                           "WHERE rowid=1", ("b" * 64, "c" * 64, wide))
+        self.attach_trial([a], "pass")
+        self.assertEqual(verification_result.comparison(1)["verdict"], "miss")
+        self.attach_trial([a], "pass", result_changes=dict(rules="e" * 40))
+        self.assertIsNone(verification_result.comparison(1))
+
+    def test_comparison_never_counts_recovered_or_incomplete_passes_as_clean(self):
+        a = hashlib.sha256(b"tests/a.py").hexdigest()
+        self.sealed_split(evidence=([], ["tests/a.py"], [[0], [1, 0]]))
+        for outcome, labels in (("pass", []), ("fail", [a])):
+            self.attach_trial([a], outcome, labels)
+            got = verification_result.comparison(1)
+            self.assertEqual((got["reference"]["clean"], got["verdict"], got["missed"]), (False, "unknown", []))
+        with closing(sqlite3.connect(history.path())) as db:
+            for attempts, flaky in (([1, 2], []), ([1, 1], [a]), ([1], [])):
+                with db:
+                    db.execute("UPDATE landing_decisions SET verification_alert=?",
+                               (json.dumps(dict(v=1, labels=[], flaky=flaky, attempts=attempts)),))
+                self.attach_trial([a], "pass")
+                got = verification_result.comparison(1)
+                self.assertEqual((got["reference"]["clean"], got["verdict"]), (False, "unknown"))
+            # Partial failure while reading checks (oversized piece or work limit) still yields unknown.
+            with db:
+                db.execute("UPDATE landing_decisions SET verification_alert=?",
+                           (json.dumps(dict(v=1, labels=[], flaky=[], attempts=[1, 1])),))
+                db.execute("UPDATE checks SET command=?", ("x" * (verification_result.TEXT + 1),))
+        self.sealed_split(tips=20000, evidence=([], [], [[0], [0]]))
+        for rowid in (1, 2):
+            self.attach_trial([a], "pass", rowid=rowid)
+            got = verification_result.comparison(rowid)
+            self.assertEqual((got["reference"]["clean"], got["verdict"], got["missed"]), (False, "unknown", []))
+
+    def test_comparison_reads_forecast_trial_alert_and_pieces_in_one_snapshot(self):
+        a = hashlib.sha256(b"tests/a.py").hexdigest()
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        self.assertIsNone(verification_result.comparison(1))
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertFalse({"verification_forecast", "verification_trial"}
+                             & {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")})
+        forecast, _, _, _ = self.attach_trial([a], "pass")
+        reader = history._connect(readonly=True)
+        with closing(sqlite3.connect(history.path())) as writer:
+            seal, = writer.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
+
+            def mutate_before_checks(sql):
+                if "FROM checks" in sql:
+                    with writer:
+                        writer.execute("UPDATE landing_decisions SET verification_forecast=?", (forecast + " ",))
+                        writer.execute("UPDATE checks SET rerun=1")
+
+            reader.set_trace_callback(mutate_before_checks)
+            with patch.object(history, "_connect", return_value=reader) as connect:
+                during = verification_result.comparison(1)
+            connect.assert_called_once_with(readonly=True)
+            self.assertEqual((during["reference"]["seal"], during["reference"]["clean"], during["verdict"]),
+                             (seal, True, "agree"))
+            self.assertIsNone(verification_result.comparison(1))
+            with writer:
+                writer.execute("UPDATE landing_decisions SET verification_forecast=?", (forecast,))
+            after = verification_result.comparison(1)
+            self.assertEqual((after["reference"]["clean"], after["verdict"]), (False, "unknown"))
+
+    def test_comparison_rejects_missing_stale_malformed_and_oversized_evidence(self):
+        a, b = landing_history._digests(["tests/a.py", "tests/b.py"])
+        self.sealed_split(evidence=([], [], [[0], [0]]))
+        many = sorted(hashlib.sha256(f"t{i}.py".encode()).hexdigest()
+                      for i in range(verification_patterns.MAX_OUTPUT + 1))
+        self.attach_trial(many[:-1], "pass")
+        self.assertEqual(verification_result.comparison(1)["verdict"], "agree")
+        forecast, trial, started, _ = self.attach_trial([a], "pass")
+        for bad_id in (0, -1, True, "1", 99):
+            self.assertIsNone(verification_result.comparison(bad_id))
+        parsed = json.loads(trial)
+        for raw in (None, forecast.encode(), "{", "[]", forecast[:-1] + ', "v":1}',
+                    forecast.replace('"known_seconds": 1', '"known_seconds": NaN'),
+                    forecast + " " * landing_history._PAYLOAD_BYTES,
+                    json.dumps(dict(v=1, pad="\u00e9" * (landing_history._PAYLOAD_BYTES // 2),
+                                    sample=dict(files=[a])), ensure_ascii=False),
+                    *(json.dumps(dict(v=v, sample=dict(files=[a]))) for v in (2, True, 1.0)),
+                    json.dumps(dict(v=1, sample=[a])),
+                    *(json.dumps(dict(v=1, sample=dict(files=files)))
+                      for files in ([], many, [b, a], [a, a], [a.upper()], [a[:-1]]))):
+            self.attach_trial([a], "pass", forecast_raw=raw)
+            self.assertIsNone(verification_result.comparison(1), str(raw)[:60])
+        for raw in (None, trial.encode(), "{", "[]", trial[:-1] + ', "v":1}',
+                    trial.replace('"seconds": 0.5', '"seconds": Infinity'),
+                    trial + " " * landing_history._PAYLOAD_BYTES,
+                    json.dumps({k: v for k, v in parsed.items() if k != "late"}),
+                    json.dumps({**parsed, "extra": 1}),
+                    json.dumps({**parsed, "result": {**parsed["result"], "extra": 1}}),
+                    json.dumps({**parsed, "result": {k: v for k, v in parsed["result"].items() if k != "peak_mb"}})):
+            self.attach_trial([a], "pass", forecast_raw=forecast, trial_raw=raw)
+            self.assertIsNone(verification_result.comparison(1), str(raw)[:60])
+        for kw, cases in (
+            ("trial_changes", (dict(v=2), dict(v=True), dict(v=1.0), dict(forecast="0" * 64), dict(late=0),
+                               dict(late=1), dict(late=None), dict(started_at=0), dict(started_at=True),
+                               dict(started_at=started - 1), dict(finished_at=started - 1),
+                               dict(started_at=started + 2, finished_at=started + 1), dict(finished_at=10**400))),
+            ("result_changes", (dict(kind="whole"), dict(asked=[b]), dict(commit="d" * 40), dict(tree="d" * 40),
+                                dict(command_sha256=digest("other")), dict(rules="0" * 40), dict(rules="E" * 40),
+                                dict(rules="e" * 39), dict(rules="e" * 64), dict(rules=None), dict(outcome="short"),
+                                dict(reported=0), dict(reported=True), dict(seconds=None), dict(seconds=-1),
+                                dict(box_cpu_seconds=-0.1), dict(peak_mb=True), dict(flaky=[a]), dict(absent=[a]),
+                                dict(labels=[a]), dict(outcome="fail", labels=[]),
+                                dict(outcome="fail", labels=[b, a], reported=2)))):
+            for changes in cases:
+                self.attach_trial([a], "pass", **{kw: changes})
+                self.assertIsNone(verification_result.comparison(1), changes)
+        # Stale forecast bytes and invalid decisions fail without harming reference().
+        self.attach_trial([a], "pass")
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("UPDATE landing_decisions SET verification_forecast=verification_forecast||' '")
+            self.assertIsNone(verification_result.comparison(1))
+            self.assertTrue(verification_result.reference(1)["clean"])
+            self.attach_trial([a], "pass")
+            for change in ("finished_at=NULL", "outcome='short'", "verification_alert='{}'"):
+                with db:
+                    other = db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions "
+                                       "WHERE rowid=1").lastrowid
+                    db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=?", (other,))
+                self.assertIsNone(verification_result.comparison(other))
+
     def test_only_the_original_whole_check_in_the_sealed_window_counts(self):
         self.sealed_split()
         with closing(sqlite3.connect(history.path())) as db:
