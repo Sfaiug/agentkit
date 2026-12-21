@@ -125,6 +125,18 @@ class DisputeIdentity(unittest.TestCase):
             self.assertEqual(helped.returncode, 0, helped.stderr)
             self.assertIn("PATH:LINE@N", helped.stdout)
 
+    def test_explicit_concession_beats_overlapping_finding_in_either_order(self):
+        dispute = {"path": "api.py", "line": 2, "lines": [2, 3]}
+        other = {"path": "api.py", "line": 5, "lines": [5]}
+        concede = {"kind": "concede", "path": "api.py", "line": 2, "why": "flag is correct"}
+        replaced = {"kind": "finding", "path": "api.py", "line": 3, "evidence": {"run": "check_mode"}}
+        same_line = {"kind": "finding", "path": "api.py", "line": 2, "evidence": {"run": "check_flag"}}
+        for records in ([concede, replaced], [replaced, concede], [same_line, concede]):
+            self.assertEqual(hand_in.dispute_answers([dispute], records)[("api.py", 2)], concede)
+        self.assertEqual(hand_in.dispute_answers([dispute], [replaced])[("api.py", 2)], replaced)
+        self.assertEqual(hand_in.dispute_answers([dispute, other], [concede, replaced]),
+                         {("api.py", 2): concede, ("api.py", 5): None})
+
 
 class DisputedProof(unittest.TestCase):
     setUp = gate.BlockingGate.setUp
