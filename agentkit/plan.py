@@ -424,6 +424,8 @@ def default_branch(repo):
 
 def fails(tree, cmd, env):
     """Whether `cmd` fails in `tree`; one that does not finish within CHECK_LIMIT is an error."""
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise config.Error("plan checks need default SIGCHLD handling to read the command's exit status")
     bin_dir = tree.parent / "node_modules" / ".bin"
     if bin_dir.is_dir():
         env = {**env, "PATH": os.pathsep.join([env.get("PATH", os.defpath), str(bin_dir)])}
