@@ -37,6 +37,25 @@ class SessionChanges:
             updated["reviewers"] = []
         return updated if changed else session
 
+    def applied(self, cfg, session):
+        """Return `session` with this whole change on it, the orchestrator pool exactly as
+        proposed.  Moving the seat into that pool is orch.switch_orchestrator's: this refuses a
+        seat not yet running one of its pairs, as a record claiming a failed move would hide it."""
+        updated = self.with_workers(cfg, session)
+        pool = self.roles.get("orchestrator")
+        if pool is None:
+            return updated
+        if _running_orchestrator(cfg, session) not in _pairs(pool):
+            raise config.Error("the session runs no pair of the proposed orchestrator pool yet")
+        updated = dict(updated)
+        table = updated.get(role_choices.FIELD)
+        updated[role_choices.FIELD] = {**(table if isinstance(table, dict) else {}),
+                                       "orchestrator": {m: list(e) for m, e in pool.items()}}
+        if updated.get("back_to") not in pool:
+            # an automatic return to a main outside the pool would undo the owner's choice
+            updated.pop("back_to", None)
+        return updated
+
 
 def _apply_role(cfg, session, record, role, key, target, *, force_key=False):
     before = role_choices.marked(cfg, session, role)
