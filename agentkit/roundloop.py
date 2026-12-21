@@ -1014,7 +1014,7 @@ def target_fails(lp, upstream, dw_log):
     run_record.stop_check(lp.run_dir)
     try:
         tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
-        head, branch, before = gitcall.checkout_state(lp.wt, short=True, decode=gitcall.probe_decode)
+        head, branch, before = gitcall.checkout_state(lp.wt, short=True, inventory=gitcall.probe_paths)
     except gitcall.Stopped:
         raise
     except config.Error:
@@ -1061,7 +1061,7 @@ def target_fails(lp, upstream, dw_log):
                 output = said.read().decode(errors="replace")
             return code, output, killed
         finally:
-            gitcall.restore_probe_checkout(lp)
+            gitcall.restore_probe_checkout(lp, inventory=gitcall.probe_paths)
 
     result = probe(tip, upstream)
     if result is None:

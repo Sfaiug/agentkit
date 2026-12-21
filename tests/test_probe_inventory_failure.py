@@ -196,6 +196,71 @@ class ProbeInventoryFailure(unittest.TestCase):
         with self.fail_once("untracked")[0]:
             self.assertEqual(gitcall.dirty_paths(self.wt), [])
 
+    def test_timestamp_only(self):
+        for kind in ("proof", "target"):
+            for touch in ("entry", "reset"):
+                with self.subTest(kind=kind, touch=touch):
+                    self.setUp()
+                    run.git(self.wt, "config", "diff.autoRefreshIndex", "false")
+                    result = self.wt / "result.txt"
+                    result.write_bytes(b"original\n")
+                    os.utime(result, (1, 1))
+                    self.commit("Track the result on the task branch")
+                    lp, head = self.prepare_work()
+                    cmd = "out=result.txt; echo output >$out"
+                    hook = self.wt / ".git/hooks/post-index-change"
+                    if touch == "entry":
+                        hook.write_text("#!/bin/sh\necho 'Refreshed file metadata'\n")
+                        os.utime(result, (2, 2))
+                    else:
+                        # The hard reset restores keep.txt before the hook touches it.
+                        cmd += " && echo edit >keep.txt && touch .git/probing"
+                        hook.write_text("#!/bin/sh\nif test -f .git/probing; then\n"
+                                        "  rm .git/probing\n  touch -d @3 keep.txt\nfi\n")
+                    hook.chmod(0o755)
+                    real, cleanup = gitcall.dirty_paths, []
+
+                    def inventory(*args, **kwargs):
+                        paths = real(*args, **kwargs)
+                        if result.read_bytes() == b"output\n":
+                            if touch == "reset":
+                                self.assertEqual((self.wt / "keep.txt").stat().st_mtime, 3)
+                            cleanup.append(set(paths))
+                        return paths
+
+                    with patch.object(gitcall, "dirty_paths", inventory):
+                        if kind == "proof":
+                            proof = prompts.proof_on(lp, cmd, self.directory / "proof.log", self.base)
+                            self.assertEqual(proof["returncode"], 0)
+                        else:
+                            self.assertEqual(roundloop.target_fails(lp, "main", f"$ {cmd}\n[exit 1]\n"), "")
+                    self.assertEqual(cleanup, [{"result.txt", "work.txt"}])
+                    self.assert_preserved(head)
+                    self.assertEqual(result.read_bytes(), b"original\n")
+                    self.assertNotIn("probe_checkout", record.read_state(self.directory))
+
+    def test_interrupted_probe_keeps_repository_refresh_setting(self):
+        run.git(self.wt, "config", "diff.autoRefreshIndex", "false")
+        lp, head = self.prepare_work(dirty_tracked=True)
+        gitcall.save_probe_checkout(lp, head, "ak/fix-api", {"keep.txt", "work.txt"}, "proof")
+        run.git(self.wt, "checkout", "--quiet", "--detach", self.base)
+        for name, stamp in (("post-index-change", 4), ("post-checkout", 5)):
+            hook = self.wt / ".git/hooks" / name
+            hook.write_text(f"#!/bin/sh\ntouch -d @{stamp} keep.txt\n")
+            hook.chmod(0o755)
+        real, listings = gitcall.dirty_paths, []
+
+        def inventory(*args, **kwargs):
+            paths = real(*args, **kwargs)
+            listings.append(set(paths))
+            return paths
+
+        with patch.object(gitcall, "dirty_paths", inventory):
+            self.loop(state=record.read_state(self.directory))
+        self.assertEqual(listings, [{"work.txt", "keep.txt"}] * 2)
+        self.assert_preserved(head)
+        self.assertNotIn("probe_checkout", record.read_state(self.directory))
+
     def test_ordinary_success_keeps_present_entry_read_count(self):
         real, seen, listings = gitcall.tool_run, [], []
 
