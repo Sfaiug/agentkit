@@ -2295,6 +2295,17 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
              + [info["name"] for info in project["seats"]]]
     if past_offered(found):
         keys = keys.replace("c config", "p past   c config", 1)
+    # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
+    # the screen is laid out around, its news, the new row's state and every frame of a gliding
+    # meter are of those cells, and a click signs in what was drawn amber
+    now = time.time()
+    rows = usage_rows(cfg)
+    for info in infos:
+        # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even
+        # when it is used up, with a warning … and you switch if you want to."
+        if "born" in info and none_left(info["born"]["cfg"],
+                                        info["born"]["selected"]["orchestrator"], rows, now):
+            info["count"] = "out of usage"
     # Seat columns are sized once per draw from every row on screen, so the
     # sentence column starts at the same column under every project.
     widths = v5o_column_widths([seat for project in ordered
@@ -2311,11 +2322,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
                                    terminal.wrap(warned, said_room)]) if warned else (None, ()))
     asked = list(card) if asking in words else []
-    # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
-    # the screen is laid out around, its news and every frame of a gliding meter are of those
-    # cells, and a click signs in what was drawn amber
-    now = time.time()
-    rows = usage_rows(cfg)
     ending = login_notes(rows, now)
     cells = usage_cells(cfg, now, rows=rows)
     meters_full = usage_lines(cfg, layout, rows=rows, ending=ending, cells=cells)
@@ -3401,6 +3407,21 @@ def usage_rows(cfg):
             rows.append((name, config.account_label(cfg, name, account),
                          usage.account_reading(providers.get(name), account), account))
     return rows
+
+
+def none_left(cfg, model, rows, now):
+    """Whether no login of `model`'s provider has usage left for it, off `rows` (`usage_rows`):
+    each holds a refusal in force that parks it, or a full meter gating it and no credits.  One
+    that cannot be read is not known to be spent."""
+    provider = config.model(cfg, model)["provider"]
+    logins = [prov for name, _, prov, _ in rows if name == provider]
+    try:
+        return bool(logins) and all(
+            usage.parked_until(cfg, model, prov, now) is not None or usage.spent_meter(
+                cfg, model, {provider: {**prov, "meters": usage.legible(prov, now)}})
+            for prov in logins)
+    except (AttributeError, KeyError, TypeError, ValueError):     # as `reading` takes a bad one
+        return False
 
 
 def subscription(row):

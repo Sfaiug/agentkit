@@ -29,7 +29,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests.fixtures.draws import draws
-from agentkit import config, terminal
+from agentkit import config, menu, terminal
 
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
 CHILD = r"""
@@ -369,6 +369,25 @@ class NewSessionScreen(unittest.TestCase):
         self.assertEqual([call for call in calls if "list-sessions" not in call.split()], [])
         self.assertIn("would start new: opus, workers opus astra", screen.text())
         self.assertNotIn("Traceback", screen.text())
+
+    def test_the_new_row_reads_out_of_usage_as_the_meters_over_it_do(self):
+        screen = Screen(self, providers=SPENT, dry_run=True, cols=40)
+        screen.menu()
+        screen.send(b"n")
+        self.assertRegex(highlighted(screen.born()), full("opus") + ".*  ○ out of usage *$")
+        cache = screen.home / ".agentkit/state/usage.json"
+        cache.write_text(cache.read_text().replace('"used": 100', '"used": 40'))
+        screen.send(b"a")
+        self.assertRegex(highlighted(screen.drawn("a▏")), "  new *$")
+
+    def test_a_login_with_usage_left_or_unread_is_not_out_of_usage(self):
+        spent, left, past = ({"meters": [{"name": "weekly_all", "used": used, "resets_at": at}]}
+                             for used, at in ((100, None), (40, None), (100, 1)))
+        parked, bad = {**left, "exhausted_until": time.time() + 60}, {"meters": [{"used": 100}]}
+        for logins, none in (([spent], True), ([spent, parked], True), ([spent, left], False),
+                             ([past], False), ([spent, {}], False), ([bad], False), ([], False)):
+            rows = [("anthropic", "Claude", login, None) for login in logins]
+            self.assertIs(menu.none_left(SHIPPED, "opus", rows, time.time()), none, logins)
 
 
 if __name__ == "__main__":

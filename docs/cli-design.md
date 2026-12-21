@@ -63,8 +63,9 @@ A screen draws only Windows-1252, `−≈≤≥`, `●○■□✓▸◂←↑�
 
 Five words are the whole vocabulary for a seat (`terminal.STATES`): `● working`,
 `! needs you`, `✓ done`, `○ idle` and `○ out of usage`. `watch.session_state` decides which a seat is, for
-every screen, its own bar included. A state never colours its row: the word
-carries the colour (`terminal.state_text`, `terminal.state_colour`).
+every screen, its own bar included. The row `n` makes is no seat yet: it says `new`, or
+`○ out of usage` where no login has any left for its orchestrator. A state never colours its
+row: the word carries the colour (`terminal.state_text`, `terminal.state_colour`).
 
 ## Keys
 
