@@ -24,12 +24,24 @@ class RelaunchForgetsHookFacts(Sandbox):
         config.hook_facts_path(SEAT).write_text(json.dumps(FACT))
 
     def test_a_started_seat_has_no_fact_from_the_harness_before(self):
-        seen = []
-        with patch.object(orch, "start", side_effect=lambda *_a, **_k:
-                          seen.append(config.hook_facts_path(SEAT).exists())):
-            orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation")
-        self.assertEqual(seen, [False])          # gone before the new harness could write one
-        self.assertFalse(config.hook_facts_path(SEAT).exists())
+        facts = config.hook_facts_path(SEAT)
+        last = facts.with_suffix(".last")
+
+        def start(_name, _cwd, _cmd, _model, started):
+            seen.append(facts.exists())
+            started()
+
+        for interrupted_restore in (False, True):
+            with self.subTest(interrupted_restore=interrupted_restore):
+                seen = []
+                facts.write_text(json.dumps(FACT))
+                if interrupted_restore:
+                    last.hardlink_to(facts)
+                with patch.object(orch, "start", side_effect=start):
+                    orch.launch(SEAT, "opus", self.root, ["fake-harness"], "acme-conversation")
+                self.assertEqual(seen, [False])
+                self.assertFalse(facts.exists())
+                self.assertFalse(last.exists())
 
     def test_a_fact_the_new_harness_wrote_stays(self):
         def start(*_args, **_kw):

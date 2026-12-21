@@ -3107,8 +3107,14 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             # is the one kept.
             def aside():
                 nonlocal last
+                backup = facts.with_suffix(".last")
+                # An interrupted restore can leave both links. Renaming one over the other
+                # would do nothing, so drop the link the hooks never write.
                 with suppress(FileNotFoundError):
-                    last = facts.replace(facts.with_suffix(".last"))
+                    if backup.samefile(facts):
+                        backup.unlink()
+                with suppress(FileNotFoundError):
+                    last = facts.replace(backup)
                 return True
 
             if not still:
