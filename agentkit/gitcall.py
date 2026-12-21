@@ -629,7 +629,7 @@ def _listing(wt, *args, check=False, env=None, decode=None):
     return trimmed(args, out)
 
 
-def dirty_paths(wt, env=None, check=False, *, decode=None):
+def dirty_paths(wt, env=None, check=False, *, decode=None, refresh=False):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
@@ -641,8 +641,9 @@ def dirty_paths(wt, env=None, check=False, *, decode=None):
     """
     # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
     # advisories so a checked tracked listing fails only on real read errors.
+    refresh_args = ("-c", "diff.autoRefreshIndex=true") if refresh else ()
     tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                       "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
+                       *refresh_args, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
                        check=check, env=env, decode=decode)
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env, decode=decode)
@@ -664,20 +665,20 @@ def head_branch(wt, *, short=False):
     return out.strip() if code == 0 else ""
 
 
-def checkout_state(wt, *, short=False, decode=None):
+def checkout_state(wt, *, short=False, inventory=dirty_paths):
     """The checked commit, branch (`""` when detached) and dirty paths before any checkout edit."""
     head = git(wt, "rev-parse", "--verify", "HEAD^{commit}")
     branch = head_branch(wt, short=short)
-    before = set(dirty_paths(wt, check=True, decode=decode))
+    before = set(inventory(wt, check=True))
     return head, branch, before
 
 
-def reset_checkout(wt, head, before, check=False, *, decode=None):
+def reset_checkout(wt, head, before, check=False, *, inventory=dirty_paths):
     """Discard tracked changes and only paths created since the checkout was recorded."""
     git(wt, "reset", "--quiet", "--hard", head, "--", check=check)
     # `-ff` takes a nested Git repository (`<dir>/` in `dirty_paths`) a check or proof left
     # behind too, unless `before` holds a path inside `<dir>/`.
-    new = sorted(p for p in set(dirty_paths(wt, decode=decode)) - before
+    new = sorted(p for p in set(inventory(wt)) - before
                  if not (p.endswith("/") and any(b.startswith(p) for b in before)))
     if new:
         git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=check)
@@ -1607,6 +1608,11 @@ else:
         return raw.decode("ascii", "surrogateescape")
 
 
+def probe_paths(wt, *, check=False):
+    # A timestamp alone must never reserve a tracked name for a draft on another revision.
+    return dirty_paths(wt, check=check, decode=probe_decode, refresh=True)
+
+
 def save_probe_checkout(lp, head, branch, before, label):
     """A hard exit skips finally: record recovery before Git can detach the checkout."""
     lp.state["probe_checkout"] = {"head": head, "branch": branch, "label": label,
@@ -1634,7 +1640,7 @@ def restore_probe_checkout(lp):
     stopped = None
     restored = False
     try:
-        reset_checkout(lp.wt, "HEAD", before, decode=probe_decode)
+        reset_checkout(lp.wt, "HEAD", before, inventory=probe_paths)
     except Stopped as exc:
         stopped = exc
     try:
@@ -1645,7 +1651,7 @@ def restore_probe_checkout(lp):
                     and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
                                            "HEAD", check=False) == branch)
                     and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
-                    and not (set(dirty_paths(lp.wt, decode=probe_decode)) - before))
+                    and not (set(probe_paths(lp.wt)) - before))
         if not restored:
             lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
                    "cleanly; checkout recovery is still pending")
