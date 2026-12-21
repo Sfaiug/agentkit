@@ -329,6 +329,88 @@ class JobEndingFitsComposer(Sandbox):
                     self.assertEqual("card_sent" in after, not told[1:])
         self.assertEqual(self.cards, [])
 
+    def test_owner_notice_attempt(self):
+        """A gone seat offers the owner a card only while this attempt is still readable and
+        pending under its lock: a job removed, unreadable, superseded or already answered during
+        seat lookup gets no notification and stays untouched, via both the tick and launcher."""
+        merged = [{"name": "a.md", "state": "merged", "after": [], "verdict_line": "a.md: PASS"}]
+        path = jobs.receipt_path(self.job_dir)
+        card = "job job-acme: all 1 tasks finished"
+        for via in ("tick", "launcher"):
+            for case in ("removed", "unreadable", "superseded", "answered", "current", "refused"):
+                with self.subTest(via=via, case=case):
+                    path.unlink(missing_ok=True)
+                    offered, expected, seen = [], None, None
+
+                    def fake_hand_back(*_a, **_kw):
+                        nonlocal expected, seen
+                        current = jobs.read_job(self.job_dir)
+                        seen = current["finished_at"]
+                        if case == "removed":
+                            path.unlink()
+                        elif case == "unreadable":
+                            path.write_text("{")
+                        elif case == "superseded":
+                            expected = {**current, "finished_at": seen + 10}
+                            jobs.save_job(self.job_dir, expected)
+                        elif case == "answered":
+                            expected = {k: v for k, v in current.items()
+                                        if k not in jobs.LINE_STRUCK}
+                            expected["card_sent"] = {"kind": "resumed", "at": seen}
+                            jobs.save_job(self.job_dir, expected)
+                        return "gone"
+
+                    def fake_notify(kind, text, **kw):
+                        offered.append((kind, text, kw))
+                        return 1 if case == "refused" else 0
+
+                    with patch.object(jobs, "job_hand_back", side_effect=fake_hand_back), \
+                            patch.object(notify, "shaped", side_effect=fake_notify):
+                        if via == "tick":
+                            jobs.save_job(self.job_dir, {
+                                "job_id": "job-acme", "seat": SEAT, "tasks": [],
+                                "finished_at": 9990, "handback_pending": f"{card}. Result: x.",
+                                "handback_card": card})
+                            jobs.deliver_job_handbacks(self.logs.append)
+                            rc = 0
+                        else:
+                            rc = jobs.run_job_loop({}, self.job_dir, {
+                                "job_id": "job-acme", "seat": SEAT,
+                                "tasks": [dict(t) for t in merged]})
+
+                    if case == "removed":
+                        self.assertEqual((offered, rc), ([], 0))
+                        self.assertFalse(path.exists())
+                    elif case == "unreadable":
+                        self.assertEqual((offered, rc), ([], 0))
+                        self.assertEqual(path.read_text(), "{")
+                    elif case in ("superseded", "answered"):
+                        self.assertEqual((offered, rc), ([], 0))
+                        self.assertEqual(jobs.read_job(self.job_dir), expected)
+                    elif case == "current":
+                        self.assertEqual(offered, [("needs", card, {
+                            "session": SEAT, "event_id": f"job:job-acme:{seen}"})])
+                        saved = jobs.read_job(self.job_dir)
+                        self.assertEqual(saved["card_sent"], {"kind": "needs", "at": seen})
+                        self.assertFalse(set(jobs.LINE_STRUCK) & set(saved))
+                        self.assertEqual(rc, 0)
+                    else:
+                        self.assertEqual(offered, [("needs", card, {
+                            "session": SEAT, "event_id": f"job:job-acme:{seen}"})])
+                        saved = jobs.read_job(self.job_dir)
+                        self.assertTrue(saved.get("card_pending"))
+                        self.assertNotIn("card_sent", saved)
+                        self.assertFalse(set(jobs.LINE_STRUCK) & set(saved))
+                        self.assertEqual(rc, 1 if via == "launcher" else 0)
+        # A job launched with no seat sends no owner notice and records its completion.
+        path.unlink(missing_ok=True)
+        self.cards.clear()
+        rc = jobs.run_job_loop({}, self.job_dir, {
+            "job_id": "job-acme", "seat": None, "tasks": [dict(t) for t in merged]})
+        saved = jobs.read_job(self.job_dir)
+        self.assertEqual((self.cards, rc), ([], 0))
+        self.assertEqual(saved["card_sent"], {"kind": "needs", "at": saved["finished_at"]})
+
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."
         self.assertEqual(jobs.job_hand_back(SEAT, line, self.logs.append), "busy")

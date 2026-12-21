@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -575,6 +575,30 @@ def _offer_job_line(seat, line, log, typed, receipt, *, receipt_fields=None):
     return "busy"
 
 
+def _write_job_delivery(job_dir, job, marks, *, pending=False):
+    def onto(receipt):
+        for key, value in marks.items():
+            if value is None:
+                receipt.pop(key, None)
+            else:
+                receipt[key] = value
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(handback.delivery_lock(job_dir))
+            held.enter_context(record.recovery_lock(job_dir))
+        except FileNotFoundError:   # its directory is gone, job.json with it
+            return False
+        current = read_job(job_dir)
+        if (current is None or not handback.same_attempt(job, current)
+                or (pending and not current.get("handback_pending"))):
+            return False
+        onto(current)
+        save_job(job_dir, current)
+        onto(job)
+        return True
+
+
 def mark_job_delivery(job_dir, job, **marks):
     """`mark_delivery` for a job: write what its delivery decided and nothing else.
 
@@ -588,21 +612,26 @@ def mark_job_delivery(job_dir, job, **marks):
     its place would recreate a removed job or put an old attempt over a newer one.  The
     caller's copy takes the marks only once they are saved.  False when nothing was written.
     """
-    def onto(receipt):
-        for key, value in marks.items():
-            if value is None:
-                receipt.pop(key, None)
-            else:
-                receipt[key] = value
+    return _write_job_delivery(job_dir, job, marks)
 
-    with handback.delivery_lock(job_dir), record.recovery_lock(job_dir):
-        current = read_job(job_dir)
-        if current is None or not handback.same_attempt(job, current):
-            return False
-        onto(current)
-        save_job(job_dir, current)
-        onto(job)
+
+def _offer_owner_notice(job_dir, job, seat, card, log):
+    """Offer a gone seat's job notice to the owner, only if this attempt still owes it.
+
+    Re-checks and clears the pending seat line under both locks before calling the notifier,
+    so a job removed, superseded or already answered during `job_hand_back` gets no call and
+    stays untouched.  Returns False only when a notice was offered and refused.
+    """
+    if not _write_job_delivery(job_dir, job, LINE_STRUCK, pending=True):
         return True
+    if notify.shaped("needs", card, session=seat,
+                     event_id=f"job:{job.get('job_id')}:{job.get('finished_at')}") == 0:
+        mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
+                                                   "at": job.get("finished_at")})
+        return True
+    log(f"WARN job {Path(job_dir).name}: its card was not accepted; retry required")
+    mark_job_delivery(job_dir, job, card_pending=True)
+    return False
 
 
 def _marked(job_dir, job, **marks):
@@ -669,14 +698,8 @@ def deliver_job_handbacks(log):
                 mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
                                                            "at": job.get("finished_at")},
                                   **LINE_STRUCK)
-            elif notify.shaped("needs", card, session=seat,
-                               event_id=f"job:{job.get('job_id')}:{job.get('finished_at')}") == 0:
-                mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
-                                                           "at": job.get("finished_at")},
-                                  **LINE_STRUCK)
             else:
-                log(f"WARN job {job_dir.name}: its card was not accepted; retry required")
-                mark_job_delivery(job_dir, job, card_pending=True, **LINE_STRUCK)
+                _offer_owner_notice(job_dir, job, seat, card, log)
 
 
 def answer_job_line(state):
@@ -1880,40 +1903,33 @@ def run_job_loop(cfg, job_dir, job):
     # asked only once it is gone, the same rule a single run's ending obeys.  Under the job's
     # own delivery lock, because a tick may be holding a line this loop left pending on an
     # earlier pass: one of them types it, and only one.
+    refused = False
     with handback.delivery_lock(job_dir):
         # A wait seeing the ending must also see its hand-back on the way.
         if seat:
             job.update(handback_pending=line, handback_card=text)
         save()
-        answer = ("live" if waits_live(job) else job_hand_back(
-            seat, line, log, job.get("handback_typed"),
-            lambda mark: _marked(job_dir, job, handback_typed=mark),
-            receipt_fields=_receipt_fields(job_dir, job))) if seat else "gone"
-        if answer == "gone":
-            mark_job_delivery(job_dir, job, **LINE_STRUCK)
         if not seat:
             log("no seat launched this job, so nothing is sent; "
                 "the result is here and in `ak run status`")
-        elif answer == "sent":
-            mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
-                                                       "at": job["finished_at"]}, **LINE_STRUCK)
-            orch.stop_scope(job.get("scope"), log, wait=False)
-            return 1 if undelivered else 0
-        elif answer in ("busy", "live"):
-            why = ("a merge it tells of is not live yet" if answer == "live"
-                   else "its seat is not at its prompt")
-            log(f"job {job['job_id']}: {why}; the tick hands it back")
-            orch.stop_scope(job.get("scope"), log, wait=False)
-            return 1 if undelivered else 0
-        elif notify.shaped("needs", text, session=seat,
-                           event_id=f"job:{job['job_id']}:{job['finished_at']}") != 0:
-            mark_job_delivery(job_dir, job, card_pending=True)
-            log("WARN job card was not accepted; retry required")
-            orch.stop_scope(job.get("scope"), log, wait=False)
-            return 1
-        mark_job_delivery(job_dir, job, card_sent={"kind": "needs", "at": job["finished_at"]})
+            mark_job_delivery(job_dir, job, card_sent={"kind": "needs", "at": job["finished_at"]},
+                              **LINE_STRUCK)
+        else:
+            answer = "live" if waits_live(job) else job_hand_back(
+                seat, line, log, job.get("handback_typed"),
+                lambda mark: _marked(job_dir, job, handback_typed=mark),
+                receipt_fields=_receipt_fields(job_dir, job))
+            if answer == "sent":
+                mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
+                                                           "at": job["finished_at"]}, **LINE_STRUCK)
+            elif answer in ("busy", "live"):
+                why = ("a merge it tells of is not live yet" if answer == "live"
+                       else "its seat is not at its prompt")
+                log(f"job {job['job_id']}: {why}; the tick hands it back")
+            else:
+                refused = not _offer_owner_notice(job_dir, job, seat, text, log)
     orch.stop_scope(job.get("scope"), log, wait=False)
-    return 1 if undelivered else 0
+    return 1 if refused or undelivered else 0
 
 
 def finished_answer(job):
