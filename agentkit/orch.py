@@ -2355,6 +2355,7 @@ def server_conf():
         small, large = (
             "run-shell -C " + tmux_word(f"{popup} {command}")
             for popup in (small, large))
+    from . import seat_switch   # here, not at the top: seat_switch imports this module
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
             "set -g remain-on-exit on\n"
@@ -2363,7 +2364,8 @@ def server_conf():
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
             f"bind-key {POPUP_KEY} if-shell -F {tmux_word(SMALL_CLIENT)} "
-            f"{tmux_word(small)} {tmux_word(large)}\n")
+            f"{tmux_word(small)} {tmux_word(large)}\n"
+            + seat_switch.bindings())
 
 
 def hook_options():
@@ -6243,6 +6245,9 @@ def main(argv):
         from . import front   # here, not at the top: front imports this module
         front.once()
         return 0
+    if argv[:1] == ["switch"]:
+        from . import seat_switch   # here, not at the top: seat_switch imports this module
+        return seat_switch.main(argv[1:])
     if argv[:1] == ["rename"]:
         return cmd_rename(argv[1:])
     if argv[:1] == ["project"]:
