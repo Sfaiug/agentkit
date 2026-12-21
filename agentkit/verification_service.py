@@ -57,8 +57,10 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     """(observation, coverage) of tip's whole check over the revisions after checkpoint, carried
     from `previous` as `verification_coverage.carry` keeps it, or None.
 
-    None before `probe` runs on invalid input, an unchanged window or a tip whose
-    `verification_history.root` does not read. `probe(repo, tip)` runs only once
+    None before `probe` runs on invalid input, an unchanged window owing nothing new or a tip
+    whose `verification_history.root` does not read. Back at report's commit, `probe` never
+    runs: report's observation stands and coverage turns incomplete, owing the pairs in `owed`
+    it neither owes nor credits. `probe(repo, tip)` runs only once
     `verification_history.subject` reads tip, and pays only as a whole run of that rule blob,
     command and tree. Unknown leaves any earlier pass intact. Without checkpoint's whole
     first-parent line to tip (checkpoint None at a cold start), tip is observed alone and
@@ -71,7 +73,7 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
             and (checkpoint is None or local_objects._oid(checkpoint, len(tip)))):
         return None
     revisions = verification_history.window(repo, checkpoint, tip, limit)
-    if revisions == []:
+    if revisions == [] and not (owed and report and report["commit"] == tip):
         return None
     tree, rules, digest = _binding(repo, tip)
     if tree is None:
@@ -94,8 +96,9 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
         root, _, past_digest = _binding(repo, report["commit"])
         if root not in (None, report["tree"]) or past_digest and report["command_sha256"] not in (None, past_digest):
             return None
-    observation = _account(repo, revisions, probe if digest else lambda *_: None,
-                           (("tree", tree), ("kind", _SUITE), ("rules", rules), ("command_sha256", digest)))
+    pin = (("tree", tree), ("kind", _SUITE), ("rules", rules), ("command_sha256", digest))
+    observation = (_account(repo, revisions, probe if digest else lambda *_: None, pin) if revisions
+                   else dict({key: report[key] for key in _OBSERVED}, unanswered=[]))
     if observation is None:
         return None
     settled = {c for c, _ in paid if c != tip}
@@ -104,16 +107,23 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     if interrupted in known:
         owed = [*owed, (interrupted, known[interrupted])]
     unpaid = {c: t for c, t in [*owed, *observation["unanswered"]] if c not in settled}
-    # carry ends a batch at the observed tip, which may have been published before a sibling.
     pairs = [list(pair) for pair in unpaid.items()]
-    cut = list(unpaid).index(tip) + 1 if tip in unpaid else len(pairs)
-    outcome = "pass" if tip in settled else observation["outcome"]
-    batch = dict(observation, outcome=outcome, unanswered=pairs[:cut])
-    coverage = verification_coverage.carry(gap if interrupted else previous, batch, limit)
-    if pairs[cut:]:
-        last, root = pairs[-1]
-        later = dict(commit=last, tree=root, outcome="unknown", unanswered=pairs[cut:])
-        coverage = verification_coverage.carry(coverage, later, limit)
+    if revisions:
+        # carry ends a batch at the observed tip, which may have been published before a sibling.
+        cut = list(unpaid).index(tip) + 1 if tip in unpaid else len(pairs)
+        outcome = "pass" if tip in settled else observation["outcome"]
+        batch = dict(observation, outcome=outcome, unanswered=pairs[:cut])
+        coverage = verification_coverage.carry(gap if interrupted else previous, batch, limit)
+        later = pairs[cut:]
+    else:
+        # The report still answers for tip, so only what was published meanwhile is owed, once.
+        coverage, later = gap, [pair for pair in pairs if pair not in gap["unanswered"]]
+        if not later:
+            return None
+    if later:
+        last, root = later[-1]
+        coverage = verification_coverage.carry(coverage, dict(commit=last, tree=root, outcome="unknown",
+                                                              unanswered=later), limit)
     return dict(observation, unanswered=pairs), coverage
 
 
@@ -157,8 +167,14 @@ def visit(path, row, prior, slot, *, check):
                        targets=targets, report=report, interrupted=interrupted)
     if observed is None:
         return None
+    if checkpoint == tip and report["invoked"]:  # No new check: the reported one and its costs stand.
+        replies.append(report)
     result = _report(target, *observed, replies, passed, pending)
-    return result if verification._report(result) else None
+    # Over the byte bound, debt outranks credit: forgetting an older pass costs at most a check.
+    older = [pair for pair in result["passed"] if pair[0] != tip]
+    while not (fits := verification._report(result)) and older:
+        result["passed"].remove(older.pop(0))
+    return result if fits else None
 
 
 def _passes(paid, observation, pending=None):

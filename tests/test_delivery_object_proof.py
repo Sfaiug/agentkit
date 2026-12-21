@@ -534,6 +534,24 @@ class ObjectProof(Sandbox):
         quiet = put("quiet", "none")
         self.assertEqual(visit(row(quiet, a, b, c, d, e, other, e, quiet), at(e, repaired)), report(
             quiet, "unknown", cover(b, c, d, other, quiet, failed=b), [a, e], command_sha256=None, seconds=None, invoked=False))
+        # Back at a reported tip no worker runs: its answer, costs and failure stand, what was published
+        # meanwhile is owed once after its debt, never a credit, and history turns incomplete.
+        calls.clear()
+        back = visit(row(e, a, c, other, e, other), at(e, repaired))
+        self.assertEqual([back, visit(row(b, a, b, c), at(b, failing)), calls],
+                         [dict(repaired, coverage=cover(b, c, d, other, failed=b, incomplete=True)),
+                          dict(failing, coverage=cover(b, c, failed=b, incomplete=True)), []])
+        # Owing nothing new is no work, and a later real visit carries what came back.
+        self.assertEqual([visit(row(e, a, other, e), at(e, back)), visit(row(quiet, a, b, c, d, e, other, quiet), at(e, back))["coverage"]],
+                         [None, cover(b, c, d, other, quiet, failed=b, incomplete=True)])
+        # Over the byte bound, older credits go before any debt.
+        lean, full = dict(back, passed=[e]), dict(repaired, coverage=cover(b, c, d, failed=b, incomplete=True))
+        with patch.object(verification, "REPORT_BYTES", len(json.dumps(full))):
+            self.assertEqual(visit(row(e, other), at(e, full)), lean)
+        # An interrupted attempt or another target at that tip is checked as before.
+        for prior in (at(e, repaired, False), dict(at(e, dict(repaired, target="origin/trunk")), target="origin/trunk")):
+            calls.clear()
+            self.assertEqual([visit(row(e, other), prior)["coverage"], calls], [back["coverage"], [(repo, e[0], "origin/main", "turn")]])
         # An unpaid tip keeps its first place in publication order, before a sibling published after it.
         self.assertEqual(visit(row(b, a, b, other), at(a, clean))["coverage"], cover(b, other, failed=b))
 
@@ -565,6 +583,7 @@ class ObjectProof(Sandbox):
                              [cover(a, b, incomplete=True), [e], [c, d]])
             crowded = report(b, "unknown", cover(a, c, incomplete=True), command_sha256=None, seconds=None)
             self.assertEqual(visit(row(c, b, b), at(b, crowded))["coverage"], cover(a, b, incomplete=True))
+            self.assertEqual(visit(row(b, a, b, c, d), at(b, failing))["coverage"], cover(b, c, failed=b, incomplete=True))
         with patch.object(verification, "MAX_PENDING", 1):
             self.assertEqual([visit(row(b, other, target="origin/trunk"), at(b, dict(failing, passed=[])), outcome="pass")["coverage"],
                               visit(row(b, a, b, other), at(a, clean))["coverage"]], [cover(other, failed=b, incomplete=True), cover(b, failed=b, incomplete=True)])
@@ -612,7 +631,8 @@ class ObjectProof(Sandbox):
                  (row(e, target="origin/trunk"), at([wide := "1" * 64], report([wide, "2" * 64], "pass", cover(), [[wide, "2" * 64]]))),
                  (dict(good, tip="f" * 40), prior), (row(b, a, b), prior), (good, []), (good, {}), (good, dict(prior, slot=1)),
                  (good, dict(at(c, failing, False), tip="HEAD")), (row(e, ["f" * 40, a[1]], ["f" * 40, b[1]]), prior),
-                 (good, dict(prior, completed=1)), (good, dict(at(c, failing, False), tip="1" * 64)), (good, at(c, failing)), (good, at(b, None))]
+                 (good, dict(prior, completed=1)), (good, dict(at(c, failing, False), tip="1" * 64)), (good, at(c, failing)), (good, at(b, None)),
+                 (row(b, a, [c[0], a[1]]), prior)]
         for bad in (dict(failing, v=2), dict(failing, v=True), dict(failing, command_sha256=hashlib.sha256(b'["bin/check --only"]').hexdigest()),
                     dict(failing, argv=["bin/check"]), dict(failing, invoked=1), report(b, "fail", cover(b, failed=b), invoked=False),
                     dict(failing, invoked=False, outcome="unknown", command_sha256=None, seconds=None), dict(failing, seconds=None), dict(failing, command_sha256=None),
@@ -639,11 +659,11 @@ class ObjectProof(Sandbox):
         for remaining in ([b, c], [a, c], [a, b]):
             with patch.object(verification_history, "recorded", return_value=dict(remaining)):
                 self.assertIsNone(visit(row(c), at(a, clean)))
-        tree = loose(c[1])
+        tree, settled = loose(c[1]), at(c, report(c, "pass", cover(), [a, c]))
         tree.rename(hidden)
-        self.assertIsNone(visit(row(e), prior))
+        self.assertEqual([visit(row(e), prior), visit(row(c, a, d), settled)], [None, None])
         hidden.rename(tree)
-        self.assertEqual(calls, [])
+        self.assertEqual([visit(row(c, a, d), settled)["coverage"], calls], [cover(d, incomplete=True), []])
 
         run("checkout", "-q", a[0])
         rewritten = put("rewritten")
