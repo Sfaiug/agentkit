@@ -692,6 +692,40 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), [new, later])
         self.assertEqual(kept(), [])
 
+    def test_superseded_stop(self):
+        live_state, seat, pane = watch.live_state, {"name": SEAT, "attached": False}, "\n".join(BARE)
+        kept = lambda: [(q["id"], "ended" in q)
+                        for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
+
+        def look(event, at, qid, next_at=None):
+            self.fact.update(event=event, at=at)
+            def after_live(*args, **kwargs):
+                observed = live_state(*args, **kwargs)
+                self.assertEqual(observed["state"], "at_prompt")
+                self.fact.update(event="UserPromptSubmit", at=next_at)
+                self.assertTrue(watch.keep(SEAT, "Which size?", question_id=qid))
+                return observed
+            if next_at is None:
+                self.assertTrue(watch.keep(SEAT, "Which port?", question_id=qid))
+            with patch.object(watch, "hook_facts", return_value=self.fact), \
+                    patch.object(watch, "live_state", side_effect=after_live if next_at is not None else live_state):
+                watch.look_at(seat, cfg=self.cfg, pane=pane)
+
+        ids = [codex.question_id(n, 0) for n in ("call_next_turn", "ended", "next", "stop", "int", "same")]
+        look("Stop", self.now, ids[0], self.now + 1)
+        self.assertEqual((notify.last(SEAT), kept()), (None, [(ids[0], False)]))
+        watch.seat_write(SEAT, unasked=None)
+        self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=ids[1]))
+        watch.turn_ended(SEAT)
+        look("Stop", self.now + 2, ids[2], self.now + 3)
+        self.assertEqual((notify.notice_question_ids(notify.last(SEAT)), kept()), ([ids[1]], [(ids[2], False)]))
+        for event, qid, at, next_at in (("Stop", ids[3], self.now + 4, None),
+                                        ("Interrupt", ids[4], self.now + 5, None),
+                                        ("Stop", ids[5], self.now + 6, self.now + 6)):
+            notify.clear(SEAT), watch.seat_write(SEAT, unasked=None)
+            look(event, at, qid, next_at)
+            self.assertEqual((notify.notice_question_ids(notify.last(SEAT)), kept()), ([qid], []), event)
+
     def test_dismissed_promotion(self):
         def launch(token, skipped):
             config.update_session(SEAT, codex_launch=token)

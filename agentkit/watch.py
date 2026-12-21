@@ -3404,6 +3404,20 @@ def answered_kept(name, replies, at):
     return answered
 
 
+def _stop_superseded(name, harness, found):
+    """True when `found` recorded a Stop superseded by a newer in-progress prompt hook."""
+    stop_at, event = _stamp(found.get("hooked_at")), found.get("hooked_event")
+    if (stop_at is None or not math.isfinite(stop_at) or found.get("interrupted")
+            or not isinstance(event, str) or event.partition("/")[0] != "Stop"):
+        return False
+    try:
+        hooked, fresh, _text, when = hook_state(harness, hook_facts(name))
+    except config.Error:
+        return False
+    return (hooked == "working" and fresh.partition("/")[0] == "UserPromptSubmit"
+            and when is not None and when > stop_at)
+
+
 def ask_kept_back(name, harness, found, held=False):
     """A fresh look found that seat's turn ended: the question it kept back is asked now.
 
@@ -3414,17 +3428,20 @@ def ask_kept_back(name, harness, found, held=False):
     `live_state` is itself read under that lock, which is the notice's own, so it asks
     nothing.  The end goes on record first (`turn_ended`): a look that finds the notice lock
     taken leaves the asking to whoever next holds it -- a typer, the owner's prompt
-    (`notify.answered`) or the next look.
+    (`notify.answered`) or the next look.  A Stop already superseded by a newer user prompt
+    neither marks nor promotes unended questions, leaving already-ended ones eligible.
     """
     kept = seat_read(name).get("unasked") if harness and found else None
     if (not isinstance(kept, dict) or found.get("state") == "asking"
             or not _composer_open(harness, found)):
         return
-    turn_ended(name)
+    superseded = _stop_superseded(name, harness, found)
+    if not superseded:
+        turn_ended(name)
     try:
         with nullcontext(name) if held else notify.session_lock(name, wait=False) as current:
             if current:
-                notify.ask_kept(current, observed=questions_kept(kept))
+                notify.ask_kept(current, ended=superseded, observed=questions_kept(kept))
     except (config.Error, OSError):
         pass
 
