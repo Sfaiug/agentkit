@@ -651,8 +651,9 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         if on_spawn is not None:
             on_spawn()
         if limit is not None or silence is not None or abort is not None:
-            monitor = threading.Thread(target=watch_output)
-            monitor.start()
+            thread = threading.Thread(target=watch_output)
+            thread.start()
+            monitor = thread
         if output is None:
             out, _ = proc.communicate()
         else:

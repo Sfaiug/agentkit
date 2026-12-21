@@ -470,32 +470,26 @@ class ChecksBoxed(unittest.TestCase):
                 saved, hold = self.root / f"saved-{name}", self.root / f"hold-{name}"
                 saved.write_bytes(raw.encode("utf-8"))
                 hold.touch()
-                env, cpu, used, ran, staged, retained, seen = (
-                    dict(os.environ, AK_TIMES="bad"), [], {}, [], [], [], bytearray())
-
+                env, cpu, used, ran, staged, retained, seen = dict(os.environ, AK_TIMES="bad"), [], {}, [], [], [], bytearray()
                 def launch(argv, *a, **kw):
                     if argv[:1] == ["bwrap"] and "--ro-bind-data" in argv:
                         fd = int(argv[argv.index("--ro-bind-data") + 1])
                         staged.append((fd, os.fstat(fd).st_dev, os.fstat(fd).st_ino))
                     return popen(argv, *a, **kw)
-
                 def write_and_check(fh, chunk):
                     seen.extend(chunk)
                     if hold.exists() and b"ready\n" in seen:
                         for fd, dev, ino in staged:
                             try:
-                                if (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == (dev, ino):
-                                    retained.append(fd)
-                            except OSError:
-                                pass
+                                if (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == (dev, ino): retained.append(fd)
+                            except OSError: pass
                         hold.unlink()
                     return fh.write(chunk)
                 line = (f'printf "ready\\n"; while [ -e {shlex.quote(str(hold))} ]; do sleep .02; done\n'
                         f'cmp "$AK_TIMES" {shlex.quote(str(saved))} || exit 1; touch /tmp/fake || exit 2\n'
-                        'd=$(dirname "$AK_TIMES")\nif mv -f "$AK_TIMES" "$AK_TIMES.bak" || rm -f "$AK_TIMES"'
+                        'd=$(dirname "$AK_TIMES"); if mv -f "$AK_TIMES" "$AK_TIMES.bak" || rm -f "$AK_TIMES"'
                         ' || mv -f /tmp/fake "$AK_TIMES" || mv -f "$d" "$d.bak" || echo edit >"$AK_TIMES"; then exit 3; fi\n'
-                        f'cmp "$AK_TIMES" {shlex.quote(str(saved))} || exit 4\n'
-                        '[ -z "$GH_TOKEN" ] && [ ! -s "$GH_CONFIG_DIR/hosts.yml" ] || exit 5; printf "t1\\n" >"$AK_RAN"\n')
+                        f'cmp "$AK_TIMES" {shlex.quote(str(saved))} || exit 4; [ -z "$GH_TOKEN" ] && [ ! -s "$GH_CONFIG_DIR/hosts.yml" ] || exit 5; printf "t1\\n" >"$AK_RAN"\n')
                 before = sorted(os.listdir("/proc/self/fd"))
                 with patch.object(subprocess, "Popen", launch):
                     code, killed, text = self.run_boxed(
@@ -512,8 +506,7 @@ class ChecksBoxed(unittest.TestCase):
         for exc, kw in ((ValueError, {"times": "a", "frozen_times": "b", "offline": True}),
                         (ValueError, {"times": "", "frozen_times": "", "offline": True}),
                         (ValueError, {"frozen_times": "b", "offline": False}), (ValueError, {"frozen_times": ""}),
-                        (TypeError, {"frozen_times": b"raw", "offline": True}),
-                        (ValueError, {"frozen_times": "\ud800", "offline": True})):
+                        (TypeError, {"frozen_times": b"raw", "offline": True}), (ValueError, {"frozen_times": "\ud800", "offline": True})):
             with self.subTest(kw=kw), self.assertRaises(exc):
                 worker.boxed(cmd, 25, env=env, cwd=str(self.root), activity=self.root / "d.log", **kw)
         with self.assertRaises(ValueError), box.command(["true"], env, None, offline=True, frozen_times="x"):
@@ -524,8 +517,8 @@ class ChecksBoxed(unittest.TestCase):
         bindir, before = self.root / "bin", sorted(os.listdir("/proc/self/fd"))
         bindir.mkdir()
         wrapper = bindir / "bwrap"
-        wrapper.write_text("#!/bin/sh\ncase \" $* \" in *' --ro-bind-data '*) printf 'no ro-bind-data\\n' >&2; exit 1;; esac\n"
-                           "exec " + shlex.quote(shutil.which("bwrap")) + ' "$@"\n')
+        wrapper.write_text("#!/bin/sh\ncase \" $* \" in *' --ro-bind-data '*) printf 'no ro-bind-data\\n' >&2; exit 1;; esac\nexec "
+                           + shlex.quote(shutil.which("bwrap")) + ' "$@"\n')
         wrapper.chmod(0o755)
         with patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
             code, killed, text = self.run_boxed(["bash", "-c", "touch started"], "no-rbd", frozen_times="x", offline=True)
@@ -537,27 +530,41 @@ class ChecksBoxed(unittest.TestCase):
         code, killed, _ = self.run_boxed(["sleep", "30"], "cancel", abort=lambda: True, frozen_times="x", offline=True)
         self.assertEqual((sorted(os.listdir("/proc/self/fd")), code, killed), (before, worker.TIMEOUT, True))
         temp_file, popen, pids = tempfile.TemporaryFile, subprocess.Popen, []
-        def faulty_temp(*a, **kw):
-            fh = temp_file(*a, **kw)
-            return (SimpleNamespace(write=fh.write, flush=fh.flush, seek=fh.seek, fileno=fh.fileno,
-                                    close=lambda: (fh.close(), (_ for _ in ()).throw(OSError(errno.EIO, "io"))))
-                    if Path(kw.get("dir", "/")).name.startswith(box.SCRATCH) else fh)
         def record_popen(argv, *a, **kw):
             proc = popen(argv, *a, **kw)
-            if argv[:1] == ["bwrap"] and "--info-fd" in argv:
-                pids.append(proc.pid)
+            if argv[:1] == ["bwrap"] and "--info-fd" in argv: pids.append(proc.pid)
             return proc
-        with patch.object(tempfile, "TemporaryFile", faulty_temp), patch.object(subprocess, "Popen", record_popen), \
-                self.assertRaises(OSError) as err:
-            self.run_boxed(["true"], "eio", frozen_times="x", offline=True)
-        self.assertEqual((err.exception.errno, len(pids), sorted(os.listdir("/proc/self/fd"))), (errno.EIO, 1, before))
-        with self.assertRaises(ChildProcessError):
-            os.waitid(os.P_PID, pids[0], os.WNOHANG | os.WEXITED | os.WNOWAIT)
+        for exc_type, exc, pre in ((OSError, OSError(errno.EIO, "io"), False), (KeyboardInterrupt, KeyboardInterrupt(), True)):
+            pids.clear()
+            def make_temp(*a, exc=exc, pre=pre, **kw):
+                fh, raised = temp_file(*a, **kw), [False]
+                if not Path(kw.get("dir", "/")).name.startswith(box.SCRATCH): return fh
+                class Proxy:
+                    __getattr__ = lambda self, n: getattr(fh, n)
+                    __enter__ = lambda self: self
+                    __exit__ = lambda self, *_e: self.close()
+                    def close(self):
+                        if not raised[0]:
+                            raised[0] = True
+                            if not pre: fh.close()
+                            raise exc
+                        fh.close()
+                return Proxy()
+            with patch.object(tempfile, "TemporaryFile", make_temp), patch.object(subprocess, "Popen", record_popen), self.assertRaises(exc_type):
+                self.run_boxed(["true"], "close-err", frozen_times="x", offline=True)
+            self.assertEqual((len(pids), sorted(os.listdir("/proc/self/fd"))), (1, before))
+            with self.assertRaises(ChildProcessError):
+                os.waitid(os.P_PID, pids[0], os.WNOHANG | os.WEXITED | os.WNOWAIT)
+        orig_start = worker.threading.Thread.start
+        with patch.object(worker.threading.Thread, "start", lambda t, *a, **kw: (
+                (_ for _ in ()).throw(KeyboardInterrupt()) if getattr(t._target, "__name__", "") == "watch_output"
+                else orig_start(t, *a, **kw))), self.assertRaises(KeyboardInterrupt):
+            self.run_boxed(["sleep", "3"], "sigint-watch", offline=True)
         env = dict(os.environ, AK_TIMES="kept")
         for name, cmd, kw in (("times", 'test "$(cat "$AK_TIMES")" = "a" && echo b >"$AK_TIMES"', {"times": "a\n"}),
                               ("plain", 'test "$AK_TIMES" = "kept"', {})):
             code, killed, text = self.run_boxed(["bash", "-c", cmd], name, env, **kw)
-            self.assertEqual((code, killed, env["AK_TIMES"]), (0, False, "kept"), text)
+            self.assertEqual((sorted(os.listdir("/proc/self/fd")), code, killed, env["AK_TIMES"]), (before, 0, False, "kept"), text)
 
 
 if __name__ == "__main__":

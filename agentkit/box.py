@@ -437,14 +437,8 @@ def _frozen_times(data, scratch, run_source):
         yield [], (), None, None
         return
     frozen_dir = Path("/run").resolve() / Path(tempfile.mkdtemp(prefix=".ak-times-", dir=run_source)).name
-    frozen_path, fh, closed = frozen_dir / "AK_TIMES", tempfile.TemporaryFile(dir=scratch), False
-
-    def close():
-        nonlocal closed
-        if not closed:
-            closed = True
-            fh.close()
-    try:
+    frozen_path = frozen_dir / "AK_TIMES"
+    with tempfile.TemporaryFile(dir=scratch) as fh:
         fh.write(data)
         fh.flush()
         fh.seek(0)
@@ -453,9 +447,7 @@ def _frozen_times(data, scratch, run_source):
         # parent directory; --ro-bind-data uses a private fd closed right after spawn or on error.
         yield (["--tmpfs", str(frozen_dir), "--perms", "0444", "--ro-bind-data", str(fd),
                 str(frozen_path), "--remount-ro", str(frozen_dir)],
-               (fd,), str(frozen_path), close)
-    finally:
-        close()
+               (fd,), str(frozen_path), fh.close)
 
 
 @contextmanager
