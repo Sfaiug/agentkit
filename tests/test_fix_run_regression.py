@@ -376,6 +376,37 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertFalse(run.verify_work(self.maintenance())[0])
         self.assertIn("[exit 0]", (self.directory / "round-1/regression-base.log").read_text())
 
+    def test_a_grafted_history_omits_no_test_laid_over_base(self):
+        # A graft (inherited or in info/grafts) puts the relaxed test commit into base's ancestry.
+        check = self.wt / "tests/check.py"
+        check.write_text('assert open("keep.txt").read() == "new\\n"\n')
+        self.commit("Strict check at the fork")
+        fork = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "switch", "-q", "-c", "fixture-target")
+        (self.wt / "target.txt").write_text("target update\n")
+        self.commit("Unrelated target update")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "switch", "-q", "ak/fix-api")
+        check.write_text('assert open("keep.txt").read() in ("base\\n", "new\\n")\n')
+        self.commit("Relax the check")
+        relaxed = run.git(self.wt, "rev-parse", "HEAD")
+        head = self.change_keep()
+        self.script.write_text("python3 tests/check.py\n")
+        entry = f"{self.base} {fork} {relaxed}\n"
+        base_log = self.directory / "round-1/regression-base.log"
+        (grafts := self.root / "grafts").write_text(entry)
+        with patch.dict(os.environ, {"GIT_GRAFT_FILE": str(grafts)}):
+            self.assertEqual(run.git(self.wt, "merge-base", self.base, head), relaxed)
+            self.assertFalse(run.verify_work(self.maintenance())[0])
+            self.assertIn("[exit 0]", base_log.read_text())
+        base_log.unlink()
+        info_grafts = self.wt / ".git/info/grafts"
+        info_grafts.write_text(entry)
+        self.addCleanup(info_grafts.unlink, missing_ok=True)
+        self.assertEqual(run.git(self.wt, "merge-base", self.base, head), relaxed)
+        self.assertFalse(run.verify_work(self.maintenance())[0])
+        self.assertIn("[exit 0]", base_log.read_text())
+
     def test_maintenance_needs_a_completed_zero_and_one(self):
         self.change_keep()
         lp = self.maintenance()
