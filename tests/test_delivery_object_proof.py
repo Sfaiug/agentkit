@@ -664,7 +664,8 @@ class ObjectProof(Sandbox):
                  (dict(good, tip="f" * 40), prior), (good, []), (good, {}), (good, dict(prior, slot=1)),
                  (good, dict(at(c, failing, False), tip="HEAD")), (row(e, ["f" * 40, a[1]], ["f" * 40, b[1]]), prior),
                  (good, dict(prior, completed=1)), (good, dict(at(c, failing, False), tip="1" * 64)), (good, at(c, failing)), (good, at(b, None)),
-                 (row(b, a, [c[0], a[1]]), prior), (row(b, ["f" * 40, c[1]]), prior)]
+                 (row(b, a, [c[0], a[1]]), prior), (row(b, ["f" * 40, c[1]]), prior),
+                 (row(b, c), at(b, dict(failing, command_sha256="1" * 64)))]
         for name in (*names, "origin/HEAD", "origin/acme\ud800"):
             cases.append((row(b, a, b, target=name), dict(prior, target=name, report=dict(failing, target=name))))
         for bad in (dict(failing, v=2), dict(failing, v=True), dict(failing, command_sha256=hashlib.sha256(b'["bin/check --only"]').hexdigest()),

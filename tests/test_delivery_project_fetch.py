@@ -309,9 +309,10 @@ class ProjectFetch(Sandbox):
             self.git(up, "add", "file"); self.git(up, "commit", "-qm", name)
             return self.revision(up)
 
-        def publish(tip):
-            self.git(up, "reset", "-q", "--hard", tip[0])
-            self.run_fetch(1)
+        def publish(*tips):
+            for tip in tips:
+                self.git(up, "reset", "-q", "--hard", tip[0])
+                self.run_fetch(1)
             return json.loads(self.shadow.read_bytes())[str(repo)]
 
         def check(path, commit, target, slot, outcome="pass"):
@@ -334,11 +335,10 @@ class ProjectFetch(Sandbox):
         publish(a)
         last = consume()
         self.assertEqual((last["completed"], last["report"]["coverage"]["unanswered"]), (True, [b]))
-        publish(b)
-        self.assertEqual(publish(a)["pending"], [b, b])
+        self.assertEqual(publish(b, a)["pending"], [b, b])
 
         # A failed read must need no rollback, even on a volume that just became read-only.
-        real_run, real_replace = subprocess.run, os.replace
+        real_replace = os.replace
         before = len(calls)
         def blocked_write(src, dest):
             if probe.called and Path(dest) == ledger:
@@ -357,35 +357,31 @@ class ProjectFetch(Sandbox):
             consume()
         self.assertEqual(attempt(), last)
 
-        b_tree = repo / ".git" / "objects" / b[1][:2] / b[1][2:]
-        hidden_b = self.root / "hidden-b"
-        b_tree.rename(hidden_b)
-        fake_home = self.root / "bad-home"
-        fake_home.mkdir()
-        (fake_home / "shared.gitconfig").write_text("[invalid\n")
-        cfg = repo / ".git" / "config"
-        orig_cfg = cfg.read_text()
-        cfg.write_text(orig_cfg + "[include]\n\tpath = ~/shared.gitconfig\n")
-        def fail_extra_git(argv, *args, **kw):
-            if "check-ref-format" in argv:
-                raise subprocess.TimeoutExpired(argv, kw["timeout"])
-            return real_run(argv, *args, **kw)
-        try:
-            with patch.dict(os.environ, {"HOME": str(fake_home)}), \
-                 patch.object(subprocess, "run", fail_extra_git), \
-                 patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")), \
-                 patch.object(verification_history, "subject", side_effect=gitcall.Stopped("timeout")):
-                noop = consume()
-        finally:
-            cfg.write_text(orig_cfg)
-            hidden_b.rename(b_tree)
+        def tree(oid):
+            return repo / ".git" / "objects" / oid[:2] / oid[2:]
+
+        self.git(repo, "config", "include.path", "~/shared.gitconfig")
+        invalid = self.root / "shared.gitconfig"
+        invalid.write_text("[invalid\n")
+        hidden = tree(b[1]).rename(self.root / "hidden")
+        with patch.object(subprocess, "run", wraps=subprocess.run) as probe, \
+             patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")), \
+             patch.object(verification_history, "subject", side_effect=gitcall.Stopped("timeout")):
+            noop = consume()
+            probe.assert_called_once()
+            self.assertIn("--show-object-format", probe.call_args.args[0])
+        hidden.rename(tree(b[1]))
+        invalid.unlink()
         self.assertEqual((noop["completed"], noop["report"]), (True, last["report"]))
         consume(turn=Mock(side_effect=AssertionError))
         c = put("c")
-        publish(c)
-        self.assertEqual(publish(a)["pending"], [b, b, c])
-        with patch.object(subprocess, "run", side_effect=OSError(errno.EMFILE, "fds")):
+        self.assertEqual(publish(c, a)["pending"], [b, b, c])
+        with patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")):
             self.assertEqual(consume(), noop)
+        fmt = subprocess.CompletedProcess(["git"], 0, b"sha1\n", b"")
+        for failure in (OSError(errno.EMFILE, "fds"), subprocess.CompletedProcess(["git"], -9)):
+            with patch.object(subprocess, "run", side_effect=[fmt, failure]):
+                self.assertEqual(consume(), noop)
         with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), \
              self.assertRaises(gitcall.Stopped):
             consume()
@@ -395,25 +391,18 @@ class ProjectFetch(Sandbox):
                          ([], True, [b, c]))
 
         # An unreadable same-tip rewind still leaves the attempt incomplete so a later window retries A.
-        d = put("d")
-        publish(d)
-        publish(a)
-        tree = repo / ".git" / "objects" / a[1][:2] / a[1][2:]
-        hidden = self.root / "hidden-tree"
-        tree.rename(hidden)
-        try:
-            unavailable_a = consume()
-        finally:
-            hidden.rename(tree)
+        publish(put("d"), a)
+        hidden = tree(a[1]).rename(self.root / "hidden")
+        unavailable_a = consume()
+        hidden.rename(tree(a[1]))
         self.assertEqual((unavailable_a["completed"], unavailable_a["report"]), (False, final["report"]))
         e = put("e")
-        publish(e)
-        publish(a)
+        publish(e, a)
         for check_err in (gitcall.Stopped("stop"), verification.Deferred("from worker")):
             with self.assertRaises(type(check_err)):
                 consume(Mock(side_effect=check_err))
             self.assertFalse(attempt()["completed"])
-            publish(e); publish(a)
+            publish(e, a)
         before = len(calls)
         retried = consume(partial(check, outcome="fail"))
         self.assertEqual((calls[before:], retried["completed"], retried["report"]["outcome"]),
@@ -421,8 +410,7 @@ class ProjectFetch(Sandbox):
 
         # Check the refusal on normal return too. A stop alone could hide a successful
         # format probe against the wrong repository by preventing the completion write.
-        publish(b)
-        dup = publish(a)
+        dup = publish(b, a)
         saved = ledger.read_bytes()
         repo.rename(self.root / "old-acme")
         self.git(self.root, "init", "-q", "--object-format=sha256", str(repo))
