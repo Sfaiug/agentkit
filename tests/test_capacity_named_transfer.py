@@ -12,12 +12,31 @@ ROOMY = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 32, "load": 1}
 BASE = ["active", "broken"]
 
 
-def probe(mode, extra_mb):
+def probe(mode, extra_mb, repo="acme"):
     parsed.FRESH = 0
     if extra_mb:
         vm = int(Path("/proc/self/statm").read_text().split()[0]) * resource.getpagesize()
         _, hard = resource.getrlimit(resource.RLIMIT_AS)
         resource.setrlimit(resource.RLIMIT_AS, (vm + (extra_mb << 20), hard))
+    if mode == "restored":
+        hidden, moved = config.RUNS / "run-0000", config.TMP / "run-0000"
+        hidden.rename(moved)
+        try:
+            record.branches(repo)
+        finally:
+            moved.rename(hidden)
+        path_open, denied = Path.open, hidden / "run.json"
+
+        def open_receipt(path, *args, **kwargs):
+            if path == denied:
+                raise PermissionError("restored receipt cannot be opened")
+            return path_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", open_receipt), \
+                patch.object(record, "_read_named_hints", side_effect=AssertionError):
+            found = record.branches(repo)
+        print(json.dumps([len(found), "ak/run-0000" in found]))
+        return
     with parses() as opened:
         if mode == "admit":
             me = dict(run_id="me", state="queued", slot_waiting=True, queued_at=0, launched_session="acme")
@@ -26,7 +45,7 @@ def probe(mode, extra_mb):
                 result = [gate.slot_counts(me), [s["run_id"] for s in gate._holders(me)],
                           gate.claim_slot(me, 2, readings=ROOMY), under]
         else:
-            result = sorted(record.branches("acme"))
+            result = sorted(record.branches(repo))
     whole = sorted(Path(p).parent.name for p, fn in parsed._KEPT if fn is record._state)
     print(json.dumps([opened, whole, result]))
 
@@ -47,12 +66,12 @@ class NamedTransfer(unittest.TestCase):
         self.put("broken").write_text("{")
         del self.names["broken"]
 
-    def put(self, name, branch=None, state="pass", **fields):
+    def put(self, name, branch=None, state="pass", repo="acme", **fields):
         path = config.RUNS / name / "run.json"
         path.parent.mkdir(exist_ok=True)
         self.names[name] = branch or "ak/" + name
         owner = record.process_owner() if state == "running" else {}
-        path.write_text(json.dumps(dict(run_id=name, repo="acme", branch=self.names[name],
+        path.write_text(json.dumps(dict(run_id=name, repo=repo, branch=self.names[name],
                                         state=state, notes="private", **owner, **fields)))
         return path
 
@@ -90,6 +109,21 @@ class NamedTransfer(unittest.TestCase):
             self.assertIs(value["repo"], entries["0"][1]["repo"])
             if stamp[2] == stamp[3]:
                 self.assertIs(stamp[2], stamp[3])
+
+    def test_deep_non_ascii_archive_under_tight_memory(self):
+        for repo in ("acme/" + "component/" * 75 + "widgets-🌱",
+                     "acme/" + "コンポーネント/" * 40 + "widgets-🌱"):
+            self.hint.unlink(missing_ok=True)
+            with patch.dict(parsed._KEPT, clear=True), patch.object(record, "_PRIMED_NAMED", set()):
+                for i in range(7790):
+                    self.put(f"run-{i:04}", state=record.ENDED[i % len(record.ENDED)], repo=repo)
+                record.prewarm_unended()
+            self.assertTrue(self.hint.is_file())
+            for extra_mb in (22, 36):
+                with self.subTest(repo_bytes=len(repo.encode()), extra_mb=extra_mb):
+                    args = [sys.executable, __file__, "--probe", "restored", str(extra_mb), repo]
+                    got = json.loads(subprocess.check_output(args, env=self.env))
+                    self.assertEqual(got, [7790, True])
 
     def test_restored_run_keeps_its_archived_name(self):
         self.seed(10)
@@ -153,10 +187,14 @@ class NamedTransfer(unittest.TestCase):
         stamp, state = body["entries"]["0"]
         extra = {**body["entries"], "0": [stamp, dict(state, notes="unrelated")]}
         retry = {**body["entries"], "0": [stamp, dict(state, error_retry_at=["history"])]}
+        unhashable = {**body["entries"], "0": [stamp, dict(state, state=[])]}
         for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken},
-                       {"entries": extra}, {"entries": retry}):
+                       {"entries": extra}, {"entries": retry}, {"entries": unhashable}):
             payload = json.dumps({**body, **change}).encode()
             self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
+            self.check("branches", cold)
+        for bad_payload in (b"[]", older.partition(b"\n")[2] + b" trailing"):
+            self.hint.write_bytes(hashlib.sha256(bad_payload).hexdigest().encode() + b"\n" + bad_payload)
             self.check("branches", cold)
         self.hint.write_bytes(older.replace(b"ak/0", b"ak/x"))
         self.check("admit", cold)
@@ -216,6 +254,6 @@ class NamedTransfer(unittest.TestCase):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--probe"]:
-        probe(sys.argv[2], int(sys.argv[3]))
+        probe(sys.argv[2], int(sys.argv[3]), *(sys.argv[4:5]))
     else:
         unittest.main(verbosity=2)
