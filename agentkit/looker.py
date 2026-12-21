@@ -197,20 +197,24 @@ def look(seat, answered, event, said, records=None):
                     records=records)
 
 
-def serve(server=None, alive=None):
-    """The looker, in a fork of `server`, the warm server's reader, until either that or the warm
-    server (`alive`) is gone, its code is older than the install or its socket is not its own: one
-    that refuses sends each event cold."""
+def serve(reader=None, server=None):
+    """Serve until the reader or its original server goes, the install changes or the socket
+    is no longer ours. A refused event goes cold."""
     import select
     import signal
     import socket
     # turn_end too, what each fork judges with, imported once here
-    from . import config, menu, turn_end, update, warm  # noqa: F401
-    server = os.getppid() if server is None else server
+    from . import config, host, menu, turn_end, update, warm  # noqa: F401
+    reader = os.getppid() if reader is None else reader
 
     def gone():
-        return (os.getppid() != server
-                or (alive is not None and bool(select.select([alive], [], [], 0)[0])))
+        if os.getppid() != reader:
+            return True
+        if server is None:
+            return False
+        # Even a stopped reader is reparented when the server dies.
+        stat = host.proc_stat(reader)
+        return stat is None or stat.ppid != server
 
     records = menu.run_records(cache=False, rest_may_lag=True)   # no SQLite crosses a fork
     if gone() or update.outdated():
@@ -225,10 +229,11 @@ def serve(server=None, alive=None):
     listener.listen(16)
     ino = os.stat(sock).st_ino
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each look reaped as it ends
-    watch = [listener] if alive is None else [listener, alive]
+    watch = select.poll()
+    watch.register(listener, select.POLLIN)
     while True:
         warm._resident()       # a look forked from swapped memory reads it back first
-        ready = select.select(watch, [], [], menu.STIR)[0]
+        ready = watch.poll(int(menu.STIR * 1000))
         try:
             if gone() or update.outdated() or os.stat(sock).st_ino != ino:
                 os._exit(0)
@@ -238,7 +243,7 @@ def serve(server=None, alive=None):
             records = menu.run_records(cache=False, rest_may_lag=True)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass               # as a menu's read: what cannot be read now stays as last read
-        if listener in ready:
+        if ready:
             if gone():
                 os._exit(0)    # its server went as it read: refuse the request
             try:
@@ -247,8 +252,6 @@ def serve(server=None, alive=None):
                 continue
             if os.fork() == 0:
                 listener.close()
-                if alive is not None:
-                    os.close(alive)
                 _take(conn, records)
             conn.close()
 

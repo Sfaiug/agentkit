@@ -387,7 +387,6 @@ def serve(lock):
     ino = os.stat(sock).st_ino
     reads, written = os.pipe()
     nudge_r, nudge_w = os.pipe()       # a popup's nudge (`_prime_fresh`), never one waited on
-    alive_r, alive_w = os.pipe()       # held open by this server alone: the looker sees its end
     os.set_blocking(nudge_r, False)
     os.set_blocking(nudge_w, False)
     server = os.getpid()               # before the fork: a reader orphaned at once would take 1
@@ -397,26 +396,23 @@ def serve(lock):
         os.close(lock)
         os.close(reads)
         os.close(nudge_w)
-        os.close(alive_w)
         try:    # each run.json parsed once for the reader and the looker: no SQLite crosses a fork
             menu.run_records(cache=False)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass                       # each reads for itself all the same
         if os.getppid() != server:
             os._exit(0)                # its server went as it primed: no looker
-        parent = os.getpid()           # before the fork, as `server` is
-        looker = os.fork()
-        if looker == 0:                # the looker, which leaves once this reader or server goes
+        reader = os.getpid()           # before the fork, as `server` is
+        looker_pid = os.fork()
+        if looker_pid == 0:                # the looker, which leaves once this reader or server goes
             os.close(written)
             os.close(nudge_r)
-            from . import looker as looking
-            looking.serve(parent, alive=alive_r)
-        os.close(alive_r)
-        _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True, looker=looker)
+            from . import looker
+            looker.serve(reader, server)
+        _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True, looker=looker_pid)
     os.close(written)
     os.close(nudge_r)
-    os.close(alive_r)
-    # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
+    # made after the reader's fork, so neither reader nor looker holds them: a menu's fork hands this
     # server each subscriber it lets in (`_menu`)
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     subscribers = []                   # oldest first
@@ -493,7 +489,6 @@ def serve(lock):
                     each.close()       # each subscriber the server's alone to let go
                 os.close(lock)
                 os.close(reads)
-                os.close(alive_w)
                 _menu(conn, latest, names, own, sub_tx, read_at=read_at,
                       latest_stamp=latest_stamp, nudge_w=nudge_w)
             conn.close()
@@ -513,7 +508,6 @@ def serve(lock):
         pass                           # gone already
     os.close(lock)
     os.close(nudge_w)
-    os.close(alive_w)
     # the new code's, but for an install stamped ahead of the clock: the next would be as stale
     # as this one, and start another
     if moved and notify.installed_at() <= time.time():
