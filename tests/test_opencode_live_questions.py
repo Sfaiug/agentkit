@@ -520,8 +520,8 @@ class OpencodeLiveQuestions(Sandbox):
 
     def test_form_read_error(self):
         """A sole form Discord took, seen again after a read of its unchanged list failed, is no
-        news; another id with the same text, the same id asked afresh, or a form the look saw
-        beside another, is.  A form's delivery leaves the SQLite question's on record."""
+        news; another id with the same text, the same id asked afresh, or a form read beside
+        another, is.  A form's delivery leaves the SQLite question's on record."""
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         plain = opencode._plain
@@ -555,11 +555,18 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")
         put(("frm_b", at + 1), ("frm_d", at))
         self.assertEqual(self.card_pass(), [CARD] * 5)
-        # A list in no shape the plugin writes falls back to SQLite's call, delivered before frm_e.
+        # Read alone when its card went out, frm_e is a sole form, though the look saw frm_f too.
+        self.assertEqual(gap(), ("working", [CARD] * 5))
+        put(("frm_e", at), ("frm_f", at))
+        self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+        put(("frm_e", at))
+        self.assertEqual((self.card_pass(), gap(), ask("frm_e", at)),
+                         ([CARD] * 6, ("working", [CARD] * 6), ("needs you", [CARD] * 6)))
+        # A list in no shape the plugin writes falls back to SQLite's call, delivered before frm_g.
         self.write_db(OPEN)
-        for listed, word, sent in (([], "working", 5), (1, "needs you", 6), ([], "working", 6),
-                                   ([{"id": "frm_e", "text": "Which edge?", "at": at}], "needs you", 7),
-                                   ([], "working", 7), (1, "needs you", 7)):
+        for listed, word, sent in (([], "working", 6), (1, "needs you", 7), ([], "working", 7),
+                                   ([{"id": "frm_g", "text": "Which edge?", "at": at}], "needs you", 8),
+                                   ([], "working", 8), (1, "needs you", 8)):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 

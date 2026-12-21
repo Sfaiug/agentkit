@@ -2644,15 +2644,15 @@ def _confirmed_ids(fact, seen):
 
 def _open_form(fact, seen, when):
     """(text, since, identity) of the first form `fact` still lists among `seen`, naming each one
-    still listed, else None.  One form alone, as the look saw it and the list holds it, is also
-    its native id and when it was asked: the plugin keeps both while it stays open, so one Discord
-    took is no news again (`_send_card`)."""
+    still listed, else None.  The one form a list holds is also its native id and when it was
+    asked: the plugin keeps both while it stays open, so one Discord took is no news again
+    (`_send_card`)."""
     ids = _confirmed_ids(fact, seen)
     form = next((form for form in fact.get("forms") or () if isinstance(form, dict) and form.get("id") in ids), None)
     if form is None:
         return None
     since = when if (at := _stamp(form.get("at"))) is None else at
-    sole = {"current_form": [ids[0], since]} if len(ids) == 1 and seen == ids == _question_ids(fact) else {}
+    sole = {"current_form": [ids[0], since]} if len(ids) == 1 and ids == _question_ids(fact) else {}
     return " ".join(str(form.get("text") or "").split()), since, {"question_ids": ids, **sole}
 
 
@@ -2708,7 +2708,7 @@ def _hidden_question(name, harness, found):
             and event in marked_events(harness, "current")):
         return None
     if isinstance(fact.get("forms"), list):
-        return _open_form(fact, seen, when)
+        return _open_form(fact, confirmed, when)
     return ((" ".join(str(text or "").split()), when, _single_question(fact, when))
             if _question_ids(fact)[0] in confirmed else None)
 
