@@ -919,6 +919,15 @@ PY
   fi
 fi
 
+# Codex watches the nearest existing parent of each skills directory. Without these
+# parents, ordinary opens in $HOME and /etc wake every app server.
+if [ "$ROLE" = server ] && [ "$OS" = Linux ] && [ "$SANDBOX" = 0 ] && program codex; then
+  [ -e "$HOME/.agents" ] || [ -L "$HOME/.agents" ] ||
+    mkdir -m 700 -- "$HOME/.agents" 2>/dev/null || true
+  [ -e /etc/codex ] || [ -L /etc/codex ] ||
+    sudo -n mkdir -m 755 /etc/codex >/dev/null 2>&1 || true
+fi
+
 # (c) Muse Code has no config-level yolo, verified against muse 1.0.2: approval mode's only
 # sources are the startup flags, a session replay and an in-session reconfigure;
 # --trust-workspace says outright that it does not save trust; and the settings surface
