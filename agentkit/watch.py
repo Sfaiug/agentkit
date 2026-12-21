@@ -3407,7 +3407,7 @@ def answered_kept(name, replies, at):
 def _stop_superseded(name, harness, found):
     """True when `found` recorded a Stop superseded by a newer in-progress prompt hook."""
     stop_at, event = _stamp(found.get("hooked_at")), found.get("hooked_event")
-    if (stop_at is None or not math.isfinite(stop_at) or found.get("interrupted")
+    if (stop_at is None or not math.isfinite(stop_at)
             or not isinstance(event, str) or event.partition("/")[0] != "Stop"):
         return False
     try:

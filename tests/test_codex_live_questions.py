@@ -696,6 +696,7 @@ class CodexLiveQuestions(Sandbox):
         live_state, seat, pane = watch.live_state, {"name": SEAT, "attached": False}, "\n".join(BARE)
         kept = lambda: [(q["id"], "ended" in q)
                         for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
+        state = lambda: (notify.notice_question_ids(notify.last(SEAT)) if notify.last(SEAT) else None, kept())
 
         def look(event, at, qid, next_at=None):
             self.fact.update(event=event, at=at)
@@ -713,18 +714,28 @@ class CodexLiveQuestions(Sandbox):
 
         ids = [codex.question_id(n, 0) for n in ("call_next_turn", "ended", "next", "stop", "int", "same")]
         look("Stop", self.now, ids[0], self.now + 1)
-        self.assertEqual((notify.last(SEAT), kept()), (None, [(ids[0], False)]))
+        self.assertEqual(state(), (None, [(ids[0], False)]))
         watch.seat_write(SEAT, unasked=None)
         self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=ids[1]))
         watch.turn_ended(SEAT)
         look("Stop", self.now + 2, ids[2], self.now + 3)
-        self.assertEqual((notify.notice_question_ids(notify.last(SEAT)), kept()), ([ids[1]], [(ids[2], False)]))
+        self.assertEqual(state(), ([ids[1]], [(ids[2], False)]))
         for event, qid, at, next_at in (("Stop", ids[3], self.now + 4, None),
                                         ("Interrupt", ids[4], self.now + 5, None),
                                         ("Stop", ids[5], self.now + 6, self.now + 6)):
             notify.clear(SEAT), watch.seat_write(SEAT, unasked=None)
             look(event, at, qid, next_at)
-            self.assertEqual((notify.notice_question_ids(notify.last(SEAT)), kept()), ([qid], []), event)
+            self.assertEqual(state(), ([qid], []), event)
+        for kind in ("background", "held"):
+            found = {"state": "at_prompt", "hooked": "at_prompt", "hooked_event": f"Stop/{kind}",
+                     "hooked_at": self.now + 7, "interrupted": True}
+            for fresh, expect in (({"event": "UserPromptSubmit", "at": self.now + 8}, (None, [(ids[0], False)])),
+                                  ({"event": "Stop", "kind": kind, "at": self.now + 7}, ([ids[0]], []))):
+                notify.clear(SEAT), watch.seat_write(SEAT, unasked=None)
+                self.assertTrue(watch.keep(SEAT, "Which size?", question_id=ids[0]))
+                with patch.object(watch, "hook_facts", return_value=fresh):
+                    watch.ask_kept_back(SEAT, "claude", found)
+                self.assertEqual(state(), expect, (kind, fresh["event"]))
 
     def test_dismissed_promotion(self):
         def launch(token, skipped):
