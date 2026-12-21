@@ -167,6 +167,34 @@ class DeliveryJobLive(Sandbox):
         plan.write(SEAT, ["- [ ] the API answers"])
         self.assertFalse(jobs.waits_live(job))
 
+    def test_an_ordered_job_still_waits_for_live_when_a_torn_seat_repairs_mid_tick(self):
+        config.rename_session("old-acme", SEAT)
+        path = config.session_path(SEAT)
+        replacement = path.with_suffix(".repaired")
+        replacement.write_bytes(path.read_bytes())
+        path.write_text('{"conversation":')
+        first = {"seat": "old-acme", "job_id": "job-acme", "finished_at": 9990,
+                 "handback_pending": "job finished", "opts": {"--in-order": True},
+                 "tasks": [self.merged("a")]}
+        jobs.save_job(self.job_dir, first)
+        lookup = config._lookup_session
+
+        def repair_after_failed_lookup(name, *args, **kwargs):
+            try:
+                return lookup(name, *args, **kwargs)
+            except config.Error:
+                if name == "old-acme" and replacement.exists():
+                    replacement.replace(path)
+                raise
+
+        with patch.object(config, "_lookup_session", side_effect=repair_after_failed_lookup):
+            self.tick()
+        self.assertEqual(jobs.read_job(self.job_dir), first)
+        self.assertEqual((self.typed, self.cards), ([], []))
+        self.live("a")
+        self.tick()
+        self.assertEqual(self.typed, ["job finished"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,8 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import (box, config, deliver, gate, gitcall, handback, harness, host, notify, orch, retention,
-               run, staffing, task as taskfile, transitions, turns, watch)
+from . import (box, config, deliver, gate, gitcall, handback, harness, host, notify, orch, plan,
+               retention, run, staffing, task as taskfile, transitions, turns, watch)
 from . import land, local_clone, record
 
 JOB_PICKER_INTERVAL = 60  # the executor picker is re-run on every job tick, at most this often
@@ -140,15 +140,18 @@ def waits_live(job):
     only word of its going live (`in_order`), so typed now it wakes a seat with nothing to do
     but wait on the deploy.  It stays pending, and a tick types it once none waits or the health
     window is past.  A line in the composer keeps its Enter."""
-    from . import stop  # here, not at the top: it imports this module
     if (not (job.get("opts") or {}).get("--in-order") or job.get("handback_typed")
-            or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])
-            or stop.owed_line(job["seat"], check=False) is not None):
+            or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])):
         return False
     states = (record.read_state(config.RUNS / task["run_id"])
               for task in job["tasks"] if task.get("run_id"))
     # awaiting_live first: it alone reads a record's finished_at only as a number
-    return any(state and watch.awaiting_live(state) and job_tells(job, state) for state in states)
+    if not any(state and watch.awaiting_live(state) and job_tells(job, state) for state in states):
+        return False
+    try:
+        return not any(plan.is_open(line) for line in plan.lines(job["seat"]))
+    except (OSError, config.Error):     # an unread seat or plan cannot say the seat owes work
+        return True
 
 
 def job_task_by_name(job, name):
@@ -488,7 +491,7 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     """
     try:
         seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
-    except config.Error:                        # a seat unread says nothing either way
+    except (OSError, config.Error):             # a seat unread says nothing either way
         return "busy"
     if _direct(typed):
         try:
@@ -505,7 +508,7 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
         return "busy"
     try:
         answer = _offer_job_line(seat, line, log, typed, receipt)
-    except config.Error:                        # a seat unread mid-offer says nothing either way
+    except (OSError, config.Error):             # a seat unread mid-offer says nothing either way
         answer = "busy"
     if fresh and answer == "busy":
         busy.add(seat)

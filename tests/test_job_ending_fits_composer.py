@@ -8,6 +8,7 @@ tmux, its screen what the classifier is told, the confirmed send keeping what it
 """
 
 from contextlib import nullcontext, redirect_stdout
+import errno
 import io
 import os
 from pathlib import Path
@@ -255,6 +256,32 @@ class JobEndingFitsComposer(Sandbox):
         with patch.object(orch, "sessions", return_value=[{"name": "seat-next"}]), \
                 patch.object(watch, "slept", side_effect=config.Error("torn seat")), \
                 patch.object(watch, "type_at_prompt", return_value=True) as typed:
+            jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(jobs.read_job(later)["card_sent"], {"kind": "handback", "at": 9990})
+        self.assertEqual(typed.call_count, 1)
+        self.assertEqual(typed.call_args.args[0]["name"], "seat-next")
+        self.assertEqual(jobs.read_job(self.job_dir), first)
+        self.assertEqual(self.cards, [])
+        # A stat I/O error on a legacy space-named seat also leaves later handbacks unblocked.
+        legacy = "legacy acme"
+        config.save_session(self.cfg, legacy, "fable", ["astra"], {"cwd": str(self.root)})
+        legacy_path = config.session_path(legacy)
+        real_stat = Path.stat
+
+        def stat_io_error(candidate, *args, **kwargs):
+            if candidate == legacy_path:
+                raise OSError(errno.EIO, "seat record stat failed", str(candidate))
+            return real_stat(candidate, *args, **kwargs)
+
+        first = {"seat": legacy, "finished_at": 9990, "handback_pending": "first result",
+                 "handback_typed": {"harness": "codex", "conversation": "thread-acme",
+                                    "text": "first result", "message_id": "message-acme"}}
+        jobs.save_job(self.job_dir, first)
+        jobs.save_job(later, {"seat": "seat-next", "finished_at": 9990,
+                              "handback_pending": "next result"})
+        with patch.object(orch, "sessions", return_value=[{"name": "seat-next"}]), \
+                patch.object(watch, "type_at_prompt", return_value=True) as typed, \
+                patch.object(Path, "stat", stat_io_error):
             jobs.deliver_job_handbacks(self.logs.append)
         self.assertEqual(jobs.read_job(later)["card_sent"], {"kind": "handback", "at": 9990})
         self.assertEqual(typed.call_count, 1)
