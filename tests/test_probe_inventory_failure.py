@@ -11,7 +11,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fix_run_regression as regression
-from agentkit import config, gitcall, handback, prompts, record, roundloop, run
+from agentkit import config, gate, gitcall, handback, prompts, record, roundloop, run
 
 DIAGNOSTIC = "fatal: index file corrupt"
 NON_ENGLISH_WARN = "Warnung: Verzeichnis 'drafts/' konnte nicht geoeffnet werden\n"
@@ -284,8 +284,8 @@ class ProbeInventoryFailure(unittest.TestCase):
                 patch.object(handback, "start_followups", return_value=None):
             self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
         self.assertEqual(seen[:seen.index("checkout")],
-                         ["rev-parse", "rev-parse", "symbolic-ref", "diff", "ls-files", "diff"])
-        self.assertEqual(listings, [gitcall.probe_decode] * 6)  # no reset on entry
+                         ["rev-parse", "rev-parse", "symbolic-ref", "diff", "ls-files", "diff", "diff"])
+        self.assertEqual(listings, [gitcall.probe_decode] * 7)  # entry cached read, no reset
 
         seen.clear()
         listings.clear()
@@ -297,6 +297,106 @@ class ProbeInventoryFailure(unittest.TestCase):
         self.assertEqual(entry[:entry.index("write-tree")],
                          ["rev-parse", "symbolic-ref", "diff", "ls-files"])
         self.assertEqual(listings, [None, None])
+
+    def test_index_only_draft(self):
+        def staged_entries():
+            return run.git(self.wt, "ls-files", "--stage", "-z")
+
+        def working_bytes():
+            return {p.relative_to(self.wt): p.read_bytes()
+                    for p in sorted(self.wt.rglob("*"))
+                    if ".git" not in p.parts and p.is_file()}
+
+        def intercept_cached(result):
+            real, matched, seen = gitcall.tool_run, [], []
+
+            def tool_run(cmd, *args, **kwargs):
+                seen.append(git_subcommand(cmd))
+                if result is not None and not matched and "--cached" in cmd:
+                    matched.append(cmd)
+                    return result
+                return real(cmd, *args, **kwargs)
+            return patch.object(gitcall, "tool_run", tool_run), seen, matched
+
+        for case in ("staged-new-removed", "staged-edit-restored"):
+            with self.subTest(case=case):
+                self.setUp()
+                lp, head = self.prepare_work()
+                if case == "staged-new-removed":
+                    draft = self.wt / "draft.txt"
+                    draft.write_bytes(b"staged only draft\n")
+                    run.git(self.wt, "add", "draft.txt")
+                    draft.unlink()
+                    staged_path, staged_text = "draft.txt", "staged only draft"
+                else:
+                    keep = self.wt / "keep.txt"
+                    keep.write_bytes(b"staged only edit\n")
+                    run.git(self.wt, "add", "keep.txt")
+                    keep.write_bytes(b"base\n")
+                    staged_path, staged_text = "keep.txt", "staged only edit"
+                self.assertEqual(gitcall.git_out(self.wt, "diff", "--quiet", "HEAD", "--")[0], 0)
+                before_staged = staged_entries()
+                before_working = working_bytes()
+                injected, seen, _ = intercept_cached(None)
+                with injected, \
+                        patch.object(gate, "run_suite", wraps=gate.run_suite) as suite, \
+                        patch.object(gitcall, "save_probe_checkout", wraps=gitcall.save_probe_checkout) as save, \
+                        patch.object(handback, "start_followups") as repair:
+                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
+                self.assertFalse(DESTRUCTIVE & set(seen), seen)
+                suite.assert_not_called()
+                save.assert_not_called()
+                repair.assert_not_called()
+                self.assertFalse((self.directory / "target-probe.log").exists())
+                self.assertNotIn("probe_checkout", record.read_state(self.directory))
+                self.assertEqual(staged_entries(), before_staged)
+                self.assertEqual(run.git(self.wt, "show", f":{staged_path}"), staged_text)
+                self.assertEqual(working_bytes(), before_working)
+                self.assert_preserved(head)
+
+                run.git(self.wt, "reset", "--quiet", "HEAD", "--")
+                with patch.object(gate, "run_suite", wraps=gate.run_suite) as suite, \
+                        patch.object(handback, "start_followups", return_value=None):
+                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
+                suite.assert_called_once()
+                self.assertTrue((self.directory / "target-probe.log").exists())
+                self.assertNotIn("probe_checkout", record.read_state(self.directory))
+                self.assert_preserved(head)
+
+        for kind, result in (("index-error", (128, "", DIAGNOSTIC)),
+                             ("index-diagnostic", (0, "", NON_ENGLISH_WARN)),
+                             ("index-stopped", (None, "", "timed out"))):
+            with self.subTest(kind=kind):
+                self.setUp()
+                lp, head = self.prepare_work()
+                before_staged = staged_entries()
+                before_working = working_bytes()
+                injected, seen, matched = intercept_cached(result)
+                with injected, \
+                        patch.object(gate, "run_suite", wraps=gate.run_suite) as suite, \
+                        patch.object(gitcall, "save_probe_checkout", wraps=gitcall.save_probe_checkout) as save, \
+                        patch.object(handback, "start_followups") as repair:
+                    if kind == "index-stopped":
+                        with self.assertRaises(gitcall.Stopped):
+                            roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n")
+                    else:
+                        self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
+                self.assertEqual(len(matched), 1)
+                self.assertFalse(DESTRUCTIVE & set(seen), seen)
+                suite.assert_not_called()
+                save.assert_not_called()
+                repair.assert_not_called()
+                self.assertFalse((self.directory / "target-probe.log").exists())
+                self.assertNotIn("probe_checkout", record.read_state(self.directory))
+                self.assertEqual(staged_entries(), before_staged)
+                self.assertEqual(working_bytes(), before_working)
+                self.assert_preserved(head)
+
+                with patch.object(gate, "run_suite", wraps=gate.run_suite) as suite, \
+                        patch.object(handback, "start_followups", return_value=None):
+                    self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
+                suite.assert_called_once()
+                self.assert_preserved(head)
 
 
 if __name__ == "__main__":
