@@ -376,13 +376,16 @@ def _read_named_hints(path, root):
         payload = file.read(size - header + 1)
     if len(payload) + header != size or digest != hashlib.sha256(payload).hexdigest().encode() + b"\n":
         return {}
-    with share_strings():
-        data = json.loads(payload, object_pairs_hook=_SHARED.get())
+    # Share names during validation. A JSON hook can turn MemoryError into SystemError
+    # and prevent the fallback to individual receipts.
+    data = json.loads(payload)
+    del payload
     if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
             or data.get("runs") != root or data.get("fields") != list(_NAMED_FIELDS)
             or not isinstance(entries := data.get("entries"), dict)):
         return {}
     fields = frozenset(_NAMED_FIELDS)
+    shared = {name: name for name in entries}
     for name, item in entries.items():
         if (name in ("", ".", "..") or os.sep in name or "\0" in name or not os.fsencode(name)
                 or not isinstance(item, list) or len(item) != 2
@@ -391,6 +394,9 @@ def _read_named_hints(path, root):
                 or not isinstance(value := item[1], dict) or value.get("state") not in ENDED
                 or not value.keys() <= fields or _bad_retry_stamp(value)):
             return {}
+        for key, word in value.items():
+            if isinstance(word, str):
+                value[key] = shared.setdefault(word, word)
         if stamp[2] == stamp[3]:
             stamp[3] = stamp[2]
     return entries

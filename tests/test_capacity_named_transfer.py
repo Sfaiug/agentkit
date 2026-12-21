@@ -139,11 +139,14 @@ class NamedTransfer(unittest.TestCase):
         stamp, state = body["entries"]["0"]
         extra = {**body["entries"], "0": [stamp, dict(state, notes="unrelated")]}
         retry = {**body["entries"], "0": [stamp, dict(state, error_retry_at=["history"])]}
+        # A stale archive can fit in memory as bytes but exhaust it during decoding.
+        stale = {f"old-{i}": [stamp, dict(state, run_id=f"old-{i}", branch=f"ak/old-{i}", pr=None)]
+                 for i in range(14000)}
         for change in ({"runs": "other"}, {"fields": ["state"]}, {"entries": broken},
-                       {"entries": extra}, {"entries": retry}):
+                       {"entries": extra}, {"entries": retry}, {"entries": stale}):
             payload = json.dumps({**body, **change}).encode()
             self.hint.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
-            self.check("branches", cold)
+            self.check("branches", cold, extra_mb=8)
         self.hint.write_bytes(older.replace(b"ak/0", b"ak/x"))
         self.check("admit", cold)
         self.check("branches", BASE)
