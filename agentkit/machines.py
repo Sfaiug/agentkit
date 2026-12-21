@@ -20,6 +20,7 @@ import time
 import urllib.parse
 
 from . import config, gitcall, readings
+from . import record as run_record
 
 HERE = "this one"
 PROBE = config.REPO / "tools" / "machine.sh"
@@ -66,12 +67,31 @@ class Machine(namedtuple("Machine", "name checks said")):
 
 
 def helpers():
-    """Every machine ak may use but this one, as is one whose last answer named this host: a
-    stand-in that took over as home still lists itself; nor one on battery or with a closed lid."""
-    record, here = _record(), socket.gethostname()
-    said = {name: record.get(name, {}).get("said") or {} for name in _listed()}
-    return [name for name, last in said.items()
-            if last.get("name") != here and not on_battery(last) and not lid_closed(last)]
+    """Listed machines that can take new work. A stand-in that took over as home still lists
+    itself, so leave out any whose last answer named this host."""
+    record, here, now = _record(), socket.gethostname(), time.time()
+    names = []
+    for name in _listed():
+        was = record.get(name, {})
+        said = was.get("said") or {}
+        if (said.get("name") != here and not on_battery(said) and not lid_closed(said)
+                and not _missed(was.get("checks"), said.get("at"), now)):
+            names.append(name)
+    return names
+
+
+def _missed(checks, answered, now):
+    """The last check failed and no newer answer has come in. Checks timestamp their start,
+    so allow the next tick its full timeout to answer, then probe directly if ticks stopped."""
+    if not isinstance(checks, list) or not checks:
+        return False
+    last = checks[-1]
+    if not isinstance(last, list) or len(last) != 2 or last[1] is not False:
+        return False
+    start = last[0]
+    return (run_record.finite_number(start) and 0 < start <= now
+            and now - start < config.WATCH_INTERVAL + TIMEOUT
+            and not (run_record.finite_number(answered) and start < answered <= now))
 
 
 def on_battery(said):

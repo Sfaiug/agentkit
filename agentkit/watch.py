@@ -10984,7 +10984,7 @@ def runs_health(runs, now):
         took = tick["ended_at"] - tick["started_at"]
     except (KeyError, TypeError):
         took = 0
-    grace = max(180, 2 * took)   # cron's three-minute interval is the floor
+    grace = max(config.WATCH_INTERVAL, 2 * took)
     started = ended = 0
     owed, lost = [], []
     for run_dir, state in runs:
