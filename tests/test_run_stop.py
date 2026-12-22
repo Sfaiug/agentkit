@@ -526,7 +526,7 @@ class RunStop(Sandbox):
         self.assertEqual(task["state"], "blocked")
         self.assertIn("launch b.md on its own once a.md merged", task["findings"])
 
-    def test_x_ends_the_seat_then_stops_its_runs(self):
+    def test_the_menus_stop_ends_the_seat_then_stops_its_runs(self):
         seat = "atoll-fix"
         mine = self.running("20260101-0900-stop-mine", owner=seat)
         other = self.running("20260101-0900-stop-other", owner="parser")
@@ -546,12 +546,11 @@ class RunStop(Sandbox):
 
         live = {"name": seat, "path": str(self.root), "created": 100, "attached": False,
                 "exited": False, "legacy": False}
-        seats = [{"name": seat}, {"name": "parser"}]
         with patch.object(stop, "cmd_stop", side_effect=stop_run), \
                 patch.object(orch, "find", side_effect=lambda name: live if name == seat else None), \
                 patch.object(orch, "tmux_out", side_effect=tmux), \
                 patch("agentkit.browser.close_owned"), patch("agentkit.notify.forget_card"):
-            self.x_from_a_pipe(seats, "y", stop=menu.close_seat)
+            menu.close_seat(seat, False)
         self.assertEqual(record.read_state(mine)["state"], "stopped")
         self.assertEqual(record.read_state(other)["state"], "running")
         self.assertEqual(record.read_state(done)["state"], "pass")

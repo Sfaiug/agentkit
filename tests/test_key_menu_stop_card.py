@@ -92,6 +92,13 @@ class StopCard(unittest.TestCase):
         # the record stays: the past screen reopens the seat from it
         self.assertTrue((self.home.path / ".agentkit/state/session-atoll-fix.json").is_file())
 
+    def test_x_is_no_key_of_the_menu(self):
+        self.menu.keys("x", "j")                  # x first: once j has moved, x was read
+        self.assertNotIn(CARD[0], self.menu.wait("› 2  atoll-ask  "))
+        said = self.home.ak(input="x\n\n\n").out     # nor from a pipe
+        self.assertIn("not a key: 'x'", said)
+        self.assertTrue(self.alive("atoll-fix"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,13 +80,10 @@ class BordersFollowATintedTerminal(unittest.TestCase):
                     self.assertIn(f"#[fg=#{border}]", terminal.share_line(0, 4, tmux=True))
 
     def test_restart_drops_handed_frame_when_kept_tint_changes_and_keeps_it_when_same(self):
-        def restart(first, after, change_before_hand_on=False, reply=b"", popup=False):
+        def restart(first, after, change_before_hand_on=False, reply=b""):
             with TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
                     patch.object(terminal, "_ask", return_value=reply), \
-                    patch.object(terminal, "colour_depth", return_value=24), \
-                    patch.object(terminal, "_POPUP", popup), \
-                    patch.dict(os.environ, {terminal.FEATURES_ENV: "",
-                                            terminal.BACKGROUND_ENV: ""}):
+                    patch.object(terminal, "colour_depth", return_value=24):
                 terminal._keep(*first)
                 terminal.sense()
                 read, write = os.pipe()
@@ -115,8 +112,7 @@ class BordersFollowATintedTerminal(unittest.TestCase):
         self.assertEqual(restart((BLACK, "000000"), (BLACK, "2e3440"),
                                  change_before_hand_on=True), "")
         self.assertEqual(restart((BLACK, "000000"), (BLACK, "2e3440"), reply=b"#2e3440"), "")
-        self.assertEqual(restart((BLACK, "000000"), (WHITE, "ffffff"), reply=b"#2e3440",
-                                 popup=True), "")
+        self.assertEqual(restart((BLACK, "000000"), (WHITE, "ffffff"), reply=b"#2e3440"), "")
         # keeping the same tint restores the frame immediately with that tint's border
         nord = reads.look("2e3440", BLACK)["border"]
         self.assertIn(terminal.ink(nord), restart((BLACK, "2e3440"), (BLACK, "2e3440")))
@@ -125,8 +121,7 @@ class BordersFollowATintedTerminal(unittest.TestCase):
         answer = b"rgb:2e2e/3434/4040"
         with TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
                 patch.object(terminal, "_ask", return_value=answer), \
-                patch.object(terminal, "colour_depth", return_value=24), \
-                patch.dict(os.environ, {terminal.FEATURES_ENV: ""}):
+                patch.object(terminal, "colour_depth", return_value=24):
             terminal.sense()
             row = terminal.rule_line(8)
             header = f"{terminal.width()} {terminal.height()} {answer.decode()}"

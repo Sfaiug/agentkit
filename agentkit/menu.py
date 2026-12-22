@@ -75,12 +75,12 @@ Those ten seconds hold whatever stdin is, a script's half-written line included,
 during a draw is read by the next wait.  At rest one thing moves: on a terminal of 256 colours or
 more each working seat's `●` breathes, all in one phase, on `motion`'s clock (`moving`); and
 news seen while the menu is up moves once on it -- a `!` pulses, a `✓` settles, a usage bar
-glides -- then is still.  A seat's `c` follows its record within a second; other sub-screens
-are read once, like any other question, except a project's feature switches, which draw again
-within a second of their `list` landing.
+glides -- then is still.  A seat's models page follows its record within a second; other
+sub-screens are read once, like any other question, except a project's feature switches, which
+draw again within a second of their `list` landing.
 
-Six keys: the numbers, `n`, `x` (in the popup only), `p` (the sessions you stopped, offered while there is one),
-`c` (the popup's own seat's models, else new seats', every model's effort,
+Five keys: the numbers, `n`, `p` (the sessions you stopped, offered while there is one),
+`c` (new seats' models, every model's effort,
 providers, discord, version), and Esc, which leaves, as it goes back from every
 screen and question under it; `q` is no key.  Nothing needs a manual: the pointer lights what
 a click there acts on and says nothing more of it on the key line.  A question typed inside the
@@ -89,14 +89,12 @@ line or the end of input leaves, or goes back.
 On a terminal one seat row is highlighted as well: ↑/↓, k/j and the wheel move it, Enter or a
 click opens a seat, and a click on the key line does what its key does (`loop`,
 `terminal.Keyboard`).  The row the owner points at ends in its options (`seat_options`), which
-← and → go along and Space, Enter or a click presses, the seat left closed.  Its `stop` stops
-that seat, and `x`, only in the popup, only its own, whichever row is highlighted: a done one is
-closed at once, and any other is asked about under its row, `Keep` or `Stop` -- so the key line
-says `x close` while that seat is done.  A stopped
+← and → go along and Space, Enter or a click presses, the seat left closed.  Its `stop` closes
+a done seat at once, and any other is asked about under its row, `Keep` or `Stop`.  A stopped
 seat leaves its project for the past screen, `p` (`show_past`), listed by the day it closed;
 Enter reopens it where it stopped and `x` asks before it takes it off.  `c` holds
-the orchestrator, executors and reviewers of the seat the popup is over, or of new seats in a
-window of its own: the orchestrator moves the seat at once, the roles flip with the same keys
+the orchestrator, executors and reviewers of new seats, and a row's `models` its seat's: the
+orchestrator moves the seat at once, the roles flip with the same keys
 and save at once; new seats' `a` gives theirs to each ticked seat (apply_defaults).
 `ak run status` and `ak browser` stay as commands for
 orchestrators; the menu no longer offers them. A gone session keeps its row, and its number
@@ -108,10 +106,7 @@ bottom, and a list of seats longer than the room between them is drawn a page at
 turn, past the options of a row the owner points at, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
 it is drawn, so what a number opens never depends on the page that is up.
 
-`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).  `ak attach
---overlay` is the same menu as a tmux popup over a seat: the same rows, keys and acts, `x` added,
-its highlight starting on that seat.  What hands this client a seat -- a number, Enter, `n`, a
-past session reopened -- and `x` close the popup, so the seat is seen.
+`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -190,7 +185,7 @@ CLOCK = time.monotonic   # a read is owed in the time its thread takes: not `tim
 UNREAD = ((re.compile(r"already reset"), "window reset"),
           (re.compile(r"without a name"), "bad reading"),
           (re.compile(r"returned no meters"), "no reading yet"))
-USAGE = ("usage: ak [--client] [--overlay] [--dry-run]   "
+USAGE = ("usage: ak [--client] [--dry-run]   "
          "(the menu; `ak attach` is the same)")
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
@@ -2325,7 +2320,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `drawn["option"]` the one lit as drawn, and `drawn["offers"]` the row that has them, if any.
 
     `p past` is on the key line while a seat the owner stopped is
-    offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `x` is
+    offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `stop` is
     asking about and the card it
     asks on (`terminal.confirm`): the card is drawn under its row, the rows below moving down,
     and `drawn["ask"]` is the screen row of its first line.
@@ -2339,7 +2334,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     pulses, a `✓` that turned `done` settles and a usage bar that moved glides, and a seat `n`
     makes (`born`), those that arrived alone (`came`, `loop`) and the card `ask` draws (`asked`)
     come up as a page's rows do.  Their first frame goes out in the draw's own write, at the
-    clock's phase, so nothing jumps when the screen is drawn over.  While a popup's content fades
+    clock's phase, so nothing jumps when the screen is drawn over.  While a page's content fades
     in, the whole screen is handed to it, to come up out of the background
     (`motion.Clock.rise`).  `fetched` says since when what the screen shows is being fetched --
     the runs a card counts -- or None: the rule under the header glides (`motion.fetching`), from
@@ -2384,7 +2379,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
-    # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
+    # card, budgeted with the keys as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
@@ -2656,7 +2651,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             moves.append((("born",), True, None, False))
         # each seat that arrived alone: its news touched as it lands (`loop`)
         moves += [(("came", name), True, None, False) for name in came]
-        if at:            # the card `x` asks on: its news touched as it is asked (`asking`)
+        if at:            # the card `stop` asks on: its news touched as it is asked (`asking`)
             moves.append((("asked",), True, None, False))
         # each meter's (left, said), by its subscription, and the whole grid's cells, while drawn
         # as a grid (None without one, so a draw with no grid at this width changes at once)
@@ -2788,7 +2783,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
 
 def would_stop(name):
-    """A dry run's `x`: the runs stopping that seat would stop (`transitions.seat_runs`)."""
+    """A dry run's `stop`: the runs stopping that seat would stop (`transitions.seat_runs`)."""
     for run_dir in transitions.seat_runs(name):
         print(f"would stop {run_dir.name}")
 
@@ -2802,15 +2797,10 @@ def stop_means(runs):
     return f"{stop} with it; the session moves to past sessions, p, where it reopens where it stopped."
 
 
-def stop_question(name):
-    """The one confirmation `x` asks: the seat, and everything that goes with it."""
-    return f"stop {name} and everything it is running? [y/N] "
-
-
 def close_seat(name, dry_run, refused=None):
-    """End that seat and everything it runs, asking nothing: `x` on a done seat, or `Stop`, in
-    a process of their own (`teardown`); on a stopped seat, `x` on the past screen, take it off
-    the list.
+    """End that seat and everything it runs, asking nothing: `close` on a done seat, or
+    `Stop`, in a process of their own (`teardown`); on a stopped seat, `x` on the past screen,
+    take it off the list.
 
     `orch.cmd_stop` ends the tmux session and then its runs, takes their checkouts and keeps
     the seat -- or, stopped already, takes it.  A refusal goes to `refused`, a notice waiting
@@ -2827,8 +2817,8 @@ def close_seat(name, dry_run, refused=None):
 
 
 def stop_behind(name, dry_run):
-    """Stop a seat behind the menu, in a process of its own (`teardown`), so the popup over it
-    going ends nothing halfway.  An adapter manifest its environment (`config.owner_env`) cannot
+    """Stop a seat behind the menu, in a process of its own (`teardown`), so the menu's end
+    ends nothing halfway.  An adapter manifest its environment (`config.owner_env`) cannot
     read is the stop's refusal, as a process that cannot start is.  A fork of the warm server,
     its imports done, stops it instead where one is ready within HUB_WAIT (`warm.stop_seat`),
     never a dry run's."""
@@ -2844,27 +2834,13 @@ def stop_behind(name, dry_run):
 
 
 def teardown(name, dry_run):
-    """The process `x` stops the popup's own seat in (`stop_behind`, and the past screen's `x`
+    """The process `stop` stops a seat in (`stop_behind`, and the past screen's `x`
     removes a stopped one in), marked as its own: `close_seat`, leaving a refusal as a job's
-    notice (`orch.job_notices`), since the popup it came from is gone by then."""
+    notice (`orch.job_notices`), since the menu it came from has gone on by then."""
     return [sys.executable, "-c", "import sys; from agentkit import menu, orch, owner; "
             "owner.mark('seat stop'); "
             "menu.close_seat(sys.argv[1], sys.argv[2] == '1', refused=orch.leave_notice)",
             name, "1" if dry_run else "0"]
-
-
-def stop_session(name, dry_run):
-    """`x` read a line at a time -- a pipe, a file -- in the popup over seat `name`: one question,
-    and nothing else; whether to stop it, which the menu does as the keyboard's `x` does
-    (`stop_behind`).  Anything but `y` goes back to the menu; the question says, as the keyboard's
-    card does, that the past screen reopens the seat.
-    """
-    if dry_run:
-        would_stop(name)
-        print(f"would stop {name}")
-        return False
-    terminal.frame("stop", terminal.wrap(stop_means(None), terminal.width()))
-    return read(stop_question(name), "") == "y"
 
 
 def open_session(cfg, session, dry_run, keyboard=None, starting=None):
@@ -8892,9 +8868,9 @@ def past_body(past, at=None, room=None, said=None, now=None):
 @terminal.clicks_its_own
 def show_past(cfg, found, dry_run=False, keyboard=None):
     """`past sessions`, `p` (`past_body`): a digit, Enter or a click reopens one (`open_session`),
-    True said; `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
+    `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
     with _HubWake() if terminal.taken() else nullcontext(_HubWake()) as hub:
-        return _past(cfg, found, dry_run, keyboard, hub)
+        _past(cfg, found, dry_run, keyboard, hub)
 
 
 def _past(cfg, found, dry_run, keyboard, hub):
@@ -8921,7 +8897,7 @@ def _past(cfg, found, dry_run, keyboard, hub):
                 return
             if line.isdecimal() and line.isascii() and 1 <= int(line) <= len(past):
                 open_session(cfg, past[int(line) - 1][1], dry_run)
-                return True
+                return
             elif line.lower() == "x":
                 choice = terminal.ask("Remove", names[0], names, read=read,
                                       numbers=[number for number, _ in past])
@@ -8971,7 +8947,7 @@ def _past(cfg, found, dry_run, keyboard, hub):
             open_session(cfg, past[names.index(here) if act == "enter" else int(act) - 1][1],
                          dry_run, keyboard=keyboard,
                          starting=lambda: terminal.doing("past sessions · starting"))
-            return True
+            return
         if act == "x" and not terminal.unseen():     # unseen, it only brings the highlight back
             leaving = []
 
@@ -9002,8 +8978,8 @@ def _past(cfg, found, dry_run, keyboard, hub):
 
 
 def remove_seat(name, dry_run):
-    """The past screen's `x`: the owner's, as `x` on the main screen is (`Live.stop`), so a seat
-    the menu is over refuses no other seat's removal; a refusal waits there as a notice.  What
+    """The past screen's `x`: the owner's, as `stop` on the main screen is, so the seat a
+    menu was started in refuses no other seat's removal; a refusal waits there as a notice.  What
     it did is printed where the screen is read a line at a time, never over one the keyboard
     holds."""
     said = subprocess.DEVNULL if terminal.taken() else None
@@ -9080,13 +9056,10 @@ def mark_seat(live, shown, option):
            for first, last, cell, *_ in cells if cell == option])
 
 
-def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
+def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     """The menu until Esc, or from a pipe until an empty line or the end of input.
 
-    `overlay` is the menu as a tmux popup over a running seat, the same menu with its highlight
-    starting on that seat.  A number, `n` and a past session reopened hand this client to a
-    session, and the popup has to come down for it to be seen, so those return, as `x`, which
-    stops the popup's own seat alone, does before the stop ends.  Read a line at a time, `j` and `k` turn the pages of a list
+    Read a line at a time, `j` and `k` turn the pages of a list
     longer than the screen, and a number is answered from whichever page is up.
 
     The main screen is live: the read waits at most TICK seconds, and a wait that ends with
@@ -9111,9 +9084,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     Between draws the working seats' dots breathe, and what changed since the draw before moves
     once, a frame whenever the clock says one is due and no key is waiting (`moving`), so a key
     is read within a frame of being pressed.  A key that opens another screen, a notice and a
-    resize have the clock forget what it saw, so the menu after them replays nothing.  The
-    popup's content fades in on that clock, and a key pressed while it does is answered as at
-    any other time, its draw coming up with the rest; the popup closes the moment its menu ends.
+    resize have the clock forget what it saw, so the menu after them replays nothing.
 
     On a terminal the menu has the keyboard (`terminal.Keyboard`) and there are no lines: a
     key acts the moment it is pressed.  One seat row is highlighted; ↑/↓, k/j and the wheel
@@ -9127,10 +9098,10 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     name, so it stays on its seat whatever comes or goes above it, and a meter's its
     subscription's.  A key that does nothing here is let go without a word, `i` among them, and
     every key that does something gives the terminal back
-    before it does it -- but the row's options, `c`, `n` and `x`'s question, read with the keys on
-    the screen the menu has: `x`, in a popup only, closes its own seat at once when done and
+    before it does it -- but the row's options, `c` and `n`, read with the keys on the screen the
+    menu has: `stop` closes a done seat at once and
     otherwise asks `Keep` or `Stop` under that seat's row, Enter or a click answering and Esc
-    keeping it, as the option `stop` does the lit row's; `p` opens the past
+    keeping it; `p` opens the past
     screen (`show_past`) on the same keys, and is a key only while the key line offers it
     (`past_offered`).  Esc, and a click
     on `esc leave`, leaves at once, whatever a thread is doing (`Live.close`); `q` is no key.
@@ -9139,17 +9110,15 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     stdin that never delivers EOF redraws forever instead of finishing.  It leaves `Live`'s
     probe unstarted: its thread calls `usage.collect` after the test's mock is gone.
     """
-    own = config.current_session(allow_unreadable=True) if overlay else None
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
-    cursor = restored(os.environ.pop("AK_MENU_CURSOR", "")) or own
+    cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""))
     page, ahead, look, updating, updated = 0, None, False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
-    start_update = not (dry_run or overlay)
+    start_update = not dry_run
     last = [[], None]                     # what the last read left: the seats and their groups
-    clock = motion.Clock(fade=overlay)    # what moves between draws: the dots, news, and
-                                          # the popup's first draw coming up
+    clock = motion.Clock()                # what moves between draws: the dots, news
     clock.grows = {} if restarted else None     # nothing opened, so no line grows in again
     with closing(Live(cfg)) as live, closing(terminal.Keyboard()) as keyboard:
         live.said.extend(said)
@@ -9209,13 +9178,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if left in (info["name"] for info in (groups or [(), ()])[1]):
                 cursor, pointing, left = left, True, None    # its row, as if pointed at
             past = past_offered(found)
-            # `x` is only the popup's, for its own seat while that has a row (the owner, 27 Oct
-            # 2026); any other is stopped by an option of its own row (21 Dec 2026)
-            word = next((info["word"] for info in (groups or [(), ()])[1]
-                         if info["name"] == own), None)       # no groups: draw reads them
-            keys = KEYS if word is None else KEYS.replace(
-                "n new", f"n new   x {'close' if word == 'done' else 'stop'}", 1)
-            actions = ("n", "c", "stop") + ("p",) * past + ("x",) * (word is not None)
+            actions = ("n", "c", "stop") + ("p",) * past
             drawn = {} if keyboard.take() else None
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
@@ -9241,8 +9204,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     _, arrived = arrived
                     came.add(arrived)
                     clock.touch(("came", arrived))    # news: its rows come up where it lands
-            listed = (keys if drawn is None else BORN_KEYS if newborn
-                      else terminal.keys(keys, enter="open"))
+            listed = (KEYS if drawn is None else BORN_KEYS if newborn
+                      else terminal.keys(KEYS, enter="open"))
             where = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
                          look=False, groups=born_groups(groups, newborn) if newborn
                          else groups, clock=clock, updating=updating, pointing=pointing,
@@ -9313,8 +9276,6 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         pause(f"new session: {exc}")
                     if name is _CANCELLED:
                         name, newborn = None, made    # back on its row, as it was
-                    if name and overlay:
-                        return 0          # the popup's client is on the new seat
                     cursor = name or cursor
                     if made["said"]:
                         newborn = made    # back on its row, which says why nothing started
@@ -9386,8 +9347,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         ahead = (more, drawn)     # read early: kept, with the screen it was read on
                 # whatever the key opens, the menu back replays nothing; the digit wait before
                 # it is still the menu, where the highlight fades as anywhere on it, and so is
-                # the card `x` asks on, the key ending what moves as one does on a page
-                if key in ("x", "X", "stop"):
+                # the card `stop` asks on, the key ending what moves as one does on a page
+                if key == "stop":
                     clock.settle()
                 else:
                     clock.forget()
@@ -9427,14 +9388,9 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     pause(f"new session: {exc}")
                 continue
             pointing = key == "stop"      # another opens something: the menu back opens no line
-            if drawn is not None and (key == "stop" or key == "x" and word is not None):
-                # the lit row's seat, or by `x` the popup's own, whichever row is highlighted: a
-                # done one closes at once, any other is asked under its row, highlighted
-                if key == "x":
-                    cursor = own
-                else:
-                    word = shown["offers"]["word"]
-                if word != "done":
+            if key == "stop" and drawn is not None:
+                # the lit row's seat: a done one closes at once, any other is asked under its row
+                if shown["offers"]["word"] != "done":
                     # its runs are counted off the draw, so the card is up at once whatever
                     # the disk; one counted within a frame is simply had, a later one drawn in,
                     # the header's rule gliding till then as every wait's does
@@ -9454,8 +9410,6 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     if not ask(STOP_ASK.format(cursor), means, "Stop"):
                         continue          # kept: the menu as it was, its option lit
                 stop_behind(cursor, dry_run)
-                if cursor == own:
-                    return 0                  # the popup over it goes first
                 # on to the seat that takes its place, or the last one's neighbour
                 names = [name for _, name in shown["seats"]]
                 at = names.index(cursor)
@@ -9472,31 +9426,21 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 if 1 <= int(key) <= len(found):
                     open_session(cfg, found[int(key) - 1], dry_run, keyboard=keyboard,
                                  starting=lambda: terminal.doing("starting", drawn["titled"]))
-                    if overlay:
-                        return 0
                 else:
                     pause(f"no session {key}")
             elif key == "n":
                 try:
-                    if new_session(cfg, dry_run, keyboard, found) and overlay:
-                        return 0
+                    new_session(cfg, dry_run, keyboard, found)
                 except config.Error as exc:
                     pause(f"new session: {exc}")
-            elif key == "x" and word is not None:
-                if stop_session(own, dry_run):
-                    stop_behind(own, dry_run)
-                    return 0
             elif key == "c":
-                # the popup's own seat, whichever row is highlighted, and in a window of its own
-                # new seats (the owner, 24 Oct 2026); read with the keys
-                show_config(dry_run, keyboard, own)
+                show_config(dry_run, keyboard)       # read with the keys
             elif key == "p" and past:
-                if show_past(cfg, found, dry_run, keyboard) and overlay:   # read with the keys
-                    return 0              # a seat reopened: the popup's client is on it
+                show_past(cfg, found, dry_run, keyboard)    # read with the keys
             elif key in ("j", "k") and pages > 1:
                 page = (page + (1 if key == "j" else -1)) % pages
             elif key:
-                pause(f"not a key: {key!r}", keys)
+                pause(f"not a key: {key!r}", KEYS)
 
 
 # --- on a client ------------------------------------------------------------
@@ -9587,14 +9531,8 @@ def update_first(live=None, updates=None):
 
 
 def main(argv):
-    """The menu.  `--overlay` is the popup inside a seat, and never leaves this machine: on a
-    client, which has no seat, the command prints whose client this is and exits 1.
-
-    A popup is opened over tmux sessions that are here, so it neither hops to the server the
-    way a client's menu does nor runs the maintenance that a menu opening a seat runs: reaping
-    runs and retiring seats over a session the user is sitting in is not what `Ctrl-b m` was
-    pressed for. A client's update starts detached before ssh; the server's starts behind the
-    first frame (update_first). Neither an overlay nor a dry run starts one.
+    """The menu. A client's update starts detached before ssh; the server's starts behind the
+    first frame (update_first). A dry run starts none.
 
     A client's `--client` is another client's menu passing through, the old home's after a
     standby took over: it goes on to this machine's home, once, saying so with `--client` twice,
@@ -9604,26 +9542,19 @@ def main(argv):
     """
     if command_help.show("attach", argv):
         return 0
-    flags = dict.fromkeys(("--client", "--overlay", "--dry-run"), 0)
+    flags = dict.fromkeys(("--client", "--dry-run"), 0)
     for arg in argv:
         if arg not in flags:
             config.migrate_policy()     # as bin/ak renames before any other command's refusal
             raise config.Error(f"{USAGE}  (got {arg!r})")
         flags[arg] += 1
     home = config.server_alias()
-    if home and flags["--overlay"]:
-        # The popup is the menu over a seat here, and a client's seats are on its home: a
-        # standby's records of them are a copy of that home's, and a row picked in this menu
-        # would open one a second time, as its boot resume did on 22 Nov 2026.
-        print(f"this machine is a client of {home} and opens no seat: its seats are on {home}")
-        return 1
     if home and flags["--client"] > 1:
         print(f"this machine is a client of {home} and opens no menu for another client")
         return 1
     if home and flags["--client"]:
         return client(home, flags["--dry-run"], 2)
-    # painted, and in a popup inside the border what it asks to be left
-    terminal.screens(popup=flags["--overlay"])
+    terminal.screens()
     if not flags["--dry-run"]:
         from . import macbridge
         macbridge.start_background()
@@ -9631,7 +9562,7 @@ def main(argv):
     # The menu that would open here says ak stands still before the config's and the state's
     # locks and the seats' tmux server, which a frozen slice may hold for good; past that, old
     # config names are renamed, as bin/ak does before every other command.
-    if not (home or flags["--overlay"]) and (still := stands_still()):
+    if not home and (still := stands_still()):
         print(still)
         return 1
     config.migrate_policy()
@@ -9646,14 +9577,5 @@ def main(argv):
                             if flags["--dry-run"] else tidy_log(messages.append))
     # what `ak orch` does on the way into a seat, gc and the runs nobody was told about, run
     # behind the menu's first frame
-    tidy = None if flags["--dry-run"] or flags["--overlay"] else orch.maintenance
-    code = loop(config.load(), flags["--client"], flags["--dry-run"], flags["--overlay"], tidy,
-                messages)
-    if flags["--overlay"]:
-        # The popup comes down when this process ends, and Python's own teardown of all the menu
-        # read took most of a second.  Nothing is cut short: a record is only ever replaced
-        # whole, and the menu's threads are daemons, which no exit waits for.
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(code)
-    return code
+    tidy = None if flags["--dry-run"] else orch.maintenance
+    return loop(config.load(), flags["--client"], flags["--dry-run"], tidy, messages)

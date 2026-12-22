@@ -293,7 +293,7 @@ def _tick_env():
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
-               orch.MENU_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
+               orch.MENU_ENV, TICK_FOLLOW_ENV}
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
         return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
@@ -2231,11 +2231,11 @@ def seat_fact(name, harness, record=None):
 
 def follow_model(cfg, name, asked=None):
     """Make the model that seat's harness last recorded its orchestrator:
-    `/model` typed inside a seat moves its row, its bar and `c`'s mark as a move on `c` would,
+    `/model` typed inside a seat moves its row, its bar and its `models` page as a move there would,
     nothing restarted (the owner's word of 20 Oct 2026).  Only a record made since the harness
     in the seat was launched counts (`launched` in its record, written once it is up), or since
     the last line of a move in place went in (`switched`), and none while one is still owed, so
-    a move on `c` is not undone by the old model's last record; a seat launched before launches
+    a move there is not undone by the old model's last record; a seat launched before launches
     were written down counts every record.  The model is the configured entry running it on
     that harness, the seat's own first, at the effort recorded where one does, and
     `/effort` typed inside moves that entry's orchestrator effort in the seat's record, its
@@ -2518,7 +2518,7 @@ def stuck_on(harness, tail, name=None):
 # began, when it ended and when a question went up, and the hook writes that one fact for the
 # seat named in its own $AGENTKIT_SESSION.  Where it has none, its manifest's screen rules read
 # the bottom of the pane instead.  Both go through classify(), which is a function of persisted
-# facts alone, so the menu, the overlay, `ak orch list`, the status bar and a watch tick all say
+# facts alone, so the menu, `ak orch list`, the status bar and a watch tick all say
 # the same word with the same `since`.  Observation is never acknowledgement: nothing here opens
 # a seat, answers a notice or types into one.
 
@@ -3165,8 +3165,8 @@ def screen_question(harness, session, found):
 def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None):
     """Classify one live seat, persist what it is doing, and say what decided it.
 
-    One capture per live seat, which is what a tick already does, on every menu draw, overlay
-    draw, `ak orch list` and watch tick -- never on a seat whose process is gone, which has no
+    One capture per live seat, which is what a tick already does, on every menu draw,
+    `ak orch list` and watch tick -- never on a seat whose process is gone, which has no
     screen to read.  These are the facts `session_state` reads, not a word any screen says.
     Nothing is typed and nothing is acknowledged.
     """
@@ -6241,7 +6241,7 @@ def carried_back(name):
 
 def start_carried_back(name):
     """`carried_back` for that seat in a process of its own session, started unmarked, which
-    marks itself: the switch returns at once, and the menu or popup it came from ends none of
+    marks itself: the switch returns at once, and the menu it came from ends none of
     it by ending.  The process, or None where none could start, which leaves the text to the
     tick's pass."""
     try:
@@ -6690,7 +6690,7 @@ def seat_closed(name):
 
 
 def seat_closed_by_owner(name):
-    """Whether the owner ended that seat on purpose: `x`, `ak orch stop` or a pause script.
+    """Whether the owner ended that seat on purpose: the menu's `stop`, `ak orch stop` or a pause script.
 
     The mark lives beside `stopped_at` in the seat's state file, which the stop writes and a
     launch under the name clears again.  A hand-back for such a seat waits for the owner to

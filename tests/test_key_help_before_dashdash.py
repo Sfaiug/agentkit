@@ -18,7 +18,7 @@ HELPS = (("usage", "--help"), ("doctor", "-h"), ("models", "-h"), ("worker", "-h
          ("run", "-h"), ("orch", "-h"), ("hand-in", "-h"))
 # Flags help cannot judge: a round count run refuses, a flag nothing knows.
 BAD_ARGS = (("run", "--rounds", "0", "--help"), ("run", "--help", "--bogus"))
-MENU = ("ak attach: usage: ak [--client] [--overlay] [--dry-run]   "
+MENU = ("ak attach: usage: ak [--client] [--dry-run]   "
         "(the menu; `ak attach` is the same)  (got '--')\n")
 
 

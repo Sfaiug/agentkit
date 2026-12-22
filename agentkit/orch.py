@@ -17,7 +17,7 @@ crash, a kill -- comes back in the same pane within seconds, on its own conversa
 seat standing, marked `exited`, its pane saying how to open it: its number resumes its owned
 conversation or starts fresh in the same pane. A detached, exited seat is retired automatically
 after a week. Live and attached seats, and seats with unfinished run evidence, stay until
-`ak orch stop` (the menu's `x`).
+`ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
 who is in it, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
@@ -1140,15 +1140,12 @@ def tmux_env(client=False):
     and the server named on the command line is the only one that can be reached.  Only
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
-    what says a main screen is behind a client (MENU_ENV, which `attach` sets), and the
-    popup's terminal and process (`terminal.TERM_ENV`,
-    `terminal.PID_ENV`) and the colour it was handed (`terminal.BACKGROUND_ENV`): any may start a
-    server, whose global environment is the starting client's, and a popup handed none takes it;
-    a pane takes the PATH of the client that spawns it, and both outlive the caller.
+    and what says a main screen is behind a client (MENU_ENV, which `attach` sets): any may start
+    a server, whose global environment is the starting client's; a pane takes the PATH of the
+    client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (MENU_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
-            and (client or k != "TMUX")}
+            if k != MENU_ENV and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -2646,13 +2643,6 @@ def attach(name, log=print, wait=False, session=None):
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
     env = tmux_env()      # $TMUX gone: from a client on another server this one nests on purpose
-    # a key typed while the answer is awaited is dropped: only the tick types into a seat
-    # (tests/test_boundaries.py)
-    if answer := terminal.answer():
-        # what this terminal answered, for a menu over the client to paint, in the arguments of a
-        # shell that starts it (`themes.client_said`): tmux copies of a client's environment into
-        # its session what a person's `update-environment` names
-        cmd = ["/bin/sh", "-c", terminal.HOLDER, answer, *cmd]
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
         if wait:
@@ -4137,8 +4127,7 @@ def rename(old, new, log=print, *, auto=False):
     record; a pointer stays behind at the old name, because the orchestrator inside was
     started with the old name in its environment and hands it to every `ak` it runs --
     see config.resolve_session.  The bar is rewritten at once, so it never shows the old
-    name until a tick.  `ak orch rename` and the in-session menu's `r` are both this one
-    function. With `auto`, return None if somebody has already named the seat.
+    name until a tick.  With `auto`, return None if somebody has already named the seat.
     """
     new = session_name(new)
     from . import notify, watch
@@ -4279,7 +4268,7 @@ def state_word(session, cfg=None, records=None):
     """What the listing calls a seat: working, needs you, done, idle, out of usage or paused,
     and nothing else.
 
-    One function decides it -- `watch.session_state` -- so the list, the menu, the overlay,
+    One function decides it -- `watch.session_state` -- so the list, the menu,
     the status bar and the window title can never say different words about the same seat.
     A listing reads the seat's own screen first, as it always did, and publishes the answer
     to that seat's bar; it writes no word of its own.  `records` are the listing's one pass
@@ -4572,7 +4561,7 @@ def cmd_stop(argv):
     name, _ = config.followed_session(argv[0])
     config.check_stop_owner(name)
     from . import notify, watch
-    # Stopping the session this runs in -- the overlay's `x`, or `ak orch stop` from the seat
+    # Stopping the session this runs in -- `ak orch stop` from the seat
     # itself -- hangs this very process up halfway through, and the menu redraws the moment
     # the attach drops: so the mark is written before the kill, with SIGHUP ignored across
     # it and all that follows, which says nothing: a print to the dead pane would end it.
@@ -6306,7 +6295,7 @@ def main(argv):
         # sat in the owner's list as "needs you": only a person opens a seat.  A terminal a seat
         # made is not a person's: one gave its `ak orch` a pty through a tmux session of its own
         # and opened a seat it could then neither type into nor close (25 Oct 2026).  The menu's
-        # n, the overlay's too, opens through `create`, never here.
+        # n opens through `create`, never here.
         seat = f"no seat named {name}" if name else "no seat name given"
         how = ("a seat opens no seat: only the owner does, with the menu's n" if typed_here()
                else "a new seat opens only from a terminal (the menu's n, or `ak orch NAME` "

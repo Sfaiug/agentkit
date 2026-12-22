@@ -3,9 +3,7 @@ button comes up, handing the terminal to that seat's tmux session on ak's own se
 it, the seat just opened is highlighted with its line closed.
 
 The menu is how a person gets into a seat, so which seat a key opens and where the highlight is
-when they come back is the whole of finding their way around.  The popup over a seat (`ak attach
---overlay`) is the main screen, its rows, keys and acts, with its highlight starting on the seat
-it was opened from, and closes once it has opened a seat; `--dry-run` only says what opening
+when they come back is the whole of finding their way around.  `--dry-run` only says what opening
 would do.  Black-box: ak runs in a
 terminal of tests/fixtures/akterm.py over real seats of tests/fixtures/akseat.py, and whether it
 attached is read from the clients tmux holds, never from the commands ak sent it.
@@ -24,7 +22,6 @@ from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-POPUP_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"   # x: its own seat's
 SHOWS = {"atoll-fix": "Baking…", "atoll-ask": "(shift+tab to cycle) · ← for agents"}
 NOW = int(time.time())
 
@@ -116,35 +113,6 @@ class OpensASeat(unittest.TestCase):
         self.menu.type(f"\x1b[<0;8;{at}m")
         self.opened("atoll-fix")
         self.came_back(1, "atoll-fix")
-
-
-class Overlay(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.home = Home()
-        cls.addClassCleanup(cls.home.close)
-        seats(cls.home)
-
-    def popup(self, seat):
-        """The menu as the popup over `seat` runs it: the main screen's keys and `x` at its foot."""
-        menu = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"AGENTKIT_SESSION": seat})
-        self.assertIn(POPUP_KEYS, menu.wait(POPUP_KEYS).splitlines())
-        return menu
-
-    def test_the_popup_closes_once_it_has_opened_a_seat(self):
-        menu = self.popup("atoll-fix")
-        menu.keys("2")
-        until(lambda: attached(self.home), "attached atoll-ask")
-        self.assertEqual(attached(self.home), ["atoll-ask"])
-        self.home.tmux("detach-client", "-s", "=atoll-ask")
-        self.assertEqual(menu.exit_code(), 0)
-
-    def test_the_popup_starts_on_its_own_seat(self):
-        menu = self.popup("atoll-ask")
-        menu.wait("› 2  atoll-ask  ")
-        menu.keys("Escape")
-        self.assertEqual(menu.exit_code(), 0)
 
 
 class DryRun(unittest.TestCase):

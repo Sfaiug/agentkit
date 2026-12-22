@@ -217,9 +217,9 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                "Says `no slice` where the machine has no user systemd manager.\n"
                "Exits 1 when no tick has ended for long enough to call the tick hung.",
                "ak doctor"),
-    "attach": ("usage: ak attach [--client] [--overlay] [--dry-run]",
+    "attach": ("usage: ak attach [--client] [--dry-run]",
                "Open the session menu (also: ak). --client stays on this host;\n"
-               "--overlay opens the menu inside a seat; --dry-run prints planned actions.",
+               "--dry-run prints planned actions.",
                "ak attach --client"),
     "fetch": ("usage: ak fetch PATH [PATH ...] | ak fetch --serve",
               "Copy requested Mac files to this host; --serve handles the Mac bridge connection.\n"

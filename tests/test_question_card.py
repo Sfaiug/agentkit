@@ -1,7 +1,7 @@
 """Every yes-or-no question reads as one calm card, `terminal.confirm`: a blank line, the question,
 one dim line on what the answer means, `✓ Keep` highlighted then `× <answer>` in the warn colour,
-and a blank line.  Esc keeps; Enter or a click on a choice answers.  On the main screen and in the
-popup it opens under the seat's row, the rows below moving down, and on a phone no choice wraps.
+and a blank line.  Esc keeps; Enter or a click on a choice answers.  On the main screen it opens
+under the seat's row, the rows below moving down, and on a phone no choice wraps.
 
 The card is read in-process with the keys faked, and drawn on the real menu in a child on a pty
 of its own through tests/test_close_and_info.py's Menu, in a throwaway HOME with the seats and the
@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 import test_close_and_info
+from fixtures.sandbox import Sandbox
 from test_close_and_info import ESC, Menu
 from agentkit import menu, run, stop, terminal, transitions
 from agentkit import record
@@ -63,7 +64,7 @@ def ask(keys, cols=120):
     return answer, shown["card"]
 
 
-class QuestionCard(unittest.TestCase):
+class QuestionCard(Sandbox):      # its own HOME, whose menus kept no terminal's background
     def test_the_card_is_the_question_what_it_means_and_keep_first(self):
         _, card = ask([Key("esc")])
         with patch.object(terminal, "colour_depth", return_value=24):
@@ -95,10 +96,10 @@ class QuestionCard(unittest.TestCase):
     def test_the_stop_card_opens_under_its_row_at_120_and_40_columns(self):
         for cols in (120, 40):
             with self.subTest(cols=cols):
-                shown = Menu(self, {"alpha": "working", "beta": "working"}, cols=cols, own="alpha")
+                shown = Menu(self, {"alpha": "working", "beta": "working"}, cols=cols)
                 shown.frame()
                 mark = shown.mark()
-                shown.send(b"x")
+                shown.stop()
                 asked = shown.frame(keys="esc back", after=mark)
                 top, answers = shown.choices(after=mark)
                 card = ["", *(f"  {line}" for text in (menu.STOP_ASK.format("alpha"), NONE)
@@ -126,10 +127,10 @@ class QuestionCard(unittest.TestCase):
                     == len(terminal.wrap(menu.stop_means(3), width - 2)) + 1)
         with patch.object(test_close_and_info, "CHILD", test_close_and_info.CHILD.replace(
                 "sys.exit(menu.loop(", SLOW + "sys.exit(menu.loop(")):
-            shown = Menu(self, {"alpha": "working"}, rows=24, cols=cols, own="alpha")
+            shown = Menu(self, {"alpha": "working"}, rows=24, cols=cols)
         shown.frame()
         mark, pressed = shown.mark(), time.monotonic()
-        shown.send(b"x")
+        shown.stop()
         top, _ = shown.choices(after=mark)
         self.assertLess(time.monotonic() - pressed, 1.0)     # the count takes 1.5 s
         asked = shown.frame(keys="esc back", after=mark)
@@ -168,24 +169,8 @@ class QuestionCard(unittest.TestCase):
             f"{start} {TAIL}" for start in
             ("Its runs stop", "No runs stop", "1 run stops", "4 runs stop")])
 
-    def test_every_caller_asks_on_the_one_card(self):
-        # the popup's own seat, asked under its own row
-        shown = Menu(self, {"alpha": "working", "omega": "working"}, own="omega")
-        shown.frame()
-        mark = shown.mark()
-        shown.send(b"x")
-        asked = shown.frame(keys="esc back", after=mark)
-        self.assertIn("  " + menu.STOP_ASK.format("omega"), asked)
-        for line in terminal.wrap(NONE, 98):           # the pty is 100 columns wide
-            self.assertIn("  " + line, asked)
-        self.assertEqual(shown.choices(after=mark)[1], ["› ✓ Keep", "  × Stop"])
-        mark = shown.mark()
-        shown.send(ESC)
-        shown.frame(after=mark)
-        shown.leave()
-        self.assertNotIn("<stopped", shown.text())
-        # removing a provider and a subscription: each hands the card to its screen
-        seen = []
+    def test_removing_a_provider_and_a_subscription_ask_on_it_too(self):
+        seen = []                                      # each hands the card to its screen
 
         def confirm(question, meaning, answer, around, wait=None):
             drawn = io.StringIO()

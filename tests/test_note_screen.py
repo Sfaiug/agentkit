@@ -49,20 +49,18 @@ def open_session(cfg, session, dry_run, keyboard, **_kw):
     menu.pause("resume: the invented conversation is unavailable", "try again later")
 
 menu.usage.collect, menu.open_session = collect, open_session
-sys.exit(menu.loop(cfg, dry_run=os.environ["MENU_KEYS_SAVED"] != "1",
-                   overlay=bool(os.environ.get("MENU_KEYS_OWN"))))
+sys.exit(menu.loop(cfg, dry_run=os.environ["MENU_KEYS_SAVED"] != "1"))
 """
 
 
 class Screen(test_menu_keys.Menu):
-    def __init__(self, case, dry_run=False, cols=100, own=None):
+    def __init__(self, case, dry_run=False, cols=100):
         # The helper supplies HOME; inherited worker and seat markers belong to no test.
         env = {name: "" for name in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG",
                                     "AGENTKIT_SESSION", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE")}
         env.update(AK_RUN_DEPTH="0", AK_MAX_RUNS="0")
         with patch.object(test_menu_keys, "CHILD", CHILD), patch.dict(os.environ, env):
-            super().__init__(case, ["fix-api", "ship-docs"], saved=not dry_run, cols=cols,
-                             own=own)
+            super().__init__(case, ["fix-api", "ship-docs"], saved=not dry_run, cols=cols)
 
     def screen(self, name, after=0, where=None):
         """A complete frame, including its header, content, blank line and keys."""

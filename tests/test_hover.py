@@ -605,21 +605,6 @@ class Screens(Sandbox):
                 self.assertLessEqual(max(map(len, last.values())), cols, texts(last))
                 self.assertEqual(at(last, "esc back"), at(first, "esc back"))
 
-    def test_a_click_on_a_popups_padding_is_on_nothing(self):
-        def screen():
-            spots = terminal.frame("acme", ["  fix-api"], places={0: ("fix-api", [])})
-            while (key := terminal.read_key()) and key.name not in ("esc", "eof"):
-                if key.name == "click":
-                    return terminal.under(key, spots).what
-
-        def click(col, row):
-            return f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
-        # a popup's padding of a cell: the row, the screen's third, is the terminal's fourth,
-        # and its first column the terminal's second (terminal.inset)
-        with patch.object(terminal, "_PAD", 1):
-            self.assertIsNone(run(screen, click(1, 4))[0])
-            self.assertEqual(run(screen, click(2, 4))[0], "fix-api")
-
     def test_x_remove_clicked_with_the_highlight_out_brings_it_back_and_the_next_removes(self):
         seats = [{"name": name, "repo": None, "closed": 1} for name in ("alpha", "beta")]
         closed = self.stack.enter_context(patch.object(menu, "teardown", return_value=[
