@@ -1,18 +1,16 @@
 """Ctrl-b Up and Ctrl-b Down switch only the pressing client across open seats in menu order.
 
-In main-screen order (`acme`, `fix-api`, `docs` -- distinct from alphabetical and creation order,
-with `fix-api` filed via a run vote just as `menu.rows` does), Ctrl-b Down moves the pressing
-client to the next open seat, Ctrl-b Up moves to the previous one wrapping at the ends, repeating
-the arrow steps again without a second prefix, closed and exited seats are skipped, other clients
-and seat panes stay untouched, a single open seat sends no switch, seats named `switch` or `-h`
-still work, mid-handoff target close or client detach leaves no error or leftover option, and a
-tick installs the bindings on an older server.
+In main-screen order (`acme`, `fix-api`, `docs` -- distinct from alphabetical and creation order),
+Ctrl-b Down moves the pressing client to the next open seat, Ctrl-b Up moves to the previous one
+wrapping at the ends, repeating the arrow steps again without a second prefix, seats closed or
+exited since the order was written are skipped, other clients and seat panes stay untouched, a
+single open seat keeps its client, seats named `switch` or `-h` still work, and a tick installs
+the bindings and the order on an older server.
 Black-box: runs `AK_BIN` from outside through tests/fixtures/akbin.py on Home's isolated tmux.
 """
 
 import os
 from pathlib import Path
-import shlex
 import signal
 import sys
 import time
@@ -58,17 +56,18 @@ def attach_client(case, home, seat):
     case.addCleanup(until, lambda: tty not in clients(home), f"detach {tty}")
     case.addCleanup(home.tmux, "kill-session", "-t", term.pane, server=SERVER)
     until(lambda: clients(home).get(tty) == seat, f"attach {tty} to {seat}")
+    seats = home.tmux("list-sessions", "-F", "<#{s/^.//:session_id}>").out.split()
+    until(lambda: all(seat in order(home) for seat in seats), "write the order")
     return term, tty
+
+
+def order(home):
+    return home.tmux("show-options", "-sqv", "@ak_order").out
 
 
 def clients(home):
     listed = home.tmux("list-clients", "-F", "#{client_name}\t#{client_session}").out
     return dict(line.split("\t") for line in listed.splitlines() if "\t" in line)
-
-
-def pending_options(home):
-    return [line for line in home.tmux("show-options", "-s").out.splitlines()
-            if line.startswith("@ak_switch_")]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -81,13 +80,8 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
         now = int(time.time())
         alpha, beta = make_project(home, "alpha"), make_project(home, "beta")
         open_seat(home, "acme", alpha)
-        # Unfiled `fix-api` (repo=None) with a run under `beta`: menu.rows files it under beta.
         cls.fix = Seat(home, "fix-api", cwd=beta,
-                       record={"repo": None, "created": now - 200, "launched": now})
-        home.write(".agentkit/runs/20261220-0900-fix-api/run.json", {
-            "run_id": "20261220-0900-fix-api", "launched_session": "fix-api",
-            "repo": str(beta), "state": "queued",
-        })
+                       record={"repo": str(beta), "created": now - 200, "launched": now})
         Seat(home, "ghost-mid", cwd=beta, alive=False,
              record={"repo": str(beta), "created": now - 250})
         cls.docs = Seat(home, "docs", record={"repo": None, "created": now - 900})
@@ -99,7 +93,7 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
                 bound = [line for line in lines if line.startswith(f"bind-key -r {key} ")]
                 self.assertEqual(len(bound), 1, lines)
                 self.assertIn("switch-client -c", bound[0])
-                self.assertIn("client_name", bound[0])
+                self.assertNotIn("bin/ak", bound[0])        # a press waits for no process
                 listed = self.home.tmux("list-keys", "-T", "prefix", key)
                 self.assertEqual(listed.code, 0, listed.err)
                 self.assertIn("-r", listed.out)
@@ -115,7 +109,7 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
         second, theirs = attach_client(self, self.home, "acme")
         fix_typed, docs_typed = self.fix.typed(), self.docs.typed()
 
-        # Down from acme reconciles fix-api under beta, skips ghost-mid, moves only first.
+        # Down from acme skips ghost-mid, moves only first.
         first.keys("C-b", "Down")
         until(lambda: clients(self.home).get(mine) == "fix-api", "switch first to fix-api")
         self.assertEqual(clients(self.home), {mine: "fix-api", theirs: "acme"})
@@ -137,25 +131,24 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
         first.keys("C-b", "Down")
         until(lambda: clients(self.home).get(mine) == "docs", "skip exited fix-api to docs")
         self.assertEqual(clients(self.home), {mine: "docs", theirs: "acme"})
+        # So does closing it, before the order is written again.
+        self.assertEqual(self.home.tmux("kill-session", "-t", "=fix-api:").code, 0)
+        first.keys("C-b", "Up")
+        until(lambda: clients(self.home).get(mine) == "acme", "skip closed fix-api to acme")
         self.assertEqual((self.fix.typed(), self.docs.typed()), (fix_typed, docs_typed))
-        self.assertEqual(pending_options(self.home), [])
 
-    def test_single_open_seat_help_named_seat_and_handoff_races(self):
-        with Home(tmux_log=True) as home:
+    def test_a_single_open_seat_and_oddly_named_ones(self):
+        with Home() as home:
             home.fake("claude", CLAUDE)
             open_seat(home, "acme", make_project(home, "alpha"))
             Seat(home, "beta", alive=False)
             client, tty = attach_client(self, home, "acme")
-            before = len(home.calls("tmux"))
-            for key in ("Down", "Up"):
-                seen = sum(1 for c in home.calls("tmux") if "list-panes" in c)
-                client.keys("C-b", key)
-                until(lambda: sum(1 for c in home.calls("tmux") if "list-panes" in c) > seen,
-                      f"handle Ctrl-b {key}")
-            calls = home.calls("tmux")[before:]
-            self.assertEqual([c for c in calls if "switch-client" in c], [])
-            self.assertEqual([c for c in calls if any("@ak_switch_" in w for w in c)], [])
-            self.assertEqual(clients(home), {tty: "acme"})
+            home.tmux("set-option", "-g", "assume-paste-time", "0")     # six keys, faster than a hand
+            # they are taken in turn, so F9 says where the arrow before it left the client
+            home.tmux("bind-key", "-n", "F9", "set-option", "-sF", "@seen", "#{@seen}#{client_session} ")
+            client.keys("C-b", "Down", "F9", "C-b", "Up", "F9")
+            until(lambda: home.tmux("show-options", "-sqv", "@seen").out.split() == ["acme"] * 2,
+                  "stay in the only open seat")
 
         # Seats named `-h`, with braces, or with leading space switch cleanly both ways.
         with Home() as home:
@@ -180,88 +173,6 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
             until(lambda: clients(home).get(tty) == "acme", "wrap from -h to acme")
             self.assertNotIn("Syntax error", home.tmux("show-messages").out)
 
-        # A replacement client on the same terminal does not inherit a detached client's target.
-        with Home() as home:
-            home.fake("claude", CLAUDE)
-            now = int(time.time())
-            open_seat(home, "acme", make_project(home, "alpha"))
-            Seat(home, "fix-api", record={"repo": None, "created": now})
-            Seat(home, "docs", record={"repo": None, "created": now + 1})
-            sids = dict(line.split("\t") for line in home.tmux(
-                "list-sessions", "-F", "#{session_name}\t#{session_id}").out.splitlines())
-            tool = home.bin / "tmux"
-            wrapped = tool.with_name("tmux-original")
-            tool.rename(wrapped)
-            home.fake("tmux", (
-                f"#!{sys.executable}\nimport os, subprocess, sys, time\nfrom pathlib import Path\n"
-                f"root, argv = Path({str(home.root)!r}), [{str(wrapped)!r}, *sys.argv[1:]]\n"
-                "wait = lambda n: [time.sleep(0.02) for _ in range(150) if not (root / n).exists()]\n"
-                "if not any(a.startswith('@ak_switch_') for a in argv): os.execv(argv[0], argv)\n"
-                f"if {sids['fix-api']!r} in argv:\n"
-                "  (root / 'old-ready').touch(); wait('release-old')\n"
-                "  rc = subprocess.call(argv); (root / 'old-done').touch(); sys.exit(rc)\n"
-                f"if {sids['acme']!r} in argv:\n"
-                "  rc = subprocess.call(argv); (root / 'new-staged').touch(); wait('release-new'); sys.exit(rc)\n"
-                "os.execv(argv[0], argv)\n"
-            ))
-            attach = shlex.join([REAL_TMUX, "-L", SOCKET, "attach-session", "-t"])
-            term = Terminal(home, "-c", f"{attach} '=acme:'; exec {attach} '=docs:'", program="/bin/sh")
-            tty = home.tmux("display-message", "-p", "-t", term.pane, "#{pane_tty}", server=SERVER).out.strip()
-            self.addCleanup(until, lambda: tty not in clients(home), f"detach {tty}")
-            self.addCleanup(home.tmux, "kill-session", "-t", term.pane, server=SERVER)
-            until(lambda: clients(home).get(tty) == "acme", "first client attached")
-            term.keys("C-b", "Down")
-            until((home.root / "old-ready").exists, "first handoff paused")
-            self.assertEqual(home.tmux("detach-client", "-t", tty).code, 0)
-            until(lambda: clients(home).get(tty) == "docs", "replacement client attached")
-            term.keys("C-b", "Down")
-            until((home.root / "new-staged").exists, "replacement target staged")
-            (home.root / "release-old").touch()
-            until((home.root / "old-done").exists, "old handoff finished")
-            (home.root / "release-new").touch()
-            until(lambda: clients(home).get(tty) == "acme", "replacement client wrapped to acme")
-            until(lambda: not pending_options(home), "all staged options cleared")
-
-        # Target closing, renaming (even with name reuse), or client detaching mid-handoff.
-        for event in ("close", "detach", "rename"):
-            with self.subTest(event=event), Home() as home:
-                home.fake("claude", CLAUDE)
-                now = int(time.time())
-                open_seat(home, "acme", make_project(home, "alpha"))
-                Seat(home, "fix-api", record={"repo": None, "created": now})
-                if event == "rename":
-                    Seat(home, "docs", record={"repo": None, "created": now + 1})
-                tool = home.bin / "tmux"
-                wrapped = tool.with_name("tmux-original")
-                tool.rename(wrapped)
-                ready, release, done_flag = (home.root / n for n in ("ready", "release", "done"))
-                home.fake("tmux", (
-                    f"#!/bin/sh\n{shlex.quote(str(wrapped))} \"$@\"\nrc=$?\n"
-                    'for a in "$@"; do case "$a" in @ak_switch_*)\n'
-                    f'  touch {shlex.quote(str(ready))}\n'
-                    f'  i=0; while [ ! -f {shlex.quote(str(release))} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done\n'
-                    f'  touch {shlex.quote(str(done_flag))}; break ;; esac; done\nexit "$rc"\n'
-                ))
-                term, tty = attach_client(self, home, "acme")
-                term.keys("C-b", "Down")
-                until(ready.exists, "stage target option")
-                if event == "close":
-                    self.assertEqual(home.tmux("kill-session", "-t", "=fix-api:").code, 0)
-                elif event == "rename":
-                    self.assertEqual(home.tmux("rename-session", "-t", "=fix-api:", "api-review").code, 0)
-                    self.assertEqual(home.tmux("rename-session", "-t", "=docs:", "fix-api").code, 0)
-                else:
-                    self.assertEqual(home.tmux("detach-client", "-t", tty).code, 0)
-                    until(lambda: tty not in clients(home), "client detached")
-                release.touch()
-                until(done_flag.exists, "handoff resumed")
-                until(lambda: not pending_options(home), "staged option cleared")
-                if event == "close":
-                    self.assertEqual(clients(home).get(tty), "acme")
-                    self.assertNotIn("Can't find session: fix-api", home.tmux("show-messages").out)
-                elif event == "rename":
-                    until(lambda: clients(home).get(tty) == "api-review", "followed renamed seat")
-
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
 class TickInstallsArrowBindings(unittest.TestCase):
@@ -277,6 +188,7 @@ class TickInstallsArrowBindings(unittest.TestCase):
                 self.assertEqual(listed.code, 0, listed.err)
                 self.assertIn("-r", listed.out)
                 self.assertNotIn("select-pane", listed.out)
+            self.assertRegex(order(home), "^<")
 
 
 if __name__ == "__main__":
