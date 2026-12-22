@@ -334,12 +334,13 @@ class LiveMenu(Sandbox):
         self.assertEqual(said(self.cfg)["Muse"].split(), ["—", "no", "login"])
         self.cache(self.providers(meta={"meters": [], "error": "unknown: not logged in"}))
         self.assertEqual(said(self.cfg)["Muse"].split(), ["—", "not", "reached"])
-        # A probe the endpoint refused keeps the reading it could not replace, and says nothing
-        # about the refusal rather than blaming the login.
+        # A probe the endpoint refused hides its unmeasured weekly bar rather than drawing stale
+        # numbers or blaming the login.
         self.cache(self.providers(meta={"meters": [self.meter("weekly", 10)], "error": None,
                                         "probe_error": "unknown: HTTP 429 from api.example",
                                         "stale_since": NOW - 60}))
-        self.assertEqual(said(self.cfg)["Muse"], "90% left · resets Fri 14:00")
+        self.assertEqual(said(self.cfg)["Muse"].split(), ["—", "no", "reading", "yet"])
+        self.assertEqual(terminal.plain(menu.usage_detail(self.cfg, 3)), "Muse no reading yet")
 
     def test_no_reading_carries_an_age(self):
         # The readings are kept current instead: no row and no heading says how old one is,

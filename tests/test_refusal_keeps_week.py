@@ -99,11 +99,9 @@ class RefusalKeepsWeek(unittest.TestCase):
         return f"{cells[number - 1][3]} · {rest}"
 
     def assert_week_kept(self):
-        week = usage.reset_when({"resets_at": self.week_ends}, self.now[0])
         five = usage.reset_when({"resets_at": self.five_ends}, self.now[0]).split()[-1]
-        age = usage.as_of({"fetched_at": NOW}, self.now[0])
-        self.assertRegex(self.row(), rf"^36% left · resets {week} · "
-                                     rf"5h spent until {five} · {age}$")
+        self.assertEqual(self.row(),
+                         f"—  no weekly meter · no weekly meter · 5h spent until {five}")
         prov = usage.collect(self.cfg)["meta"]
         self.assertTrue(prov["exhausted"])
         self.assertEqual({m["name"]: m["used"] for m in prov["meters"]}["weekly"], 64)

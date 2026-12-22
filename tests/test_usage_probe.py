@@ -19,9 +19,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, terminal, usage
+from agentkit import config, menu, terminal, usage
 sys.path.insert(0, str(REPO / "tests"))
-from fixtures.subscriptions import said  # noqa: E402
+from fixtures.subscriptions import number, said  # noqa: E402
 
 NOW = 1000000.0
 WEEK = 604800
@@ -118,6 +118,10 @@ class GentleProbe(unittest.TestCase):
     def row(self, label="Alpha"):
         """What the menu says of `label`: its cell, then the line under the grid."""
         return said(self.cfg)[label]
+
+    def detail(self, label="Alpha"):
+        """Actual line under the usage grid for `label`, even on unreadable cells."""
+        return terminal.plain(menu.usage_detail(self.cfg, number(self.cfg, label)))
 
     def refused(self, provider="alpha"):
         """A cache holding one good reading, then one probe the endpoint answered with a 429.
@@ -223,13 +227,9 @@ class GentleProbe(unittest.TestCase):
         self.assertEqual(prov["stale_since"], NOW + usage.PROBE_EVERY)
         self.assertIn("429", prov["probe_error"])
         self.assertIsNone(prov["error"])         # the refusal is not the reading's own error
-        # The row keeps its bar and its percentage, and wears neither the refusal nor an age.
-        row = self.row()
-        self.assertTrue(row.startswith("60% left"), row)
-        self.assertNotIn("rate limited", row)
-        self.assertNotIn("old", row)
-        self.assertNotIn("no login", row)
-        self.assertNotIn("?", row)
+        # The menu hides the retained bar and wears neither the refusal nor an age.
+        self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
+        self.assertEqual(self.detail(), "Alpha no reading yet")
         # `ak usage` says nothing about the refusal under its table either.
         rendered = usage.render(self.cfg, usage.collect(self.cfg), ["one", "two"])
         self.assertNotIn("rate limited", rendered)
@@ -240,7 +240,8 @@ class GentleProbe(unittest.TestCase):
             self.answer("alpha", [], error)
             prov = usage.collect(self.cfg, refresh=True)["alpha"]
             self.assertEqual([m["used"] for m in prov["meters"]], [40])
-            self.assertNotIn("unavailable", self.row())
+            self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
+            self.assertEqual(self.detail(), "Alpha no reading yet")
             self.assertEqual(prov["stale_since"], NOW + usage.PROBE_EVERY)   # since the first
 
     def test_no_login_is_said_only_when_the_auth_verb_says_no(self):
@@ -248,9 +249,10 @@ class GentleProbe(unittest.TestCase):
         # because the endpoint answered, and the row never reads `no login`.
         self.refused()
         self.assertEqual(self.asked("auth"), [])
-        self.assertNotIn("no login", self.row())
-        # A probe that failed some other way asks, and whatever the answer the last reading
-        # still stands: the row keeps its bar, and the failure is recorded beside it.
+        self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
+        self.assertEqual(self.detail(), "Alpha no reading yet")
+        # A probe that failed some other way asks; successful auth still hides the stale bar
+        # without blaming the login, while keeping the cached meter for scheduling.
         self.now[0] += usage.PROBE_EVERY
         self.answer("alpha", [], "unknown: no fake token (~/.fake/token); run 'fake' to log in")
         prov = usage.collect(self.cfg, refresh=True)["alpha"]
@@ -259,17 +261,17 @@ class GentleProbe(unittest.TestCase):
         self.assertEqual([m["used"] for m in prov["meters"]], [40])
         self.assertIn("no fake token", prov["probe_error"])
         self.assertEqual(prov["stale_since"], NOW + usage.PROBE_EVERY)   # since the 429
-        row = self.row()
-        self.assertTrue(row.startswith("60% left"), row)
-        self.assertNotIn("no login", row)
-        # And a no is recorded as one, still beside the reading that stands.
+        self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
+        self.assertEqual(self.detail(), "Alpha no reading yet")
+        # And a no from `auth` shows `no login` while still preserving the cached meter.
         (self.fake / "auth-code").write_text("1")
         (self.fake / "auth-line").write_text("no fake token; run 'fake' to log in\n")
         self.now[0] += usage.PROBE_EVERY
         prov = usage.collect(self.cfg, refresh=True)["alpha"]
         self.assertIs(prov["logged_in"], False)
         self.assertEqual([m["used"] for m in prov["meters"]], [40])
-        self.assertTrue(self.row().startswith("60% left"), self.row())
+        self.assertEqual(self.row().split(), ["—", "no", "login"])
+        self.assertEqual(self.detail(), "Alpha no login")
 
     def test_without_a_reading_a_no_from_auth_is_no_login(self):
         # No probe has ever answered, so there is no reading to keep: the row says what the
@@ -279,12 +281,14 @@ class GentleProbe(unittest.TestCase):
         prov = usage.collect(self.cfg)["alpha"]
         self.assertTrue(prov["logged_in"])
         self.assertEqual(self.row().split(), ["—", "not", "reached"])
+        self.assertEqual(self.detail(), "Alpha not reached")
         (self.fake / "auth-code").write_text("1")
         (self.fake / "auth-line").write_text("no fake token; run 'fake' to log in\n")
         self.now[0] += usage.PROBE_EVERY
         prov = usage.collect(self.cfg, refresh=True)["alpha"]
         self.assertIs(prov["logged_in"], False)
         self.assertEqual(self.row().split(), ["—", "no", "login"])
+        self.assertEqual(self.detail(), "Alpha no login")
 
     def test_the_last_known_budget_stands_after_a_failed_probe(self):
         # a rate limit on alpha's meter leaves the week it last read known
