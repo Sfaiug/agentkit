@@ -26,7 +26,7 @@ from fixtures.sandbox import REPO, Sandbox
 from fixtures.hand_in import records, scripted, stateful
 from fixtures.tick import only_passes
 from agentkit import config, deliver, gate, gc, gitcall, handback, host, job as jobs, land, menu, notify, orch, prompts, roundloop, run, status, terminal, transitions, watch, worktrees
-from agentkit import record
+from agentkit import harness, record
 
 SEAT = "seat"
 TYPE_CHECKED = watch.type_checked   # the real confirmed send, for the tests that drive it
@@ -284,6 +284,94 @@ class HandBack(Sandbox):
         state = record.read_state(directory)
         self.assertNotIn("handback_pending", state)
         self.assertTrue(state["reported"])
+
+    def test_direct_run_confirmation(self):
+        config.rename_session("old", SEAT)
+        mark = {"harness": "codex", "conversation": "main", "text": "original result",
+                "message_id": "offer", "at": 9991}
+        directory = self.ended("run-direct", owner="old", handback_pending=True,
+                               handback_typed=mark, handback_wait_reason="busy",
+                               notification_pending=True, handback_note="waiting",
+                               merged=True, live_at=9991, live_typed=mark)
+        pending = record.read_state(directory)
+        path = directory / "run.json"
+        write_state = record._write_state
+        state = dict(pending)
+        state.pop("handback_typed")     # the caller read before the offer
+
+        def deliver():
+            return handback.hand_back(state, directory, self.logs.append)
+
+        with patch.object(orch, "find") as find, \
+                patch.object(watch, "type_at_prompt", return_value=True) as type_line, \
+                patch.object(harness.Harness, "queue_result") as queue, \
+                patch.object(harness.load("codex"), "result_seen", return_value=None) as seen, \
+                patch.object(handback.time, "monotonic", return_value=50), \
+                patch.object(worktrees, "_drop_told") as drop, \
+                patch.object(record, "_write_state", wraps=write_state) as write:
+            self.assertFalse(deliver())
+            seen.assert_called_once_with(SEAT, "main", mark["text"], "offer",
+                                         deadline=50 + watch.SENT_WAIT, offered_at=9991)
+            self.assertEqual(record.read_state(directory), pending)
+            write.assert_not_called()
+            drop.assert_not_called()
+            seen.return_value = True
+            self.assertTrue(deliver())
+            done = record.read_state(directory)
+            self.assertTrue(done["handed_back"] and done["reported"] and done["live_notified"])
+            self.assertFalse({"handback_pending", "handback_typed", "handback_note",
+                              "handback_wait_reason", "notification_pending", "live_typed"} & done.keys())
+            self.assertEqual(state, done)
+            self.assertTrue(deliver())
+            self.assertEqual(seen.call_count, 2)
+            write.assert_called_once()
+            drop.assert_called_once_with(done, self.logs.append, directory)
+
+            write.reset_mock()
+            drop.reset_mock()
+            self.logs.clear()
+            state = dict(pending)
+            path.write_text("{")
+            self.assertFalse(deliver())
+            path.write_text(json.dumps(pending | {"handback_typed": {"message_id": None}}))
+            self.assertFalse(deliver())
+            path.write_text(json.dumps(pending))
+            with patch.object(config, "resolve_session", side_effect=config.Error("unreadable")):
+                self.assertFalse(deliver())
+            seen.side_effect = OSError("unreadable")
+            self.assertFalse(deliver())
+            seen.side_effect = None
+            write.assert_not_called()
+
+            # Change the record after confirmation, just as the atomic write starts.
+            later = mark | {"message_id": "later"}
+
+            def race(*args, **kw):
+                path.write_text(replacement)
+                return write_state(*args, **kw)
+
+            write.side_effect = race
+            for change in ({"pid": 42, "state": "running"}, {"handback_typed": later},
+                           {"handback_typed": None}, None):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps(pending))
+                    replacement = json.dumps(pending | change) if change else "{"
+                    self.assertFalse(deliver())
+                    self.assertEqual(path.read_text(), replacement)
+                    self.assertEqual(state, pending)
+            drop.assert_not_called()
+            self.assertEqual(self.logs, [])
+
+            path.write_text(json.dumps(pending))
+            replacement = json.dumps(pending | {"live_typed": later})
+            self.assertTrue(deliver())
+            saved = record.read_state(directory)
+            self.assertTrue(saved["handed_back"])
+            self.assertEqual(saved["live_typed"], later)
+            self.assertNotIn("live_notified", saved)
+            find.assert_not_called()
+            type_line.assert_not_called()
+            queue.assert_not_called()
 
     def test_a_turn_in_flight_leaves_handback_pending_and_the_tick_delivers_it_once(self):
         directory = self.ended("run-2", owner=SEAT, no_merge=True)
