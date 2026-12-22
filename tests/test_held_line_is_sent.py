@@ -305,47 +305,51 @@ class HeldLineIsSent(Seats):
                 self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
                 self.assertEqual(self.mark() is None, joins)
 
-    def test_joined_enter_not_taken_keeps_the_mark_whatever_is_drafted_since(self):
+    def test_recovery_still_in_the_composer_after_the_joined_enter(self):
+        """Not taken, it keeps its mark and goes with the next pass, whatever the owner did to the
+        draft meanwhile; taken, a draft quoting it has nothing typed again, as its harness's hook
+        stamped the prompt."""
         recovery, base = watch.MIDTURN_LINE, self.base
         line, _ = self.held_with_recovery("drafted")
         self.draw(line)
         last = self.finish()
-        edited = "Hold off on job-drafted. "
         cropped = "".join(f"  {row}\n" for row in wrap(recovery, 35)) + "\n".join(
             base.splitlines()[-2:])
         for at, (first, echoed, taken, draft) in enumerate((
                 ("recovery", False, False, recovery),
-                ("recovery", False, False, f"{recovery} {OWNER}"),
-                ("job", False, False, edited + recovery),
-                ("job", True, False, edited + recovery),    # the echo is an earlier delivery's
-                ("job", False, False, None),                # the pane shrinks to the draft's end
-                ("recovery", False, True, f'Why did the prompt say "{recovery}"?'),
-                ("recovery", False, True, f"{recovery}\n  What triggered it?"),
+                ("job", False, False, f"Hold off on it. {recovery}"),
+                ("job", True, False, recovery),     # a taller pane shows an earlier delivery's echo
+                ("job", False, False, None),        # a shorter one shows only the draft's end
+                ("recovery", True, True, f'Why did the prompt say "{recovery}"?'),
                 ("job", True, True, f"{recovery}\n  What triggered it?"))):
             with self.subTest(first=first, echoed=echoed, taken=taken, draft=draft):
                 self.base = base
                 line, texts = self.held_with_recovery(f"drafted-{at}", first)
-                mark, echo = self.mark(), "❯ " + "".join(texts) + "\n\n"
-                self.base = echo * echoed + base
+                mark = self.mark()
                 self.draw(line)
 
                 def since():
-                    self.base = echo * (echoed + taken) + base
+                    self.base = ("❯ " + "".join(texts) + "\n\n") * echoed + base
                     self.draw(draft or "")
                     self.pane = self.pane if draft else cropped
+                    if taken:
+                        config.stop_path(SEAT).write_text(json.dumps({"turn": NOW + 1}))
 
                 self.finish(last, *texts, enter=since)
-                self.assertEqual((self.keys, self.mark()), (["Enter"], None if taken else mark))
+                self.assertEqual(self.keys, ["Enter"])
                 if taken:
                     self.pane = self.base       # the owner clears their draft
                     self.recover()
-                    self.assertEqual(self.typed, texts)
+                    config.stop_path(SEAT).unlink()
+                    self.assertEqual((self.typed, self.keys), (texts, ["Enter"]))
                 else:
+                    self.assertEqual(self.mark(), mark)
                     self.draw(*texts)           # ... or puts the lines back as they were
                     notify.record(SEAT, "needs", "Which branch should fix-api land on?")
                     self.finish()
-                    self.assertEqual((self.keys, self.mark()), (["Enter"] * 2, None))
+                    self.assertEqual(self.keys, ["Enter"] * 2)
                     notify.record(SEAT, "done", "It landed.")
+                self.assertIsNone(self.mark())
 
     def test_recovery_mark_kept(self):
         line, _ = self.held_with_recovery("probe")

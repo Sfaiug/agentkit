@@ -5230,23 +5230,12 @@ def _wait_alone(alone, held, text, log):
     return False
 
 
-def _echoes(harness, pane, lines):
-    """How often `lines` stand joined on that pane outside its composer, where a harness echoes
-    what it took; none where the composer cannot be told from the rest."""
-    draft, group = composer_draft(harness, pane), re.sub(r"\s+", "", "".join(lines))
-    return 0 if draft is None else max(
-        0, re.sub(r"\s+", "", strip_sgr(pane)).count(group) - draft.count(group))
-
-
-def _wait_sent(session, harness, lines, checked):
-    """Poll the pane for SENT_WAIT; True where the lines an Enter went on, read off the capture
-    `checked`, left its composer in time.  Joined lines did too once their harness echoes them:
-    the owner's next draft can quote one, as a draft they edited can still hold one not taken."""
+def _wait_sent(session, harness, lines):
+    """Poll the pane for SENT_WAIT; True where every line an Enter went on left the composer in
+    time: one still there may not have been taken, whatever became of those beside it."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
         pane = pane_text(session)
-        if (all(_pane_sent(session, harness, pane, line) for line in lines)
-                or len(lines) > 1
-                and _echoes(harness, pane, lines) > _echoes(harness, checked, lines)):
+        if all(_pane_sent(session, harness, pane, line) for line in lines):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5453,12 +5442,11 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     if not pending and (harness is None or composer_draft(harness, pane_text(seat)) != ""):
         return None
 
-    checked = lines = None      # the capture an Enter goes on, and what its composer held
+    lines = None        # what the composer held at the check an Enter goes on
 
     def alone(held):
-        nonlocal checked, lines
-        checked = pane_text(seat)
-        lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=checked)
+        nonlocal lines
+        lines = composer_lines(held, seat, text, exact=pending, harness=harness)
         return bool(lines)
 
     with guard() as held:
@@ -5478,7 +5466,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                 or not _send_enter(seat, log)):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines, checked):
+    if _wait_sent(seat, harness, lines):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
@@ -5487,7 +5475,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if not _send_enter(seat, log):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines, checked):
+    if _wait_sent(seat, harness, lines):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False
