@@ -1,9 +1,10 @@
 """The options at the right end of the main screen's lit row: what the owner does to its seat
 without opening it.
 
-Known here alone: which options there are, their words, the cells each stands in and what a press
-of one writes.  `menu` leaves the last line of the row to them (`menu.beside`), draws what `drawn`
-says, goes along them with ← and → (`ALONG`) and hands a press of one to `press`.
+Known here alone: their order, their words, the cells each stands in and what a press of a mark
+writes.  `menu` leaves the last line of the row to them (`menu.beside`), draws what `drawn` says,
+goes along them with ← and → (`ALONG`) and answers their press: a mark's by `press`, and `models`
+and `stop`, each a screen of its own, itself.
 """
 
 from . import config, terminal
@@ -12,32 +13,47 @@ from . import config, terminal
 # in as many cells so nothing after it moves, and whether a seat's row (`menu.v5o_seat_info`) has
 # it on.  The owner, 21 Dec 2026: "should be like a button the user can press either with mouse and
 # coursor or arrow keys and then space or enter to select".
-OPTIONS = {"first": ("□ first", "■ first", "␣ mark", lambda row: row.get("first"))}
+OPTIONS = {
+    "pause": ("▌▌ pause", "▸ play", "␣ mark", lambda row: row.get("paused")),
+    "models": ("models", "models", "⏎ open", lambda row: False),
+    "first": ("□ first", "■ first", "␣ mark", lambda row: row.get("first")),
+    "stop": ("stop", "close", "⏎ stop", lambda row: row["word"] == "done"),
+}
 ALONG = None, *OPTIONS       # the row itself, then each option
-# An option keeps the room of its longer words and a cell either side, which its light covers, so
-# none moves as it is pressed, nor from one row to the next.
-_ROOM = {option: 2 + max(map(terminal.cells, said[:2])) for option, said in OPTIONS.items()}
-WIDTH = sum(_ROOM.values())
-_ASCII = str.maketrans({"■": "#", "□": "-", "␣": "space", "⏎": "enter"})
+_ASCII = str.maketrans({"■": "#", "□": "-", "▌": "|", "▸": ">", "␣": "space", "⏎": "enter"})
+
+
+def _said(option, edge):
+    """Its words off and on; on a phone, whose row keeps its seat's name too, one's sign alone."""
+    return [said.split()[0] if edge < 60 else said for said in OPTIONS[option][:2]]
+
+
+def rooms(edge):
+    """{option: the cells it has} of a row up to the column `edge`: those of its longer words and
+    one either side, which its light covers, so none moves as it is pressed, nor from one row to
+    the next."""
+    return {option: 2 + max(map(terminal.cells, _said(option, edge))) for option in OPTIONS}
 
 
 def drawn(row, edge, lit=None, col=None):
     """The options of the seat `row` says, up to the column `edge`: (their text, {option: (first,
     last)}, the one lit), which is the one the pointer's column `col` is on, else `lit`."""
-    text, places, first = "", {}, edge - WIDTH + 1
-    for option, room in _ROOM.items():
-        places[option] = first, first + room - 1
-        first += room
+    room = rooms(edge)
+    text, places, first = "", {}, edge - sum(room.values()) + 1
+    for option, cells in room.items():
+        places[option] = first, first + cells - 1
+        first += cells
     if col is not None:
         lit = next((option for option, (first, last) in places.items() if first <= col <= last),
                    None)
-    for option, (off, on, _, is_on) in OPTIONS.items():
+    for option, (*_, is_on) in OPTIONS.items():
+        off, on = _said(option, edge)
         said, colour = (on, "accent") if is_on(row) else (off, "dim")
-        glyph, gap, word = _plain(said).rpartition(" ")
         before, after = "[]" if option == lit and not terminal.colour_depth() else "  "
-        face = (before + terminal.styled(glyph, colour) + gap + terminal.styled(word, "muted")
-                + after + " " * (_ROOM[option] - 2 - terminal.cells(said)))
-        text += terminal.selected(face, 1, _ROOM[option]) if option == lit else face
+        face = (before + " ".join(terminal.styled(part, "muted" if part.isalpha() else colour)
+                                  for part in _plain(said).split())
+                + after + " " * (room[option] - 2 - terminal.cells(said)))
+        text += terminal.selected(face, 1, room[option]) if option == lit else face
     return text, places, lit
 
 
@@ -51,8 +67,14 @@ def keys(line, option):
                           for said in ("⏎ open", OPTIONS[option][2])))
 
 
-def press(row):
-    """Turn the mark of the seat `row` says; what its row says of it from then on."""
-    if not config.set_seat_first(row["name"], not row["first"]):
+def press(row, option):
+    """Turn that mark of the seat `row` says; what its row says of it from then on."""
+    field, write = {"pause": ("paused", config.set_seat_paused),
+                    "first": ("first", config.set_seat_first)}[option]
+    marked = not row[field]
+    if not write(row["name"], marked):
         raise config.Error(f"{row['name']} has no record to mark")
-    return {"first": not row["first"]}
+    if option == "pause" and not marked:       # what waited for the play goes on now
+        from . import watch
+        watch.start_tick()
+    return {field: marked}
