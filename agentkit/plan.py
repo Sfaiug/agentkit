@@ -962,15 +962,22 @@ def _verify_held(name):
             continue
         written = project_.rpartition("#")[2] if "#" in project_ else None
         with default_branch(repo) as (commit, env, checkout):
+            lacking = ()    # the lines naming a test that commit lacks: they fail on it unrun
             for bare, found in group.items():
                 # a verdict is its check's exit alone: without a checkout, a tree proven the
                 # line's repository or a finished check the line has none, and deliveries stay owed
-                passed = None
+                passed = False if bare in lacking else None
                 try:
-                    with checkout() as tree:     # its own: never another check's leftovers
-                        # the repository the line recorded, in the very tree it runs in
-                        if not written or holds(tree, written, "HEAD"):
-                            passed = not fails(tree, found["check"], env)
+                    if passed is None:
+                        with checkout() as tree:     # its own: never another check's leftovers
+                            # the repository the line recorded, in the very tree it runs in
+                            if not written or holds(tree, written, "HEAD"):
+                                # looked for once: a plan of 42 lines whose tests were still to be
+                                # written took 42 checkouts, over a minute a listing (22 Dec 2026)
+                                lacking = lacking or {line for line, other in group.items()
+                                                      if lacks(tree, other["check"])}
+                                passed = (bare not in lacking
+                                          and not fails(tree, found["check"], env))
                 except config.Error:
                     passed = None
                 whole = whole and passed is not None

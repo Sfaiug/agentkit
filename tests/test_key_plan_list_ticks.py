@@ -66,6 +66,19 @@ class PlanTicks(unittest.TestCase):
         self.assertEqual([name for name in left if name.startswith("plan-")], [])
         self.assertEqual(self.rig.git("worktree", "list", "--porcelain").count("worktree "), 1)
 
+    def test_lines_naming_tests_main_lacks_take_one_checkout_together(self):
+        trace = self.home.root / "git-trace"
+        setting = "git", "config", "--global", "trace2.normalTarget"
+        self.assertEqual(self.home.run(*setting, str(trace)).code, 0)
+        self.addCleanup(self.home.run, *setting, "0")
+        parts = [self.line(" ", f"part {n} works · check: `python3 tests/test_part_{n}.py`")
+                 for n in range(4)]
+        _, stored = self.listed(*parts[:2], self.line(" ", FOLLOW_UP), *parts[2:])
+        self.assertEqual(stored, [*parts[:2], self.line("x", FOLLOW_UP, f" · {self.done}"),
+                                  *parts[2:]])
+        # one that shows what every checkout of that commit lacks, and one for the check that runs
+        self.assertEqual(trace.read_text().count(" worktree add "), 2)
+
     def test_a_hand_ticked_line_whose_check_fails_is_open_again(self):
         schema = "the schema loads · check: `test -f schema.json`"
         out, stored = self.listed(self.line("x", PARSER, f" on {self.root}"),
