@@ -1593,10 +1593,12 @@ DELIVERED = {"current_question": "delivered_question", "current_form": "delivere
 
 
 def _covered(current, delivered):
-    """Match exactly, except that a group of forms still covers any left open."""
+    """Match exactly, except a group of forms covers any left open and old partial draws ignore `drawn`."""
     if isinstance(delivered, list) and delivered and isinstance(delivered[0], list):
         pairs = current if isinstance(current[0], list) else [current]
         return all(pair in delivered for pair in pairs)
+    if isinstance(current, dict) and isinstance(delivered, dict):
+        return current == {k: v for k, v in delivered.items() if k != "drawn"}
     return current == delivered
 
 
@@ -1617,6 +1619,8 @@ def _carry_card(session, card):
     if (single := carried.get("delivered_single_from")) and (
             single.get("skipped") is None or single.get("ids") != _pending_question_ids(session)):
         del carried["delivered_single_from"]
+    elif isinstance(single, dict) and "drawn" in single:
+        carried["delivered_single_from"] = {k: v for k, v in single.items() if k != "drawn"}
     # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
@@ -1734,8 +1738,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         # A skip during capture could put the next question's receipt on the old draw.
         if not single or single != after.single_from(session):
             return None
-        # A changed count is news. One drawn stays unmarked, as already delivered cards hold it.
-        answer["single_from"] = {**single, "drawn": visible} if visible > 1 else single
+        answer["single_from"] = single
     # A smaller queue could be any subset. Never bind its delivery to a particular id.
     before = list(before)
     return (before if visible == len(before) else []), before, visible

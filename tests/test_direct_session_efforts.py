@@ -44,6 +44,8 @@ class DirectSessionEfforts(Sandbox):
             operation(*args, **kwargs)
         self.assertEqual(self.files(), before)
 
+
+class DirectSessionWrites(DirectSessionEfforts):
     def test_invalid_choices_refused_on_creation_and_direct_edits(self):
         bad = {"executor": {"one": ["high", "xhgih"]}}
         for table in (bad, [], {"fixer": {}}, {"executor": []}, {"executor": {"one": ["high", "high"]}},

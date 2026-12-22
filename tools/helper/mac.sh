@@ -92,15 +92,17 @@ darwin() {
   # drop: deletes the images named on stdin, but those a suite here prepared and has not finished
   # with or a container uses; fails, deleting none, while the containers or any suite's image are
   # unknown. Under the build lock, so a suite either is named here already or finds its image
-  # gone and builds it.
+  # gone and builds it. The shell itself looks for each: a `grep -q` that stops at its match can
+  # fail the pipe under pipefail, and a kept image would read as one to delete.
   drop() {
-    local failed=0
+    local failed=0 nl=$'\n'
     vms=$(container ls --all 2>/dev/null) && pins=$(image_pins 2>/dev/null) || return 1
     keep=$({ printf '%s\n' "$pins"
       printf '%s\n' "$vms" | awk 'NR > 1 {print $2}'; } | bare)
     while read -r old; do
-      [ -z "$old" ] || printf '%s\n' "$keep" | grep -qxF -e "$(printf '%s\n' "$old" | bare)" ||
-        container image delete "$old" >/dev/null 2>&1 || failed=1
+      [ -n "$old" ] || continue
+      case $nl$keep$nl in *"$nl$(printf '%s\n' "$old" | bare)$nl"*) continue ;; esac
+      container image delete "$old" >/dev/null 2>&1 || failed=1
     done
     return "$failed"
   }

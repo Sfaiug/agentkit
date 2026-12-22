@@ -80,16 +80,28 @@ def helpers():
     return names
 
 
+def _valid_check(row):
+    return (isinstance(row, list) and len(row) == 2 and run_record.finite_number(row[0])
+            and isinstance(row[1], bool))
+
+
+def _checks(was, since=None):
+    checks = was.get("checks")
+    if not isinstance(checks, list):
+        return []
+    return [row for row in checks if _valid_check(row) and (since is None or row[0] > since)]
+
+
 def _missed(checks, answered, now):
     """The last check failed and no newer answer has come in. Checks timestamp their start,
     so allow the next tick its full timeout to answer, then probe directly if ticks stopped."""
     if not isinstance(checks, list) or not checks:
         return False
     last = checks[-1]
-    if not isinstance(last, list) or len(last) != 2 or last[1] is not False:
+    if not _valid_check(last) or last[1]:
         return False
     start = last[0]
-    return (run_record.finite_number(start) and 0 < start <= now
+    return (0 < start <= now
             and now - start < config.WATCH_INTERVAL + TIMEOUT
             and not (run_record.finite_number(answered) and start < answered <= now))
 
@@ -168,7 +180,7 @@ def known(cfg=None):
     """Every machine ak may use, this one first, as the ticks found it: each listed, so the
     tick asks each what it is."""
     names, record = [HERE, *_listed(cfg)], _record()
-    return [Machine(name, record.get(name, {}).get("checks", []),
+    return [Machine(name, _checks(record.get(name, {})),
                     record.get(name, {}).get("said")) for name in dict.fromkeys(names) if name]
 
 
@@ -183,14 +195,14 @@ def check():
     readings.keep(now, {name: said for name, said in answers.items() if said})
 
     def change(record):
-        for name, said in answers.items():
-            was = record.get(name, {})
-            record[name] = {"checks": [*was.get("checks", []), [now, bool(said)]],
-                            "said": {**said, "at": now} if said else was.get("said")}
         for name, was in list(record.items()):
-            was["checks"] = [one for one in was.get("checks", []) if one[0] > now - KEPT]
-            if not was["checks"]:
+            was["checks"] = _checks(was, now - KEPT)
+            if not was["checks"] and name not in answers:
                 del record[name]
+        for name, said in answers.items():
+            was = record.setdefault(name, {"checks": []})
+            was["checks"].append([now, bool(said)])
+            was["said"] = {**said, "at": now} if said else was.get("said")
     _write(change)
 
 

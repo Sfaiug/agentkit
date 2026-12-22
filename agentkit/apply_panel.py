@@ -5,6 +5,101 @@ from unicodedata import normalize
 from . import config, orch, session_rosters, terminal
 
 
+class SessionSelection:
+    """Live session ticks for the apply panel, kept by seat identity across refreshes.
+
+    Exclusions are stored with their records so a renamed exclusion stays unticked while a
+    newly listed seat (or a replacement under an old name) starts ticked.  Enter resolves the
+    shown ticked seats against live records with the same matching rule, so an unseen arrival
+    or replacement is never included.
+    """
+
+    def __init__(self, seats=()):
+        self.seats = dict(seats)
+        self.kept = {}
+
+    @staticmethod
+    def seat_token(record):
+        """What a seat keeps through a rename, and one made later under its name never has."""
+        created = record.get("created")
+        return (record.get("cwd"), record.get("session_title")) if created is None else created
+
+    @staticmethod
+    def namer(records, aliases=None):
+        """Resolve names in `records`, reading `config.session_aliases()` at most once."""
+        def name_of(name):
+            nonlocal aliases
+            if name in records:
+                return name
+            if aliases is None:
+                aliases = config.session_aliases()
+            return aliases.get(name, name)
+        return name_of
+
+    @classmethod
+    def named(cls, name, records, aliases=None):
+        """What the seat `name` goes by in `records`: only a rename's pointer is followed, as a
+        tmux session of no record may have any name, and none left since they were read."""
+        return cls.namer(records, aliases)(name)
+
+    @classmethod
+    def _match(cls, pairs, records, name_of):
+        if not pairs or not records:
+            return []
+        return [(now, records[now]) for name, was in pairs
+                if (now := name_of(name)) in records
+                and cls.seat_token(records[now]) == cls.seat_token(was)]
+
+    @classmethod
+    def same(cls, pairs, records, aliases=None):
+        """Match `(name, record)` pairs to `records` by rename alias and seat token."""
+        return cls._match(pairs, records, cls.namer(records, aliases))
+
+    def refresh(self, seats, records=None, here=None):
+        """Update displayed `seats`, carrying exclusions and `here` across renames."""
+        self.seats = dict(seats)
+        scope = self.seats if records is None else records
+        name_of = self.namer(scope)
+        self.kept = dict(self._match(self.kept.items(), scope, name_of))
+        if here is not None and here[0] == "session":
+            return ("session", name_of(here[1]))
+        return here
+
+    @property
+    def checked(self):
+        """Currently ticked session names among the displayed seats."""
+        return self.seats.keys() - self.kept.keys()
+
+    def selected(self, live=None):
+        """Checked `(name, record)` pairs as last shown, or matched against `live` for Enter."""
+        ticked = [(name, record) for name, record in self.seats.items() if name not in self.kept]
+        return ticked if live is None else self.same(ticked, live)
+
+    def mark(self, target, targets=()):
+        """Apply a selection button (`all`, `group`, `only`, `session`).  Return whether handled."""
+        if not isinstance(target, tuple) or not target:
+            return False
+        kind = target[0]
+        if kind == "all":
+            names = list(self.seats)
+        elif kind == "session" and len(target) == 2:
+            names = [target[1]] if target[1] in self.seats else []
+        elif kind in ("group", "only") and len(target) == 2:
+            names = session_rosters.members(targets, target[1])
+        else:
+            return False
+        if kind == "only":
+            self.kept = {name: seat for name, seat in self.seats.items() if name not in names}
+        else:
+            known = [name for name in names if name in self.seats]
+            if self.kept.keys().isdisjoint(known):
+                self.kept.update((name, self.seats[name]) for name in known)
+            else:
+                for name in known:
+                    self.kept.pop(name, None)
+        return True
+
+
 def _groups(cfg, records):
     groups = {}
     for name, selection in config.session_selections(cfg, records).items():

@@ -41,8 +41,8 @@ class LoginChange(unittest.TestCase):
         self.now, ask, clock = 0, logins._ask, Clock(time.sleep)
         clock.time = lambda: self.now
 
-        def asking(harness, account):
-            answer = ask(harness, account)
+        def asking(harness, account, provider=None):
+            answer = ask(harness, account, provider)
             self.now += 1
             self.answered = self.now
             return answer

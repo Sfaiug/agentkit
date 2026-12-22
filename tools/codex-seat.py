@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config
+from agentkit import config, lifecycle
 from agentkit.harness.codex import (CAPTURE_ENV, SEAT_STATE, STOP_RULE, Client, claimed,
                                     connection_file, conversation, drop_closed_seat, first_prompt,
                                     in_flight, main, pairing_home, prove_connection, remote_home,
@@ -390,11 +390,16 @@ def launch(cmd, receipt):
 def stop_hook():
     """This seat's Stop, handed on with the background work it holds (`in_flight`), read from
     the seat's own app server, which runs this hook.  Where the server cannot say, the Stop goes
-    on as it came: unread work is no evidence of none.  A side chat's goes nowhere (`side`)."""
+    on as it came: unread work is no evidence of none.  A side chat's (`side`), a sub-agent's
+    Stop (`lifecycle.subagent`) or a worker's goes nowhere."""
     payload = sys.stdin.read()
+    seat = os.environ.get(config.SESSION_ENV, "")
+    if (os.environ.get("AK_RUN_ROLE") == "worker" or seat in ("", ".", "..")
+            or "/" in seat or "\x00" in seat):
+        return 0
     try:
         event = json.loads(payload)
-        if side(event):
+        if side(event) or (lifecycle.subagent(event) and event.get("hook_event_name") == "Stop"):
             return 0
         home = Path(os.environ["CODEX_HOME"])
         data = connection_file(home)

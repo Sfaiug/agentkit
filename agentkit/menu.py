@@ -3,7 +3,7 @@ the moment it is pressed, and from a pipe it is a line.
 
     agentkit                                                              14:02
     ────────────────────────────────────────────────────────────────────────
-      Claude I    ━━────────  21% left   ChatGPT     ━━━━━━━───  69% left
+      Acme I    ━━────────  21% left   Zeta     ━━━━━━━───  69% left
 
 
     atoll
@@ -49,8 +49,8 @@ The title is `agentkit` and the clock, and says nothing about the machine or the
 drawing the menu calls git for nothing at all; behind its first frame a detached process asks
 origin whether ~/agentkit is behind and updates it (update_first).  A usage row is one
 account's *shared* weekly meter -- the one every model of it draws on: a provider that lists
-`accounts` has one row per account in config order, numbered in roman numerals (`Claude I`,
-`Claude II`), each from its own reading, and a provider without them keeps its
+`accounts` has one row per account in config order, numbered in roman numerals (`Acme I`,
+`Acme II`), each from its own reading, and a provider without them keeps its
 single row.  A bar and `NN% left`, then `resets <weekday> <HH:MM>` in local time, then
 `Fable 41%` for a scoped cap that reads differently, then `5h 40% left` for the 5-hour
 window (`5h spent until 14:00` once it reads 100% used), then `1 reset in hand` while the
@@ -70,7 +70,7 @@ in the background and draws again when the answer lands, and again every ten sec
 that, so the clock, the seat rows, the counts and the usage stay true while it is open.  A
 reading younger than `usage.PROBE_EVERY` is fresh, so the probe asks an adapter at most once a
 minute -- the cadence is the host's and not this screen's -- and never blocks a keypress or a
-draw; Muse's adapter keeps its own ten-minute cache, because its probe is a billed request.
+draw.
 Those ten seconds hold whatever stdin is, a script's half-written line included, and a key typed
 during a draw is read by the next wait.  At rest one thing moves: on a terminal of 256 colours or
 more each working seat's `●` breathes, all in one phase, on `motion`'s clock (`moving`); and
@@ -141,7 +141,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import popup_swap, pty_relay, record, releases, role_choices, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -371,7 +371,7 @@ class Live:
     already selecting on, so that next draw happens the moment the answer lands rather than at
     the following tick.  Every open menu on the box shares one cadence with the tick and with
     `ak usage` -- `usage.PROBE_EVERY` -- so a second seat's screen costs no adapter request at
-    all; Muse's adapter keeps its own ten-minute cache besides.  The same pipe is how a seat's
+    all.  The same pipe is how a seat's
     word moving anywhere asks for a draw, and how a read landing does: see `watch`; and how
     a warning maintenance gives does (`tidy`).  `cfg` is config.toml as it last loaded, read again
     whenever the file changes, whoever wrote it (`configure`).
@@ -3018,11 +3018,13 @@ def start_born(born, dry_run, keyboard):
         entry = config.model(cfg, model)
         harness, provider = entry["harness"], entry["provider"]
         if (harness_plugin(harness).seat_auth(account, provider)[0] is False
-                and (failed := _adapter_verbs(keyboard, harness, ("login",), model, account, provider))):
+                and (failed := _adapter_verbs(
+                    keyboard, harness, ("login",), model, account, provider, cfg=cfg,
+                    unfinished=f"{config.harness_name(harness)} login did not finish; "
+                               "no session was started"))):
             if failed is _CANCELLED:
                 return failed
-            born["said"] = (f"{config.harness_name(harness)} login did not finish; "
-                            "no session was started")
+            born["said"] = failed
             return None
         if orch.create(cfg, name, orch.seat_cwd(), prompting=True,
                        selection=(born["providers"], (model, born["reason"]
@@ -3979,15 +3981,10 @@ def act_word(choice):
     return act_text(choice).lstrip("→−- ")
 
 
-# The company each provider the shipped default has is (company_name).
-COMPANIES = {"anthropic": "Anthropic", "openai": "OpenAI", "meta": "Meta", "xai": "xAI",
-             "google": "Google"}
-
-
 def company_name(cfg, provider):
     """What `provider`'s subscriptions sit under, bold, on `Subscriptions` and on `+ add a
-    subscription` alike: its company (COMPANIES), else its own name."""
-    return COMPANIES.get(provider) or config.provider_name(cfg, provider)
+    subscription` alike: its company (config.COMPANIES), else its own name."""
+    return config.COMPANIES.get(provider) or config.provider_name(cfg, provider)
 
 
 def plan_name(cfg, provider, plan):
@@ -4017,7 +4014,7 @@ MOVE_ASK = "Restart {} on {}?"
 MOVE_MEANS = {True: "It keeps its conversation.",
               False: "It starts a new conversation, handed the one it had."}
 RESTART_ASK = "Restart {} on {} at {}?"   # what a move of a seat's orchestrator at an effort asks
-# Every effort word, weakest first -- the widest list a manifest names (adapters/muse.toml) --
+# Every effort word, weakest first -- the widest list a manifest names --
 # so a new model id that does not take its model's effort takes the nearest one it does.
 EFFORT_RANK = ("none", "minimal", *config.EFFORTS)
 ADD_STEPS = ("model", "effort")   # `add a subscription`'s lists, each opening under the last
@@ -5112,8 +5109,7 @@ def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None, se
     `provider`, its logins `cfg`'s subscriptions' there, asked while `screen` waits on it
     (`waited`), each with the efforts it is offered at (config.efforts), read off that listing
     without asking the catalog a second time.  A `<provider>/<model>` id is that provider's,
-    the way OpenCode names every provider's models, and any other id is every provider's the
-    harness runs.  Where `seen` is a list, the raw catalog entries read are appended to it so
+    and any other id is shared.  Where `seen` is a list, the raw catalog entries are appended so
     callers can tell an empty catalog from one whose models were all filtered out."""
     listed = waited(lambda: config.catalog(harness, cfg), *screen,
                     doing=f"reading the models {harness} offers")
@@ -5623,7 +5619,7 @@ def _logs_in(takes):
 
 
 def _through_choices(cfg, harness, listed, screen, seen=None):
-    """`add a subscription`'s first list for `harness`, as OpenCode's own `/models` lists them:
+    """`add a subscription`'s first list for `harness`:
     every model its catalog offers (_offered), plus any older release `cfg` already runs, of a
     provider in `listed` with a mode, which it runs now, beside that provider's name; then each
     provider it lists with none, to log in to, by what it takes (_logs_in).  Each is
@@ -5648,7 +5644,7 @@ def _through_choices(cfg, harness, listed, screen, seen=None):
 def add_body(picked, choices, at, finding=None):
     """`add a subscription`'s lines, and the choice each list row is: {line: index}.
 
-    Each step chosen so far on a line of its own -- `model  DeepSeek V4.1 · OpenCode` -- and under
+    Each step chosen so far on a line of its own -- `model  Rocket 1 · Relay` -- and under
     them the step being chosen, its name -- and `/` with what is being found in it, while
     `finding` -- then its choices in columns with `at` highlighted: the steps stack up as they
     are chosen.  On a phone a model's id gives way first, then its
@@ -5802,7 +5798,7 @@ def config_add(cfg, keyboard, through):
             if not picked and choices[at][0][1] is None:     # a provider to log in to
                 row = next(row for row in listed if row[0] == choices[at][0][0][1])
                 clock.forget()        # the login's screen: the list back from it is as it is
-                note = _adapter_verbs(keyboard, through, ("login",), row[1], provider=row[0])
+                note = _adapter_verbs(keyboard, through, ("login",), row[1], provider=row[0], cfg=cfg)
                 if note is _CANCELLED:
                     note = ""
                 elif not note:
@@ -5834,7 +5830,7 @@ def _tty_fd(stream):    # its descriptor where it is a terminal: a stand-in's Tr
 
 
 def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False,
-                   hint="", cancel_on_interrupt=False):
+                   hint="", cancel_on_interrupt=False, cfg=None, unfinished=None):
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
@@ -5852,11 +5848,51 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     run, and the terminal stays."""
     if not verbs:
         return ""
+    guarded = cfg is not None and provider
+    path = config.HOME / config.CONFIG_NAME
+    if any(v.startswith("login") for v in verbs):
+        providers = cfg.get("providers") if isinstance(cfg, dict) else None
+        slot, others = account or config.DEFAULT_ACCOUNT, {}
+        if provider and provider in (providers or {}) and any(
+                acc != slot for acc in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]):
+            others = _wait_job(lambda: logins.other_emails(cfg, provider, exclude=slot, asker=harness),
+                               "signing in", f"checking {picked}'s subscriptions")
+        forbid = logins.forbid_env(others)
+        if guarded:
+            # A first login must stage too: a second can arrive while it is open.
+            forbid[logins.FORBID_EMAILS_ENV] = forbid[logins.FORBID_EMAILS_ENV] or "\n"
+            forbid.update(AGENTKIT_GUARD_CONFIG=str(path), AGENTKIT_GUARD_STATE=str(config.STATE),
+                          AGENTKIT_GUARD_NAME=config.provider_name(cfg, provider)
+                          if isinstance(providers, dict) else picked)
+
+    def check_login():
+        if harness_plugin(harness).seat_auth(account, provider)[0] is False:
+            return 1, ""
+        fresh = cfg
+        if guarded and path.exists():
+            with suppress(config.Error):
+                loaded = config.load()
+                if provider in (loaded.get("providers") or {}):
+                    fresh = loaded
+        if guarded and (duplicate := logins.duplicate_of(fresh, provider, account, asker=harness)):
+            email = logins._clean_email(duplicate[0]) or "This email"
+            other = logins._clean_text(duplicate[1])
+            where = f"as {other}" if other else "on another subscription"
+            return 1, f"{email} is already added {where}"
+        return 0, ""
+
+    def adapter_env():
+        env = {k: v for k, v in config.child_env().items() if not k.startswith("AGENTKIT_GUARD_")
+               and k not in (logins.FORBID_EMAILS_ENV, "AGENTKIT_LOGIN_HOMES")}
+        env.update(config.account_env(account))
+        env.update(config.provider_env([provider] if provider else []))
+        return env
+
     # the terminal is theirs, their own lines on it, never an ak screen with a moving rule over
     # them: an installer that asks something (a password, a yes) is seen asking.  The owner,
     # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
-    failed = ""
+    failed = dup_msg = ""
     try:
         with popup_swap.plain():
             try:
@@ -5878,34 +5914,36 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                         if hint:
                             opening += "\n" + hint
                     print(opening, flush=True)
-                    # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
+                    # ^C at a sign-in that waits on a code without taking the keys reaches
                     # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
                     # SIG_IGN, is not inherited by the harness.
                     interrupt = signal.signal(signal.SIGINT, lambda *_: None)
                     try:
                         # an install is the menu's own and ends with it; a browser a sign-in opens is the
                         # owner's, and outlives it (`owner`)
-                        env = config.child_env()
                         login = verb.startswith("login")
                         argv = [str(config.adapter(harness)), *verb.split()]
-                        env = {**(owner.unmarked(env) if login else env), **config.account_env(account),
-                               **config.provider_env([provider] if provider else [])}
+                        base = adapter_env()
+                        env = {**owner.unmarked(base), **forbid} if login else base
+                        if login and guarded:
+                            env["AGENTKIT_GUARD_ADAPTER"] = argv[0]
+                            env["AGENTKIT_LOGIN_HOMES"] = json.dumps({
+                                k: v for k, v in env.items() if k.endswith(("_HOME", "_DIR"))})
                         if login and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1:
                             code, cancelled = pty_relay.run_cancellable(
                                 argv, env=env, cancel_on_interrupt=cancel_on_interrupt)
                         else:
                             code, cancelled = subprocess.run(argv, env=env).returncode, False
                         if not (code or cancelled) and login:
-                            # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
+                            # a sign-in cut short can still exit 0: it finished unless
                             # the harness says it has no login for it now -- no answer lets it stand.  Asking
                             # can take seconds, so ak's own screen waits on it: the login's lines standing
                             # still read as hung
                             keyboard.take()
                             code = 1
                             try:
-                                code = _wait_job(lambda: harness_plugin(harness).seat_auth(
-                                    account, provider)[0], "signing in",
-                                    f"checking the {config.harness_name(harness)} login") is False
+                                doing = f"checking the {config.harness_name(harness)} login"
+                                code, dup_msg = _wait_job(check_login, "signing in", doing)
                             finally:
                                 if code:          # it did not stand: its lines, and what ended it, to be read
                                     keyboard.give()
@@ -5915,17 +5953,18 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                     finally:
                         signal.signal(signal.SIGINT, interrupt)
                     if code or cancelled:
-                        failed = (_CANCELLED if cancelled else
+                        failed = (_CANCELLED if cancelled else dup_msg or unfinished or
                                   f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
                         if new:
                             try:
-                                subprocess.run([str(config.adapter(harness)), "forget"],
-                                               env={**config.child_env(), **config.account_env(account)},
+                                subprocess.run([str(config.adapter(harness)), "forget"], env=adapter_env(),
                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL)
                             except (config.Error, OSError):
                                 pass              # no adapter to run: nothing ran to make anything either
-                        if not cancelled:
+                        if dup_msg:
+                            pause(dup_msg)
+                        elif not cancelled:
                             pause()
                         break
             finally:
@@ -5951,8 +5990,9 @@ def sign_in(cfg, keyboard, picked, key=None):
     # The old login can still pass auth even after a sign-in interrupted with ^C exits 0.
     hint = "Open the link in a private window on the device with your physical security key."
     if failed := _adapter_verbs(keyboard, harness, ("login again",), label, account, provider,
-                                hint=hint if key else "", cancel_on_interrupt=bool(key)):
-        return "" if failed is _CANCELLED else f"{label}'s sign-in did not finish"
+                                hint=hint if key else "", cancel_on_interrupt=bool(key),
+                                cfg=cfg, unfinished=f"{label}'s sign-in did not finish"):
+        return "" if failed is _CANCELLED else failed
     # A new request that appeared during sign-in never had its key login opened.
     if key_harness(login) in (None, key):
         _renewed(cfg, *login, label)
@@ -5978,7 +6018,7 @@ def _add_subscription(cfg, keyboard, provider, listed, picked):
     if not harnesses:
         return f"config: no model names a harness for [providers.{provider}]"
     failed = _adapter_verbs(keyboard, harnesses[0], ("login",), picked, listed[-1], provider,
-                            new=True)
+                            new=True, cfg=cfg)
     if failed:
         return failed
     before = copy.deepcopy(cfg)
@@ -5991,7 +6031,7 @@ def config_add_provider(cfg, keyboard):
     """`+ add a subscription` on `c`, read as `Subscriptions` is: each company's name bold over
     what it adds (company_name), each row named as `Subscriptions` will name it once added, and
     Enter or a click adding it.  First one more subscription of each provider the config has, in
-    the order `Subscriptions` lists them (`ChatGPT II`, config.account_label), which is only
+    the order `Subscriptions` lists them (`Zeta II`, config.account_label), which is only
     logged in and listed (_add_subscription), where its harness keeps more than one login
     (config.one_login); then each provider the shipped default has and the config has not, put
     in the way it ships, so nothing is typed; then `another provider` under each harness that
@@ -6074,7 +6114,8 @@ def config_add_provider(cfg, keyboard):
             if first in cfg["models"]:
                 return f"{picked} adds its model as {first}, and a model has that name; nothing added"
             verbs = () if config.harness_present(harness) else ("install",)
-            failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name, new=True)
+            failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name,
+                                    new=True, cfg=cfg)
             if not failed:
                 break
         if failed is not _CANCELLED:
@@ -6964,7 +7005,7 @@ def models_page(cfg, keyboard):
         got = []
 
         def log_in(row):
-            said = _adapter_verbs(keyboard, harness, ("login",), row[1], provider=row[0])
+            said = _adapter_verbs(keyboard, harness, ("login",), row[1], provider=row[0], cfg=cfg)
             if said is _CANCELLED:
                 return ""
             if not said:
@@ -8020,22 +8061,8 @@ def apply_defaults(cfg, back, clock=None):
     the order the seats are listed, a reason no seat holds said alone."""
     from . import audit, watch     # both import this module
 
-    def seat_token(record):
-        """What a seat keeps through a rename, and one made later under its name never has."""
-        created = record.get("created")
-        return (record.get("cwd"), record.get("session_title")) if created is None else created
-
-    def named(name, records):
-        """What the seat `name` goes by in `records`: only a rename's pointer is followed, as a
-        tmux session of no record may have any name, and none left since they were read."""
-        return name if name in records else config.session_aliases().get(name, name)
-
-    def same(pairs, records):
-        return [(now, records[now]) for name, was in pairs
-                if (now := named(name, records)) in records
-                and seat_token(records[now]) == seat_token(was)]
-
     listed, closed, labels = None, {}, None
+    selection = apply_panel.SessionSelection()
 
     def read_live(enter=False):
         """Read records after the listing to follow a seat renamed between the two."""
@@ -8065,30 +8092,34 @@ def apply_defaults(cfg, back, clock=None):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
             before, records = records, config.session_records()
             listed = (cfg, records, stopped, missing) if before.keys() == records.keys() else None
-        names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
-        names.pop(named(audit.NAME, records), None)
+        name_of = selection.namer(records)
+        names = dict.fromkeys(name_of(name) for name in closed if not closed[name])
+        names.pop(name_of(audit.NAME), None)
         return {name: {k: v for k, v in records[name].items() if k != "seen"}
                 for name in names if name in records and not closed.get(name)}, records
 
-    def leads():
-        """[defaults]'s orchestrator and its entry's effort."""
-        lead = cfg["defaults"]["orchestrator"]
-        return lead, config.efforts_of(cfg["models"][lead])["effort"]
+    def applied():
+        """What [defaults] gives ticked seats: the orchestrator destination, roles and efforts."""
+        defaults = cfg["defaults"]
+        lead = defaults["orchestrator"]
+        effort = config.efforts_of(cfg["models"][lead])["effort"]
+        runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
+        taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
+        destination = (lead, *config.worker_model(cfg, lead), effort)
+        roles = (list(defaults["workers"]),
+                 list(defaults["reviewers"]) if "reviewers" in defaults else None,
+                 copy.deepcopy(defaults.get("continue_with")))
+        return defaults, destination, taken, roles
 
     def sessions(names):
         return f"{len(names)} session{'s' * (len(names) != 1)}"
 
-    # Start with every session ticked. Keep exclusions by seat so a rename carries them
-    # along and a new seat that takes an old name starts ticked.
-    kept, destinations = {}, {}
+    destinations = {}
     previous, question, moves = None, None, {}
 
     def ask(enter):
         nonlocal previous, question, moves
-        ticked = [(name, record) for name, record in seats.items() if name not in kept]
-        if enter:
-            live, _ = read_live(enter=True)
-            ticked = same(ticked, live)
+        ticked = selection.selected(read_live(enter=True)[0] if enter else None)
         # switch_lines asks tmux about every moving seat.  Enter always checks again.
         if not enter and previous == (cfg, ticked):
             return question
@@ -8096,7 +8127,8 @@ def apply_defaults(cfg, back, clock=None):
         if not ticked:
             question = None
             return None
-        lead, effort = leads()
+        _, destination, taken, roles = applied()
+        lead, harness, model, effort = destination
 
         def plan(name, record):
             try:
@@ -8109,13 +8141,10 @@ def apply_defaults(cfg, back, clock=None):
         moves = {name: plan(name, record) for name, record in ticked}
         restarts = [name for name, moving in moves.items()
                     if moving is True and not orch.switch_lines(cfg, name, lead, effort)]
-        means, destination = "No session restarts.", None
+        means = "No session restarts."
         if restarts:
             label = labels[lead]
             shown = session_rosters._display(label)
-            harness, model = config.worker_model(cfg, lead)
-            # The effort by itself: a label ending in part of it can make the same sentence.
-            destination = lead, harness, model, effort
             # A live redraw can reuse a label even after the old snapshot leaves the config.
             seen = destinations.setdefault(shown, set())
             seen.add((lead, harness, model))
@@ -8123,7 +8152,10 @@ def apply_defaults(cfg, back, clock=None):
                 label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{label} at {effort}.")
-        question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means, destination
+        # Compare what Apply will write even when no seat restarts, and the effort by itself
+        # because a label ending in part of it can make the same sentence.
+        question = (f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)),
+                    means, (destination, roles, taken))
         return question
 
     here, top, page_clock = ("all",), 0, motion.Clock(page=True)
@@ -8132,11 +8164,9 @@ def apply_defaults(cfg, back, clock=None):
             seats, records = read_live()
             if not seats:
                 return {"no session to apply them to": []}
-            kept = dict(same(kept.items(), records))
-            if here[0] == "session":
-                here = ("session", named(here[1], records))
+            here = selection.refresh(seats, records, here=here)
             body, places, targets = session_rosters.render(
-                cfg, seats, seats.keys() - kept.keys(), labels=labels, at=None if terminal.away() else here)
+                cfg, seats, selection.checked, labels=labels, at=None if terminal.away() else here)
             if here not in targets:
                 here = targets[0]
                 continue
@@ -8166,23 +8196,9 @@ def apply_defaults(cfg, back, clock=None):
             if act in ("left", "right"):
                 here = session_rosters.adjacent(places, here, 1 if act == "right" else -1)
             elif act == "space":
-                if here[0] == "all":
-                    names = seats
-                elif here[0] == "session":
-                    names = [here[1]]
-                else:
-                    names = session_rosters.members(targets, here[1])
-                if here[0] == "only":
-                    kept = {n: seats[n] for n in seats if n not in names}
-                elif kept.keys().isdisjoint(names):
-                    kept.update((n, seats[n]) for n in names)
-                else:
-                    for n in names:
-                        kept.pop(n, None)
+                selection.mark(here, targets)
 
-    defaults, (lead, effort) = cfg["defaults"], leads()
-    runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
-    taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
+    defaults, (lead, _, _, effort), taken, _ = applied()
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
 
     def given(name, held):

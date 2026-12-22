@@ -115,6 +115,20 @@ class SeatBar(Sandbox):
                 with patch.object(menu, "run_records", side_effect=[OSError] * failures + [records]):
                     self.assertEqual(watch.announce_state(seat, cfg=self.cfg, **facts)["word"], after)
 
+    def test_a_finished_plan_is_not_done_while_its_runs_cannot_be_read(self):
+        seat = self.seat("fix-api")
+        self.plan("fix-api", 1, 1, at=NOW - 30)
+        own = self.going("work", "fix-api")
+        for session in (seat, dict(seat, exited=True)):
+            for state, word in (("stalled", "needs you"), ("pass", "done")):
+                record.save_state(own, dict(record.read_state(own), state=state, merged=True,
+                                            reported=True, finished_at=NOW - 60))
+                with self.subTest(gone="exited" in session, state=state):
+                    self.assertEqual(self.reading(session, number=1)[0], word)
+                    with patch.object(menu, "run_records", side_effect=OSError):
+                        self.assertEqual(self.reading(session, number=1)[0], "idle")
+                    self.assertEqual(watch.seat_read("fix-api")["word"], "idle")
+
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")
         self.going("20260101-0900-going", "api-fix")

@@ -49,6 +49,14 @@ RULES = [
      "pattern": r"""["']role_choices["']""",
      "home": ("agentkit/role_choices.py",),
      "max": 0},
+    # Live session selection across refreshes and Enter belongs to apply_panel.SessionSelection:
+    # seat-identity matching and All/group/Only/session marking stay in one home.
+    {"name": "apply session selection",
+     "flags": (),
+     "pattern": r"\bseat_token\(|session_rosters\.members\(|\[0\] == [\"']only[\"']|"
+                r"kept\.keys\(\)\.isdisjoint\(",
+     "home": ("agentkit/apply_panel.py",),
+     "max": 0},
     # Lifecycle reads belong to the lightweight reader, so a completed tool never needs
     # the screen watcher. The two reads formerly in watch.py have moved here together.
     {"name": "lifecycle fact interpretation",

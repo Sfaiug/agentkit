@@ -3,7 +3,7 @@
 import unittest
 
 import test_proof_weighed as proof
-from agentkit import prompts, record, turns, worker
+from agentkit import hand_in, prompts, record, turns, worker
 
 
 class ReviewScope(unittest.TestCase):
@@ -80,6 +80,31 @@ class FixerReport(unittest.TestCase):
         for row in state["review_records"][:2]:
             self.assertIn("frame 40 in handler", row["evidence"]["base"]["output"])
             self.assertEqual(row["evidence"]["base"]["output"], row["evidence"]["output"])
+
+    def test_base_restored_path(self):
+        check = """python3 -c 'import api; print("checking"); assert api.mode == "base"'"""
+        said = f"Base {self.base} (cited path restored from the reviewed commit):"
+        silent = f"Base {self.base}:"
+        # the branch's changed tests are restored whether or not the task names api.py
+        for cmds, path, exits, restored in (
+                (["python3 api.py"], "api.py", (1, 1), True),
+                (["python3 api.py"], "same.py", (1, 1), False),
+                (["true"], "api.py", (1, 0), False)):
+            with self.subTest(cmds=cmds, path=path):
+                self.lp.cmds = cmds
+                self.review(proof.finding(f"{path}:1", "mode changed", check))
+                state = record.read_state(self.directory)
+                evidence = state["review_records"][0]["evidence"]
+                self.assertEqual((evidence["returncode"], evidence["base"]["returncode"]), exits)
+                self.assertIs(evidence["base"]["cited_path_restored"], restored)
+                fixer = prompts.without_followups(prompts.saved_findings(self.directory, state))
+                self.assertIn(said if restored else silent, fixer)
+                self.assertNotIn(silent if restored else said, fixer)
+                del evidence["base"]["cited_path_restored"]
+                self.assertIn(silent, hand_in.item_text(state["review_records"][0]))
+        removed = prompts.proof_on(self.lp, "test ! -e tests/removed.py", self.directory / "proof.log",
+                                   self.base, self.head, cited="tests/removed.py")
+        self.assertEqual((removed["returncode"], removed["cited_path_restored"]), (0, True))
 
     def test_a_long_proof_with_crlf_reloads_the_whole_finding_and_warning(self):
         command = r"printf 'request %d failed\r\n' {1..500}; exit 1"
