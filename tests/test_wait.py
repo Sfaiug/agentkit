@@ -68,10 +68,10 @@ class Wait(Sandbox):
         # Discord, faked: the title of every card it took, which `ak wait` never sends
         self.posts = []
 
-        def post(url, payload, message, receipt, **_kw):
+        def post(payload, files, message, receipt):
             self.posts.append(payload["content"])
             receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
-        self.stack.enter_context(patch.object(notify, "_post", side_effect=post))
+        self.stack.enter_context(patch.object(notify, "post", side_effect=post))
         # the seat owes work, so a stop with nothing recorded is sent back
         config.plan_path(SEAT).write_text('- [ ] the parser parses · check: `false` · acme · written 2026-10-09 12:00\n')
 
@@ -126,11 +126,12 @@ class Wait(Sandbox):
         return sent
 
     def revived(self):
-        """The lines the tick's wait pass reopened a gone seat with (`watch.revive`, faked)."""
-        lines = []
-        with patch.object(watch, "revive", side_effect=lambda name, line, *_a, **_k:
-                          lines.append(line)):
-            self.assertEqual(self.tick(), [])
+        """The lines the tick's wait pass told the gone seats it reopened (`orch.ensure`, faked)."""
+        def ensure(_cfg, name, *_a, **_k):
+            self.seats[name] = {**self.seats[OTHER], "name": name}
+        with patch.object(orch, "ensure", side_effect=ensure) as reopened:
+            lines = self.tick()
+        self.assertEqual(reopened.call_count, len(lines))
         return lines
 
     # A seat waits only on a pull request or a run (`ak wait`). [4 Oct, 9 Oct]
@@ -320,7 +321,8 @@ class Wait(Sandbox):
 
     def test_direct_wait_confirmation(self):
         """Only the offered line's own turn counts, even with no input receipt and the seat
-        gone or now on Claude. A reply is for the mark that was read before asking."""
+        gone or now on Claude. A reply is for the mark that was read before asking. A seat gone
+        since is reopened, as its harness still holds the line, and offered no other."""
         self.seats.pop(SEAT)
         mark = {"harness": "codex", "conversation": "main", "message_id": "message-1",
                 "text": "the original line", "at": NOW - 10}
@@ -336,7 +338,7 @@ class Wait(Sandbox):
         with patch.object(watch.time, "monotonic", return_value=50), \
                 patch.object(codex, "read_result_seen") as seen, \
                 patch.object(watch, "type_at_prompt", return_value=True) as typed, \
-                patch.object(watch, "revive", return_value=None) as revive, \
+                patch.object(orch, "ensure", return_value="resumed") as ensure, \
                 patch.object(harness.Harness, "queue_result") as offer:
             for pending in (wait, recovered):
                 with self.subTest(kind=pending.get("kind")):
@@ -346,7 +348,8 @@ class Wait(Sandbox):
                     seen.side_effect = [None, None, OSError(), True, True]
                     self.tick()
                     self.assertEqual(seen.call_args_list, [first, second])
-                    self.assertEqual(watch.seat_read(SEAT)["wait"], pending)
+                    pending = dict(watch.seat_read(SEAT)["wait"])
+                    self.assertEqual(pending["typed"], mark)
                     self.assertEqual(watch.seat_read(OTHER)["wait"], later)
                     self.tick()     # a failed lookup leaves the next seat its turn
                     self.assertEqual(watch.seat_read(SEAT)["wait"], pending)
@@ -355,6 +358,10 @@ class Wait(Sandbox):
                     self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
                     self.tick()
                     self.assertEqual(seen.call_args_list, [first, second, first, second, first])
+            # one with a kind ak knows, once: tried again only DEAD_BACKOFF later
+            self.assertEqual([c.args[1] for c in ensure.call_args_list], [SEAT])
+            ensure.reset_mock()
+            wait["reopened"] = [watch.time.time()]
 
             def replace(*_args, **_kw):
                 watch.seat_write(SEAT, wait=newer)
@@ -375,20 +382,19 @@ class Wait(Sandbox):
                 self.tick()
                 self.assertEqual(watch.seat_read(SEAT)["wait"], damaged)
             typed.assert_not_called()
-            revive.assert_not_called()
+            ensure.assert_not_called()
             offer.assert_not_called()
             self.assertEqual(self.posts, [])
 
     def test_direct_wait_reservation(self):
-        """A direct offer claims a completed wait once, only while nothing may be asking the owner
-        and no other writer is busy, and only its own mark takes it back."""
+        """A direct offer claims a completed wait once, only while no dialog may be open and no
+        other writer is busy, and only its own mark takes it back."""
         wait = {"kind": "until", "on": "approval", "at": NOW - 60, "until": "2026-01-01",
                 "over": "the date came"}
         mark = {"harness": "codex", "conversation": "main", "message_id": "message-1",
                 "text": "the line", "at": NOW}
         keyed = {"text": "the line", "at": NOW}
         hook, notice = config.hook_facts_path(SEAT), config.notify_path(SEAT)
-        needs = {"session": SEAT, "kind": "needs", "text": "Which schema?", "time": NOW - 50}
         asking = {"event": "PermissionRequest", "kind": "Bash", "at": NOW - 50}
         stopped = {"event": "Stop", "kind": "", "at": NOW - 50}
         huge = 10 ** 400
@@ -424,28 +430,22 @@ class Wait(Sandbox):
                        {"wait": wait | {"at": NOW}}, {"wait": None}):
             fresh(**fields)
             refused(fields)
-        damaged = ("{", "null", "[]", "{}", '"needs"')
-        for path, records in (
-                (hook, (asking, {"event": "PreToolUse", "at": NOW}, {"event": "Later", "at": NOW},
-                        stopped | {"at": huge}, stopped | {"at": None}, stopped | {"kind": ["x"]},
-                        *damaged)),
-                (notice, (needs, needs | {"time": huge}, needs | {"answered_at": huge},
-                          *(needs | {"kind": kind} for kind in ("later", None, ["needs"], {"a": 1})),
-                          *damaged))):
-            for held in records:
-                fresh()
-                write(path, held)
-                refused((path.name, held))
+        for held in (asking, {"event": "PreToolUse", "at": NOW}, {"event": "Later", "at": NOW},
+                     stopped | {"at": huge}, stopped | {"at": None}, stopped | {"kind": ["x"]},
+                     "{", "null", "[]", "{}", '"needs"'):
             fresh()
-            path.unlink(missing_ok=True)
-            path.mkdir()            # there, and unreadable
-            refused((path.name, "directory"))
-            path.rmdir()
+            write(hook, held)
+            refused(held)
+        fresh()
+        hook.unlink(missing_ok=True)
+        hook.mkdir()            # there, and unreadable
+        refused("directory")
+        hook.rmdir()
 
+        # the question the seat put to its owner with `ak notify` holds back no line
         for path, held in ((hook, stopped), (hook, {"event": "UserPromptSubmit", "at": NOW}),
-                           (notice, needs | {"seen": True}), (notice, needs | {"answered_at": NOW}),
-                           (notice, needs | {"kind": "done"}), (notice, needs | {"watcher": True}),
-                           (notice, needs | {"watcher": False, "source": "wait:acme"})):
+                           (notice, {"session": SEAT, "kind": "needs", "text": "Which schema?",
+                                     "time": NOW - 50})):
             fresh()
             write(path, held)
             with self.subTest(allowed=held):
@@ -539,12 +539,11 @@ class Wait(Sandbox):
     def test_l_a_closed_seats_wait_ends_on_its_fact_and_a_stalled_run_ends_one(self):
         self.receipt(THEIRS, OTHER)
         self.wait(THEIRS)
-        self.seats[SEAT]["exited"] = True        # nobody in the seat: it is reopened with the line
+        self.seats[SEAT]["exited"] = True        # nobody in the seat: it is reopened to hear it
         self.ended()
         self.assertEqual(self.revived(), [ENDED])
         self.assertIsNone(watch.waiting_on(SEAT))
         self.assertEqual(self.revived(), [])       # once
-        self.seats[SEAT]["exited"] = False
         self.receipt("20260101-1100-stalled", OTHER)
         self.wait("20260101-1100-stalled")
         self.receipt("20260101-1100-stalled", OTHER, state="stalled")
