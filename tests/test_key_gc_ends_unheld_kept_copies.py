@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, boxable, Home
-from fixtures.garbage import DAY, ROOM
+from fixtures.garbage import DAY
 
 BOX = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--unshare-pid", "--proc", "/proc")
 CONVERSATION = "5f0c2a7e-1b3d-4e8f-9a6b-0c1d2e3f4a5{}"
@@ -47,7 +47,7 @@ class KeptCopies(unittest.TestCase):
                       "cwd": cwd}]})
 
     def gc(self, *args):
-        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", *args, env=ROOM)
+        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", *args)
         self.assertEqual((done.code, done.err), (0, ""))
         return done.out
 

@@ -14,7 +14,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, boxable, Home
-from fixtures.garbage import ROOM
 
 BOX = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--unshare-pid", "--proc", "/proc")
 REPORT = {"model": "acme-model", "effort": "high"}
@@ -32,7 +31,7 @@ class ModelReports(unittest.TestCase):
                                 for kind in ("free", "held"))
 
     def gc(self, *args):
-        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", *args, env=ROOM)
+        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", *args)
         self.assertEqual((done.code, done.err), (0, ""))
         return done.out.splitlines()
 

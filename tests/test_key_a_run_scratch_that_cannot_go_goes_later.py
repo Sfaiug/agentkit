@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import boxable, Home
-from fixtures.garbage import ROOM, run
+from fixtures.garbage import run
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a collection here")
@@ -28,13 +28,13 @@ class ARunScratchThatCannotGoGoesLater(unittest.TestCase):
         self.addCleanup(self.folder.chmod, 0o700)
 
     def test_it_keeps_its_mark_and_goes_once_its_run_s_folder_opens(self):
-        done = self.home.ak("run", "gc", boxed=True, env=ROOM)
+        done = self.home.ak("run", "gc", boxed=True)
         self.assertEqual(done.code, 0, done.err)
         self.assertIn(f"gc: kept {self.scratch}", done.out)
         self.assertEqual([path.name for path in self.scratch.iterdir()], [".ak-scratch"])
 
         self.folder.chmod(0o700)
-        done = self.home.ak("run", "gc", boxed=True, env=ROOM)
+        done = self.home.ak("run", "gc", boxed=True)
         self.assertEqual(done.code, 0, done.err)
         self.assertIn(f"gc: remove run-scratch {self.scratch}", done.out)
         self.assertFalse(self.scratch.exists())

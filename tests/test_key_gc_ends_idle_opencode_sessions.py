@@ -19,7 +19,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, LOG, REPO, boxable, Home
-from fixtures.garbage import DAY, ROOM
+from fixtures.garbage import DAY
 
 STORAGE = json.loads((REPO / "tests/fixtures/opencode-title-storage.json").read_text())
 OLD, NEW, CHILD, NAMED, OWN = (f"ses_0fa1c2d3e4ffAcme{name}"
@@ -57,8 +57,7 @@ class GcEndsIdleOpencodeSessions(unittest.TestCase):
         var.mkdir(exist_ok=True)
         box = ("bwrap", "--dev-bind", "/", "/", "--bind", str(tmp), "/tmp", "--bind", str(var),
                "/var/tmp", "--unshare-pid", "--proc", "/proc")
-        done = self.home.run(*self.home.box(box), AK, "run", "gc", *args,
-                             env={**ROOM, **(env or {})})
+        done = self.home.run(*self.home.box(box), AK, "run", "gc", *args, env=env)
         self.assertEqual((done.code, done.err), (0, ""))
         return done.out.splitlines()
 
