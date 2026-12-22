@@ -133,7 +133,6 @@ import select
 import shlex
 import signal
 import sqlite3
-import stat
 import subprocess
 import sys
 import threading
@@ -361,31 +360,6 @@ def _recorded_extra(state):
                 continue
             found.append((name, info.st_ino, info.st_mtime_ns))
     return tuple(sorted(found))
-
-
-def _seat_stamp(path):
-    """(name, inode, mtime, bytes) of one regular seat record in a single non-blocking open, or
-    None where it is gone or not regular.  Reading its bytes catches a rewrite whose stat matched
-    the last round's without rebuilding paths or parsing JSON four times a second."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        data = os.read(fd, info.st_size + 1)
-        if len(data) > info.st_size:
-            chunks = [data]
-            while chunk := os.read(fd, 65536):
-                chunks.append(chunk)
-            data = b"".join(chunks)
-        return path.name, info.st_ino, info.st_mtime_ns, data
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
 
 
 class Live:
@@ -750,9 +724,10 @@ class Live:
             found.append((path.name, info.st_ino, info.st_mtime_ns))
         # Each seat record's stat and bytes in one open: its stat can stand while its words move.
         for _, path in config.seat_files("seat"):
-            stamp = _seat_stamp(path)
-            if stamp is not None:
-                found.append(stamp)
+            got = config.read_regular_stat(path)
+            if got is not None:
+                info, data = got
+                found.append((path.name, info.st_ino, info.st_mtime_ns, data))
         with suppress(OSError):         # one that cannot be read now is read at the next round
             found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:

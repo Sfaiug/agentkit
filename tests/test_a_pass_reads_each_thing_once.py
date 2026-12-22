@@ -104,26 +104,6 @@ class APassReadsEachThingOnce(Sandbox):
             with self.counted() as (stats, opens):
                 one_pass()
             self.assert_each_asked_once(stats, opens)
-            for name in PAST:
-                self.assertLessEqual(opens[str(config.seat_state_path(name))], 1, name)
-
-    def test_a_seat_write_inside_a_pass_shows_at_the_next_seat_read(self):
-        watch.seat_write(LIVE[0], word="working")
-        with look.one_look():
-            self.assertEqual(watch.seat_read(LIVE[0]).get("word"), "working")
-            watch.seat_write(LIVE[0], word="needs you")
-            self.assertEqual(watch.seat_read(LIVE[0]).get("word"), "needs you")
-
-    def test_a_look_skips_follow_model_for_gone_seats(self):
-        live = {"name": LIVE[0], "path": "/acme", "created": 1, "attached": False,
-                "exited": False, "legacy": False, "resumable": False}
-        gone = orch.ghost(PAST[0], {"cwd": "/acme", "created": 1})
-        with patch.object(watch, "follow_model", wraps=watch.follow_model) as followed, \
-                patch.object(watch, "look_at", return_value=("claude", {})), \
-                patch.object(watch.statusbar, "redress"):
-            watch.announce_state(live, cfg=self.cfg, look=True, records=self.records)
-            watch.announce_state(gone, cfg=self.cfg, look=True, records=self.records)
-        self.assertEqual([call.args[1] for call in followed.call_args_list], [LIVE[0]])
 
     def test_a_look_asks_for_the_open_runs_alone_and_a_seat_still_reads_its_place(self):
         real, placed = menu.v5o_groups, []

@@ -2050,6 +2050,11 @@ def seat_file(kind, name):
     return _self.STATE / f"{kind}-{_seat_name(name)}.{SEAT_FILES[kind]}"
 
 
+def seat_file_str(kind, name):
+    """`seat_file` as a str, avoiding Path construction in hot loops."""
+    return os.path.join(os.fspath(_self.STATE), f"{kind}-{_seat_name(name)}.{SEAT_FILES[kind]}")
+
+
 def seat_files(kind, paths=None):
     """(seat, path) for one SEAT_FILES kind, from `paths` or the state directory, in name order.
     The state directory's are kept while it is unchanged (`parsed`), paths and all, so only read
@@ -3008,6 +3013,30 @@ def read_regular(path, most=-1):
     """The bytes of the regular file at `path`, `most` of them at most; OSError for anything else."""
     with open_regular(path) as file:
         return file.read(most)
+
+
+def read_regular_stat(path):
+    """(stat_result, bytes) of a regular file in one non-blocking open, or None where gone or
+    not regular: avoids rebuilding Paths or going through Python's buffered opener in hot loops."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        data = os.read(fd, info.st_size + 1)
+        if len(data) > info.st_size:
+            chunks = [data]
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        return info, data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def server_alias():
