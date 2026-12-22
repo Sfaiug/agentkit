@@ -1036,14 +1036,14 @@ def side(event):
 
 
 @contextlib.contextmanager
-def _locked_receipt_file(path, *, blocking=True):
+def _locked_receipt_file(path, *, blocking=True, load=json.load):
     """Lock an existing launch receipt in place; never follow a symlink or recreate a removed one."""
     flags = getattr(os, "O_NOFOLLOW", 0) | (0 if blocking else os.O_NONBLOCK)
     with open(path, "r+", encoding="utf-8",
               opener=lambda name, mode: os.open(name, mode | flags)) as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         info = os.fstat(fh.fileno())
-        receipt = json.load(fh) if info.st_nlink and stat.S_ISREG(info.st_mode) else None
+        receipt = load(fh) if info.st_nlink and stat.S_ISREG(info.st_mode) else None
         yield receipt if isinstance(receipt, dict) else None, fh
 
 
@@ -1544,8 +1544,10 @@ def connection_file(home, *, read=Path.read_bytes):
     return data if _valid_socket(sock) else None
 
 
-def _peer_is_ancestor(conn):
-    """Whether `conn`'s same-user Unix peer is a live ancestor of this process."""
+def _peer_is_ancestor(conn, hook=None):
+    """For a plain hook require the script's original $PPID, still its direct parent.
+    Each guard starts its server in a separate session, so a replacement that adopted
+    the script before bash started cannot pass as its caller either."""
     if not hasattr(socket, "SO_PEERCRED"):
         return False
     try:
@@ -1556,6 +1558,10 @@ def _peer_is_ancestor(conn):
     if peer_pid <= 1 or peer_uid != os.geteuid():
         return False
     pid, seen, child_start = os.getpid(), set(), None
+    if hook is not None:
+        pid, caller = hook
+        if caller != peer_pid:
+            return False
     while pid > 1 and pid not in seen:
         seen.add(pid)
         stat = host.proc_stat(pid)
@@ -1563,22 +1569,26 @@ def _peer_is_ancestor(conn):
             return False
         if stat.ppid == peer_pid:
             peer = host.proc_stat(peer_pid)
-            return peer is not None and not peer.exited and peer.start <= stat.start
+            return (peer is not None and not peer.exited and peer.start <= stat.start
+                    and (hook is None or stat.session == peer.session))
+        if hook is not None:
+            return False
         pid, child_start = stat.ppid, stat.start
     return False
 
 
-def prove_connection(conn, sock, home, capture_path=None):
+def prove_connection(conn, sock, home, capture_path=None, *, hook=None):
     """Record `sock` on this hook's existing launch receipt when `conn`'s same-user peer is a
     live ancestor of this hook and the receipt matches its launch and `home`."""
     path = os.environ.get(CAPTURE_ENV) if capture_path is None else capture_path
     if not (isinstance(path, str) and path and "\x00" not in path
-            and _valid_socket(sock) and home and _peer_is_ancestor(conn)):
+            and _valid_socket(sock) and home and _peer_is_ancestor(conn, hook)):
         return False
     try:
         receipt_path = Path(path)
         want_parent, want_home = receipt_path.parent.resolve(), Path(home).resolve()
-        with _locked_receipt_file(receipt_path) as (receipt, fh):
+        load = json.load if hook is None else _bounded_receipt
+        with _locked_receipt_file(receipt_path, blocking=hook is None, load=load) as (receipt, fh):
             if receipt is None:
                 return False
             expected = path_for({"codex_launch": receipt.get("launch")})
@@ -1597,6 +1607,32 @@ def prove_connection(conn, sock, home, capture_path=None):
             return True
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError):
         return False
+
+
+def plain_stop(script, caller):
+    """Before the wrapper, the server ran the shell hook directly. A connect alone
+    identifies its peer, without asking a server waiting on its hook to reply."""
+    home = os.environ.get("CODEX_HOME")
+    if not home or not os.environ.get(CAPTURE_ENV):
+        return
+    age = host.process_age(script)
+    if age is None or age >= HOOK_TIMEOUT - 1:
+        return
+
+    def read(path):
+        with config.open_regular(path) as fh:
+            os.set_blocking(fh.fileno(), False)
+            return _bounded_read(fh)
+
+    try:
+        data = connection_file(home, read=read)
+        if data and set(data) == {"socket"}:
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.setblocking(False)
+                conn.connect(data["socket"])
+                prove_connection(conn, data["socket"], home, hook=(script, caller))
+    except (OSError, ValueError):
+        pass
 
 
 def _with_main(name, expected, deadline, on_idle=None, on_known=None):
@@ -1638,6 +1674,20 @@ def read_thread_status(name, expected, deadline=None):
     return _with_main(name, expected, deadline)
 
 
+def _bounded_read(fh):
+    limit = 1 << 20
+    if os.fstat(fh.fileno()).st_size > limit:
+        raise ValueError("oversized record")
+    raw = fh.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("oversized record")
+    return raw
+
+
+def _bounded_receipt(fh):
+    return json.loads(_bounded_read(fh), **STRICT_JSON)
+
+
 def result_thread(record):
     """The thread a result queues on (`Harness.queues_on`): this launch's first start as its
     receipt names it, None while the receipt is missing, held or doubtful, or False for a
@@ -1645,17 +1695,8 @@ def result_thread(record):
     if not record.get("codex_queues"):
         return False
 
-    def bounded(fh):
-        limit = 1 << 20
-        if os.fstat(fh.fileno()).st_size > limit:
-            raise ValueError("oversized receipt")
-        raw = fh.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("oversized receipt")
-        return json.loads(raw, **STRICT_JSON)
-
     try:    # `read` raises inside `harness.strictly`; a route only waits
-        found = _first_start(record, read(record, blocking=False, load=bounded))
+        found = _first_start(record, read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
     return found[0] if found else None
