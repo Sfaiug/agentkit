@@ -1,6 +1,7 @@
-"""The second lightweight waiter checks the queue up to four times per poll to notice promotion
-early without losing a full poll per run, keeping longer lines, normal polls and accounting
-unchanged.  Offline: injected clocks, temporary queue and history files, no real-time assertions."""
+"""Lightweight waiters within PROBE_PARTS of the front look after their place's steps and then each
+step before their ordinary poll, bounding extra reads across static lines while keeping normal
+polls and accounting unchanged.  Offline: injected clocks, temporary queue and history files, no
+real-time assertions."""
 
 import json
 import os
@@ -87,9 +88,67 @@ class NextLightweightWaiter(unittest.TestCase):
                 self.assertAlmostEqual(history.get(run_id)["slot_wait_seconds"], waited, places=6)
                 self.assertEqual(execs, [(LAUNCH[0], list(LAUNCH), f"{BASE} {clock.mono}")])
 
+    def test_several_promotions_in_one_poll(self):
+        line = [f"20990101-000{n}-acme-fast" for n in range(6)]
+        run_id, offset = line[2], 30.0 * 2 / len(line)  # third in line: 2 runs ahead
+
+        # First leaves before step 2 (must not overtake second); second leaves before step 3.
+        start = BASE + offset
+        history.start_run(run_id, repo="acme", started_at=BASE)
+        self.write_queue(start, line)
+        clock, heads = FakeClock(start, lambda c, s: (
+            c.advance(s),
+            self.write_queue(c.wall, line[2:] if c.mono >= start + 14.0 else line[1:]))), []
+        execs = self.run_waiter(run_id, 30.0, clock, began=BASE, since=start, version="oldrev",
+                                head_fn=lambda _: heads.append(clock.mono) or "oldrev")
+        self.assertEqual((clock.mono, clock.sleeps, heads), (start + 18.0, [12.0, 6.0], []))
+        self.assertEqual(history.get(run_id)["slot_wait_seconds"], 18.0)
+        self.assertEqual(execs, [(LAUNCH[0], list(LAUNCH), f"{BASE} {start + 18.0}")])
+
+        # An invalid promotion snapshot never wakes the third waiter before its ordinary deadline.
+        bad_id = "20990101-0002-acme-invalid"
+        bad_line = [*line[:2], bad_id, *line[3:]]
+        history.start_run(bad_id, repo="acme", started_at=start)
+        self.write_queue(start, bad_line)
+        counts, heads, real_count = [], [], waiter.count
+        clock = FakeClock(start, lambda c, s: (c.advance(s), self.write_queue(c.wall, [bad_id, bad_id])))
+        with patch.object(waiter, "count", side_effect=lambda *a: (counts.append(clock.mono), real_count(*a))[1]):
+            execs = self.run_waiter(bad_id, 30.0, clock, began=start, since=start, version="oldrev",
+                                    head_fn=lambda _: (heads.append(clock.mono), "newrev")[1])
+        self.assertEqual((counts, heads, clock.mono, clock.sleeps, execs[0][2],
+                          history.get(bad_id)["slot_wait_seconds"]),
+                         ([start + 30.0], [start + 30.0], start + 30.0, [12.0, 6.0, 6.0, 6.0],
+                          f"{start} {start + 30.0}", 30.0))
+
+        # Short remaining delays: <= 2 steps takes no quick look; 15s takes one look before deadline.
+        for tag, delay, promote, sleeps, opens, waited in (
+                ("under", 10.0, True, [10.0], 2, 10.0),
+                ("boundary", 12.0, True, [12.0], 2, 12.0),
+                ("one-miss", 15.0, False, [12.0, 3.0], 3, 15.0),
+                ("one-hit", 15.0, True, [12.0], 2, 12.0)):
+            with self.subTest(short=tag):
+                short_id = f"20990101-0002-acme-{tag}"
+                short_line = [*line[:2], short_id, *line[3:]]
+                short_start = BASE + offset + (30.0 - delay)
+                history.start_run(short_id, repo="acme", started_at=short_start)
+                self.write_queue(short_start, short_line)
+                heads = []
+                clock = FakeClock(short_start, lambda c, s, p=promote, r=short_id, l=short_line: (
+                    c.advance(s), self.write_queue(c.wall, [r] if p else l)))
+                with patch("builtins.open", wraps=open) as opened:
+                    self.run_waiter(short_id, 30.0, clock, began=short_start, since=short_start,
+                                    version="" if promote else "oldrev",
+                                    head_fn=lambda _: (heads.append(clock.mono), "newrev")[1])
+                self.assertEqual((clock.mono, clock.sleeps, heads,
+                                  history.get(short_id)["slot_wait_seconds"],
+                                  [os.fspath(c.args[0]) for c in opened.call_args_list]),
+                                 (short_start + waited, sleeps, [] if promote else [short_start + delay],
+                                  waited, [str(self.queue)] * opens))
+
     def test_bounded_cheap_probes_for_short_and_long_lines(self):
-        for size in (2, 12):
+        for size, expected_extra in ((2, 4), (5, 10), (12, 10)):
             line = [f"20990101-00{n:02d}-acme-line{size}" for n in range(size)]
+            extra = 0
             for idx in range(1, size):
                 with self.subTest(size=size, place=idx):
                     run_id, start = line[idx], BASE + 30.0 * idx / size
@@ -101,11 +160,30 @@ class NextLightweightWaiter(unittest.TestCase):
                             patch.object(waiter, "connect", side_effect=lambda *a: connects.append(a)):
                         self.run_waiter(run_id, 30.0, clock, began=start, since=start, version="oldrev",
                                         head_fn=lambda _: (heads.append(clock.mono), "newrev")[1])
+                    probes = max(0, waiter.PROBE_PARTS - idx)
+                    sleeps = [idx * 6.0] + [6.0] * probes if probes else [30.0]
                     self.assertAlmostEqual(clock.mono, start + 30.0, places=6)
                     self.assertEqual((counts, heads, connects, clock.sleeps),
-                                     ([start + 30.0], [start + 30.0], [], [6.0] * 5 if idx == 1 else [30.0]))
+                                     ([start + 30.0], [start + 30.0], [], sleeps))
                     self.assertEqual([os.fspath(c.args[0]) for c in opened.call_args_list],
-                                     [str(self.queue)] * (6 if idx == 1 else 2))
+                                     [str(self.queue)] * (2 + probes))
+                    extra += len(opened.call_args_list) - 2
+            self.assertEqual(extra, expected_extra)
+
+        for label, line in (("first", ["20990101-0000-acme-outside"]), ("absent", ["20990101-0000-acme-other"])):
+            with self.subTest(place=label):
+                run_id, start = "20990101-0000-acme-outside", BASE
+                self.write_queue(start, line)
+                counts, heads, connects = [], [], []
+                clock = FakeClock(start, lambda clk, s, l=line: (clk.advance(s), self.write_queue(clk.wall, l)))
+                with patch("builtins.open", wraps=open) as opened, \
+                        patch.object(waiter, "count", side_effect=lambda *a: counts.append(clock.mono) or clock.mono), \
+                        patch.object(waiter, "connect", side_effect=lambda *a: connects.append(a)):
+                    self.run_waiter(run_id, 30.0, clock, began=start, since=start, version="oldrev",
+                                    head_fn=lambda _: (heads.append(clock.mono), "newrev")[1])
+                self.assertEqual((clock.mono, counts, heads, connects, clock.sleeps,
+                                  [os.fspath(c.args[0]) for c in opened.call_args_list]),
+                                 (start + 30.0, [start + 30.0], [], [], [30.0], [str(self.queue)] * 2))
 
     def test_no_early_return_for_invalid_stale_missing_or_reordered_queue(self):
         start, put = BASE + 5.0, lambda text: self.queue.write_text(text, encoding="utf-8")
