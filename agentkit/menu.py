@@ -5016,11 +5016,13 @@ def marked_releases(cfg, harness, listed=None):
             and (model := config.model_id(entry)) in newer}
 
 
-def _superseded_note(cfg, model):
-    """What a press adding a mark to `model` says where it has a newer release (newer_releases),
-    asking no harness: "" where it has none.  One the config runs, whatever its label, goes by
-    its row's name, and the line sends to that row and names no key: only the row, as drawn,
-    says whether a press there adds the mark, takes one off or does nothing.
+def _superseded_note(cfg, session, selected, model, column):
+    """What a press adding mark `column` to `model` says where it has a newer release
+    (newer_releases), asking no harness: "" where it has none.  One the config runs, whatever its
+    label, goes by its row's name: to be marked where its cell is open and takes a press, else
+    only looked at, as a press there could take its mark off or do nothing.  The cell is read off
+    the marks as saved, seat `session`'s or new seats', as another window may have moved them
+    since `selected` was drawn; the born row's are saved nowhere.
 
     The owner, 24 Nov 2026, of a release and the one before it: "only ever 5.5 should be chosen
     and available."  Asked on 11 Dec 2026 about a model already in use when a newer one comes
@@ -5034,8 +5036,17 @@ def _superseded_note(cfg, model):
     row = next((name for name in config.offered(cfg)
                 if cfg["models"][name]["harness"] == entry["harness"]
                 and config.model_id(cfg["models"][name]) in release[2]), None)
-    return (f"{config.model_name(cfg, row)} is out: see its row" if row
-            else f"{release[1]} is out: add it on Models")
+    if not row:
+        return f"{release[1]} is out: add it on Models"
+    record = copy.deepcopy(selected)
+    if session:
+        seat_read(cfg, session, record)
+    elif (now := _reread(cfg)) is not cfg:
+        record = now["defaults"]
+    takes = (orch.role_texts(record, row, ROLE_MARKS[0], config.offered(cfg))[column] in "○□"
+             and column in config_columns(cfg, record, row)
+             and cell_acts(cfg, record, record, row, column))
+    return f"{config.model_name(cfg, row)} is out: {'mark it instead' if takes else 'see its row'}"
 
 
 def release_notice(cfg):
@@ -7846,7 +7857,7 @@ def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
     return (effort_levels(entry, cfg) if levels is None else levels) != [effort]
 
 
-def _check_mark(cfg, drawn, model, column, *, after_wait=False):
+def _check_mark(cfg, session, drawn, model, column, *, after_wait=False):
     """The config and any refusal for Space, checked again after a card or held efforts:
     another window may have listed a release or changed which model the name runs."""
     if after_wait and (now := _reread(cfg)) is not cfg:
@@ -7860,7 +7871,7 @@ def _check_mark(cfg, drawn, model, column, *, after_wait=False):
     # Selecting a member of the orchestrator pool also leaves a standing mark in place.
     if model in role_choices.names(drawn, list(config.ROLE_EFFORTS)[column]):
         return cfg, ""
-    return cfg, _superseded_note(cfg, model)
+    return cfg, _superseded_note(cfg, session, drawn, model, column)
 
 
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False):
@@ -7879,13 +7890,13 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     drawn = held_over(cfg, selected, held)
     if not cell_acts(cfg, drawn, selected, model, column):
         return Unchanged()
-    cfg, note = _check_mark(cfg, drawn, model, column)
+    cfg, note = _check_mark(cfg, session, drawn, model, column)
     if note:
         return note
     if held:
         if note := apply_held(cfg, (session, selected), held, ask, providers):
             return note
-        cfg, note = _check_mark(cfg, drawn, model, column, after_wait=True)
+        cfg, note = _check_mark(cfg, session, drawn, model, column, after_wait=True)
         if note:
             return note
     if session:
@@ -7919,7 +7930,7 @@ def continue_mark(cfg, session, selected, model, column, providers):
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
     shown = (selected.get("continue_with") or {}).get(role, ())     # the list the page draws
     # Say so before a seat that moved to this model since the draw can silence the press.
-    if model not in shown and (note := _superseded_note(cfg, model)):
+    if model not in shown and (note := _superseded_note(cfg, session, selected, model, column)):
         return note
 
     def change(record, now):
@@ -7929,7 +7940,8 @@ def continue_mark(cfg, session, selected, model, column, providers):
         names = later.get(role, [])
         # a release with a newer one, as the page's `cfg` names it, goes into no list, as drawn
         # or as saved since: `w` acts on it only where both hold it there already
-        if not (model in shown and model in names) and (note := _superseded_note(cfg, model)):
+        if not (model in shown and model in names) and (
+                note := _superseded_note(cfg, session, record, model, column)):
             return record, note
         mark = orch.role_texts(record, model, ROLE_MARKS[0], config.offered(now))[column]
         if column == 2 and mark != "▒":
@@ -8257,7 +8269,7 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
             nonlocal cfg, refused
             if not ask(*card):
                 return False
-            cfg, refused = _check_mark(cfg, selected, model, column, after_wait=True)
+            cfg, refused = _check_mark(cfg, name, selected, model, column, after_wait=True)
             return not refused
 
         if ask and (record := selection_of(cfg, name)):
