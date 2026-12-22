@@ -88,7 +88,6 @@ class CodexShadedComposer(unittest.TestCase):
         for name, pane in (
                 ("blank tail", composer("", "", "", "")),
                 ("blank tail, marked", composer("", "", scrolled="↑")),
-                ("blank tail over a footer", composer("", "", footer=STATUS_PAIRS[1][1])),
                 ("last rows", composer("line 15", "line 16", scrolled="↑")),
                 ("first row", composer("line 01", scrolled="↓")),
                 ("prompt row cut off", "\n".join([f"{SHADE}  beta{PAD}", f"  › gamma{PAD}", PAD,
@@ -100,6 +99,13 @@ class CodexShadedComposer(unittest.TestCase):
                 self.assertIsNone(watch._composer_rows("codex", pane, exact=True))
                 self.assertIsNone(watch.type_checked({"name": "acme"}, "/goal resume", print, "codex"))
                 self.assertFalse(send.called)
+
+    def test_a_stray_space_or_newline_wholly_on_screen_reads_empty(self):
+        for rows in ((" ",), ("", "")):
+            with self.subTest(rows=rows):
+                pane = composer(*rows, footer=STATUS_PAIRS[1][1])
+                self.assertEqual(watch.composer_draft("codex", pane), "")
+                self.assertEqual(watch._composer_rows("codex", pane, exact=True), [])
 
     def test_a_shaded_draft_taller_than_the_tail_reads_whole(self):
         rows = [f"line number {at:02}" for at in range(1, 31)]

@@ -1886,7 +1886,8 @@ def _shaded_composer(chrome, pane):
     draws faint text there in two places alone: its placeholder, right after the mark of an
     empty composer, and a `↑` or `↓` at the right edge of a draft scrolled past its height.  So
     a draft beside faint text is not all on the screen, and a blank block with no placeholder is
-    the blank part of a draft.  A mark set in from that edge is typed text on a block whose prompt
+    whole, a stray space or newline, only where its lower edge shows: cut off there, it can be
+    the blank end of a draft.  A mark set in from that edge is typed text on a block whose prompt
     row is cut off, and a past transcript prompt's dim mark opens none.
     """
     if chrome["ruled"] or chrome["draft"]:
@@ -1901,9 +1902,12 @@ def _shaded_composer(chrome, pane):
     if not mark or len(_content_rows("\n".join(raws[end:]))) >= PANE_LINES:
         return None
     rows = [row.strip() for row in (bright[at][mark.end():], *bright[at + 1:end]) if row.strip()]
-    whole = (not any(dim_rows(raws, chrome["faint"])[at:end]) if rows
-             else strip_sgr(raws[at])[mark.end():][1:2].strip() != "")
-    return rows, whole and mark.end() == 1, end < len(raws)
+    closed = end < len(raws)
+    if any(dim_rows(raws, chrome["faint"])[at:end]):
+        whole = not rows and strip_sgr(raws[at])[mark.end():][1:2].strip() != ""
+    else:
+        whole = bool(rows) or closed
+    return rows, whole and mark.end() == 1, closed
 
 
 def _boxed(pane):
@@ -5528,7 +5532,7 @@ def _composer_rows(harness, pane, *, exact=False, _whole=True):
     pane = _boxed(pane) if chrome["boxed"] else pane
     if (shaded := _shaded_composer(chrome, pane)) is not None:
         parts, whole, closed = shaded
-        return parts if whole and (not exact or parts and closed) else None
+        return parts if whole and (closed or not exact) else None
     found, cropped = _read_composer_rows(chrome, pane, exact=exact, full=False)
     if found is not None or not (exact and _whole and cropped and not chrome["scrolls"]):
         return found
