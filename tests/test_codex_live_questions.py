@@ -1820,24 +1820,36 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids[:1]), [self.looked("counting")[0] for _ in "ab"],
                           len(self.posts), notify.terminal_notice.call_count), (True, ["needs you"] * 2, 2, 2))
         self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids[1:])), ask("third"), alert("queued", 3)
-        # Conversation reply releases once and an old replay does not re-settle a newer turn's queue.
-        replied, seat = self.now + 1, (orch.harness_plugin("codex"), {}, str(self.root), "thread-1")
-        with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": replied, "replies": ids}]):
-            self.assertTrue(notify.answer_written(SEAT, at=replied))
-            asked = ask("fourth")
-            alert("queued", 4)
-            self.assertEqual((notify.answer_written(SEAT, at=self.now + 1), [self.looked("queued")[0] for _ in "ab"],
-                              len(self.posts), notify.terminal_notice.call_count), (False, ["needs you"] * 2, 4, 4))
-        # Unaccepted replies, unrelated answers, standing notices, pending retries and done cards stay untouched.
+        # Answering a later kept question after the delivered queue still releases those ids for reuse.
+        ask("third_extra", [other])
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[other]))
+        ask("fourth"), alert("queued", 4)
+        # Standing notice stays quiet after the queue is answered, then answering it releases reused ids.
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Deploy?", at=self.now)
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids), [self.looked("queued")[0] for _ in "ab"],
+                          len(self.posts), notify.terminal_notice.call_count), (True, ["needs you"] * 2, 4, 4))
+        self.assertTrue(notify.answered(SEAT, self.now + 1)), ask("fifth"), alert("queued", 5)
+        # Upgrade after an old answered notice does not turn a conversation-settled next queue into history.
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        installed = self.now + 100
+        self.now = installed + 50
+        with patch.object(notify, "installed_at", return_value=installed):
+            self.looked("worked-on"), ask("sixth"), alert("queued", 6)
+            replied, seat = self.now + 1, (orch.harness_plugin("codex"), {}, str(self.root), "thread-1")
+            with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": replied, "replies": ids}]):
+                self.assertTrue(notify.answer_written(SEAT, at=replied))
+                asked = ask("seventh")
+                alert("queued", 7)
+                self.assertEqual((notify.answer_written(SEAT, at=self.now + 1), [self.looked("queued")[0] for _ in "ab"],
+                                  len(self.posts), notify.terminal_notice.call_count), (False, ["needs you"] * 2, 7, 7))
+        # Unaccepted replies, unrelated answers, pending retries and done cards stay untouched.
         self.assertEqual((notify.answered(SEAT, asked, replies=ids), notify.answered(SEAT, self.now + 1, replies=[other]),
                           "settled_episode" in notify._card_read(SEAT)), (False, False, False))
         watch.seat_write(SEAT, unasked=None), ask("unrelated", [other])
         self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[other]), "settled_episode" in notify._card_read(SEAT)), (True, False))
-        ask("standing_q")
-        with notify.session_lock(SEAT):
-            notify._said(SEAT, "needs", "Deploy?", at=self.now)
-        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids), "settled_episode" in notify._card_read(SEAT)), (True, False))
-        notify.clear(SEAT), self.looked("worked-on")
+        self.looked("worked-on")
         self.status = "pending"
         ask("pending_q"), self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
         pending_ev = self.card_event()

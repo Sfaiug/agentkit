@@ -693,12 +693,11 @@ def _prune_delivered(session, removed):
         if has_delivered and (kept := [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]) != delivered:
             updated = ({**updated, "delivered_question_ids": kept} if kept
                        else {k: v for k, v in updated.items() if k != "delivered_question_ids"})
-        standing = isinstance(notice, dict) and notice.get("kind") == "needs" and not resolved(notice)
-        if has_active and not open_ids and not standing:
+        if has_active and set(active).isdisjoint(open_ids):
             updated = {**{k: v for k, v in updated.items() if k != "terminal_queue"}, "settled_episode": updated["episode"]}
         if updated is not card:
             _card_write(session, updated)
-        return bool(removed & open_ids) or (has_active and not open_ids and standing)
+        return bool(removed & open_ids or (has_active and not set(active).isdisjoint(open_ids)))
     return False
 
 
@@ -2067,9 +2066,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # A newer notice carries the answer to the one it replaced (`shaped`).
     answered_at = max(card.get("answered_at") or 0, declared.get("earlier_answer_at") or 0,
                       (declared.get("answered_at") or 0) if resolved(declared) else 0)
-    answered_here = (_queue_settled(card) or answered_at > card["since"]) and not _queue_card_open(session, card, notice=declared)
-    asked = (declared.get("kind") == "needs" and declared.get("watcher") is not True
-             and not resolved(declared))
+    standing = declared.get("kind") == "needs" and not resolved(declared)
+    answered_after = answered_at > card["since"]
+    answered_here = ((_queue_settled(card) and not standing) or answered_after) and not _queue_card_open(session, card, notice=declared)
+    asked = standing and declared.get("watcher") is not True
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
@@ -2085,7 +2085,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # is dated by the word.
         card = {"word": "needs you", "since": max(
                     now, declared.get("time", 0) if asked else 0), "began": max(
-                    answered_at or now, 0 if declared.get("source") else declared.get("time", 0)),
+                    answered_at if answered_after else now, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
     elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # The old forms, sole question or queue were answered and others drawn between two looks:
