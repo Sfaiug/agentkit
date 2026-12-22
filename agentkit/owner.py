@@ -24,7 +24,7 @@ import signal
 import time
 
 from . import host
-from .warm import MARK, TMUX_OWNER   # their home there, as the warm client imports no agentkit
+from .warm import MARK, TMUX_OWNER   # their home there, as the looker's client imports no agentkit
 
 GRACE = 5   # seconds a leftover sent TERM has to end before the sweep's second look KILLs it
 SERVER = "tmux: server\n"   # what tmux names its server process, in its comm

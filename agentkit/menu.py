@@ -143,7 +143,7 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import apply_panel, carried, current_roles, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
-from . import popup_swap, pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
+from . import pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -404,7 +404,6 @@ class Live:
         self._drawn_cfg = cfg            # the config `last`'s own read was made on (`read`)
         self.hub = _HubWake()            # the warm server's word of its reads (`connect_hub`)
         self._tried_hub = False          # subscribed, or tried, since the menu was last back
-        self._cold = False               # a popup fallen back from the server (`watch`)
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
@@ -615,9 +614,8 @@ class Live:
         return {SLOWEST: repr(self.slowest)}
 
     def watch(self, last):
-        """Read into `last` once, now, for the first draw -- in a menu the warm server forked, its
-        last read is the first draw's (`warm`), in one new code started again on the same code
-        the old one's (`warm.handed`), and in one from a shell the warm server's (`warm.latest`),
+        """Read into `last` once, now, for the first draw -- in one new code started again on the
+        same code it is the old one's (`warm.handed`), else the warm server's (`warm.latest`),
         read again within STIR -- then again in a thread
         within STIR of any record changing, or when asked (`ask`): the seats and their groups,
         for each draw to draw.
@@ -636,10 +634,8 @@ class Live:
         (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
-        self._cold = bool(os.environ.get(warm.COLD))     # before `latest` takes it
-        self.last, primed = last, warm.primed()
-        handed = not primed and warm.handed(CODE)
-        primed = primed or handed or warm.latest(CODE)
+        self.last, handed = last, warm.handed(CODE)
+        primed = handed or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter.  Made by now, when is not
@@ -684,12 +680,15 @@ class Live:
         self.ask(look=True)
 
     def connect_hub(self):
-        """Subscribed to the warm server's reads, tried once each time back but in a popup gone
-        cold, and the read it made before this one heard drawn at once: its words are of later."""
-        if self._cold or self._tried_hub or self.done.is_set():
+        """Subscribed to the warm server's reads, tried once each time back, and the read it made
+        before this one heard drawn at once: its words are of later.  Where none answers, one is
+        started for the next time (`warm.start`)."""
+        if self._tried_hub or self.done.is_set():
             return
         self._tried_hub = True
-        if self.hub.connect() and self.apply_hub(catch_up=True):
+        if not self.hub.connect():
+            warm.start()
+        elif self.apply_hub(catch_up=True):
             self._wake()
 
     def wake_fds(self):
@@ -5980,87 +5979,77 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
     failed = dup_msg = ""
-    try:
-        with popup_swap.plain():
-            try:
-                if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
-                    # a screen of their own: the screen given back still shows the last sign-in's lines
-                    print("\033[2J\033[H", end="", flush=True)
-                for verb in verbs:
-                    # a harness can take seconds to draw its own screen, and a blank one reads as hung
-                    if verb == "install":
-                        opening = f"Installing {config.harness_name(harness)}…"
-                    else:
-                        email = logins.whose(provider, account)[0] if provider and not new else None
-                        # strip space separators only, never edge controls like \n or \t
-                        email = (email.strip() if isinstance(email, str)
-                                 and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
-                                         for ch in email) else "")
-                        who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
-                        opening = f"Opening {config.harness_name(harness)} to log in{who}…"
-                        if hint:
-                            opening += "\n" + hint
-                    print(opening, flush=True)
-                    # ^C at a sign-in that waits on a code without taking the keys reaches
-                    # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
-                    # SIG_IGN, is not inherited by the harness.
-                    interrupt = signal.signal(signal.SIGINT, lambda *_: None)
-                    try:
-                        # an install is the menu's own and ends with it; a browser a sign-in opens is the
-                        # owner's, and outlives it (`owner`)
-                        login = verb.startswith("login")
-                        argv = [str(config.adapter(harness)), *verb.split()]
-                        base = adapter_env()
-                        env = {**owner.unmarked(base), **forbid} if login else base
-                        if login and guarded:
-                            env["AGENTKIT_GUARD_ADAPTER"] = argv[0]
-                            env["AGENTKIT_LOGIN_HOMES"] = json.dumps({
-                                k: v for k, v in env.items() if k.endswith(("_HOME", "_DIR"))})
-                        if login and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1:
-                            code, cancelled = pty_relay.run_cancellable(
-                                argv, env=env, cancel_on_interrupt=cancel_on_interrupt)
-                        else:
-                            code, cancelled = subprocess.run(argv, env=env).returncode, False
-                        if not (code or cancelled) and login:
-                            # a sign-in cut short can still exit 0: it finished unless
-                            # the harness says it has no login for it now -- no answer lets it stand.  Asking
-                            # can take seconds, so ak's own screen waits on it: the login's lines standing
-                            # still read as hung
-                            keyboard.take()
-                            code = 1
-                            try:
-                                doing = f"checking the {config.harness_name(harness)} login"
-                                code, dup_msg = _wait_job(check_login, "signing in", doing)
-                            finally:
-                                if code:          # it did not stand: its lines, and what ended it, to be read
-                                    keyboard.give()
-                    except (config.Error, OSError) as exc:
-                        print(f"{harness}: {exc}")
-                        code, cancelled = 1, False
-                    finally:
-                        signal.signal(signal.SIGINT, interrupt)
-                    if code or cancelled:
-                        failed = (_CANCELLED if cancelled else dup_msg or unfinished or
-                                  f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
-                        if new:
-                            try:
-                                subprocess.run([str(config.adapter(harness)), "forget"], env=adapter_env(),
-                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                               stderr=subprocess.DEVNULL)
-                            except (config.Error, OSError):
-                                pass              # no adapter to run: nothing ran to make anything either
-                        if dup_msg:
-                            pause(dup_msg)
-                        elif not cancelled:
-                            pause()
-                        break
-            finally:
-                if terminal._POPUP:
-                    keyboard.give()
-    except OSError:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise SystemExit(1)
-        raise
+    if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+        # a screen of their own: the screen given back still shows the last sign-in's lines
+        print("\033[2J\033[H", end="", flush=True)
+    for verb in verbs:
+        # a harness can take seconds to draw its own screen, and a blank one reads as hung
+        if verb == "install":
+            opening = f"Installing {config.harness_name(harness)}…"
+        else:
+            email = logins.whose(provider, account)[0] if provider and not new else None
+            # strip space separators only, never edge controls like \n or \t
+            email = (email.strip() if isinstance(email, str)
+                     and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
+                             for ch in email) else "")
+            who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
+            opening = f"Opening {config.harness_name(harness)} to log in{who}…"
+            if hint:
+                opening += "\n" + hint
+        print(opening, flush=True)
+        # ^C at a sign-in that waits on a code without taking the keys reaches
+        # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
+        # SIG_IGN, is not inherited by the harness.
+        interrupt = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            # an install is the menu's own and ends with it; a browser a sign-in opens is the
+            # owner's, and outlives it (`owner`)
+            login = verb.startswith("login")
+            argv = [str(config.adapter(harness)), *verb.split()]
+            base = adapter_env()
+            env = {**owner.unmarked(base), **forbid} if login else base
+            if login and guarded:
+                env["AGENTKIT_GUARD_ADAPTER"] = argv[0]
+                env["AGENTKIT_LOGIN_HOMES"] = json.dumps({
+                    k: v for k, v in env.items() if k.endswith(("_HOME", "_DIR"))})
+            if login and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1:
+                code, cancelled = pty_relay.run_cancellable(
+                    argv, env=env, cancel_on_interrupt=cancel_on_interrupt)
+            else:
+                code, cancelled = subprocess.run(argv, env=env).returncode, False
+            if not (code or cancelled) and login:
+                # a sign-in cut short can still exit 0: it finished unless
+                # the harness says it has no login for it now -- no answer lets it stand.  Asking
+                # can take seconds, so ak's own screen waits on it: the login's lines standing
+                # still read as hung
+                keyboard.take()
+                code = 1
+                try:
+                    doing = f"checking the {config.harness_name(harness)} login"
+                    code, dup_msg = _wait_job(check_login, "signing in", doing)
+                finally:
+                    if code:          # it did not stand: its lines, and what ended it, to be read
+                        keyboard.give()
+        except (config.Error, OSError) as exc:
+            print(f"{harness}: {exc}")
+            code, cancelled = 1, False
+        finally:
+            signal.signal(signal.SIGINT, interrupt)
+        if code or cancelled:
+            failed = (_CANCELLED if cancelled else dup_msg or unfinished or
+                      f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
+            if new:
+                try:
+                    subprocess.run([str(config.adapter(harness)), "forget"], env=adapter_env(),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                except (config.Error, OSError):
+                    pass              # no adapter to run: nothing ran to make anything either
+            if dup_msg:
+                pause(dup_msg)
+            elif not cancelled:
+                pause()
+            break
     keyboard.take()
     return failed
 
@@ -9164,7 +9153,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     and (stuck or updated or (updated is False and update.outdated()))):
                 if stuck:
                     tidy_log(live.say)(stuck)
-                handing = {**(warm.hand_on(last, CODE) if last[1] else {}), **warm.hand_popup(),
+                handing = {**(warm.hand_on(last, CODE) if last[1] else {}),
                            **terminal.hand_on(), **live.hand_on()}
                 live.close()
                 keyboard.give(held=True)
@@ -9226,7 +9215,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 update_first(live, updates=updates)    # detached, after the first frame
                 start_update, updated = False, None    # None until it says how it went
             live.probe()                  # after the draw, never before it: the cache is enough
-            live.connect_hub()            # so is the warm server's last read, till it is heard
+            if not dry_run:               # it starts nothing
+                live.connect_hub()        # so is the warm server's last read, till it is heard
             if tidy is not None:
                 live.tidy(tidy)           # maintenance too: the first draw is as recorded
                 tidy = None
@@ -9568,7 +9558,6 @@ def main(argv):
     standby follows its home by its passes).  Twice, a client goes no further, so two records
     naming each other never chain ssh sessions.
     """
-    warm.claim_release()
     if command_help.show("attach", argv):
         return 0
     flags = dict.fromkeys(("--client", "--overlay", "--dry-run"), 0)
@@ -9622,6 +9611,5 @@ def main(argv):
         # whole, and the menu's threads are daemons, which no exit waits for.
         sys.stdout.flush()
         sys.stderr.flush()
-        warm.finish(code)
         os._exit(code)
     return code

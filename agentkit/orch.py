@@ -58,11 +58,9 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions, warm
+from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, unread
-from .popup_swap import tmux_literal, tmux_word
-from .warm import POPUP_REATTACH_ENV, POPUP_SWAP_ENV
 
 # tmux refuses a client message past 16 KiB, its header included ("command too long"): the most
 # one call's words may hold, with room left for that header
@@ -1149,8 +1147,7 @@ def tmux_env(client=False):
     a pane takes the PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (MENU_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
-                         warm.CLIENT_FD_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
+            if k not in (MENU_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
             and (client or k != "TMUX")}
 
 
@@ -2203,6 +2200,18 @@ def tmux_format_literal(text):
     """Literal text for a format tmux expands once: each run of `#` is doubled, but for one
     before a `[`: that is a style, which tmux leaves as written for the drawing to come."""
     return re.sub(r"(#+)(?![#\[])", r"\1\1", text)
+
+
+def tmux_word(text):
+    """One word of a tmux config line: single-quoted unless `'`, else double-quoted."""
+    if "'" not in text: return f"'{text}'"
+    for ch in ("\\", '"', "$", "#"): text = text.replace(ch, "\\" + ch)
+    return f'"{text}"'
+
+
+def tmux_literal(word):
+    """Escape a trailing `;` so tmux CLI does not treat it as a command separator."""
+    return word[:-1] + "\\;" if word.endswith(";") else word
 
 
 def tmux_folder(path):

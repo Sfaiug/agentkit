@@ -69,22 +69,6 @@ def _stat(path):
     return info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
 
 
-def _marks(state_dir=None, home_dir=None):
-    state = os.fspath(config.STATE if state_dir is None else state_dir)
-    home = os.fspath(config.HOME if home_dir is None else home_dir)
-    return [state, os.path.join(state, config.runs_moved_path().name),
-            os.path.join(state, SEATS_MOVED), os.path.join(home, config.CONFIG_NAME)]
-
-
-def quick_stamp(state_dir=None, home_dir=None):
-    """The four stats a `ChangeTracker` answers an idle poll with, as one tuple to compare; None
-    where one failed, but for nothing there (`_stat`)."""
-    try:
-        return tuple(_stat(path) for path in _marks(state_dir, home_dir))
-    except OSError:
-        return None
-
-
 class ChangeTracker:
     """What changed in `state_dir` (STATE) and `home_dir`'s config.toml (HOME) since its last
     poll.  ak replaces a STATE file whole, which moves STATE's stamp; the markers and config.toml
@@ -93,8 +77,10 @@ class ChangeTracker:
     `full` poll sees."""
 
     def __init__(self, state_dir=None, home_dir=None):
-        self.marks = _marks(state_dir, home_dir)
-        self.state = self.marks[0]
+        self.state = state = os.fspath(config.STATE if state_dir is None else state_dir)
+        home = os.fspath(config.HOME if home_dir is None else home_dir)
+        self.marks = [state, os.path.join(state, config.runs_moved_path().name),
+                      os.path.join(state, SEATS_MOVED), os.path.join(home, config.CONFIG_NAME)]
         self.stamp = self.files = None
 
     def poll(self, full=False):

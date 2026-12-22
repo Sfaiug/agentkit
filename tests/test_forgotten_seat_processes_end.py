@@ -143,9 +143,9 @@ class ForgottenSeatProcesses(unittest.TestCase):
         self.assertNotIn(guard.TMUX_OWNER, owner.unmarked())
         self.assertIsNone(orch.seat_env("acme", "agentkit-test")[guard.TMUX_OWNER])  # -r: panes
         self.assertIn(f"{guard.TMUX_OWNER}=", orch.job_env())     # blanks what a server holds
-        with patch.object(warm.os, "posix_spawn") as spawn:
+        with patch("subprocess.Popen") as spawn:
             warm._start(str(REPO))
-        self.assertNotIn(guard.TMUX_OWNER, spawn.call_args.args[2])
+        self.assertNotIn(guard.TMUX_OWNER, spawn.call_args.kwargs["env"])
 
     def test_what_marks_itself_drops_the_tag_from_its_own_proc_and_keeps_its_input(self):
         # /proc shows the environment a process started with, which is what the tick reads; a

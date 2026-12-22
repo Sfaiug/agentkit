@@ -214,9 +214,9 @@ class Back(Live):
         self.handed.assert_not_called()
 
     def test_a_frame_in_hand_at_the_start_is_not_rolled_back(self):
-        self.live.watcher = object()           # no thread: the frame stays as primed
+        self.live.watcher = object()           # no thread: the frame stays the server's
         shown = [[], None]
-        with patch.object(warm, "primed", return_value=READ):
+        with patch.object(warm, "latest", return_value=READ):
             began = time.monotonic()
             self.live.watch(shown)
         self.assertEqual(shown, READ)
