@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, handback, orch, record, run, transitions, watch, worktrees
+from agentkit import config, gitcall, handback, land, orch, record, run, transitions, watch, worktrees
 
 
 PR = "https://github.com/acme/widget/pull/7"
@@ -329,6 +329,7 @@ class RunNotice(Sandbox):
 
     def test_interrupted_report_after_resume(self):
         base = {"owner": "fix-api", "state": "interrupted", "verdict": None, "pid": 10001,
+                "process_identity": {"boot": "boot", "ticks": 100},
                 "interrupted_at": 1000, "finished_at": None, "recovery_pending": True,
                 "interruption_reason": "earlier interruption", "no_merge": True}
         full_fields = {"rounds": 3, "round_summaries": [], "findings": "",
@@ -396,6 +397,33 @@ class RunNotice(Sandbox):
             self.assertIn("VERDICT: PASS", expected_full[0])
             self.assertIn("Resumed pass notice.", expected_full[0])
             self.assertEqual((full_dir / "result.md").read_text(), expected_full[0])
+
+        # Explicit resumes retain interrupted_at and leave finished_at unset while running or
+        # waiting; a reused PID still cannot let the earlier interruption replace the report.
+        for label, change in (
+            ("reused-pid-waiting", {"state": "waiting", "verdict": "PASS",
+                                    "process_identity": {"boot": "boot", "ticks": 200},
+                                    "waiting_on": {"line": ".merge-fix-api", "joined": 2000},
+                                    "merge_note": "Current landing wait"}),
+            ("reused-pid-running", {"state": "running", "verdict": "FAIL",
+                                    "findings": "- api.py:7 - Current review finding"}),
+            ("reused-pid-reinterrupted", {"process_identity": {"boot": "boot", "ticks": 200},
+                                          "interruption_reason": "later interruption"}),
+        ):
+            for path, stale in (("short", stale_short), ("full", stale_full)):
+                with self.subTest(case=label, path=path):
+                    target = self.ended(f"interrupted-{label}-{path}",
+                                        branch=f"ak/interrupted-{label}-{path}", **base, **full_fields)
+                    (target / "task.md").write_text(task)
+                    current = {**record.read_state(target), **change}
+                    with patch.object(land, "start_line"), patch.object(gitcall, "git", return_value="(current diff)"):
+                        record.save_state(target, current)
+                        handback.write_result(target, current, [], cfg=self.cfg)
+                    handback.save_result(target, notices=("Current attempt notice.",))
+                    kept = (target / "result.md").read_text()
+                    with patch.object(gitcall, "git", return_value="(stale diff)"):
+                        handback.record_result(target, stale, cfg=self.cfg)
+                    self.assertEqual((target / "result.md").read_text(), kept)
 
         # A missing or unreadable record gives a stale interruption no authority to replace a report.
         for kind, break_record in (

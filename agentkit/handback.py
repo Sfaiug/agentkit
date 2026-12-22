@@ -268,12 +268,15 @@ def _stale_interruption(run_dir, state):
 
     Must run under `delivery_lock`. Other states may publish before their final record
     is saved; an interrupted snapshot comes from outside the loop and only replaces
-    result.md while a readable record still names the same attempt.
+    result.md while a readable record still names the same interrupted attempt.
     """
     if state.get("state") != "interrupted":
         return False
     current = run_record.read_state(run_dir)
-    return current is None or not same_attempt(state, current)
+    return (current is None
+            or current.get("state") != "interrupted"
+            or current.get("process_identity") != state.get("process_identity")
+            or not same_attempt(state, current))
 
 
 def save_result(run_dir, text=None, *, notices=(), opening=None):
