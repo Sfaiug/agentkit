@@ -1,8 +1,8 @@
 """`x` exists only in the popup over a seat (`ak attach --overlay`, `Ctrl-b m`), and stops that
-seat alone, whichever row is highlighted; the main menu stops no seat.
+seat alone, whichever row is highlighted; in the main menu it is no key.
 
-The owner, 27 Oct 2026: from inside a session `x` only ever applies to that session, and no
-screen can close another.  Black-box: the program `AK_BIN` names runs in a person's terminal
+The owner, 27 Oct 2026: from inside a session `x` only ever applies to that session; another is
+stopped from its own row (tests/test_menu_lit_row_stop_option.py).  Black-box: the program `AK_BIN` names runs in a person's terminal
 (tests/fixtures/akterm.py) or from a pipe, over real seats of tests/fixtures/akseat.py, judged
 by what the terminal shows and the sessions tmux holds.
 """

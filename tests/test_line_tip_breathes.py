@@ -63,7 +63,7 @@ class Breathes(Sandbox):
 
     def test_the_tip_breathes_and_nothing_else_of_theirs(self):
         lines, clock = self.drawn("acme-api")
-        tip = self.cell(lines, lambda line: " acme-api " in line, "━")
+        tip = self.cell(lines, lambda line: " acme-api " in line, "╸")
         self.assertIn(tip, clock.cells)
         # the line acme-api opens, its tasks in flight and all, holds still
         under = len(lines) - 3
@@ -92,10 +92,11 @@ class Breathes(Sandbox):
                                                              "unsent": draft, "since": None}):
                     lines, clock = self.drawn("acme-api", width)
                     dot = self.cell(lines, lambda line: " acme-api " in line, "●")
-                    # the row keeps its own progress line beside the mark, its tip breathing
-                    bar = next(n for n, line in enumerate(lines, 1) if "2 of 4" in line)
+                    # beside its dot only the row's progress line breathes, where its options
+                    # leave that the room
                     self.assertIn(dot, clock.cells)
-                    self.assertEqual({row for row, _ in set(clock.cells) - {dot}}, {bar})
+                    self.assertLessEqual({row for row, _ in set(clock.cells) - {dot}},
+                                         {dot[0] + (width < 60)})
 
     def test_only_the_last_bar_cell_breathes_in_each_palette(self):
         for light in (False, True):
@@ -114,10 +115,10 @@ class Breathes(Sandbox):
     def test_each_breathes_in_the_dots_phase(self):
         lines, clock = self.drawn("acme-api")
         dot = self.cell(lines, lambda line: " acme-api " in line, "●", last=False)
-        tip = self.cell(lines, lambda line: " acme-api " in line, "━")
+        tip = self.cell(lines, lambda line: " acme-api " in line, "╸")
         for now in (0.0, 0.5, 1.0):
             dim = motion.breath(now)
-            self.assertEqual(terminal.plain(clock.cells[tip][0](now)), "━")
+            self.assertEqual(terminal.plain(clock.cells[tip][0](now)), "╸")
             self.assertIn(terminal.faded("working", motion.DIMMER * dim)[1:].lower(),
                           "".join(f"{int(part):02x}" for part in clock.cells[tip][0](now)
                                   .split("38;2;")[1].split("m")[0].split(";")))

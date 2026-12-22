@@ -44,7 +44,7 @@ class CountMoves(Sandbox):
                 patch.object(motion.time, "monotonic", return_value=now), \
                 redirect_stdout(io.StringIO()) as out:
             menu.draw(self.cfg, self.seats, menu.KEYS, 0, "acme-api", {}, look=False,
-                      records=[], clock=self.clock)
+                      records=[], clock=self.clock, pointing=False)     # its line at full length
         row, drawn = next((n, line) for n, line in enumerate(
             out.getvalue().split("\033[J")[0].replace("\033[K", "").split("\n"), 1)
             if " acme-api " in line)
