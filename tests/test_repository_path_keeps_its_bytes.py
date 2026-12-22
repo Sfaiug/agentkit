@@ -8,14 +8,16 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gitcall, land, record
+from agentkit import config, gitcall, land, record, verification_checkout
 
 # a carriage return, which text folds into a newline; a byte that is not UTF-8; and UTF-8, which
 # an ASCII filesystem encoding spells otherwise
@@ -258,6 +260,119 @@ class RepositoryPathBytes(unittest.TestCase):
                     self.assertIsNotNone(scratch, why)
                     self.assertEqual((scratch / "item").read_text(), "from-pool\n")
                     self.assertTrue((repo / ".git" / "worktrees" / scratch.name).is_dir())
+
+    def test_checkout_layout_snapshots_replacements_and_refusals(self):
+        layout = gitcall.checkout_layout
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        git = lambda *a: subprocess.run(["git", *map(str, a)], cwd=self.root, env=env, check=True, capture_output=True)
+        admin, repo, link, alias, sym, store, bare, hollow = (
+            self.root / n for n in ("one\nadmin", "one\nrepo", "two\nlinks", "alias", "sym", "store", "bare.git", "hollow"))
+        for args in (("--separate-git-dir", admin, repo), (sym,), ("--bare", bare)):
+            git("init", "-q", *args)
+        alias.symlink_to(repo)
+        (sym / ".git").rename(store)
+        (sym / ".git").symlink_to("../store")
+        (hollow / ".git").mkdir(parents=True)
+        (broken := admin / "worktrees/broken").mkdir(0, parents=True)
+        self.addCleanup(broken.chmod, 0o700)
+        cases = [(repo, repo, admin, admin), (alias, repo, admin, admin), (sym, sym, store, store)]
+        for name in (*NAMES, b"acme\nwidgets"):
+            main, linked = self.repository(name)
+            l_own = Path(os.fsdecode((linked / ".git").read_bytes()[8:].rstrip(b"\r\n")))
+            (linked / ".git").write_bytes(b"gitdir: " + os.fsencode(os.path.relpath(l_own, linked)) + b"\n")
+            cases.extend(((main, main, main / ".git", main / ".git"), (linked, linked, l_own, main / ".git")))
+        (main / "sub").mkdir()
+        with patch.dict(os.environ, GIT_DIR=str(self.root / "wrong"), GIT_WORK_TREE=str(self.root / "other"), GIT_COMMON_DIR=str(bare)), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError), \
+                patch.object(subprocess, "run", side_effect=AssertionError), \
+                patch.object(config, "child_env", side_effect=AssertionError):
+            for path, *want in cases:
+                self.assertEqual((snap[:3] if (snap := layout(str(path))) else None, snap), (tuple(want), layout(path)), path)
+            for bad in (self.root, bare, hollow, main / "sub", self.root / "missing",
+                        f"{repo}\0", ".", "", Path("rel"), None, os.fsencode(repo)):
+                self.assertIsNone(layout(bad), bad)
+        broken.chmod(0o700)
+        git("-C", repo, "-c", "user.name=A", "-c", "user.email=a@example.invalid", "commit", "-qm", "first", "--allow-empty")
+        git("-C", repo, "worktree", "add", "--detach", "-q", link)
+        own = Path(os.fsdecode((link / ".git").read_bytes()[8:].rstrip(b"\r\n")))
+        def replace_dir(path):
+            shutil.copytree(path, saved := self.root / "saved")
+            shutil.rmtree(path)
+            shutil.copytree(saved, path)
+            shutil.rmtree(saved)
+        os.mkfifo(fifo := self.root / "fifo")
+        for target, path, change in (
+                *((repo, p, replace_dir) for p in (repo, admin, admin / "objects", admin / "refs")),
+                (link, own, replace_dir), (link, admin, replace_dir),
+                *((main, p, replace_dir) for p in (main, main / ".git", main / ".git/objects", main / ".git/refs")),
+                (link, link / ".git", lambda p: p.write_bytes(b"gitdir: " + os.fsencode(os.path.relpath(own, link)) + b"\n")),
+                (link, own / "commondir", lambda p: p.write_bytes(os.fsencode(admin) + b"\n")),
+                (main, main / ".git/HEAD", lambda p: (raw := p.read_bytes(), p.unlink(), p.write_bytes(raw))),
+                (repo, admin / "HEAD", lambda p: (p.unlink(), p.symlink_to("refs/heads/unborn")))):
+            before, since, tick = layout(target), os.stat(path).st_ctime_ns, self.root / "tick"
+            while (tick.touch() or os.stat(tick).st_ctime_ns) <= since:
+                time.sleep(0.001)
+            change(path)
+            self.assertTrue((after := layout(target)) and after != before, (target, path))
+        for path, spoil in (
+                *((p, fn) for p in (repo / ".git", admin / "HEAD", admin / "commondir")
+                  for fn in (os.mkfifo, lambda q: q.symlink_to(fifo))),
+                (admin / "commondir", lambda p: p.symlink_to(self.root / "missing")), (admin / "commondir", Path.mkdir),
+                (admin / "HEAD", lambda p: None), (admin / "objects", lambda p: p.write_bytes(b"x")),
+                (admin / "refs", lambda p: None), (admin / "HEAD", lambda p: p.write_bytes(b"x" * (gitcall.METADATA_CAP + 1)))):
+            kept, had = self.root / "kept", os.path.lexists(path)
+            had and path.rename(kept)
+            spoil(path)
+            self.assertIsNone(layout(repo), path)
+            path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
+            had and kept.rename(path)
+            self.assertIsNotNone(layout(repo), path)
+        for exc in (record.StopRequested("stopped"), gitcall.Stopped("stopped")):
+            with patch.object(os, "lstat", side_effect=exc):
+                self.assertRaises(type(exc), layout, repo)
+
+    def test_verification_checkout_refuses_replaced_and_conflicting_sources(self):
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        config.TMP.mkdir(parents=True, exist_ok=True)
+        repo, link = self.repository(b"acme\nproof")
+        other, _ = self.repository(b"other")
+        head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], cwd=self.root, env=env, text=True).strip()
+        alias, sym = self.root / "alias", self.root / "sym"
+        alias.symlink_to(link)
+        shutil.copytree(repo, sym)
+        (sym / ".git").rename(self.root / "sym-store")
+        (sym / ".git").symlink_to("../sym-store")
+        class Box(os.PathLike):
+            __fspath__ = lambda _self: str(link)
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)):
+            for target in (link, Path(os.path.relpath(link)), alias, Box()):
+                with verification_checkout.opened(target, head, "origin/main") as wd:
+                    self.assertTrue(wd and wd.resolve().is_relative_to(config.TMP.resolve()))
+                self.assertEqual(list(config.TMP.iterdir()), [])
+        with patch.object(gitcall, "checkout_layout", side_effect=AssertionError):
+            with verification_checkout.opened(sym, head, "origin/main") as wd:
+                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+        real_ids, real_layout = verification_checkout._repository_ids, gitcall.checkout_layout
+        def replace_refs(*args, **kw):
+            value = real_ids(*args, **kw)
+            self.assertTrue(value)
+            (path := repo / ".git/refs").rename(saved := self.root / "previous-refs")
+            shutil.copytree(saved, path)
+            return value
+        with patch.object(verification_checkout, "_repository_ids", side_effect=replace_refs):
+            with verification_checkout.opened(link, head, "origin/main") as wd:
+                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+        snap, other_snap = real_layout(link), real_layout(other)
+        for outcomes in ([None], [other_snap], [snap, None], [snap, other_snap]):
+            with patch.object(gitcall, "checkout_layout", side_effect=outcomes):
+                with verification_checkout.opened(link, head, "origin/main") as wd:
+                    self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+        for exc in (record.StopRequested("stopped"), gitcall.Stopped("stopped")):
+            for outcomes in ([exc], [snap, exc]):
+                with patch.object(gitcall, "checkout_layout", side_effect=outcomes):
+                    with self.assertRaises(type(exc)), verification_checkout.opened(link, head, "origin/main"):
+                        pass
+                self.assertEqual(list(config.TMP.iterdir()), [])
 
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):

@@ -81,6 +81,10 @@ def _prepare(stack, repo, commit, target, source, paths):
         if not local_objects._valid_head(own / "HEAD") or not (common / "refs").is_dir():
             return None
         objects = retention.resolved_directory(common / "objects")
+        before = gitcall.checkout_layout(checkout)
+        if (not before or before[:3] != (checkout, own, common)
+                or before[3][3] != objects or before[4][0][0] == "link"):
+            return None
         folder = Path(stack.enter_context(record.scratch(config.TMP)))
         stack.callback(_clear, folder)
         wd, tmp, home = folder / "checkout", folder / "tmp", folder / "home"
@@ -112,7 +116,8 @@ def _prepare(stack, repo, commit, target, source, paths):
             (listed := tmp / "paths").write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
             steps += ((["restore", f"--source={source}", "--staged", "--worktree",
                         f"--pathspec-from-file={listed}", "--pathspec-file-nul"], None),)
-        return wd if all(_ok(cmd, wd, wd_env, want) for cmd, want in steps) else None
+        return (wd if all(_ok(cmd, wd, wd_env, want) for cmd, want in steps)
+                and gitcall.checkout_layout(checkout) == before else None)
     except (OSError, ValueError):
         return None
 
