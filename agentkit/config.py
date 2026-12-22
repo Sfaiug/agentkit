@@ -3626,12 +3626,11 @@ def seat_rulebook(session, new=None):
         raw = [was["transcript"] for was in record.get("left", ())
                if was.get("transcript") and Path(was["transcript"]).is_file()]
         body = (f"{body.rstrip()}\n\n# Where this seat's work stands\n\nThis seat moved to you "
-                "from another model under the same name, and its runs report to you. What was "
-                "said, oldest first, with its open plan lines and runs at the move, is in "
-                f"{handed}: start from it, `ak plan` and `ak run status` only add what changed "
-                "since. Read its end first; where that end follows a line `## What your owner "
+                "from another model under the same name. Its runs go on and report to you (`ak "
+                "run status`), and its plan is `ak plan`. What was said, oldest first, is in "
+                f"{handed}: read its end first; where that end follows a line `## What your owner "
                 "said`, it is all your owner's messages and answers: read it whole, then go back "
-                "from there as far as the work needs.\n")
+                "from its end as far as the work needs.\n")
         if raw:
             # 22 Dec 2026: a seat moved off Codex took minutes to find the output of what it had
             # already run, and ran part of it again
