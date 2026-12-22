@@ -54,6 +54,13 @@ OWN_RULES_OFF="-c project_doc_max_bytes=0"
 # on the same model.  The owner: "It should always be the model that which we pick that should
 # be used, not something else".  So `run` and `interactive` pin it off, whatever config.toml says.
 DAYBREAK_OFF="-c daybreak=false"
+# Codex 0.179.0 stands still while it sums up a conversation that fills its window: 30 to 42
+# minutes at 16 of one seat's 33 summaries of 20 and 21 Dec 2026.  Its own background compaction,
+# which it lists as under development, writes the summary beside the work, and one that fails
+# leaves the usual kind to come.  Begun at 75 % of the window, 21 of the 23 of 22 Dec would have
+# been ready in time, for 9 % more of them; at Codex's own 65 %, 22, for 28 %.  Seats only: a
+# worker seldom fills its window.
+BACKGROUND_COMPACTION='features.async_compaction={enabled=true,model_async_compact_threshold_percent=75}'
 # An account other than the usual login keeps its login in a Codex home of its own, where
 # `CODEX_HOME=~/.codex-<name> codex login` puts it.  Nothing of the usual login -- its auth.json,
 # a key exported for it -- ever answers for an account: that would spend the wrong
@@ -290,9 +297,12 @@ interactive)
   # Codex asks `Update available` at start when a newer one is out, and a seat left at that
   # question takes no line of ak's: `ak update` is how a harness moves.  Off for this launch,
   # whatever the login's config.toml says (codex 0.172.0).
-  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s %s\n" \
+  # Codex ends at once on a key it does not know, and one under development may go.
+  beside=""; grep -q '^async_compaction ' <<<"$(codex features list 2>/dev/null)" &&
+    beside=$(printf -- ' -c %q' "$BACKGROUND_COMPACTION")
+  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s %s%s\n" \
       "$REPO/tools/idle-compact.py" "$REPO/tools/codex-seat.py" "$rules" \
-      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" "$DAYBREAK_OFF" ;;
+      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" "$DAYBREAK_OFF" "$beside" ;;
 usage)
   command -v jq >/dev/null && command -v curl >/dev/null || err "jq and curl are required"
   [ -r "$AUTH" ] || err "no $AUTH; run 'codex login' once"

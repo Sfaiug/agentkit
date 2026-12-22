@@ -297,7 +297,7 @@ class CodexAccounts(unittest.TestCase):
         def interactive(account, own, token):
             proc, calls = self.adapter(account, "interactive", "default", "high")
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(calls, [])
+            self.assertEqual([call["args"] for call in calls], [["features", "list"]])
             prefix = f"env -u OPENAI_API_KEY -u CODEX_API_KEY CODEX_HOME={own} "
             self.assertEqual(proc.stdout.startswith(prefix), account != "default", proc.stdout)
             if account != "default":
