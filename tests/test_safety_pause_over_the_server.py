@@ -1,0 +1,124 @@
+"""With "Continue after safety pause" on, health resumes the main conversation through its
+server regardless of the screen. If nothing was sent, the usual typing rules still apply."""
+from datetime import datetime, timezone
+import json
+import unittest
+from unittest.mock import patch
+
+import test_seat_error_record as seats
+from agentkit import config, harness, orch, watch
+
+
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite(Health(n) for n in vars(Health) if n.startswith("test_"))
+
+
+class Health(seats.SeatErrorRecord):
+    def setUp(self):
+        super().setUp()
+        self.answer, self.tries = "accepted", []
+        self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
+        self.state = watch.load_state()
+        self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
+        self.switch.write_text("continue_safety_pause = true\n")
+
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None):
+        self.tries.append((name, line))     # asked at all, whatever `allow` then says
+        self.meanwhile()
+        return self.answer if allow() else "unsent"
+
+    def refused(self, kind="cyber_policy"):
+        """The entries of a turn refused now."""
+        stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
+        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, "Declined.")]
+
+    def seat_refused(self, **kind):
+        self.name = self.record("codex", self.refused(**kind), "› half a line")
+        self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
+
+    def refuse_again(self):
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
+
+    def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
+        """How many tries one look makes, `after` seconds on."""
+        self.now, before = self.now + after, len(self.tries)
+        watch.health(cfg, self.state, dry, self.lines.append)
+        return len(self.tries) - before
+
+    def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
+        self.seat_refused()
+        self.assertEqual([self.look(), self.look(60)], [1, 0])
+        self.assertEqual(self.tries, [(self.name, watch.CONTINUE_LINE)])
+        self.refuse_again()
+        self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
+        self.answer = "uncertain"       # it may have been taken: it counts too
+        self.assertEqual([self.look(120), self.look(60)], [1, 0])
+        self.look(watch.GIVE_UP)
+        self.assertTrue(self.state["stalls"][self.name]["told"])
+        self.assertEqual(self.look(watch.GIVE_UP), 1)
+        self.assertEqual(self.typed, [])
+        self.assertEqual(sum(self.name in line and "through its own server" in line
+                             for line in self.lines), len(self.tries))
+
+    def test_after_forty_minutes_the_next_try_waits_four(self):
+        self.seat_refused()
+        self.assertEqual([self.look(), self.look(40 * 60)], [1, 1])
+        self.refuse_again()
+        self.assertEqual([self.look(239), self.look(1)], [0, 1])
+        self.assertEqual(self.typed, [])
+
+    def test_a_pause_that_stands_all_night_costs_a_try_an_hour(self):
+        self.seat_refused()
+        minutes = []
+        for minute in range(0, 24 * 60, 3):
+            if self.look(180 if minute else 0):
+                minutes.append(minute)
+                self.refuse_again()     # at once in each turn: still the same pause
+        self.assertEqual((minutes[:7], minutes[-1] - minutes[-2]), ([0, 3, 6, 9, 12, 15, 18], 60))
+        self.now += 2 * watch.GIVE_UP   # it worked past that wait: a new pause
+        self.refuse_again()
+        self.assertEqual([self.look(), self.look(180)], [1, 1])
+
+    def test_a_blank_or_asking_screen_holds_up_no_try(self):
+        for pane in ("", "Would you like to run the following command?\n› 1. Yes, proceed (y)"):
+            self.seat_refused()
+            self.pane = pane
+            self.assertEqual(self.look(), 1)
+
+    def test_unsent_or_unavailable_falls_back_to_typing(self):
+        self.answer = "unsent"
+        self.seat_refused()
+        self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [1, 1])
+        self.assertEqual(self.typed, [watch.CONTINUE_LINE])
+        self.seat_refused()
+        config.update_session(self.name, codex_queues=None)     # an older launch
+        self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
+        self.assertEqual(self.typed, [watch.CONTINUE_LINE])
+
+    def test_no_try_while_off_dry_asked_or_stopped_otherwise(self):
+        self.seat_refused()
+        for off in ({}, {"continue_safety_pause": False}, {"continue_safety_pause": "yes"}):
+            self.assertEqual(self.look(cfg=off), 0)
+        self.assertEqual(self.look(dry=True), 0)
+        self.assertEqual(sum(f"would continue {self.name}" in line for line in self.lines), 1)
+        watch.notify.record(self.name, "needs", "Which port?")
+        self.assertEqual(self.look(), 0)
+        self.seat_refused(kind="server_overloaded")
+        self.assertEqual(self.look(), 0)
+
+    def test_permission_is_checked_again_before_writing(self):
+        def new_turn():
+            with self.rollout.open("a") as out:
+                out.write(json.dumps(seats.started("turn-2")) + "\n")
+
+        for self.meanwhile in (new_turn, lambda: config.update_session(self.name, codex_queues=None),
+                               lambda: watch.notify.record(self.name, "needs", "Which port?"),
+                               lambda: orch.mark_owner_closed(self.name),
+                               lambda: self.switch.write_text("continue_safety_pause = false\n")):
+            self.seat_refused()
+            self.assertEqual((self.look(), watch.seat_read(self.name).get("safety_pause")), (1, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
