@@ -8065,12 +8065,14 @@ def apply_defaults(cfg, back, clock=None):
         means, destination = "No session restarts.", None
         if restarts:
             label = labels[lead]
+            shown = session_rosters._display(label)
             harness, model = config.worker_model(cfg, lead)
-            destination = lead, harness, model
+            # The effort by itself: a label ending in part of it can make the same sentence.
+            destination = lead, harness, model, effort
             # A live redraw can reuse a label even after the old snapshot leaves the config.
-            seen = destinations.setdefault(label, set())
-            seen.add(destination)
-            if len(seen) > 1 or list(labels.values()).count(label) > 1:
+            seen = destinations.setdefault(shown, set())
+            seen.add((lead, harness, model))
+            if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
                 label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{label} at {effort}.")
@@ -8096,6 +8098,8 @@ def apply_defaults(cfg, back, clock=None):
             over = []
             if asked:
                 _, prompt, meaning, _ = asked
+                # Escaped only as drawn: the live recheck compares `asked` as it is.
+                meaning = session_rosters._display(terminal.plain(meaning))
                 width = terminal.layout_width() - 2
                 over = [*("  " + line for line in terminal.wrap(prompt, width)),
                         *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
