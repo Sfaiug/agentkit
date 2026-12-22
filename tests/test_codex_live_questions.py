@@ -1792,6 +1792,76 @@ class CodexLiveQuestions(Sandbox):
         self.status = "delivered"
         alert("counting", toasts=7, posts=9)
 
+    def test_active_answer_reuse(self):
+        self.status, notify.terminal_notice.return_value = "delivered", True
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        for mod in (watch, notify):
+            self.stack.enter_context(patch.object(mod.time, "time", side_effect=lambda: self.now))
+        ids, other = [codex.question_id("call_once", i) for i in range(2)], codex.question_id("call_other", 0)
+        def ask(turn, qids=ids):
+            self.now += 2
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            self.assertTrue(watch.keep_questions(SEAT, [(f"{turn} size {i}?", qid) for i, qid in enumerate(qids)], (native, False)))
+            return self.now
+        def alert(pane, count):
+            self.assertEqual(([self.looked(pane)[0], self.looked(pane, advance=notify.CARD_WAIT - 1)[0]],
+                              len(self.posts), notify.terminal_notice.call_count), (["needs you"] * 2, count - 1, count - 1))
+            self.assertEqual(([self.looked(pane, advance=1)[0], self.looked(pane)[0]],
+                              len(self.posts), notify.terminal_notice.call_count), (["needs you"] * 2, count, count))
+
+        # Full native answer releases an active delivered queue before the next poll while keeping history intact.
+        ask("first"), alert("queued", 1)
+        first_ev = self.card_event()
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids), notify._read_event(first_ev["id"])), (True, first_ev))
+        ask("second"), alert("queued", 2)
+        self.assertEqual(self.card_event()["question_ids"], ids)
+        # Partial reply keeps the remaining question quiet; answering its last id releases the queue for reuse.
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids[:1]), [self.looked("counting")[0] for _ in "ab"],
+                          len(self.posts), notify.terminal_notice.call_count), (True, ["needs you"] * 2, 2, 2))
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids[1:])), ask("third"), alert("queued", 3)
+        # Answering a later kept question after the delivered queue still releases those ids for reuse.
+        ask("third_extra", [other])
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[other]))
+        ask("fourth"), alert("queued", 4)
+        # Standing notice stays quiet after the queue is answered, then answering it releases reused ids.
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Deploy?", at=self.now)
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids), [self.looked("queued")[0] for _ in "ab"],
+                          len(self.posts), notify.terminal_notice.call_count), (True, ["needs you"] * 2, 4, 4))
+        self.assertTrue(notify.answered(SEAT, self.now + 1)), ask("fifth"), alert("queued", 5)
+        # Upgrade after an old answered notice does not turn a conversation-settled next queue into history.
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        installed = self.now + 100
+        self.now = installed + 50
+        with patch.object(notify, "installed_at", return_value=installed):
+            self.looked("worked-on"), ask("sixth"), alert("queued", 6)
+            replied, seat = self.now + 1, (orch.harness_plugin("codex"), {}, str(self.root), "thread-1")
+            with patch.object(notify, "conversation_of", return_value=seat), patch.object(notify, "owner_messages", return_value=[{"at": replied, "replies": ids}]):
+                self.assertTrue(notify.answer_written(SEAT, at=replied))
+                asked = ask("seventh")
+                alert("queued", 7)
+                self.assertEqual((notify.answer_written(SEAT, at=self.now + 1), [self.looked("queued")[0] for _ in "ab"],
+                                  len(self.posts), notify.terminal_notice.call_count), (False, ["needs you"] * 2, 7, 7))
+        # Unaccepted replies, unrelated answers, pending retries and done cards stay untouched.
+        self.assertEqual((notify.answered(SEAT, asked, replies=ids), notify.answered(SEAT, self.now + 1, replies=[other]),
+                          "settled_episode" in notify._card_read(SEAT)), (False, False, False))
+        watch.seat_write(SEAT, unasked=None), ask("unrelated", [other])
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[other]), "settled_episode" in notify._card_read(SEAT)), (True, False))
+        self.looked("worked-on")
+        self.status = "pending"
+        ask("pending_q"), self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+        pending_ev = self.card_event()
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=ids[:1]), notify._read_event(pending_ev["id"])["status"],
+                          "settled_episode" in notify._card_read(SEAT)), (True, "pending", False))
+        self.status, self.now = "delivered", self.now + 100000
+        notify.retry_pending(log=lambda _: None)
+        done_card = {"word": "done", "since": self.now, "began": self.now, "episode": pending_ev["episode"], "sent": True}
+        notify._card_write(SEAT, done_card)
+        self.assertEqual((notify._read_event(pending_ev["id"])["status"], notify.answered(SEAT, self.now + 1, replies=ids[1:]),
+                          notify._card_read(SEAT)), ("delivered", True, done_card))
+
 
 if __name__ == "__main__":
     unittest.main()
