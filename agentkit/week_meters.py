@@ -283,7 +283,9 @@ def _harness(turn):
 
 def _readings(db, meters, since, until):
     """{(provider, account): [(at, used, plan)] in order} of each login's countable readings
-    (`_countable`) of its shared week in [since, until] (`meters`, `of_week`)."""
+    (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  Where none of
+    them names a plan, as those kept before `usage._keep` took a reading's own, each is of the
+    plan its login is on now (`usage.plan`)."""
     rows = db.execute(
         "SELECT provider, account, meter, window_secs, at, used, plan FROM meter_readings "
         f"WHERE {_countable(db)} ORDER BY at, rowid", (since, until)).fetchall()
@@ -291,6 +293,10 @@ def _readings(db, meters, since, until):
     for provider, account, meter, spans, at, used, plan in rows:
         if of_week(meters.get((provider, account)), meter, spans):
             logins.setdefault((provider, account), []).append((at, used, usage._text(plan)))
+    for login, found in logins.items():
+        if not any(plan for *_, plan in found):
+            now = usage.plan(*login)
+            logins[login] = [(at, used, now) for at, used, _ in found]
     return logins
 
 

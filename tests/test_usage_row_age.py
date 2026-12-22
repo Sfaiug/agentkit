@@ -85,15 +85,15 @@ class UsageRowAge(Sandbox):
             self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d$")
 
     def test_a_refusal_says_nothing_fresh_or_old(self):
-        for taken, tail in ((NOW - 60, r"60% left · resets \w+ \d\d:\d\d$"),
-                            (OLD, r"60% left · resets \w+ \d\d:\d\d · as of 01:46$")):
+        for taken in (NOW - 60, OLD):
             for error in ("unknown: HTTP 429 from api.acme.example/usage",
                           "unknown: HTTP 503 from api.acme.example/usage"):
                 prov = {"meters": [self.meter()], "fetched_at": taken, "probe_error": error,
                         "stale_since": taken}
                 self.cache(prov)
-                self.assertRegex(self.row(), tail)
-                self.assertNotRegex(self.row(), "rate limited|unavailable|no login")
+                self.assertEqual(self.row().split(), ["Acme", "—", "no", "reading", "yet"])
+                self.assertEqual(terminal.plain(menu.usage_detail(
+                    self.cfg, number(self.cfg, "Acme"))), "Acme no reading yet")
                 self.assertNotRegex(self.rendered(prov), "rate limited|unavailable")
         # A fault keeps its note beside the age: the adapter's own line, and when taken.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": "unknown: offline"}
@@ -115,18 +115,22 @@ class UsageRowAge(Sandbox):
         rendered = self.rendered(prov)
         self.assertRegex(rendered, r"(?m)^Acme .* unknown on track$")
         self.assertNotRegex(rendered, "503|rate limited|unavailable")
-        # The menu's fault says nothing either: the age stands alone beside the bar.
+        # A refused probe hides the retained weekly bar and says nothing about the refusal.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": refused,
                 "probe_error": refused, "stale_since": OLD}
         self.cache(prov)
-        self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d · as of 01:46$")
-        self.assertNotIn("?", self.row())
-        # But a kept error of the reading's own still says it, beside the refusal's age.
+        self.assertEqual(self.row().split(), ["Acme", "—", "not", "reached"])
+        self.assertEqual(terminal.plain(menu.usage_detail(
+            self.cfg, number(self.cfg, "Acme"))), "Acme not reached")
+        # A kept error beside a refused probe hides the menu bar while `ak usage` keeps its notes.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": "unknown: offline",
                 "probe_error": refused, "stale_since": OLD}
         self.cache(prov)
-        self.assertRegex(self.row(), r"\? offline · as of 01:46$")
+        self.assertEqual(self.row().split(), ["Acme", "—", "not", "reached"])
+        self.assertEqual(terminal.plain(menu.usage_detail(
+            self.cfg, number(self.cfg, "Acme"))), "Acme not reached")
         self.assertIn("note: Acme unknown: offline", self.rendered(prov))
+        self.assertRegex(self.rendered(prov), r"note: Acme as of 01:46")
 
     def test_a_phone_width_row_keeps_the_age_note(self):
         self.cache({"meters": [self.meter()], "fetched_at": OLD})
