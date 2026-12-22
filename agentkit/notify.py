@@ -1504,6 +1504,18 @@ class _PendingIds(list):
                    for q in watch.questions_kept(unasked) if q["id"] in self]
         return {"ids": list(self), "origins": origins, "skipped": skipped}
 
+    def identity(self, ids=None):
+        """`[id, origin, at]` for each kept question matching `ids`, or [] if incomplete."""
+        from . import watch
+        wanted = set(self if ids is None else ids)
+        if not wanted:
+            return []
+        seen = [item for q in watch.questions_kept(self.record.get("unasked"))
+                if q["id"] in wanted
+                and ((item := [q["id"], q.get("native_turn", q.get("prompted_at")), q.get("at")])[1] is not None
+                     or item[2] is not None)]
+        return seen if {item[0] for item in seen} == wanted else []
+
 
 def _pending_question_ids(session):
     """Native ids of the questions the seat's record keeps, in the order asked."""
@@ -1612,6 +1624,9 @@ def _carry_card(session, card):
         open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
+    if isinstance(terminal := card.get("terminal_queue"), list):
+        if kept := [item for item in _pending_question_ids(session).identity() if item in terminal]:
+            carried["terminal_queue"] = kept
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
@@ -1685,6 +1700,8 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
     if source == "clipped" and answer.get("question_rule") == QUEUED_RULE:
         ids = [qid for qid in dict.fromkeys(answer.get("question_ids") or ())
                if isinstance(qid, str) and qid]
+        if recheck and ids and (identity := _pending_question_ids(session).identity(ids)):
+            answer["terminal_queue"] = identity
         return ids, ids
     queue = _launch_queue(session, answer, recheck=recheck)
     return queue and queue[:2]
@@ -1739,6 +1756,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         if not single or single != after.single_from(session):
             return None
         answer["single_from"] = single
+    elif recheck and visible == len(before) and (identity := before.identity()) and identity == after.identity():
+        answer["terminal_queue"] = identity
     # A smaller queue could be any subset. Never bind its delivery to a particular id.
     before = list(before)
     return (before if visible == len(before) else []), before, visible
@@ -1822,11 +1841,12 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         text = previous["text"]
     payload = card_payload(kind, session)
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
-    answer = dict(answer)    # a recheck can add its single_from observation
+    answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
     confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
     if confirmed is None:
         return 0
     question_ids, candidates = confirmed
+    terminal_queue = answer.get("terminal_queue") if asking and recheck and question_ids else None
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
@@ -1869,7 +1889,12 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             if _dropped(event, session, wait_only=True) is not False:
                 return 0
         elif fresh:
-            terminal_notice(session, event["message"])
+            prior = card.get("terminal_queue")
+            if not (terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)):
+                if terminal_notice(session, event["message"]) is True and terminal_queue:
+                    card["terminal_queue"] = terminal_queue
+                    with suppress(OSError):
+                        _card_write(session, card)
         elif _dropped(event, session) is not False or _asked(session, event, answer) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)

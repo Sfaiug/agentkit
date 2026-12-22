@@ -4891,6 +4891,9 @@ def _write_config(cfg, table, before, defaults=None):
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
+            if defaults is None and role_choices.FIELD in cfg.get("defaults", {}):
+                # the save drops a removed model's choices when another takes its name
+                cfg["defaults"] = config.load()["defaults"]
             if _held[0] is not None:
                 _held = cfg, config_mark()
     except (config.Error, OSError) as exc:
