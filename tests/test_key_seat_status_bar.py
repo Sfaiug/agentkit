@@ -22,7 +22,7 @@ from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEY = "Ctrl-b m  menu"
+KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
 CREW = r"^ *build and review: Opus 5\.5 xhigh +" + KEY + "$"   # line two
 
 

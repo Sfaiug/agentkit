@@ -10,8 +10,8 @@ lets it be.  Its right end, while another seat on ak's own server needs you, say
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
 cut.  Line two is each task in flight as its squares, then who builds and who reviews -- or in
 their place what the seat needs you for where its chat cannot: an expired login, a parked run,
-a failed move (`whys`); its question is the chat's last message or card.  The one key is at its
-right end, `Ctrl-b m  menu`, whatever the seat's word: the bar is in the seat, where
+a failed move (`whys`); its question is the chat's last message or card.  At its right end is
+`Ctrl-b m  menu`, after `Ctrl-b ↑↓  sessions` where there is room: the bar is in the seat, where
 `x` is a letter typed.  The seat is where the owner reads and types, so the bar moves at one
 moment alone, and only its right end: when a seat's word turns `needs you`, every other bar's
 right end on ak's server is lit twice, as that word's cell pulses on the `ak` screen (`retell`;
@@ -24,7 +24,7 @@ theme a menu kept last as it is drawn (`layout`, terminal.kept), so each write a
 another draws it in that one.
 
 The text is data: each write puts it in the session's own options (`@ak_top` at each bar
-width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, `@ak_key`), and
+width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, the keys), and
 two fixed formats draw them, so nothing a reason says is ever read as a format and each client
 picks what fits its own width.  Only ak's own tmux server is written to.
 
@@ -44,8 +44,11 @@ import os
 
 from . import config, look, motion, orch, terminal, update
 
-HINT = "Ctrl-b m  menu"            # line two's right end: the one key
+HINT = "Ctrl-b m  menu"            # line two's right end
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and line two's key
+# ... and what stands before that key, as a UTF-8 client draws it and as any other can.
+MOVES = {option: f"Ctrl-b {arrows[0]}  sessions"
+         for option, arrows in zip(("@ak_move", "@ak_move_ascii"), terminal.ARROWS)}
 NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other seats need you,
                                       # and the same short, where it would cut this seat's name
 LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS names another
@@ -100,14 +103,18 @@ def _line_two():
     """Line two a space short of the key, so the key stays whole on every client, a phone's
     included: the most squares that fit, then the crew -- whole where it fits, else cut where
     the three cells after the squares and one of its own fit, so its `…` never reads as a cut
-    square, else not drawn; the fewest squares cut where not even they fit."""
+    square, else not drawn; the fewest squares cut where not even they fit.  Before the
+    key, the client's of `MOVES` where all of the line fits whole beside both."""
     room = "#{e|-:#{client_width},#{e|+:#{w:" + KEY + "},2}}"
     found = _cut(WHYS[-1], room)
     for crewed, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
         found = ("#{?#{e|<=:#{w:" + crewed + "}," + room + "},#{" + crewed + "},"
                  "#{?#{e|<:#{e|+:#{w:" + alone + "},3}," + room + "}," + _cut(crewed, room) + ","
                  "#{?#{e|<=:#{w:" + alone + "}," + room + "},#{" + alone + "}," + found + "}}}")
-    return "#[align=left]" + found + " #[align=right]#{" + KEY + "}"
+    utf8, ascii_ = ("#{?#{e|<=:#{e|+:#{w:" + WHY + "},#{w:" + move + "}}," + room + "},"
+                    "#{" + move + "},}" for move in MOVES)
+    return ("#[align=left]" + found + " #[align=right]"
+            "#{?#{client_utf8}," + utf8 + "," + ascii_ + "}#{" + KEY + "}")
 
 
 # Each line as tmux draws it from those options, cut with one `…` where it would run off the
@@ -147,17 +154,22 @@ def lines(name, model, word=None, last="", why=""):
     its model, and its title the name.
     """
     top = f" {chip(word)}   " if word else " "
-    muted, dim = (terminal.colour(role, tmux=True) for role in ("muted", "dim"))
+    muted = terminal.colour("muted", tmux=True)
     top += f"#[bold]{orch.tmux_text(name)}#[nobold]"
     if model:
         top += f"   #[fg=#{muted}]{orch.tmux_text(model)}#[default]"
     if last:
         top += f"   {last}"
-    key, verb = HINT.split("  ", 1)
     title = f"{name} · {word}" if word else name
     # tmux reads a title as a time too, unlike the bar's options: its `%` doubles as well
-    return (top, f"  {why}" if why else "", f"#[fg=#{dim}]{key}#[fg=#{muted}]  {verb} #[default]",
-            orch.tmux_text(title).replace("%", "%%"))
+    return (top, f"  {why}" if why else "", _hint(HINT), orch.tmux_text(title).replace("%", "%%"))
+
+
+def _hint(text):
+    """A key and what it does, as tmux text."""
+    muted, dim = (terminal.colour(role, tmux=True) for role in ("muted", "dim"))
+    key, verb = text.split("  ", 1)
+    return f"#[fg=#{dim}]{key}#[fg=#{muted}]  {verb} #[default]"
 
 
 def whys(info):
@@ -434,4 +446,5 @@ def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=Fals
     _tell(None if every else name,
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
+                                 *((move, _hint(text) + "  ") for move, text in MOVES.items()),
                                  ("set-titles-string", title))])

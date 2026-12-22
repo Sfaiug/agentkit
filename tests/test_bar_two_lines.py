@@ -104,6 +104,8 @@ class TwoLines(Sandbox):
         self.assertEqual(self.options["status-style"], "default")
         self.assertEqual(self.options["mode-style"], "fg=#181c22,bg=#dcecff")
         self.assertIn("#[fg=#535962]Fable 5.1 xhigh#[default]", self.options[statusbar.TOP])
+        for keys in (statusbar.KEY, *statusbar.MOVES):
+            self.assertIn("#[fg=#535962]  ", self.options[keys])
 
     def test_b_a_working_seat_draws_its_word_its_line_and_who_builds_its_tasks(self):
         self.plan(2, 5)
@@ -180,8 +182,8 @@ class TwoLines(Sandbox):
         self.assertIn(f"#{{w:{statusbar.KEY}}}", bottom)   # the reason stops short of the key
         # a space between the reason and the key; each option drawn as it is, never expanded
         self.assertIn(f"…:{statusbar.WHYS[-1]}}}", bottom)
-        self.assertIn(f"}} #[align=right]#{{{statusbar.KEY}}}", bottom)
-        self.assertTrue(bottom.endswith(f"#[align=right]#{{{statusbar.KEY}}}"))
+        self.assertIn("} #[align=right]", bottom)
+        self.assertTrue(bottom.endswith(f"}}#{{{statusbar.KEY}}}"))     # whatever is before it
         self.assertNotIn("E:", top + bottom)
         self.assertNotIn("E;", top + bottom)
 
