@@ -1,12 +1,13 @@
 """Project fetches overlap across Git stores and publish the defaults seen in each pass."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
-import errno, json, os, subprocess, threading, time, unittest
+import errno, hashlib, json, os, subprocess, tempfile, threading, time, unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, host, orch, record, verification, verification_history
+from agentkit import config, gitcall, host, orch, record, verification, verification_history, verification_service
 
 
 class ProjectFetch(Sandbox):
@@ -269,6 +270,8 @@ class ProjectFetch(Sandbox):
             return revision
 
         def visit(path, row, prior, slot):
+            reserved = json.loads(ledger.read_bytes())["attempts"][str(path)]
+            self.assertEqual((reserved["completed"], reserved["history"]), (False, verification._history(row)))
             visits.append((row["pending"], prior))
             if len(visits) == 2:  # The window grows while its reservation runs.
                 later.append(detour("c"))
@@ -281,6 +284,10 @@ class ProjectFetch(Sandbox):
         consume()
         b = detour("b")
         consume(None)
+        with patch.object(orch, "replace_file", side_effect=OSError(errno.ENOSPC, "full")) as write:
+            consume()
+            write.assert_called_once()
+        self.assertEqual(len(visits), 1)
         consume()
         consume()
         state = json.loads(ledger.read_bytes())
@@ -291,6 +298,133 @@ class ProjectFetch(Sandbox):
         consume()
         done = [dict(target="origin/main", tip=base, completed=True, report={"visit": n}) for n in (1, 2, 3)]
         self.assertEqual(visits, [([], None), ([b], done[0]), ([b, *later], done[1]), ([b, *later], done[2])])
+
+    def test_an_already_accounted_rewind_keeps_completion_while_an_unreadable_one_clears_it(self):
+        up, repo = self.make_repo("acme", update="---\ntests: check it\n---\n")
+        ledger, calls = config.STATE / "verification-ledger.json", []
+        digest = hashlib.sha256(b'["check it"]').hexdigest()
+
+        def put(name):
+            (up / "file").write_text(name)
+            self.git(up, "add", "file"); self.git(up, "commit", "-qm", name)
+            return self.revision(up)
+
+        def publish(*tips):
+            for tip in tips:
+                self.git(up, "reset", "-q", "--hard", tip[0])
+                self.run_fetch(1)
+            return json.loads(self.shadow.read_bytes())[str(repo)]
+
+        def check(path, commit, target, slot, outcome="pass"):
+            calls.append(commit)
+            return dict(kind="whole", commit=commit, tree=self.git(path, "rev-parse", f"{commit}^{{tree}}"),
+                        rules=self.git(path, "rev-parse", f"{commit}:AGENTS.md"),
+                        command_sha256=digest, outcome=outcome, seconds=3, peak_mb=91)
+
+        def attempt():
+            return json.loads(ledger.read_bytes())["attempts"][str(repo)]
+
+        def consume(checker=check, turn=lambda *_: nullcontext("turn")):
+            verification.consume({repo}, {repo}, turn, partial(verification_service.visit, check=checker))
+            return attempt()
+
+        a = self.revision(up)
+        publish(a); consume()
+        b = put("b")
+        publish(b); consume(partial(check, outcome="fail"))
+        publish(a)
+        last = consume()
+        self.assertEqual((last["completed"], last["report"]["coverage"]["unanswered"]), (True, [b]))
+        self.assertEqual(publish(b, a)["pending"], [b, b])
+
+        # A failed read must need no rollback, even on a volume that just became read-only.
+        real_replace = os.replace
+        before = len(calls)
+        def blocked_write(src, dest):
+            if probe.called and Path(dest) == ledger:
+                raise OSError(errno.EROFS, "read-only")
+            return real_replace(src, dest)
+
+        for failure in (subprocess.TimeoutExpired(["git"], 1), OSError(errno.EAGAIN, "busy"),
+                        OSError(errno.EDQUOT, "quota"), OSError(errno.EMFILE, "fds"),
+                        subprocess.CompletedProcess(["git"], -9, b"", b"")):
+            with patch.object(subprocess, "run", side_effect=[failure]) as probe, \
+                 patch.object(os, "replace", blocked_write):
+                self.assertEqual((consume(), calls[before:]), (last, []))
+                self.assertIn("--show-object-format", probe.call_args.args[0])
+        with patch.object(subprocess, "run", side_effect=record.StopRequested), \
+             self.assertRaises(record.StopRequested):
+            consume()
+        self.assertEqual(attempt(), last)
+
+        def tree(oid):
+            return repo / ".git" / "objects" / oid[:2] / oid[2:]
+
+        self.git(repo, "config", "include.path", "~/shared.gitconfig")
+        invalid = self.root / "shared.gitconfig"
+        invalid.write_text("[invalid\n")
+        hidden = tree(b[1]).rename(self.root / "hidden")
+        with patch.object(subprocess, "run", wraps=subprocess.run) as probe, \
+             patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")), \
+             patch.object(verification_history, "subject", side_effect=gitcall.Stopped("timeout")):
+            noop = consume()
+            probe.assert_called_once()
+            self.assertIn("--show-object-format", probe.call_args.args[0])
+        hidden.rename(tree(b[1]))
+        invalid.unlink()
+        self.assertEqual((noop["completed"], noop["report"]), (True, last["report"]))
+        consume(turn=Mock(side_effect=AssertionError))
+        c = put("c")
+        self.assertEqual(publish(c, a)["pending"], [b, b, c])
+        with patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertEqual(consume(), noop)
+        fmt = subprocess.CompletedProcess(["git"], 0, b"sha1\n", b"")
+        for failure in (OSError(errno.EMFILE, "fds"), subprocess.CompletedProcess(["git"], -9)):
+            with patch.object(subprocess, "run", side_effect=[fmt, failure]):
+                self.assertEqual(consume(), noop)
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), \
+             self.assertRaises(gitcall.Stopped):
+            consume()
+        self.assertEqual(attempt(), noop)
+        final = consume()
+        self.assertEqual((calls[before:], final["completed"], final["report"]["coverage"]["unanswered"]),
+                         ([], True, [b, c]))
+
+        # An unreadable same-tip rewind still leaves the attempt incomplete so a later window retries A.
+        publish(put("d"), a)
+        hidden = tree(a[1]).rename(self.root / "hidden")
+        unavailable_a = consume()
+        hidden.rename(tree(a[1]))
+        self.assertEqual((unavailable_a["completed"], unavailable_a["report"]), (False, final["report"]))
+        e = put("e")
+        publish(e, a)
+        for check_err in (gitcall.Stopped("stop"), verification.Deferred("from worker")):
+            with self.assertRaises(type(check_err)):
+                consume(Mock(side_effect=check_err))
+            self.assertFalse(attempt()["completed"])
+            publish(e, a)
+        before = len(calls)
+        retried = consume(partial(check, outcome="fail"))
+        self.assertEqual((calls[before:], retried["completed"], retried["report"]["outcome"]),
+                         ([a[0]], True, "fail"))
+
+        # Check the refusal on normal return too. A stop alone could hide a successful
+        # format probe against the wrong repository by preventing the completion write.
+        dup = publish(b, a)
+        saved = ledger.read_bytes()
+        repo.rename(self.root / "old-acme")
+        self.git(self.root, "init", "-q", "--object-format=sha256", str(repo))
+        expected = dict(retried, completed=False, history=verification._history(dup))
+        self.assertEqual(consume(), expected)
+        ledger.write_bytes(saved)
+
+        @contextmanager
+        def stop_on_release(*_args):
+            yield 1
+            raise record.StopRequested("stop")
+        with self.assertRaises(record.StopRequested):
+            consume(turn=stop_on_release)
+        self.assertEqual(attempt(), expected)
 
     def test_a_full_ledger_admits_in_stored_order_and_defers_only_new_arrivals(self):
         a, b, busy = self.root / "acme", self.root / "demo", {self.root / f"busy-{i}" for i in range(16)}
