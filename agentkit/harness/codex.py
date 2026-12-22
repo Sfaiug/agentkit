@@ -600,14 +600,11 @@ def picked(entry, calls):
 
 
 def read_by(record, cwd, conversation):
-    """The rollouts that thread is in, oldest first: the seat's and each continuation Codex
-    0.178 began when its owner changed an earlier message, read whole."""
+    """The rollouts that thread is in, oldest first: the seat's and each continuation."""
     from . import unread
     saved = transcript(record, cwd, conversation)
     found = [Path(saved)] if saved else []
-    for _, path in _continued(Path(saved), conversation) if saved else ():
-        if path == found[0]:
-            continue
+    for path in (p for _, p in _continued(Path(saved), conversation) if p != found[0]) if saved else ():
         try:
             with config.open_regular(path) as fh:
                 if _heads(fh, conversation):
@@ -708,8 +705,7 @@ def error(record, cwd, conversation):
 
 
 def _continued(path, thread, *, newer=False):
-    """(When it was last written, the file) of each rollout Codex went on with that thread in,
-    beside the one at `path` (`read_by`), or only those written after `path` (`newer`)."""
+    """(mtime_ns, path) of each continuation rollout of `thread`, or only those newer than `path`."""
     from glob import escape, iglob
 
     pair = "[0-9][0-9]"
@@ -738,26 +734,27 @@ BAD_HEADER = ValueError, RecursionError, KeyError, TypeError, AttributeError
 
 def _heads(fh, thread):
     """Whether that open rollout begins as `thread`'s own, not a subagent's."""
-    entry = json.loads(fh.readline(), **STRICT_JSON)
-    header = entry["payload"] if entry.get("type") == "session_meta" else {}
+    if not (line := fh.readline()).endswith(b"\n"):
+        return False
+    entry = json.loads(line, **STRICT_JSON)
+    header = entry["payload"] if entry.get("type") == "session_meta" else None
     source = header.get("source")
     return (header.get("id") == thread and header.get("thread_source") != "subagent"
             and not (isinstance(source, dict) and "subagent" in source))
 
 
-def _last_entry(saved, thread, pick):
+def _last_entry(saved, thread, pick, reset=lambda: None):
     """The last line `pick` takes of the rollout Codex writes that thread in now."""
     from . import last_entry
     for _, candidate in sorted(_continued(Path(saved), thread, newer=True), reverse=True):
         try:
             with config.open_regular(candidate) as fh:
-                if not _heads(fh, thread):
-                    continue
-                # Keep reading the validated file even if archived. last_entry closes its fd.
-                fd = os.dup(fh.fileno())
+                if _heads(fh, thread):
+                    # Keep reading the validated file even if archived. last_entry closes its fd.
+                    return last_entry(os.dup(fh.fileno()), pick)
         except (OSError, *BAD_HEADER):
+            reset()
             continue
-        return last_entry(fd, pick)
     return last_entry(saved, pick)
 
 
@@ -817,8 +814,11 @@ def running(record, cwd, conversation):
         return (answered is not None and entry.get("type") == "turn_context"
                 and isinstance(entry.get("payload"), dict)
                 and isinstance(entry["payload"].get("model"), str))
+    def reset():
+        nonlocal answered
+        answered = None
     path = transcript(record, cwd, conversation)
-    entry = path and _last_entry(path, conversation, pick)
+    entry = path and _last_entry(path, conversation, pick, reset)
     if entry and entry["type"] == "event_msg":
         settings = entry["payload"]["thread_settings"]
         return settings["model"], settings.get("reasoning_effort"), moment(entry.get("timestamp"))
@@ -844,8 +844,7 @@ def last_request(record, cwd, conversation):
                 and payload.get("type") in ("custom_tool_call_output", "function_call_output"))
 
     try:
-        entry = path and _last_entry(path, conversation,
-                                     lambda entry: result(entry) or prompt(entry) is not None)
+        entry = path and _last_entry(path, conversation, lambda e: result(e) or prompt(e) is not None)
     except (OSError, RecursionError):
         return None
     return moment(entry.get("timestamp")) if entry and result(entry) else None

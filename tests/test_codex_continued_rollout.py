@@ -1,4 +1,4 @@
-"""A Codex thread goes on in a new rollout each time its owner changes an earlier message."""
+"""Reopening a Codex thread can move its last turn to another rollout."""
 
 from contextlib import contextmanager, nullcontext
 import json
@@ -34,19 +34,16 @@ class ContinuedRollout(Sandbox):
         return path
 
     def hold(self, day, suffix, at, text, model="astra", extra=()):
-        """That day's rollout, holding a question, its answer, a tool's result and a compaction."""
         path = self.rollout(day, suffix, at)
-        shown = [("event_msg", {"type": "item_completed", "item": {
-            "type": kind, "content": [{"type": "text", "text": said}]}})
-            for kind, said in (("UserMessage", f"{text}?"), ("AgentMessage", f"{text}."))]
-        rows = [("turn_context", {"model": model, "effort": "high"}), shown[0],
+        u, a = [{"type": "item_completed", "item": {"type": k, "content": [{"type": "text", "text": s}]}}
+                for k, s in (("UserMessage", f"{text}?"), ("AgentMessage", f"{text}."))]
+        rows = [("turn_context", {"model": model, "effort": "high"}), ("event_msg", u),
                 ("response_item", {"type": "custom_tool_call", "name": "exec", "input": text}),
-                ("compacted", {"message": f"{text} so far"}), shown[1],
+                ("compacted", {"message": f"{text} so far"}), ("event_msg", a),
                 ("response_item", {"type": "custom_tool_call_output", "output": ""}), *extra]
         with path.open("a") as file:
-            file.writelines(json.dumps({"timestamp": f"2026-12-{day}T12:00:0{second}Z",
-                                        "type": kind, "payload": payload}) + "\n"
-                            for second, (kind, payload) in enumerate(rows))
+            file.writelines(json.dumps({"timestamp": f"2026-12-{day}T12:00:0{i}Z",
+                                        "type": k, "payload": p}) + "\n" for i, (k, p) in enumerate(rows))
         os.utime(path, (at, at))
         return path
 
@@ -58,29 +55,32 @@ class ContinuedRollout(Sandbox):
                                   "output": '{"answers":{"q":{"answers":["Blue"]}}}'})
         paths = [self.hold(13, "", 40, "One", extra=(card,)),
                  self.hold(17, "_b", 20, "Two", extra=(pick,)), self.hold(18, "_a", 10, "Three")]
-        self.assertEqual(codex.read_by(*self.seat), [str(path.resolve()) for path in paths])
-        self.assertEqual(codex.transcript(*self.seat), str(paths[0].resolve()))
+        self.assertEqual((codex.read_by(*self.seat), codex.transcript(*self.seat)),
+                         ([str(p.resolve()) for p in paths], str(paths[0].resolve())))
         for mode in (nullcontext(), harness.strictly()):
             with mode:
-                self.assertEqual([turn["text"] for turn in codex.said(*self.seat)],
+                self.assertEqual([t["text"] for t in codex.said(*self.seat)],
                                  ["One?", "One.", "Two?", "Two.", "Three?", "Three."])
-                self.assertEqual([row["text"] for row in codex.user_messages(*self.seat)],
-                                 ["One?", "Two?", "Three?"])
-                self.assertEqual([row["answer"] for row in codex.answers(*self.seat)], ["Blue"])
-                self.assertEqual(codex.compacted(*self.seat)[::2],
-                                 ("Three so far", [{"who": "model", "text": "Three."}]))
-                self.assertEqual([arg for tool, arg in codex.calls(*self.seat) if tool == "exec"],
-                                 ["One", "Two", "Three"])
+                self.assertEqual([r["text"] for r in codex.user_messages(*self.seat)], ["One?", "Two?", "Three?"])
+                self.assertEqual([r["answer"] for r in codex.answers(*self.seat)], ["Blue"])
+                self.assertEqual(codex.compacted(*self.seat)[::2], ("Three so far", [{"who": "model", "text": "Three."}]))
+                self.assertEqual([a for t, a in codex.calls(*self.seat) if t == "exec"], ["One", "Two", "Three"])
         seat = [(harness.load("codex"), *self.seat)]
         before = done_check.asked("acme", seat, [], [], None)
         os.utime(paths[2], (50, 50))
         self.assertNotEqual(done_check.asked("acme", seat, [], [], None), before)
 
     def test_the_model_and_the_last_request_are_the_newest_rollouts(self):
-        self.hold(13, "", 10, "One")
-        self.hold(17, "_a", 20, "Two", model="sol")
+        err = ("event_msg", completed("turn", error={"message": "Original error"})["payload"])
+        self.hold(13, "", 10, "One", extra=(err,))
+        newer = self.hold(17, "_a", 20, "Two", model="sol")
         self.assertEqual(codex.running(*self.seat)[:2], ("sol", "high"))
         self.assertEqual(codex.last_request(*self.seat), harness.moment("2026-12-17T12:00:05Z"))
+        with newer.open("a") as file:
+            file.write('{"d":' + "[" * 20000 + "0" + "]" * 20000 + "}\n" + newer.read_text().splitlines()[-2] + "\n")
+        os.utime(newer, (20, 20))
+        self.assertEqual(codex.error(*self.seat), "Original error")
+        self.assertEqual(codex.running(*self.seat), ("astra", "high", harness.moment("2026-12-13T12:00:04Z")))
 
     def test_last_write_wins_only_for_errors(self):
         self.rollout(17, "_one", 30, "Request declined")
@@ -97,6 +97,12 @@ class ContinuedRollout(Sandbox):
         self.rollout(21, "-other_one", 60, "Wrong filename")
         self.assertEqual(codex.error(*self.seat), "Request declined")
         self.assertEqual(len(codex.read_by(*self.seat)), 2)
+        for raw, bad in (("", False), ('{"type":"session_meta","payl', False),
+                         ("{broken\n", True), ('{"type":"other"}\n', True)):
+            self.path(22, "_draft").write_text(raw)
+            with harness.strictly():
+                (self.assertRaises(ValueError, codex.read_by, *self.seat) if bad
+                 else self.assertEqual(len(codex.read_by(*self.seat)), 2))
 
     def test_saved_rollout_without_a_continuation(self):
         self.rollout(13, "", 10, "Original error")
@@ -105,7 +111,7 @@ class ContinuedRollout(Sandbox):
         os.mkfifo(self.path(18, "_pipe"))
         self.assertEqual(codex.error(*self.seat), "Original error")
 
-    def test_unreadable_saved_path_stays_a_history_source(self):
+    def test_unreadable_saved_path_stays_the_history_source(self):
         self.saved.unlink()
         self.saved.mkdir()
         with self.assertRaises(IsADirectoryError):
